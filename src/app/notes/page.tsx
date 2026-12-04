@@ -1,0 +1,263 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
+import { Markdown } from "@/components/ui/Markdown";
+import { btn, card, input, inputBase } from "@/components/ui/buttons";
+import { getAll } from "@/lib/db/qbankDb";
+import { NOTES_CHANGED_EVENT, allNotes, createNote, deleteFlashcard, deleteNote, updateFlashcard, updateNote } from "@/lib/notes";
+import { formatInterval } from "@/lib/srs/fsrs";
+import type { Flashcard, Note, Question, SrsCard } from "@/lib/types";
+
+type Filter = "all" | "starred" | "user" | "tutor" | "insight";
+const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight" };
+
+export default function NotesPage() {
+  const [tab, setTab] = useState<"notes" | "cards">("notes");
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
+  const [cards, setCards] = useState<Map<string, SrsCard>>(new Map());
+  const [questions, setQuestions] = useState<Map<string, Question>>(new Map());
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+  const [editTitle, setEditTitle] = useState("");
+  const [maker, setMaker] = useState<{ open: boolean; note?: Note }>({ open: false });
+  const [newNote, setNewNote] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const [n, fc, cs, qs] = await Promise.all([allNotes(), getAll("flashcards"), getAll("cards"), getAll("questions")]);
+    setNotes(n);
+    setFlashcards(fc.sort((a, b) => b.createdAt - a.createdAt));
+    setCards(new Map(cs.filter((c) => c.flashcardId).map((c) => [c.flashcardId!, c])));
+    setQuestions(new Map(qs.map((q) => [q.id, q])));
+  }, []);
+  useEffect(() => {
+    void load();
+    window.addEventListener(NOTES_CHANGED_EVENT, load);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, load);
+  }, [load]);
+
+  const shown = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return notes.filter((n) => {
+      if (filter === "starred" && !n.starred) return false;
+      if (filter !== "all" && filter !== "starred" && n.source !== filter) return false;
+      if (needle && !`${n.title} ${n.text} ${n.topic ?? ""}`.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+  }, [notes, filter, query]);
+
+  const shownCards = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return flashcards.filter((f) => !needle || `${f.front} ${f.back} ${f.topic ?? ""}`.toLowerCase().includes(needle));
+  }, [flashcards, query]);
+
+  const startEdit = (n: Note) => {
+    setEditing(n.id);
+    setEditText(n.text);
+    setEditTitle(n.title);
+  };
+
+  const chip = (active: boolean) => `rounded-full px-3 py-1 text-sm ${active ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Notes & flashcards</h1>
+          <p className="mt-1 text-sm text-app-muted">Your notes, starred tutor replies and extracted insights. Turn any of them into flashcards — they&apos;re reviewed in the same FSRS deck as your missed questions.</p>
+        </div>
+        <div className="flex gap-2">
+          <button className={chip(tab === "notes")} onClick={() => setTab("notes")}>
+            Notes ({notes.length})
+          </button>
+          <button className={chip(tab === "cards")} onClick={() => setTab("cards")}>
+            Flashcards ({flashcards.length})
+          </button>
+        </div>
+      </div>
+      {msg && <p className="rounded-lg bg-app-accent-soft px-3 py-2 text-sm text-app-accent">{msg}</p>}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {tab === "notes" &&
+          (
+            [
+              ["all", "All"],
+              ["starred", "★ Starred"],
+              ["user", "My notes"],
+              ["tutor", "Tutor replies"],
+              ["insight", "Insights"],
+            ] as [Filter, string][]
+          ).map(([id, label]) => (
+            <button key={id} className={chip(filter === id)} onClick={() => setFilter(id)}>
+              {label}
+            </button>
+          ))}
+        <input className={`${inputBase} w-72`} placeholder="Search…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <span className="flex-1" />
+        {tab === "cards" && (
+          <button className={btn.primary} onClick={() => setMaker({ open: true })}>
+            + New flashcard
+          </button>
+        )}
+      </div>
+
+      {tab === "notes" ? (
+        <>
+          <div className={`${card} p-4`}>
+            <textarea className={`${input} min-h-20`} placeholder="Write a free-standing note (markdown supported)…" value={newNote} onChange={(e) => setNewNote(e.target.value)} />
+            <div className="mt-2 flex justify-end">
+              <button
+                className={btn.primary}
+                disabled={!newNote.trim()}
+                onClick={async () => {
+                  await createNote({ text: newNote, source: "user" });
+                  setNewNote("");
+                }}
+              >
+                Save note
+              </button>
+            </div>
+          </div>
+          {shown.length === 0 ? (
+            <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>
+              No notes yet. Use <strong>☆ Save insight</strong> in the tutor, or <strong>My notes</strong> under any explanation.
+            </p>
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {shown.map((n) => {
+                const q = n.questionId ? questions.get(n.questionId) : undefined;
+                return (
+                  <article key={n.id} className={`${card} flex flex-col p-4`}>
+                    <div className="mb-2 flex items-center gap-2 text-xs text-app-muted">
+                      <button onClick={() => void updateNote(n, { starred: !n.starred })} className={`text-base ${n.starred ? "text-amber-500" : "hover:text-app-text"}`} aria-label={n.starred ? "Unstar" : "Star"}>
+                        {n.starred ? "★" : "☆"}
+                      </button>
+                      <span className="rounded bg-app-bg px-1.5 py-0.5 font-semibold uppercase tracking-wide">{SOURCE_LABEL[n.source]}</span>
+                      {n.system && <span>{n.system}</span>}
+                      <span className="flex-1" />
+                      <span>{new Date(n.updatedAt).toLocaleDateString()}</span>
+                    </div>
+                    {editing === n.id ? (
+                      <div className="space-y-2">
+                        <input className={input} value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+                        <textarea className={`${input} min-h-32`} value={editText} onChange={(e) => setEditText(e.target.value)} />
+                        <div className="flex gap-2">
+                          <button
+                            className={btn.primary}
+                            onClick={async () => {
+                              await updateNote(n, { text: editText, title: editTitle || n.title });
+                              setEditing(null);
+                            }}
+                          >
+                            Save
+                          </button>
+                          <button className={btn.secondary} onClick={() => setEditing(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        {!(n.source === "user" && n.text.replace(/\s+/g, " ").startsWith(n.title.replace(/…$/, ""))) && <h3 className="mb-1 font-semibold">{n.title}</h3>}
+                        <Markdown text={n.text} className="text-sm [&_p:last-child]:mb-0" />
+                      </>
+                    )}
+                    <div className="mt-auto flex flex-wrap items-center gap-1 pt-3 text-sm">
+                      {n.topic && <span className="mr-2 truncate text-xs text-app-muted">FA: {n.topic}</span>}
+                      <span className="flex-1" />
+                      {q && (
+                        <Link className={btn.ghost} href={`/exam?id=${q.blockId}&q=${q.id}`}>
+                          Open question
+                        </Link>
+                      )}
+                      <button className={btn.ghost} onClick={() => startEdit(n)}>
+                        Edit
+                      </button>
+                      <button className={btn.ghost} onClick={() => setMaker({ open: true, note: n })}>
+                        {n.flashcardIds.length ? `Flashcards (${n.flashcardIds.length}) +` : "Make flashcards"}
+                      </button>
+                      <button className={btn.ghost} onClick={() => void deleteNote(n.id)}>
+                        Delete
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
+      ) : shownCards.length === 0 ? (
+        <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>No flashcards yet. Make them from a note, or write one with “+ New flashcard”.</p>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2">
+          {shownCards.map((f) => (
+            <FlashcardRow key={f.id} f={f} card={cards.get(f.id)} />
+          ))}
+        </div>
+      )}
+
+      <FlashcardMaker
+        open={maker.open}
+        note={maker.note}
+        q={maker.note?.questionId ? questions.get(maker.note.questionId) : undefined}
+        onClose={() => setMaker({ open: false })}
+        onDone={(n) => {
+          setMsg(`Added ${n} flashcard${n === 1 ? "" : "s"} to your review deck.`);
+          setTimeout(() => setMsg(null), 3000);
+        }}
+      />
+    </div>
+  );
+}
+
+function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
+  const [edit, setEdit] = useState(false);
+  const [front, setFront] = useState(f.front);
+  const [back, setBack] = useState(f.back);
+  const dueIn = c ? c.due - Date.now() : 0;
+  return (
+    <div className={`${card} p-4 text-sm`}>
+      {edit ? (
+        <div className="space-y-2">
+          <textarea className={`${input} min-h-16`} value={front} onChange={(e) => setFront(e.target.value)} />
+          <textarea className={`${input} min-h-16`} value={back} onChange={(e) => setBack(e.target.value)} />
+          <div className="flex gap-2">
+            <button
+              className={btn.primary}
+              onClick={async () => {
+                await updateFlashcard(f, { front, back });
+                setEdit(false);
+              }}
+            >
+              Save
+            </button>
+            <button className={btn.secondary} onClick={() => setEdit(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="font-medium">{f.front}</div>
+          <div className="mt-1 border-t border-app-border pt-1 text-app-muted">{f.back}</div>
+        </>
+      )}
+      <div className="mt-2 flex items-center gap-2 text-xs text-app-muted">
+        {c && <span>{c.state} · {dueIn <= 0 ? "due now" : `due in ${formatInterval(dueIn)}`}</span>}
+        {f.topic && <span className="truncate">· {f.topic}</span>}
+        <span className="flex-1" />
+        <button className="hover:text-app-text" onClick={() => setEdit(true)}>
+          Edit
+        </button>
+        <button className="hover:text-app-bad" onClick={() => void deleteFlashcard(f)}>
+          Delete
+        </button>
+      </div>
+    </div>
+  );
+}

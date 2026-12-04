@@ -1,0 +1,10 @@
+node_modules
+.next
+out
+public/pdf.worker.min.js
+*.tsbuildinfo
+.env*
+release
+android
+*.keystore
+*.jks

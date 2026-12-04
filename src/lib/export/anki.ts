@@ -1,0 +1,129 @@
+// Anki export: tab-separated notes with Anki's file headers (File → Import picks up deck, note type and tags).
+// Anki recomputes scheduling on import with its own FSRS settings; memory state cannot be imported via text.
+
+import type { Flashcard, Question, SrsCard } from "../types";
+
+const esc = (s: string) =>
+  s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\t/g, " ")
+    .replace(/\r?\n/g, "<br>");
+
+/** Minimal markdown → HTML for Anki fields (bold, tables collapsed to lines). */
+function mdLite(s: string): string {
+  return esc(s.replace(/^\|?\s*-{3,}.*$/gm, "").replace(/\|/g, " │ ")).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+}
+
+function stemHtml(q: Question): string {
+  const parts: string[] = [];
+  if (q.stem) parts.push(esc(q.stem));
+  for (const t of q.ehrTabs ?? []) {
+    parts.push(`<b>${esc(t.label)}</b>`);
+    if (t.text) parts.push(esc(t.text));
+    if (t.table) parts.push(t.table.map((r) => esc(r.join(" · "))).join("<br>"));
+  }
+  return parts.join("<br><br>");
+}
+
+function choicesHtml(q: Question): string {
+  const head = q.arrowHeaders?.length ? `<i>${esc(q.arrowHeaders.join(" / "))}</i><br>` : "";
+  return head + q.choices.map((c) => `${c.id}. ${esc(c.text)}`).join("<br>");
+}
+
+const tag = (s: string) => s.replace(/[^\w/-]+/g, "_");
+
+export interface AnkiExportOptions {
+  deck: string;
+  includeDiscriminatorCards: boolean;
+}
+
+export function buildAnkiTsv(
+  items: { card?: SrsCard; question: Question; missedWith?: string }[],
+  opts: AnkiExportOptions,
+  flashcards: Flashcard[] = [],
+): string {
+  const lines = [
+    "#separator:tab",
+    "#html:true",
+    "#notetype:Basic",
+    `#deck:${opts.deck}`,
+    "#tags column:3",
+  ];
+  for (const { question: q, missedWith } of items) {
+    const correct = q.choices.find((c) => c.id === q.correctChoiceId);
+    const missed = missedWith && missedWith !== q.correctChoiceId ? q.choices.find((c) => c.id === missedWith) : undefined;
+    const tags = ["fa-qbank", tag(q.system), tag(q.yieldTag), q.granularity === "niche_pearl" ? "niche_pearl" : "big_concept", ...(missed ? ["missed"] : [])].join(" ");
+    const why = missed ? q.explanation.choiceBreakdown.find((b) => b.choiceId === missed.id)?.text : undefined;
+
+    const front = `${stemHtml(q)}<br><br><b>${esc(q.leadIn)}</b><br><br>${choicesHtml(q)}`;
+    const back = [
+      `<b>Answer: ${esc(q.correctChoiceId)}. ${esc(correct?.text ?? "")}</b>`,
+      missed ? `You chose ${esc(missed.id)}. ${esc(missed.text)}${why ? ` — ${mdLite(why)}` : ""}` : "",
+      `<b>Educational objective:</b> ${mdLite(q.explanation.educationalObjective)}`,
+      `<i>First Aid: ${esc(q.explanation.faFactTag || q.sourceFact.title)}</i>`,
+    ]
+      .filter(Boolean)
+      .join("<br><br>");
+    lines.push([front, back, tags].join("\t"));
+
+    if (opts.includeDiscriminatorCards && missed && correct) {
+      const dFront = `${esc(q.leadIn)}<br><br>Discriminate: <b>${esc(correct.text)}</b> vs <b>${esc(missed.text)}</b>`;
+      const dBack = [
+        `<b>${esc(correct.text)}</b> is correct here.`,
+        why ? mdLite(why) : "",
+        mdLite(q.explanation.educationalObjective),
+      ]
+        .filter(Boolean)
+        .join("<br><br>");
+      lines.push([dFront, dBack, `${tags} discriminator`].join("\t"));
+    }
+  }
+  for (const fc of flashcards) {
+    const tags = ["fa-qbank", "flashcard", ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : [])].join(" ");
+    lines.push([mdLite(fc.front), mdLite(fc.back), tags].join("\t"));
+  }
+  return lines.join("\n") + "\n";
+}
+
+export function buildMarkdown(questions: Question[]): string {
+  return questions
+    .map((q, i) => {
+      const tabs = (q.ehrTabs ?? [])
+        .map((t) => `**${t.label}**\n\n${t.text ?? ""}${t.table ? "\n\n" + t.table.map((r, ri) => `| ${r.join(" | ")} |${ri === 0 ? "\n|" + r.map(() => "---").join("|") + "|" : ""}`).join("\n") : ""}`)
+        .join("\n\n");
+      const opts = q.arrowHeaders?.length
+        ? `| | ${q.arrowHeaders.join(" | ")} |\n|---|${q.arrowHeaders.map(() => "---").join("|")}|\n` + q.choices.map((c) => `| ${c.id} | ${(c.cells ?? []).join(" | ")} |`).join("\n")
+        : q.choices.map((c) => `- **${c.id}.** ${c.text}`).join("\n");
+      return [
+        `## ${i + 1}. ${q.sourceFact.title}`,
+        `*${q.system} · ${q.yieldTag} · ${q.style === "uworld" ? "UWorld 3rd-order" : "Free 120"} · ${q.granularity === "niche_pearl" ? "Niche FA pearl" : "Core mechanism"}*`,
+        q.stem,
+        tabs,
+        `**${q.leadIn}**`,
+        opts,
+        `**Answer: ${q.correctChoiceId}**`,
+        q.explanation.walkthrough,
+        q.explanation.comparisonTable,
+        q.explanation.choiceBreakdown.map((b) => `- ${b.text}`).join("\n"),
+        `> **Educational objective:** ${q.explanation.educationalObjective}`,
+        `> *First Aid:* ${q.explanation.faFactTag}`,
+      ]
+        .filter((s) => s && s.trim())
+        .join("\n\n");
+    })
+    .join("\n\n---\n\n");
+}
+
+export function downloadText(filename: string, text: string, mime = "text/plain"): void {
+  const blob = new Blob([text], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}

@@ -1,0 +1,172 @@
+// Whole-PDF library: import once, index every page's text in IndexedDB, search across pages.
+
+import { getAll, getByIndex, getOne, putMany, putOne } from "../db/qbankDb";
+import type { PdfDoc, PdfPageText } from "../types";
+import { uid } from "../util/id";
+import { getPageText, openPdf } from "./pdfProcessor";
+
+export const MAX_PDF_BYTES = 400 * 1024 * 1024;
+
+/** Stores the PDF, then indexes page text in batches (resumable via `indexedPages`). */
+export async function importPdf(file: File | Blob, name: string, onProgress?: (done: number, total: number) => void): Promise<PdfDoc> {
+  if (file.size > MAX_PDF_BYTES) throw new Error("PDF is larger than 400 MB.");
+  const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  if (String.fromCharCode(...head) !== "%PDF-") throw new Error("That file is not a PDF.");
+  const id = uid("pdf");
+  const blob = file instanceof Blob ? file : new Blob([file]);
+  const pdf = await openPdf(id, blob);
+  const doc: PdfDoc = {
+    id,
+    name,
+    size: blob.size,
+    pageCount: pdf.numPages,
+    addedAt: Date.now(),
+    indexedPages: 0,
+    pageOffset: 0,
+    blob,
+  };
+  await putOne("pdfDocs", doc);
+  return indexPdf(doc, onProgress);
+}
+
+export async function indexPdf(doc: PdfDoc, onProgress?: (done: number, total: number) => void): Promise<PdfDoc> {
+  const pdf = await openPdf(doc.id, doc.blob);
+  const BATCH = 20;
+  let current = doc;
+  for (let start = doc.indexedPages + 1; start <= doc.pageCount; start += BATCH) {
+    const end = Math.min(doc.pageCount, start + BATCH - 1);
+    const pages: PdfPageText[] = [];
+    for (let p = start; p <= end; p++) {
+      let text = "";
+      try {
+        text = await getPageText(pdf, p);
+      } catch {
+        text = "";
+      }
+      pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text });
+    }
+    await putMany("pdfPages", pages);
+    current = { ...current, indexedPages: end };
+    await putOne("pdfDocs", current);
+    pageCache.delete(doc.id);
+    onProgress?.(end, doc.pageCount);
+  }
+  return current;
+}
+
+const pageCache = new Map<string, PdfPageText[]>();
+
+export async function loadPageTexts(docId: string): Promise<PdfPageText[]> {
+  const hit = pageCache.get(docId);
+  if (hit) return hit;
+  const pages = (await getByIndex("pdfPages", "docId", docId)).sort((a, b) => a.page - b.page);
+  pageCache.set(docId, pages);
+  return pages;
+}
+
+export async function getPageTexts(docId: string, pages: number[]): Promise<PdfPageText[]> {
+  const all = await loadPageTexts(docId);
+  const want = new Set(pages);
+  return all.filter((p) => want.has(p.page));
+}
+
+export async function getPdfDoc(docId: string): Promise<PdfDoc | undefined> {
+  return getOne("pdfDocs", docId);
+}
+
+export async function setPageOffset(docId: string, offset: number): Promise<void> {
+  const doc = await getOne("pdfDocs", docId);
+  if (doc) await putOne("pdfDocs", { ...doc, pageOffset: offset });
+}
+
+export const printedPage = (pdfPage: number, offset: number) => pdfPage + offset;
+
+// ---------- Search ----------
+
+export interface SearchHit {
+  docId: string;
+  page: number;
+  score: number;
+  snippet: { before: string; match: string; after: string };
+}
+
+/** Splits a query into terms; "quoted phrases" stay together. */
+export function parseQuery(q: string): string[] {
+  const terms: string[] = [];
+  const re = /"([^"]+)"|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(q))) terms.push((m[1] ?? m[2]).toLowerCase());
+  return terms.filter((t) => t.length >= 2);
+}
+
+export function searchPageTexts(pages: PdfPageText[], query: string, limit = 200): SearchHit[] {
+  const terms = parseQuery(query);
+  if (!terms.length) return [];
+  const hits: SearchHit[] = [];
+  for (const p of pages) {
+    const lower = p.text.toLowerCase();
+    let score = 0;
+    let ok = true;
+    for (const t of terms) {
+      let count = 0;
+      let i = lower.indexOf(t);
+      if (i < 0) {
+        ok = false;
+        break;
+      }
+      while (i >= 0 && count < 50) {
+        count++;
+        i = lower.indexOf(t, i + t.length);
+      }
+      score += count;
+    }
+    if (!ok) continue;
+    const first = lower.indexOf(terms[0]);
+    const start = Math.max(0, first - 80);
+    const end = Math.min(p.text.length, first + terms[0].length + 120);
+    hits.push({
+      docId: p.docId,
+      page: p.page,
+      score,
+      snippet: {
+        before: (start > 0 ? "…" : "") + p.text.slice(start, first).replace(/\s+/g, " "),
+        match: p.text.slice(first, first + terms[0].length),
+        after: p.text.slice(first + terms[0].length, end).replace(/\s+/g, " ") + (end < p.text.length ? "…" : ""),
+      },
+    });
+  }
+  return hits.sort((a, b) => b.score - a.score || a.page - b.page).slice(0, limit);
+}
+
+export async function searchPdf(docId: string, query: string): Promise<SearchHit[]> {
+  return searchPageTexts(await loadPageTexts(docId), query);
+}
+
+export async function listDocsFull(): Promise<PdfDoc[]> {
+  return (await getAll("pdfDocs")).sort((a, b) => b.addedAt - a.addedAt);
+}
+
+// ---------- Hand-off to the Create studio ----------
+
+const SELECTION_KEY = "fa-qbank:pdf-selection";
+
+export function stashSelection(docId: string, pages: number[]): void {
+  try {
+    sessionStorage.setItem(SELECTION_KEY, JSON.stringify({ docId, pages }));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function takeSelection(): { docId: string; pages: number[] } | null {
+  try {
+    const raw = sessionStorage.getItem(SELECTION_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(SELECTION_KEY);
+    const v = JSON.parse(raw) as { docId?: unknown; pages?: unknown };
+    if (typeof v.docId === "string" && Array.isArray(v.pages)) return { docId: v.docId, pages: v.pages.map(Number).filter((n) => n > 0) };
+  } catch {
+    /* ignore */
+  }
+  return null;
+}

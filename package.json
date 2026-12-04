@@ -1,0 +1,71 @@
+{
+  "name": "fa-step1-qbank",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first USMLE Step 1 question creator and exam simulator built from First Aid content.",
+  "scripts": {
+    "postinstall": "node scripts/copy-pdf-worker.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "preview": "npx serve out",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "electron": "npm run build && electron .",
+    "electron:start": "electron .",
+    "dist:win": "npm run build && electron-builder --win nsis --publish never",
+    "android:init": "npm run build && npx cap add android",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:open": "npx cap open android"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/cli": "^7.4.0",
+    "@capacitor/core": "^7.4.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "dompurify": "^3.2.0",
+    "electron": "^45.0.0",
+    "electron-builder": "^26.0.0",
+    "marked": "^18.0.0",
+    "next": "^16.0.0",
+    "pdfjs-dist": "^6.2.108",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tailwindcss": "^4.1.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "dependencies": {},
+  "main": "electron/main.cjs",
+  "author": "FA Step 1 QBank",
+  "build": {
+    "appId": "com.fastep1.qbank",
+    "productName": "FA Step 1 QBank",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "FA-Step1-QBank-Setup-${version}.${ext}"
+    }
+  }
+}

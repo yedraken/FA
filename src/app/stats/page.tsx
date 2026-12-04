@@ -1,0 +1,222 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { btn, card } from "@/components/ui/buttons";
+import { getAll } from "@/lib/db/qbankDb";
+import { buildAttempts, summarize, summarizeSrs, weakness, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
+
+function pctColor(p: number) {
+  if (p >= 75) return "bg-app-good";
+  if (p >= 55) return "bg-app-amber";
+  return "bg-app-bad";
+}
+
+function BucketBars({ title, rows, empty }: { title: string; rows: Bucket[]; empty?: string }) {
+  return (
+    <section className={`${card} p-5`}>
+      <h2 className="mb-3 text-base font-semibold">{title}</h2>
+      {rows.length === 0 ? (
+        <p className="text-sm text-app-muted">{empty ?? "No answers yet."}</p>
+      ) : (
+        <ul className="space-y-2.5">
+          {rows.map((r) => (
+            <li key={r.key} className="text-sm">
+              <div className="mb-1 flex items-baseline justify-between gap-3">
+                <span className="truncate">{r.key}</span>
+                <span className="shrink-0 tabular-nums text-app-muted">
+                  <strong className="text-app-text">{r.pct}%</strong> · {r.correct}/{r.total} · {r.avgTimeSec}s
+                </span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-app-bg" role="img" aria-label={`${r.key}: ${r.pct}% correct`}>
+                <div className={`h-full ${pctColor(r.pct)}`} style={{ width: `${Math.max(2, r.pct)}%` }} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Trend({ daily }: { daily: StatsSummary["daily"] }) {
+  if (daily.length < 2) return <p className="text-sm text-app-muted">Answer questions on at least two days to see a trend.</p>;
+  const W = 640;
+  const H = 140;
+  const pad = 24;
+  const maxN = Math.max(...daily.map((d) => d.total));
+  const x = (i: number) => pad + (i * (W - pad * 2)) / (daily.length - 1);
+  const y = (p: number) => H - pad - (p / 100) * (H - pad * 2);
+  const path = daily.map((d, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(d.pct).toFixed(1)}`).join(" ");
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Daily accuracy trend">
+      {[0, 50, 100].map((g) => (
+        <g key={g}>
+          <line x1={pad} x2={W - pad} y1={y(g)} y2={y(g)} stroke="var(--app-border)" />
+          <text x={2} y={y(g) + 4} fontSize="10" fill="var(--app-muted)">
+            {g}%
+          </text>
+        </g>
+      ))}
+      {daily.map((d, i) => (
+        <rect key={d.day} x={x(i) - 5} width={10} y={H - pad - (d.total / maxN) * 30} height={(d.total / maxN) * 30} fill="var(--app-accent-soft)" />
+      ))}
+      <path d={path} fill="none" stroke="var(--app-accent)" strokeWidth={2} />
+      {daily.map((d, i) => (
+        <circle key={d.day} cx={x(i)} cy={y(d.pct)} r={3} fill="var(--app-accent)">
+          <title>{`${d.day}: ${d.pct}% of ${d.total}`}</title>
+        </circle>
+      ))}
+      <text x={pad} y={H - 6} fontSize="10" fill="var(--app-muted)">
+        {daily[0].day}
+      </text>
+      <text x={W - pad} y={H - 6} fontSize="10" fill="var(--app-muted)" textAnchor="end">
+        {daily[daily.length - 1].day}
+      </text>
+    </svg>
+  );
+}
+
+export default function StatsPage() {
+  const [stats, setStats] = useState<StatsSummary | null>(null);
+  const [srs, setSrs] = useState<SrsSummary | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const [sessions, questions, cards, logs] = await Promise.all([getAll("sessions"), getAll("questions"), getAll("cards"), getAll("reviewLogs")]);
+      const map = new Map(questions.map((q) => [q.id, q]));
+      setStats(summarize(buildAttempts(sessions, map), sessions));
+      setSrs(summarizeSrs(cards, logs));
+    })();
+  }, []);
+
+  const weakSystems = useMemo(() => (stats ? stats.bySystem.filter((b) => b.total >= 2).slice(0, 3) : []), [stats]);
+
+  if (!stats || !srs) return <p className="text-app-muted">Loading…</p>;
+
+  if (!stats.totalAnswered) {
+    return (
+      <div className={`${card} p-10 text-center`}>
+        <h1 className="text-xl font-semibold">No statistics yet</h1>
+        <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, yield type and First Aid topic shows up here.</p>
+        <Link href="/exam?id=demo_cardio_renal" className={`${btn.primary} mt-4`}>
+          Try the demo block
+        </Link>
+      </div>
+    );
+  }
+
+  const maxForecast = Math.max(1, ...srs.forecast.map((f) => f.due));
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Statistics</h1>
+          <p className="mt-1 text-sm text-app-muted">
+            Weakest areas first (ranked by accuracy, adjusted for how many questions you have seen).
+          </p>
+        </div>
+        <Link href="/create?weak=1" className={btn.primary}>
+          Generate a block on my weak topics
+        </Link>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {[
+          ["Answered", stats.totalAnswered],
+          ["Correct", `${stats.pct}%`],
+          ["Avg time / item", `${stats.avgTimeSec}s`],
+          ["Blocks completed", stats.blocksCompleted],
+          ["Review cards due", srs.dueNow],
+        ].map(([k, v]) => (
+          <div key={String(k)} className={`${card} px-4 py-3`}>
+            <div className="text-xs text-app-muted">{k}</div>
+            <div className="text-2xl font-semibold tabular-nums">{v}</div>
+          </div>
+        ))}
+      </div>
+
+      {weakSystems.length > 0 && (
+        <div className="rounded-xl border border-app-bad/30 bg-app-bad-soft px-5 py-3 text-sm">
+          <strong className="text-app-bad">Struggling most with:</strong>{" "}
+          {weakSystems.map((w, i) => (
+            <span key={w.key}>
+              {i > 0 && ", "}
+              {w.key} ({w.pct}% of {w.total})
+            </span>
+          ))}
+        </div>
+      )}
+
+      <section className={`${card} p-5`}>
+        <div className="mb-3 flex items-baseline justify-between gap-3">
+          <h2 className="text-base font-semibold">Weakest First Aid topics</h2>
+          <span className="text-xs text-app-muted">Topics you have missed at least once</span>
+        </div>
+        {stats.weakestTopics.length === 0 ? (
+          <p className="text-sm text-app-muted">No misses yet — nice.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-app-muted">
+                <tr>
+                  <th className="py-2 pr-3">Topic</th>
+                  <th className="px-3 py-2">System</th>
+                  <th className="px-3 py-2">Yield</th>
+                  <th className="px-3 py-2 text-right">Correct</th>
+                  <th className="px-3 py-2 text-right">Weakness</th>
+                  <th className="px-3 py-2 text-right">Last missed</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-app-border">
+                {stats.weakestTopics.slice(0, 25).map((t) => (
+                  <tr key={t.key}>
+                    <td className="max-w-md truncate py-2 pr-3 font-medium">{t.key}</td>
+                    <td className="px-3 py-2 text-app-muted">{t.system}</td>
+                    <td className="px-3 py-2 text-app-muted">{t.yieldTag}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      {t.correct}/{t.total}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">{Math.round(weakness(t) * 100)}</td>
+                    <td className="px-3 py-2 text-right text-app-muted">{t.lastMissed ? new Date(t.lastMissed).toLocaleDateString() : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <BucketBars title="By organ system" rows={stats.bySystem} />
+        <BucketBars title="By discipline (yield tag)" rows={stats.byYield} />
+        <BucketBars title="Niche pearls vs core mechanisms" rows={stats.byGranularity} />
+        <BucketBars title="By question style & format" rows={[...stats.byStyle, ...stats.byFormat]} />
+      </div>
+
+      <section className={`${card} p-5`}>
+        <h2 className="mb-3 text-base font-semibold">Accuracy over the last 30 days</h2>
+        <Trend daily={stats.daily} />
+      </section>
+
+      <section className={`${card} p-5`}>
+        <div className="mb-3 flex items-baseline justify-between">
+          <h2 className="text-base font-semibold">Review deck forecast (14 days)</h2>
+          <span className="text-xs text-app-muted">
+            {srs.total} cards · new {srs.byState.new} · learning {srs.byState.learning + srs.byState.relearning} · review {srs.byState.review}
+            {srs.trueRetention != null ? ` · retention ${srs.trueRetention}%` : ""}
+          </span>
+        </div>
+        <div className="flex h-28 items-end gap-1.5">
+          {srs.forecast.map((f, i) => (
+            <div key={f.day} className="flex flex-1 flex-col items-center gap-1" title={`${f.day}: ${f.due} due`}>
+              <span className="text-[10px] tabular-nums text-app-muted">{f.due || ""}</span>
+              <div className="w-full rounded-t bg-app-accent" style={{ height: `${(f.due / maxForecast) * 80}px`, minHeight: f.due ? 3 : 0 }} />
+              <span className="text-[10px] text-app-muted">{i === 0 ? "today" : f.day.slice(5)}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}

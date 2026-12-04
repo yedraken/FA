@@ -1,0 +1,367 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { PdfDropzone } from "@/components/pdf/PdfDropzone";
+import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
+import { btn, card, input, inputBase } from "@/components/ui/buttons";
+import { Modal } from "@/components/ui/Modal";
+import { deletePdfDoc, listPdfDocs } from "@/lib/db/qbankDb";
+import { getPdfDoc, indexPdf, loadPageTexts, parseQuery, printedPage, searchPageTexts, setPageOffset, stashSelection, type SearchHit } from "@/lib/pdf/pdfLibrary";
+import { closePdf, formatPageList, openPdf } from "@/lib/pdf/pdfProcessor";
+import type { PdfDoc, PdfPageText } from "@/lib/types";
+
+type DocMeta = Omit<PdfDoc, "blob">;
+
+export default function PdfLibraryPage() {
+  const router = useRouter();
+  const [docs, setDocs] = useState<DocMeta[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [docId, setDocId] = useState<string | null>(null);
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [pages, setPages] = useState<PdfPageText[]>([]);
+  const [page, setPage] = useState(1);
+  const [query, setQuery] = useState("");
+  const [submitted, setSubmitted] = useState("");
+  const [selected, setSelected] = useState<number[]>([]);
+  const [showText, setShowText] = useState(false);
+  const [jump, setJump] = useState("");
+  const [jumpPrinted, setJumpPrinted] = useState(true);
+  const [indexing, setIndexing] = useState<{ done: number; total: number } | null>(null);
+  const [offsetDraft, setOffsetDraft] = useState("");
+  const [confirmDel, setConfirmDel] = useState<DocMeta | null>(null);
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const [viewerW, setViewerW] = useState(760);
+
+  const refresh = useCallback(async () => {
+    const d = await listPdfDocs();
+    setDocs(d);
+    setLoaded(true);
+    return d;
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const d = await refresh();
+      const params = new URLSearchParams(window.location.search);
+      const want = params.get("doc");
+      const p = Number(params.get("page"));
+      const first = d.find((x) => x.id === want) ?? d[0];
+      if (first) {
+        setDocId(first.id);
+        if (p > 0) setPage(p);
+      }
+    })();
+  }, [refresh]);
+
+  const doc = docs.find((d) => d.id === docId) ?? null;
+  const offset = doc?.pageOffset ?? 0;
+
+  useEffect(() => {
+    let alive = true;
+    setPdf(null);
+    setPages([]);
+    setSelected([]);
+    if (!docId) return;
+    void (async () => {
+      const full = await getPdfDoc(docId);
+      if (!full || !alive) return;
+      const [p, texts] = await Promise.all([openPdf(full.id, full.blob), loadPageTexts(full.id)]);
+      if (!alive) return;
+      setPdf(p);
+      setPages(texts);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [docId]);
+
+  useEffect(() => {
+    const el = viewerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setViewerW(Math.max(320, Math.min(980, el.clientWidth - 2))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [pdf]);
+
+  const hits: SearchHit[] = useMemo(() => (submitted ? searchPageTexts(pages, submitted) : []), [pages, submitted]);
+  const terms = useMemo(() => parseQuery(submitted), [submitted]);
+  const pageText = pages.find((p) => p.page === page)?.text ?? "";
+  const total = doc?.pageCount ?? 0;
+
+  const goto = (p: number) => {
+    if (!total) return;
+    setPage(Math.max(1, Math.min(total, p)));
+    viewerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const toggleSel = (p: number) => setSelected((s) => (s.includes(p) ? s.filter((x) => x !== p) : [...s, p].sort((a, b) => a - b)));
+
+  const resumeIndex = async () => {
+    if (!docId) return;
+    const full = await getPdfDoc(docId);
+    if (!full) return;
+    setIndexing({ done: full.indexedPages, total: full.pageCount });
+    await indexPdf(full, (done, t) => setIndexing({ done, total: t }));
+    setIndexing(null);
+    await refresh();
+    setPages(await loadPageTexts(docId));
+  };
+
+  const sendToCreate = (ps: number[]) => {
+    if (!docId || !ps.length) return;
+    stashSelection(docId, ps);
+    router.push("/create");
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">First Aid PDF</h1>
+          <p className="mt-1 text-sm text-app-muted">Add the whole book once. Every page is indexed locally so you can search it, read it, and send pages to the question generator.</p>
+        </div>
+        {docs.length > 1 && (
+          <select className={`${inputBase} w-auto`} value={docId ?? ""} onChange={(e) => setDocId(e.target.value)}>
+            {docs.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {loaded && !docs.length && (
+        <PdfDropzone
+          onImported={async (d) => {
+            await refresh();
+            setDocId(d.id);
+          }}
+        />
+      )}
+
+      {doc && (
+        <>
+          <div className={`${card} flex flex-wrap items-center gap-3 px-5 py-3 text-sm`}>
+            <strong className="truncate">{doc.name}</strong>
+            <span className="text-app-muted">
+              {doc.pageCount} pages · {(doc.size / 1024 / 1024).toFixed(1)} MB · {doc.indexedPages < doc.pageCount ? `indexed ${doc.indexedPages}/${doc.pageCount}` : "fully indexed"}
+            </span>
+            {doc.indexedPages < doc.pageCount && !indexing && (
+              <button className={btn.secondary} onClick={() => void resumeIndex()}>
+                Finish indexing
+              </button>
+            )}
+            {indexing && (
+              <span className="text-app-accent">
+                Indexing {indexing.done}/{indexing.total}…
+              </span>
+            )}
+            <span className="flex-1" />
+            <details className="relative">
+              <summary className={`${btn.ghost} cursor-pointer list-none`}>Add another PDF</summary>
+              <div className="absolute right-0 z-20 mt-2 w-96 rounded-xl border border-app-border bg-app-surface p-3 shadow-xl">
+                <PdfDropzone
+                  compact
+                  listenPaste={false}
+                  onImported={async (d) => {
+                    await refresh();
+                    setDocId(d.id);
+                  }}
+                />
+              </div>
+            </details>
+            <button className={btn.ghost} onClick={() => setConfirmDel(doc)}>
+              Remove
+            </button>
+          </div>
+
+          <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
+            {/* Search + selection */}
+            <div className="space-y-4">
+              <form
+                className={`${card} p-4`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setSubmitted(query);
+                }}
+              >
+                <label className="mb-1 block text-sm font-medium">Search all pages</label>
+                <div className="flex gap-2">
+                  <input className={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder='e.g. avidin   or   "branchial pouch"' />
+                  <button className={btn.primary} type="submit">
+                    Search
+                  </button>
+                </div>
+                {submitted && (
+                  <p className="mt-2 text-xs text-app-muted">
+                    {hits.length} page(s) contain {terms.map((t) => `“${t}”`).join(" + ")}
+                  </p>
+                )}
+                {hits.length > 0 && (
+                  <div className="mt-2 flex gap-2">
+                    <button type="button" className={btn.ghost} onClick={() => setSelected((s) => [...new Set([...s, ...hits.map((h) => h.page)])].sort((a, b) => a - b))}>
+                      Select all hits
+                    </button>
+                  </div>
+                )}
+                <ul className="thin-scroll mt-2 max-h-[46vh] space-y-1 overflow-y-auto">
+                  {hits.map((h) => (
+                    <li key={h.page}>
+                      <button
+                        type="button"
+                        onClick={() => goto(h.page)}
+                        className={`w-full rounded-lg px-2.5 py-2 text-left text-sm hover:bg-app-bg ${h.page === page ? "bg-app-accent-soft" : ""}`}
+                      >
+                        <div className="mb-0.5 flex items-center gap-2 text-xs font-semibold text-app-muted">
+                          PDF p. {h.page}
+                          {offset ? ` · FA p. ${printedPage(h.page, offset)}` : ""}
+                          <span className="font-normal">· {h.score} match(es)</span>
+                          {selected.includes(h.page) && <span className="text-app-accent">✓ selected</span>}
+                        </div>
+                        <div className="line-clamp-3 text-[13px] leading-snug">
+                          {h.snippet.before}
+                          <mark className="rounded bg-yellow-200 px-0.5">{h.snippet.match}</mark>
+                          {h.snippet.after}
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </form>
+
+              <div className={`${card} p-4`}>
+                <div className="mb-2 text-sm font-medium">Selected pages ({selected.length})</div>
+                {selected.length === 0 ? (
+                  <p className="text-xs text-app-muted">Tick “Select this page” in the viewer or select search hits, then send them to the generator.</p>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selected.map((p) => (
+                        <span key={p} className="inline-flex items-center gap-1 rounded-full bg-app-accent-soft px-2 py-0.5 text-xs text-app-accent">
+                          <button onClick={() => goto(p)}>p. {p}</button>
+                          <button onClick={() => toggleSel(p)} aria-label={`Remove page ${p}`}>
+                            ✕
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-xs text-app-muted">PDF {formatPageList(selected)}</p>
+                    <div className="mt-3 flex gap-2">
+                      <button className={btn.primary} onClick={() => sendToCreate(selected)}>
+                        Generate from {selected.length} page(s) →
+                      </button>
+                      <button className={btn.ghost} onClick={() => setSelected([])}>
+                        Clear
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className={`${card} p-4 text-sm`}>
+                <div className="mb-1 font-medium">Printed page numbers</div>
+                <p className="mb-2 text-xs text-app-muted">
+                  First Aid&apos;s printed page numbers differ from PDF page numbers. Enter the number printed on the page you&apos;re viewing (PDF p. {page}) to align them.
+                </p>
+                <div className="flex gap-2">
+                  <input className={input} inputMode="numeric" placeholder={`Printed number on PDF p. ${page}`} value={offsetDraft} onChange={(e) => setOffsetDraft(e.target.value)} />
+                  <button
+                    className={btn.secondary}
+                    disabled={!/^\d+$/.test(offsetDraft)}
+                    onClick={async () => {
+                      await setPageOffset(doc.id, Number(offsetDraft) - page);
+                      setOffsetDraft("");
+                      await refresh();
+                    }}
+                  >
+                    Set
+                  </button>
+                </div>
+                {offset !== 0 && <p className="mt-1 text-xs text-app-muted">Current offset: {offset > 0 ? "+" : ""}{offset} (FA page = PDF page {offset > 0 ? "+" : "−"} {Math.abs(offset)})</p>}
+              </div>
+            </div>
+
+            {/* Viewer */}
+            <div ref={viewerRef} className="min-w-0 space-y-3">
+              <div className={`${card} flex flex-wrap items-center gap-2 px-3 py-2 text-sm`}>
+                <button className={btn.ghost} onClick={() => goto(page - 1)} disabled={page <= 1}>
+                  ◀
+                </button>
+                <span className="tabular-nums">
+                  PDF p. <strong>{page}</strong> / {total}
+                  {offset ? <span className="text-app-muted"> · FA p. {printedPage(page, offset)}</span> : null}
+                </span>
+                <button className={btn.ghost} onClick={() => goto(page + 1)} disabled={page >= total}>
+                  ▶
+                </button>
+                <form
+                  className="ml-2 flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const n = Number(jump);
+                    if (n > 0) goto(jumpPrinted && offset ? n - offset : n);
+                    setJump("");
+                  }}
+                >
+                  <input className={`${inputBase} w-20 py-1`} inputMode="numeric" placeholder="Go to" value={jump} onChange={(e) => setJump(e.target.value)} />
+                  {offset !== 0 && (
+                    <select className={`${inputBase} w-auto py-1`} value={jumpPrinted ? "fa" : "pdf"} onChange={(e) => setJumpPrinted(e.target.value === "fa")}>
+                      <option value="fa">FA page</option>
+                      <option value="pdf">PDF page</option>
+                    </select>
+                  )}
+                </form>
+                <span className="flex-1" />
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
+                  Select this page
+                </label>
+                <button className={btn.secondary} onClick={() => sendToCreate([page])}>
+                  Generate from this page
+                </button>
+                <button className={btn.ghost} onClick={() => setShowText((v) => !v)}>
+                  {showText ? "Hide text" : "Show text"}
+                </button>
+              </div>
+              {pdf ? (
+                <div className="overflow-x-auto rounded-xl border border-app-border bg-white shadow-sm">
+                  <PdfPageCanvas key={`${docId}-${page}-${viewerW}`} pdf={pdf} page={page} width={viewerW} highlight={terms} lazy={false} />
+                </div>
+              ) : (
+                <div className={`${card} grid h-96 place-items-center text-sm text-app-muted`}>Opening PDF…</div>
+              )}
+              {showText && (
+                <pre className={`${card} thin-scroll max-h-96 overflow-auto whitespace-pre-wrap p-4 font-sans text-[13px] leading-relaxed`}>{pageText || "No extractable text on this page (scanned image). Use Vision mode when generating."}</pre>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      <Modal open={!!confirmDel} onClose={() => setConfirmDel(null)} title="Remove PDF?" width="max-w-md">
+        <p className="text-sm">“{confirmDel?.name}” and its search index will be removed from this browser. Questions already generated from it stay in your library.</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button className={btn.secondary} onClick={() => setConfirmDel(null)}>
+            Cancel
+          </button>
+          <button
+            className={btn.danger}
+            onClick={async () => {
+              if (!confirmDel) return;
+              closePdf(confirmDel.id);
+              await deletePdfDoc(confirmDel.id);
+              setConfirmDel(null);
+              const d = await refresh();
+              setDocId(d[0]?.id ?? null);
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

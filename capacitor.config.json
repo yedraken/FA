@@ -1,0 +1,12 @@
+{
+  "appId": "com.fastep1.qbank",
+  "appName": "FA Step 1 QBank",
+  "webDir": "out",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

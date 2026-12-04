@@ -1,0 +1,120 @@
+"use client";
+
+export type ExamTheme = "prometric" | "uworld-light" | "uworld-dark";
+
+export function fmtClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(sec).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function ExamTopBar({
+  index,
+  total,
+  flagged,
+  onFlag,
+  clockLabel,
+  clock,
+  clockWarn,
+  theme,
+  onTheme,
+  onLabs,
+  labsOpen,
+  onTutor,
+  tutorOpen,
+  onCalc,
+  fontSize,
+  onFont,
+  highlighter,
+  onHighlighter,
+  modeLabel,
+  disableFlag,
+}: {
+  index: number;
+  total: number;
+  flagged: boolean;
+  onFlag: () => void;
+  clockLabel: string;
+  clock: string;
+  clockWarn: boolean;
+  theme: ExamTheme;
+  onTheme: (t: ExamTheme) => void;
+  onLabs: () => void;
+  labsOpen: boolean;
+  onTutor: () => void;
+  tutorOpen: boolean;
+  onCalc: () => void;
+  fontSize: number;
+  onFont: (n: number) => void;
+  highlighter: boolean;
+  onHighlighter: () => void;
+  modeLabel: string;
+  disableFlag?: boolean;
+}) {
+  const tool = "flex shrink-0 flex-col items-center gap-0.5 rounded px-1.5 py-1 text-[10px] hover:bg-white/10 sm:px-2.5 sm:text-[11px]";
+  return (
+    <header className="flex h-14 shrink-0 items-center gap-2 bg-ex-bar px-2 text-ex-bar-text sm:gap-4 sm:px-4">
+      <div className="shrink-0 leading-tight">
+        <div className="text-sm font-semibold">
+          Item {index + 1} of {total}
+        </div>
+        <div className="hidden max-w-56 truncate text-[11px] opacity-75 sm:block">{modeLabel}</div>
+      </div>
+      <label className={`flex items-center gap-2 rounded px-2 py-1 text-sm ${disableFlag ? "opacity-60" : "cursor-pointer hover:bg-white/10"}`}>
+        <input type="checkbox" checked={flagged} onChange={onFlag} disabled={disableFlag} className="h-4 w-4 accent-red-500" />
+        <span className={flagged ? "font-semibold text-red-300" : ""}>⚑<span className="hidden sm:inline"> Mark</span></span>
+      </label>
+      <div className="flex-1" />
+      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto sm:gap-1">
+        <button className={tool} onClick={onHighlighter} aria-pressed={highlighter} title="Select text in the question to highlight; click a highlight to remove it">
+          <span className={`text-base leading-none ${highlighter ? "text-yellow-300" : "opacity-60"}`}>✎</span>
+          Highlight
+        </button>
+        <button className={`${tool} ${tutorOpen ? "bg-white/15" : ""}`} onClick={onTutor} title="Socratic tutor: guided reasoning before you answer, debrief after">
+          <span className="text-base leading-none">🎓</span>
+          Tutor
+        </button>
+        <button className={`${tool} ${labsOpen ? "bg-white/15" : ""}`} onClick={onLabs}>
+          <span className="text-base leading-none">⚗</span>
+          Lab Values
+        </button>
+        <button className={tool} onClick={onCalc}>
+          <span className="text-base leading-none">▦</span>
+          Calculator
+        </button>
+        <div className="hidden flex-col items-center gap-0.5 px-1 text-[11px] md:flex">
+          <span className="flex gap-0.5">
+            <button className="rounded px-1.5 hover:bg-white/10" onClick={() => onFont(Math.max(13, fontSize - 1))} aria-label="Smaller text">
+              A−
+            </button>
+            <button className="rounded px-1.5 hover:bg-white/10" onClick={() => onFont(Math.min(22, fontSize + 1))} aria-label="Larger text">
+              A+
+            </button>
+          </span>
+          Text
+        </div>
+        <label className="hidden flex-col items-center gap-0.5 px-1 text-[11px] md:flex">
+          <select
+            value={theme}
+            onChange={(e) => onTheme(e.target.value as ExamTheme)}
+            className="rounded bg-white/10 px-1 py-0.5 text-xs text-ex-bar-text focus:outline-none [&>option]:text-black"
+            aria-label="Theme"
+          >
+            <option value="prometric">NBME Prometric</option>
+            <option value="uworld-light">UWorld Light</option>
+            <option value="uworld-dark">UWorld Dark</option>
+          </select>
+          Theme
+        </label>
+      </div>
+      <div className={`shrink-0 text-right leading-tight sm:min-w-24 ${clockWarn ? "text-red-300" : ""}`}>
+        <div className="font-mono text-lg tabular-nums">{clock}</div>
+        <div className="hidden text-[11px] opacity-75 sm:block">{clockLabel}</div>
+      </div>
+    </header>
+  );
+}

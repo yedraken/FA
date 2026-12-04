@@ -1,0 +1,136 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { QuestionNotes } from "@/components/notes/QuestionNotes";
+import { Markdown } from "@/components/ui/Markdown";
+import type { Question } from "@/lib/types";
+
+export function ExplanationPanel({
+  q,
+  selected,
+  inDeck,
+  onAddToDeck,
+  onSimilar,
+  similarState,
+  onOpenTutor,
+}: {
+  q: Question;
+  selected?: string;
+  inDeck: boolean;
+  onAddToDeck: () => void;
+  onSimilar: (count: number) => void;
+  similarState: { busy: boolean; error?: string; blockId?: string; made?: number; count?: number };
+  onOpenTutor: () => void;
+}) {
+  const [showSource, setShowSource] = useState(false);
+  const [count, setCount] = useState(3);
+  const correct = !!selected && selected === q.correctChoiceId;
+  const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId);
+  const ex = q.explanation;
+
+  return (
+    <section className="mt-6 border-t-2 border-ex-border pt-5" aria-label="Explanation">
+      <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md px-4 py-3 ${!selected ? "bg-ex-panel" : correct ? "bg-green-500/15" : "bg-red-500/15"}`}>
+        <span className={`text-base font-bold ${!selected ? "text-ex-muted" : correct ? "text-green-700 dark:text-green-400" : "text-red-700"}`}>
+          {!selected ? "Omitted" : correct ? "Correct" : "Incorrect"}
+        </span>
+        {selected && !correct && <span className="text-sm">Your answer: {selected}</span>}
+        <span className="text-sm">
+          Correct answer: <strong>{q.correctChoiceId}</strong>
+          {q.format !== "arrow" && correctChoice ? ` — ${correctChoice.text}` : ""}
+        </span>
+        <span className="ml-auto flex flex-wrap gap-1.5 text-[11px] font-semibold">
+          <span className="rounded bg-ex-bar px-2 py-0.5 text-ex-bar-text">{q.style === "uworld" ? "UWorld 3rd-Order" : q.format === "ehr" ? "Free 120 EHR" : "Free 120"}</span>
+          <span className={`rounded px-2 py-0.5 ${q.granularity === "niche_pearl" ? "bg-amber-200 text-amber-900" : "bg-sky-200 text-sky-900"}`}>
+            {q.granularity === "niche_pearl" ? "Niche FA Pearl" : "Core Mechanism"}
+          </span>
+          <span className="rounded bg-ex-panel px-2 py-0.5 text-ex-muted">
+            {q.system} · {q.yieldTag}
+          </span>
+        </span>
+      </div>
+
+      <div className="mt-5 space-y-6 text-[15px]">
+        <Markdown text={ex.walkthrough} />
+        {ex.comparisonTable.trim() && (
+          <div className="overflow-x-auto">
+            <Markdown text={ex.comparisonTable} />
+          </div>
+        )}
+        <div className="space-y-2">
+          {ex.choiceBreakdown.map((b) => (
+            <div key={b.choiceId} className={`rounded-md border-l-4 px-3 py-2 ${b.choiceId === q.correctChoiceId ? "border-green-600 bg-green-500/5" : b.choiceId === selected ? "border-red-600 bg-red-500/5" : "border-ex-border"}`}>
+              <Markdown text={b.text} />
+            </div>
+          ))}
+        </div>
+        <div className="rounded-md border border-sky-400/50 bg-sky-500/10 px-4 py-3">
+          <div className="mb-1 text-xs font-bold uppercase tracking-wide text-sky-700 dark:text-sky-300">Educational objective</div>
+          <Markdown text={ex.educationalObjective} />
+        </div>
+        <div className="rounded-md border border-ex-border">
+          <button className="flex w-full items-center justify-between px-4 py-2 text-left text-sm font-semibold" onClick={() => setShowSource((v) => !v)}>
+            <span>First Aid source anchor · {ex.faFactTag || q.sourceFact.title}</span>
+            <span>{showSource ? "▴" : "▾"}</span>
+          </button>
+          {showSource && (
+            <div className="border-t border-ex-border px-4 py-3 text-sm">
+              <div className="font-semibold">{q.sourceFact.title}</div>
+              <p className="mt-1 text-ex-muted">{q.sourceFact.fact}</p>
+            </div>
+          )}
+        </div>
+        {q.qualityFlags.length > 0 && (
+          <details className="text-xs text-ex-muted">
+            <summary className="cursor-pointer">Item-writing notes ({q.qualityFlags.length})</summary>
+            <ul className="mt-1 list-disc pl-5">
+              {q.qualityFlags.map((f, i) => (
+                <li key={i}>{f}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-ex-border bg-ex-panel px-4 py-3">
+          <button
+            onClick={() => onSimilar(1)}
+            disabled={similarState.busy}
+            className="rounded-md bg-ex-nav-active px-4 py-2 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-60"
+          >
+            Test me again (different angle)
+          </button>
+          <span className="flex items-center gap-2 text-sm">
+            <button onClick={() => onSimilar(count)} disabled={similarState.busy} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 font-medium hover:brightness-95 disabled:opacity-60">
+              Generate similar questions
+            </button>
+            <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="rounded border border-ex-border bg-ex-bg px-1.5 py-1.5 text-sm text-ex-text" aria-label="How many similar questions">
+              {[2, 3, 5, 8, 10].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </span>
+          <button onClick={onOpenTutor} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
+            🎓 Debrief with tutor
+          </button>
+          <button onClick={onAddToDeck} disabled={inDeck} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95 disabled:opacity-60">
+            {inDeck ? "✓ In review deck" : "Add to review deck"}
+          </button>
+          {similarState.busy && <span className="text-sm text-ex-muted">Writing {similarState.count ?? 1} new item(s) from fresh angles…</span>}
+          {similarState.error && <span className="text-sm text-red-600">{similarState.error}</span>}
+          {similarState.blockId && !similarState.busy && (
+            <span className="text-sm">
+              {similarState.made} new item(s) ready —{" "}
+              <Link href={`/exam?id=${similarState.blockId}`} className="font-semibold text-ex-nav-active underline">
+                open block
+              </Link>{" "}
+              (saved in Library)
+            </span>
+          )}
+        </div>
+        <QuestionNotes q={q} />
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,186 @@
+// Local persistence on native IndexedDB (no server, no setup).
+// Stores: sources (FA input + extracted facts), questions, blocks, sessions (one per block).
+// Browser-only: import from client components.
+
+import type { Block, Flashcard, Note, PdfDoc, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
+
+const DB_NAME = "fa-step1-qbank";
+const DB_VERSION = 3;
+
+interface StoreMap {
+  sources: Source;
+  questions: Question;
+  blocks: Block;
+  sessions: Session;
+  pdfDocs: PdfDoc;
+  pdfPages: PdfPageText;
+  cards: SrsCard;
+  reviewLogs: ReviewLog;
+  tutorThreads: TutorThread;
+  notes: Note;
+  flashcards: Flashcard;
+}
+type StoreName = keyof StoreMap;
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("IndexedDB is not available in this browser."));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("sources")) db.createObjectStore("sources", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("questions")) {
+        const qs = db.createObjectStore("questions", { keyPath: "id" });
+        qs.createIndex("blockId", "blockId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("blocks")) db.createObjectStore("blocks", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("sessions")) db.createObjectStore("sessions", { keyPath: "blockId" });
+      if (!db.objectStoreNames.contains("pdfDocs")) db.createObjectStore("pdfDocs", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("pdfPages")) {
+        const pp = db.createObjectStore("pdfPages", { keyPath: "id" });
+        pp.createIndex("docId", "docId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("cards")) db.createObjectStore("cards", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("reviewLogs")) {
+        const rl = db.createObjectStore("reviewLogs", { keyPath: "id" });
+        rl.createIndex("cardId", "cardId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("tutorThreads")) db.createObjectStore("tutorThreads", { keyPath: "questionId" });
+      if (!db.objectStoreNames.contains("notes")) {
+        const ns = db.createObjectStore("notes", { keyPath: "id" });
+        ns.createIndex("questionId", "questionId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("flashcards")) db.createObjectStore("flashcards", { keyPath: "id" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error ?? new Error("Could not open IndexedDB"));
+    };
+  });
+  return dbPromise;
+}
+
+function promisify<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function tx<S extends StoreName, R>(
+  store: S,
+  mode: IDBTransactionMode,
+  fn: (os: IDBObjectStore) => Promise<R> | R,
+): Promise<R> {
+  const db = await openDb();
+  const t = db.transaction(store, mode);
+  const done = new Promise<void>((resolve, reject) => {
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error ?? new Error("Transaction aborted"));
+  });
+  const os = t.objectStore(store);
+  const result = await fn(os);
+  await done;
+  return result;
+}
+
+export async function getOne<S extends StoreName>(store: S, key: string): Promise<StoreMap[S] | undefined> {
+  return tx(store, "readonly", (os) => promisify(os.get(key) as IDBRequest<StoreMap[S] | undefined>));
+}
+
+export async function getAll<S extends StoreName>(store: S): Promise<StoreMap[S][]> {
+  return tx(store, "readonly", (os) => promisify(os.getAll() as IDBRequest<StoreMap[S][]>));
+}
+
+export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]): Promise<void> {
+  await tx(store, "readwrite", (os) => {
+    os.put(value);
+  });
+}
+
+export async function putMany<S extends StoreName>(store: S, values: StoreMap[S][]): Promise<void> {
+  if (!values.length) return;
+  await tx(store, "readwrite", (os) => {
+    for (const v of values) os.put(v);
+  });
+}
+
+export async function deleteOne(store: StoreName, key: string): Promise<void> {
+  await tx(store, "readwrite", (os) => {
+    os.delete(key);
+  });
+}
+
+export async function getByIndex<S extends "questions" | "pdfPages" | "reviewLogs" | "notes">(
+  store: S,
+  index: string,
+  value: string,
+): Promise<StoreMap[S][]> {
+  return tx(store, "readonly", (os) => promisify(os.index(index).getAll(value) as IDBRequest<StoreMap[S][]>));
+}
+
+/** PDF docs without their (large) blob, for listings. */
+export async function listPdfDocs(): Promise<Omit<PdfDoc, "blob">[]> {
+  const docs = await getAll("pdfDocs");
+  return docs.map(({ blob: _blob, ...rest }) => rest).sort((a, b) => b.addedAt - a.addedAt);
+}
+
+export async function deletePdfDoc(docId: string): Promise<void> {
+  const pages = await getByIndex("pdfPages", "docId", docId);
+  const db = await openDb();
+  const t = db.transaction(["pdfDocs", "pdfPages"], "readwrite");
+  t.objectStore("pdfDocs").delete(docId);
+  for (const p of pages) t.objectStore("pdfPages").delete(p.id);
+  await new Promise<void>((resolve, reject) => {
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}
+
+export async function getQuestions(ids: string[]): Promise<Question[]> {
+  const all = await tx("questions", "readonly", (os) =>
+    Promise.all(ids.map((id) => promisify(os.get(id) as IDBRequest<Question | undefined>))),
+  );
+  return all.filter((q): q is Question => !!q);
+}
+
+/** Deletes a block, its session, and any questions no other block still references. */
+export async function deleteBlock(blockId: string): Promise<void> {
+  const [block, blocks] = await Promise.all([getOne("blocks", blockId), getAll("blocks")]);
+  if (!block) return;
+  const stillUsed = new Set<string>();
+  for (const b of blocks) if (b.id !== blockId) b.questionIds.forEach((id) => stillUsed.add(id));
+  const orphanIds = block.questionIds.filter((id) => !stillUsed.has(id));
+  const db = await openDb();
+  const t = db.transaction(["blocks", "sessions", "questions", "cards"], "readwrite");
+  t.objectStore("blocks").delete(blockId);
+  t.objectStore("sessions").delete(blockId);
+  for (const id of orphanIds) {
+    t.objectStore("questions").delete(id);
+    // A mistake card is useless once its question is gone.
+    t.objectStore("cards").delete(`card_${id}`);
+  }
+  await new Promise<void>((resolve, reject) => {
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}
+
+export async function saveBlockWithQuestions(block: Block, questions: Question[]): Promise<void> {
+  const db = await openDb();
+  const t = db.transaction(["blocks", "questions"], "readwrite");
+  t.objectStore("blocks").put(block);
+  for (const q of questions) t.objectStore("questions").put(q);
+  await new Promise<void>((resolve, reject) => {
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}

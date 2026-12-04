@@ -1,0 +1,210 @@
+// Stage 4 (deterministic half): NBME rule checks + Prometric-style option ordering.
+// Pure functions: used server-side in the pipeline and covered by unit tests.
+
+import { LETTERS } from "../util/id";
+import type { Choice, EhrTab, Explanation, ItemFormat, ItemStyle } from "../types";
+import { GLOBAL_BUZZWORDS } from "./prompts/nbmeRules";
+
+/** The item as written by the model, before ids/metadata are attached. */
+export interface DraftItem {
+  stem: string;
+  ehrTabs?: EhrTab[];
+  arrowHeaders?: string[];
+  leadIn: string;
+  choices: Choice[];
+  correctChoiceId: string;
+  preserveOrder?: boolean;
+  explanation: Explanation;
+}
+
+export interface QualityReport {
+  /** Violations worth an automatic repair pass */
+  hard: string[];
+  /** Style notes shown to the user but not repaired */
+  soft: string[];
+}
+
+export const ARROWS = ["↑", "↓", "↔"] as const;
+
+const NEGATIVE_LEADIN = [
+  /\b(NOT|EXCEPT|LEAST)\b/,
+  /\ball of the following\b/i,
+  /\bwhich (?:of the following )?(?:statements? )?is (?:true|false|correct|incorrect)\b/i,
+  /\bwhich statement\b/i,
+];
+
+export function wordCount(s: string): number {
+  return s.trim().split(/\s+/).filter(Boolean).length;
+}
+
+function normalizeArrow(cell: string): string {
+  const c = cell.trim().toLowerCase();
+  if (/^(↑|up|increased?|inc|\+|higher)$/.test(c)) return "↑";
+  if (/^(↓|down|decreased?|dec|-|−|lower)$/.test(c)) return "↓";
+  if (/^(↔|→|no change|unchanged|=|nc|normal|—|–)$/.test(c)) return "↔";
+  return cell.trim();
+}
+
+export function normalizeArrowCells(choices: Choice[]): Choice[] {
+  return choices.map((c) => {
+    if (!c.cells) return c;
+    const cells = c.cells.map(normalizeArrow);
+    return { ...c, cells, text: cells.join(" / ") };
+  });
+}
+
+function stemCorpus(item: DraftItem): string {
+  const parts = [item.stem];
+  for (const t of item.ehrTabs ?? []) {
+    if (t.text) parts.push(t.text);
+    if (t.table) parts.push(t.table.map((r) => r.join(" ")).join("\n"));
+  }
+  return parts.join("\n");
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function findBuzzwordLeaks(item: DraftItem, forbidden: string[]): string[] {
+  const corpus = stemCorpus(item).toLowerCase();
+  const all = [...new Set([...forbidden, ...GLOBAL_BUZZWORDS].map((b) => b.trim().toLowerCase()).filter((b) => b.length >= 4))];
+  return all.filter((b) => new RegExp(`(^|[^a-z])${escapeRegExp(b)}([^a-z]|$)`).test(corpus));
+}
+
+export function checkItem(
+  item: DraftItem,
+  opts: { format: ItemFormat; style: ItemStyle; forbidden: string[] },
+): QualityReport {
+  const hard: string[] = [];
+  const soft: string[] = [];
+  const ids = item.choices.map((c) => c.id);
+
+  // Lead-in
+  if (NEGATIVE_LEADIN.some((r) => r.test(item.leadIn))) {
+    hard.push(`Lead-in is negatively phrased or vague ("${item.leadIn}"). Rewrite as a single positive best-answer question that passes the cover-the-options rule.`);
+  }
+  if (!item.leadIn.trim().endsWith("?")) hard.push("Lead-in must be a direct question ending with a question mark.");
+
+  // Choices
+  const min = 5;
+  const max = opts.format === "arrow" ? 8 : 6;
+  if (item.choices.length < min || item.choices.length > max) {
+    hard.push(`Item has ${item.choices.length} options; use ${min}–${max}.`);
+  }
+  if (!ids.includes(item.correctChoiceId)) hard.push("correctChoiceId does not match any option.");
+  const texts = item.choices.map((c) => c.text.trim().toLowerCase());
+  if (new Set(texts).size !== texts.length) hard.push("Two or more options are identical.");
+
+  if (opts.format === "arrow") {
+    const cols = item.arrowHeaders?.length ?? 0;
+    if (cols < 2) hard.push("Arrow-table items need 2–4 column headers.");
+    for (const c of item.choices) {
+      if (!c.cells || c.cells.length !== cols) {
+        hard.push(`Option ${c.id} must have exactly ${cols} arrow cells.`);
+        break;
+      }
+      if (c.cells.some((x) => !(ARROWS as readonly string[]).includes(x))) {
+        hard.push(`Option ${c.id} uses a symbol other than ↑, ↓ or ↔.`);
+        break;
+      }
+    }
+  } else {
+    const correct = item.choices.find((c) => c.id === item.correctChoiceId);
+    const distractors = item.choices.filter((c) => c.id !== item.correctChoiceId);
+    if (correct && distractors.length) {
+      const cw = wordCount(correct.text);
+      const avg = distractors.reduce((s, d) => s + wordCount(d.text), 0) / distractors.length;
+      if (avg >= 3 && cw > avg * 1.3 && cw - avg > 2) {
+        hard.push(
+          `Correct option is ${Math.round((cw / avg - 1) * 100)}% longer than the average distractor (${cw} vs ${avg.toFixed(1)} words). Equalise option length (±25%) without changing meaning.`,
+        );
+      }
+      const hedge = /\b(may|might|often|usually|sometimes|can|typically)\b/i;
+      const absolute = /\b(always|never|only|all|none|completely)\b/i;
+      if (hedge.test(correct.text) && distractors.some((d) => absolute.test(d.text))) {
+        hard.push("Qualifier asymmetry: the correct option hedges while distractors use absolutes. Remove the cue.");
+      }
+    }
+  }
+
+  // Explanation coverage
+  const covered = new Set(item.explanation.choiceBreakdown.map((b) => b.choiceId));
+  const missing = ids.filter((id) => !covered.has(id));
+  if (missing.length) hard.push(`Explanation is missing the choice-by-choice breakdown for ${missing.join(", ")}.`);
+  if (!item.explanation.educationalObjective.trim()) hard.push("Missing Educational Objective.");
+
+  // Buzzwords
+  const leaks = findBuzzwordLeaks(item, opts.forbidden);
+  if (leaks.length) {
+    hard.push(`Buzzword(s) leaked into the vignette: ${leaks.map((l) => `"${l}"`).join(", ")}. Replace each with a description of the finding.`);
+  }
+
+  // Format-specific
+  if (opts.format === "ehr" && (item.ehrTabs?.length ?? 0) < 2) {
+    hard.push("EHR-format item needs at least 2 chart tabs (e.g. History & Physical, Vital Signs, Diagnostic Results).");
+  }
+
+  // Style (soft)
+  const words = wordCount(stemCorpus(item));
+  if (opts.style === "uworld" && words < 100) soft.push(`Stem is short for UWorld style (${words} words).`);
+  if (opts.style === "uworld" && words > 260) soft.push(`Stem is long for UWorld style (${words} words).`);
+  if (opts.style === "free120" && opts.format !== "ehr" && words > 160) soft.push(`Stem is long for Free 120 style (${words} words).`);
+
+  return { hard, soft };
+}
+
+// ---------- Option ordering + label remapping ----------
+
+function compareChoices(a: Choice, b: Choice, arrow: boolean): number {
+  if (arrow && a.cells && b.cells) {
+    for (let i = 0; i < Math.min(a.cells.length, b.cells.length); i++) {
+      const d = ARROWS.indexOf(a.cells[i] as (typeof ARROWS)[number]) - ARROWS.indexOf(b.cells[i] as (typeof ARROWS)[number]);
+      if (d !== 0) return d;
+    }
+    return 0;
+  }
+  return a.text.localeCompare(b.text, "en", { numeric: true, sensitivity: "base" });
+}
+
+const REF_RE = /\b([Cc]hoices?|[Oo]ptions?|[Aa]nswers?)(\s+)([A-H](?:(?:\s*,\s*|\s+and\s+|\s+or\s+|\s*&\s*|\s*,\s*and\s+|\s*\/\s*)[A-H])*)\b/g;
+
+/** Rewrites "Choice B", "(Choice B)", "Choices A and C" using the old→new letter map. */
+export function remapChoiceRefs(text: string, map: Record<string, string>): string {
+  return text.replace(REF_RE, (_m, word: string, sp: string, letters: string) => {
+    const remapped = letters.replace(/[A-H]/g, (l) => map[l] ?? l);
+    return `${word}${sp}${remapped}`;
+  });
+}
+
+/**
+ * Sorts options alphabetically/numerically (arrow rows by ↑ < ↓ < ↔ per column), relabels A–F,
+ * and rewrites correctChoiceId, the breakdown and every "(Choice X)" reference in the explanation.
+ */
+export function sortAndRelabel(item: DraftItem, format: ItemFormat): DraftItem {
+  const arrow = format === "arrow";
+  const ordered = item.preserveOrder ? [...item.choices] : [...item.choices].sort((a, b) => compareChoices(a, b, arrow));
+  const map: Record<string, string> = {};
+  ordered.forEach((c, i) => {
+    map[c.id] = LETTERS[i];
+  });
+  const choices = ordered.map((c, i) => ({ ...c, id: LETTERS[i] }));
+  const ex = item.explanation;
+  const remap = (s: string) => remapChoiceRefs(s, map);
+  const breakdown = ex.choiceBreakdown
+    .filter((b) => map[b.choiceId])
+    .map((b) => ({ choiceId: map[b.choiceId], text: remap(b.text) }))
+    .sort((a, b) => a.choiceId.localeCompare(b.choiceId));
+  return {
+    ...item,
+    choices,
+    correctChoiceId: map[item.correctChoiceId] ?? item.correctChoiceId,
+    explanation: {
+      walkthrough: remap(ex.walkthrough),
+      comparisonTable: remap(ex.comparisonTable),
+      choiceBreakdown: breakdown,
+      educationalObjective: remap(ex.educationalObjective),
+      faFactTag: ex.faFactTag,
+    },
+  };
+}
