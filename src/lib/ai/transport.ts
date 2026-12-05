@@ -132,28 +132,49 @@ export async function postJson(
 }
 
 export async function getText(url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<HttpResult> {
+  if (signal?.aborted) throw abortError();
   const native = nativeBridge();
-  if (native?.get) return native.get(url, headers);
+  if (native?.get) return raceSignal(native.get(url, headers), signal);
 
   const cap = capacitorHttp();
   if (cap) {
-    const r = await cap.request({
-      url,
-      method: "GET",
-      headers,
-      responseType: "text",
-      connectTimeout: 20_000,
-      readTimeout: 60_000,
-    });
+    const r = await raceSignal(
+      cap.request({
+        url,
+        method: "GET",
+        headers,
+        responseType: "text",
+        connectTimeout: 20_000,
+        readTimeout: 25_000,
+      }),
+      signal,
+    );
     return { status: r.status, text: typeof r.data === "string" ? r.data : JSON.stringify(r.data) };
   }
 
+  const ac = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => ac.abort();
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, 25_000);
+
   try {
-    const res = await fetch(url, { method: "GET", headers, signal });
+    const res = await fetch(url, { method: "GET", headers, signal: ac.signal });
     return { status: res.status, text: await res.text() };
   } catch (e) {
+    if (timedOut && !signal?.aborted) {
+      const te = new Error(`Request timed out after 25s calling ${new URL(url).host}.`);
+      te.name = "TimeoutError";
+      throw te;
+    }
     if ((e as Error).name === "AbortError") throw e;
     throw new Error(`Network error calling ${new URL(url).host} (${(e as Error).message})`);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 }
 
@@ -189,23 +210,27 @@ function loadCorsImageAsDataUrl(url: string): Promise<string> {
 }
 
 export async function fetchImageAsDataUrl(url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw abortError();
   const native = nativeBridge();
   if (native?.getDataUrl) {
-    const r = await native.getDataUrl(url, headers);
+    const r = await raceSignal(native.getDataUrl(url, headers), signal);
     if (r.status < 200 || r.status >= 300 || !r.dataUrl) throw new Error(`HTTP ${r.status} fetching image`);
     return r.dataUrl;
   }
 
   const cap = capacitorHttp();
   if (cap) {
-    const r = await cap.request({
-      url,
-      method: "GET",
-      headers,
-      responseType: "blob",
-      connectTimeout: 20_000,
-      readTimeout: 60_000,
-    });
+    const r = await raceSignal(
+      cap.request({
+        url,
+        method: "GET",
+        headers,
+        responseType: "blob",
+        connectTimeout: 20_000,
+        readTimeout: 25_000,
+      }),
+      signal,
+    );
     if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status} fetching image`);
     const ct =
       Object.entries(r.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1]?.split(";")[0]?.trim() ||
@@ -216,12 +241,30 @@ export async function fetchImageAsDataUrl(url: string, headers: Record<string, s
     throw new Error("Unexpected Capacitor binary response");
   }
 
+  const ac = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => ac.abort();
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, 25_000);
+
   try {
-    const res = await fetch(url, { method: "GET", headers, signal });
+    const res = await fetch(url, { method: "GET", headers, signal: ac.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status} fetching image`);
     const blob = await res.blob();
     return await blobToDataUrl(blob);
-  } catch {
+  } catch (e) {
+    if (timedOut && !signal?.aborted) {
+      const te = new Error(`Image request timed out after 25s calling ${new URL(url).host}.`);
+      te.name = "TimeoutError";
+      throw te;
+    }
+    if (signal?.aborted || (e as Error).name === "AbortError") throw e;
     return await loadCorsImageAsDataUrl(url);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 }

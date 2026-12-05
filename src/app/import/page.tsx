@@ -575,7 +575,7 @@ export default function ImportPage() {
                   {saved.blocks.map((b, i) => (
                     <span key={b.id}>
                       {i > 0 && ", "}
-                      <Link className="font-semibold text-app-accent underline" href={`/exam/?id=${encodeURIComponent(b.id)}`}>
+                      <Link className="font-semibold text-app-accent underline" href={`/exam/?id=${encodeURIComponent(b.id)}`} prefetch={false}>
                         {b.title}
                       </Link>
                     </span>

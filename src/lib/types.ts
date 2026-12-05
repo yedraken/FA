@@ -245,6 +245,10 @@ export interface MediaItem {
   origin: MediaOrigin;
   /** e.g. "First Aid p. 312" or Wikimedia file page URL */
   sourceRef?: string;
+  pdfDocId?: string;
+  pdfDocName?: string;
+  pdfPage?: number;
+  pdfPrintedPage?: number;
   /** Author / license credit shown only in Explanations */
   attribution?: string;
   dataUrl: string;

@@ -105,16 +105,20 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
   const [toast, setToast] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeQidRef = useRef(q.id);
+  activeQidRef.current = q.id;
 
   useEffect(() => {
     let alive = true;
+    activeQidRef.current = q.id;
     abortRef.current?.abort();
     setMessages([]);
     setMode("big_idea");
     setSimplify(false);
     setError(null);
+    setBusy(false);
     getOne("tutorThreads", q.id).then((t) => {
-      if (!alive || !t) return;
+      if (!alive || !t || activeQidRef.current !== q.id) return;
       setMessages(t.messages ?? []);
       if (t.mode) setMode(t.mode);
       if (typeof t.simplify === "boolean") setSimplify(t.simplify);
@@ -158,6 +162,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
       openSettings();
       return;
     }
+    const targetQid = q.id;
     const activeMode = opts?.mode ?? mode;
     const activeSimplify = opts?.simplify ?? simplify;
     if (opts?.mode && opts.mode !== mode) setMode(opts.mode);
@@ -178,14 +183,15 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
         next.map((m) => ({ role: m.role, content: m.content })),
         ctrl.signal,
       );
-      if (ctrl.signal.aborted) {
-        setMessages(messages);
+      if (ctrl.signal.aborted || activeQidRef.current !== targetQid) {
+        if (activeQidRef.current === targetQid) setMessages(messages);
         return;
       }
       const done = [...next, { id: uid("tm"), role: "assistant" as const, content: reply || "…", createdAt: Date.now(), phase }];
       setMessages(done);
       await persist(done, activeMode, activeSimplify);
     } catch (e) {
+      if (activeQidRef.current !== targetQid) return;
       setMessages(messages); // roll back the unanswered user turn
       if ((e as Error).name !== "AbortError" && !ctrl.signal.aborted) {
         setError((e as Error).message);
@@ -193,7 +199,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
       if (!hidden) setInput(content);
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
-      setBusy(false);
+      if (activeQidRef.current === targetQid) setBusy(false);
     }
   };
 
@@ -208,6 +214,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
   const insights = async () => {
     const visible = messages.filter((m) => !m.hidden);
     if (!visible.length) return;
+    const targetQid = q.id;
     setBusy(true);
     setError(null);
     try {
@@ -216,11 +223,13 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
         visible.map((m) => ({ role: m.role, content: m.content })),
       );
       for (const i of list) await createNote({ title: i.title, text: i.text, source: "insight", q });
+      if (activeQidRef.current !== targetQid) return;
       setToast(list.length ? `Saved ${list.length} insight${list.length > 1 ? "s" : ""} to Notes` : "No clear insights yet — keep going");
     } catch (e) {
+      if (activeQidRef.current !== targetQid) return;
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      if (activeQidRef.current === targetQid) setBusy(false);
     }
   };
 

@@ -15,7 +15,7 @@ import { hasKey } from "@/lib/ai/client";
 import { makeQuestionFlashcards } from "@/lib/ai/service";
 import { deleteOne, getAll, putMany, putOne } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, downloadText } from "@/lib/export/anki";
-import { addFlashcards, quickDraftQuestionFlashcards } from "@/lib/notes";
+import { addFlashcards, deleteFlashcard, quickDraftQuestionFlashcards } from "@/lib/notes";
 import { loadDeck, recordReview, syncMistakeCards, dueCards } from "@/lib/srs/deck";
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
 import { summarizeSrs } from "@/lib/stats";
@@ -69,6 +69,7 @@ export default function ReviewPage() {
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
   const [batchErr, setBatchErr] = useState<string | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
+  const ratingBusyRef = useRef(false);
 
   useEffect(() => () => batchAbortRef.current?.abort(), []);
 
@@ -207,33 +208,38 @@ export default function ReviewPage() {
   );
 
   const rate = async (r: SrsRating) => {
-    if (!current) return;
-    const updated = await recordReview(current, r);
-    const pool = cards.map((c) => (c.id === updated.id ? updated : c));
-    setCards(pool);
-    setLogs((l) => [
-      ...l,
-      {
-        id: "tmp",
-        cardId: updated.id,
-        questionId: updated.questionId,
-        rating: r,
-        reviewedAt: Date.now(),
-        elapsedDays: 0,
-        scheduledDays: 0,
-        stateBefore: current.state,
-      },
-    ]);
-    setDoneCount((n) => n + 1);
-    window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-    if (studyMode === "cram") {
-      const rest = cramQueue.slice(1);
-      setCramQueue(rest);
-      setCurrent(rest[0] ?? null);
-      setPicked(undefined);
-      setShown(false);
-    } else {
-      nextDue(pool);
+    if (!current || ratingBusyRef.current) return;
+    ratingBusyRef.current = true;
+    try {
+      const updated = await recordReview(current, r);
+      const pool = cards.map((c) => (c.id === updated.id ? updated : c));
+      setCards(pool);
+      setLogs((l) => [
+        ...l,
+        {
+          id: "tmp",
+          cardId: updated.id,
+          questionId: updated.questionId,
+          rating: r,
+          reviewedAt: Date.now(),
+          elapsedDays: 0,
+          scheduledDays: 0,
+          stateBefore: current.state,
+        },
+      ]);
+      setDoneCount((n) => n + 1);
+      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      if (studyMode === "cram") {
+        const rest = cramQueue.slice(1);
+        setCramQueue(rest);
+        setCurrent(rest[0] ?? null);
+        setPicked(undefined);
+        setShown(false);
+      } else {
+        nextDue(pool);
+      }
+    } finally {
+      ratingBusyRef.current = false;
     }
   };
 
@@ -300,6 +306,7 @@ export default function ReviewPage() {
     batchAbortRef.current = ac;
     setBatchState({ done: 0, total: targets.length });
     let added = 0;
+    let processed = 0;
     try {
       for (let i = 0; i < targets.length; i++) {
         if (ac.signal.aborted) break;
@@ -316,17 +323,26 @@ export default function ReviewPage() {
             });
             added += drafted.length;
           }
+          processed += 1;
         }
         setBatchState({ done: i + 1, total: targets.length });
       }
       await load();
-      setBatchMsg(
-        `Generated ${added} AI key-fact flashcard${added === 1 ? "" : "s"} across ${targets.length} missed question${targets.length === 1 ? "" : "s"}.`,
-      );
+      if (ac.signal.aborted) {
+        setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${added} card${added === 1 ? "" : "s"}.`);
+      } else {
+        setBatchMsg(
+          `Generated ${added} AI key-fact flashcard${added === 1 ? "" : "s"} across ${processed} missed question${processed === 1 ? "" : "s"}.`,
+        );
+      }
     } catch (e) {
-      if (!(e instanceof DOMException && e.name === "AbortError")) {
+      await load();
+      if (e instanceof DOMException && e.name === "AbortError") {
+        if (added > 0 || processed > 0) {
+          setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${added} card${added === 1 ? "" : "s"}.`);
+        }
+      } else {
         setBatchErr(e instanceof Error ? e.message : "AI flashcard batch failed");
-        await load();
       }
     } finally {
       setBatchState(null);
@@ -361,9 +377,20 @@ export default function ReviewPage() {
     window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
   };
   const remove = async (c: SrsCard) => {
-    await deleteOne("cards", c.id);
-    setCards((cs) => cs.filter((x) => x.id !== c.id));
-    window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+    const fc = c.flashcardId ? fcs.get(c.flashcardId) : undefined;
+    if (fc) {
+      await deleteFlashcard(fc);
+      setFcs((prev) => {
+        const next = new Map(prev);
+        next.delete(fc.id);
+        return next;
+      });
+      setCards((cs) => cs.filter((x) => x.id !== c.id));
+    } else {
+      await deleteOne("cards", c.id);
+      setCards((cs) => cs.filter((x) => x.id !== c.id));
+      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+    }
   };
 
   const makerModal = (
@@ -745,6 +772,16 @@ export default function ReviewPage() {
               Only cards not exported before
             </label>
           </div>
+          {tierFilter !== "all" && exportScope !== "questions" && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-app-muted">
+              <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
+                Tier filter active: {tierMetaFor(tierFilter).label}
+              </span>
+              <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => setTierFilter("all")}>
+                Show all tiers
+              </button>
+            </div>
+          )}
         </section>
 
         <section className={card}>

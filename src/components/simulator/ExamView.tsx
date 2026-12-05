@@ -473,7 +473,7 @@ export function ExamView() {
           {completed && idx === 0 && (
             <div className="mx-auto mt-4 max-w-4xl rounded-md border border-ex-border bg-ex-panel px-5 py-3 text-sm">
               <strong>{multi ? "Exam complete." : "Block complete."}</strong> Score {score.correct}/{questions.length} ({Math.round((score.correct / questions.length) * 100)}%) · {questions.length - score.answered} omitted · total time {fmtClock(totalTimeSec)}. Missed questions were added to your review deck.{" "}
-              <Link href={`/report/?id=${encodeURIComponent(block.id)}`} className="font-semibold underline">
+              <Link href={`/report/?id=${encodeURIComponent(block.id)}`} prefetch={false} className="font-semibold underline">
                 Open score report →
               </Link>
             </div>

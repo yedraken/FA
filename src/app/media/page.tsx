@@ -82,9 +82,9 @@ export default function MediaStudioPage() {
     const [m, pdfs] = await Promise.all([listMedia(), listPdfDocs()]);
     setItems(m);
     setDocs(pdfs);
-    if (!docId && pdfs[0]) setDocId(pdfs[0].id);
+    setDocId((prev) => prev || pdfs[0]?.id || "");
     setLoaded(true);
-  }, [docId]);
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -215,6 +215,14 @@ export default function MediaStudioPage() {
         tags: normalizeTags(cropTags),
         origin: "fa_pdf",
         sourceRef: ref,
+        ...(selectedDoc
+          ? {
+              pdfDocId: selectedDoc.id,
+              pdfDocName: selectedDoc.name,
+              pdfPage: pageNum,
+              ...(selectedDoc.pageOffset ? { pdfPrintedPage: printedPage(pageNum, selectedDoc.pageOffset) } : {}),
+            }
+          : {}),
         dataUrl: crop.dataUrl,
         width: crop.width,
         height: crop.height,

@@ -79,11 +79,12 @@ export function MediaPickerModal({
   const [upErr, setUpErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const hasCropTab = Boolean(cropTab);
   useEffect(() => {
     if (!open) return;
-    setTab(cropTab ? "crop" : "reservoir");
+    setTab(hasCropTab ? "crop" : "reservoir");
     listMedia().then(setPool).catch(() => setPool([]));
-  }, [open, cropTab]);
+  }, [open, hasCropTab]);
 
   const filteredPool = useMemo(() => {
     const q = query.trim().toLowerCase();

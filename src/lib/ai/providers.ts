@@ -420,11 +420,17 @@ export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> 
   const maxCap = effectiveMaxOutput(spec, cfg.model);
   let reqMaxTokens = Math.min(o.maxTokens ?? 16000, maxCap);
   let reqThinkingBudget = o.thinkingBudget;
+  let reqReasoningEffort = o.reasoningEffort;
   let outputLimitRetried = false;
   let transientAttempt = 0;
 
   while (true) {
-    const reqOpts: CallOptions = { ...o, maxTokens: reqMaxTokens, thinkingBudget: reqThinkingBudget };
+    const reqOpts: CallOptions = {
+      ...o,
+      maxTokens: reqMaxTokens,
+      thinkingBudget: reqThinkingBudget,
+      reasoningEffort: reqReasoningEffort,
+    };
     try {
       switch (spec.api) {
         case "anthropic":
@@ -437,10 +443,17 @@ export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> 
     } catch (e) {
       if (o.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
       if (e instanceof ProviderError) {
-        if (e.code === "output_limit" && !outputLimitRetried && (reqMaxTokens < maxCap || (reqThinkingBudget != null && reqThinkingBudget > 512))) {
+        if (
+          e.code === "output_limit" &&
+          !outputLimitRetried &&
+          (reqMaxTokens < maxCap ||
+            (reqThinkingBudget != null && reqThinkingBudget > 512) ||
+            (reqReasoningEffort != null && reqReasoningEffort !== "low"))
+        ) {
           outputLimitRetried = true;
           reqMaxTokens = Math.min(maxCap, Math.max(reqMaxTokens * 2, 24000));
           if (reqThinkingBudget != null) reqThinkingBudget = Math.max(512, Math.floor(reqThinkingBudget / 2));
+          if (reqReasoningEffort && reqReasoningEffort !== "low") reqReasoningEffort = "low";
           continue;
         }
         const isTransient = e.code === "timeout" || e.code === "rate_limit" || e.code === "network" || e.status === 502 || e.status === 503 || e.status === 504;

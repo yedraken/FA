@@ -176,11 +176,14 @@ export function GraphStudio({
   const downloadSvg = () => {
     const svg = renderGraphSvg(spec);
     const blob = new Blob([svg], { type: "image/svg+xml" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `${(title || spec.kind).toLowerCase().replace(/[^a-z0-9]+/g, "-")}.svg`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
   const downloadPng = async () => {

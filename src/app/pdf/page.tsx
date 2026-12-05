@@ -70,6 +70,7 @@ export default function PdfLibraryPage() {
     void (async () => {
       const full = await getPdfDoc(docId);
       if (!full || !alive) return;
+      setPage((p) => Math.max(1, Math.min(full.pageCount, p)));
       const [p, texts] = await Promise.all([openPdf(full.id, full.blob), loadPageTexts(full.id)]);
       if (!alive) return;
       setPdf(p);
@@ -126,7 +127,15 @@ export default function PdfLibraryPage() {
           <p className="mt-1 text-sm text-app-muted">Add whole books once (First Aid, White Coat Companion, Mehlman PDFs…). Every page is indexed locally so you can search it, read it, and send pages to the question generator.</p>
         </div>
         {docs.length > 1 && (
-          <select className={`${inputBase} w-auto`} value={docId ?? ""} onChange={(e) => setDocId(e.target.value)}>
+          <select
+            className={`${inputBase} w-auto`}
+            value={docId ?? ""}
+            onChange={(e) => {
+              setDocId(e.target.value);
+              setPage(1);
+              setOriginHint(null);
+            }}
+          >
             {docs.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}

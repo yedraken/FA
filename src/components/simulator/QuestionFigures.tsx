@@ -20,16 +20,8 @@ export function QuestionFigures({ images }: { images: QuestionImage[] }) {
       for (const im of images) {
         if (im.graphSpec) continue;
         if (im.mediaId) {
-          const key = `media:${im.mediaId}`;
-          let u = cache.get(key);
-          if (!u) {
-            const m = await getOne("media", im.mediaId);
-            if (m) {
-              u = m.dataUrl;
-              cache.set(key, u);
-            }
-          }
-          if (u) next[im.id] = u;
+          const m = await getOne("media", im.mediaId);
+          if (m) next[im.id] = m.dataUrl;
         } else if (im.assetId) {
           const key = `asset:${im.assetId}`;
           let u = cache.get(key);

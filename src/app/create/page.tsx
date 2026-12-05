@@ -167,7 +167,15 @@ export default function CreatePage() {
           starred: true,
           custom: true,
           sourceLabel: "Media Reservoir",
-          ...(m.sourceRef ? { sourceRef: { label: m.sourceRef } } : {}),
+          ...(m.pdfDocId || m.sourceRef || m.description
+            ? {
+                sourceRef: {
+                  ...(m.pdfDocId ? { docId: m.pdfDocId, docName: m.pdfDocName, pdfPage: m.pdfPage, printedPage: m.pdfPrintedPage } : {}),
+                  ...(m.sourceRef ? { label: m.sourceRef } : {}),
+                  ...(m.description ? { excerpt: m.description } : {}),
+                },
+              }
+            : {}),
         };
         setFacts((prev) => (prev.length ? prev : [fact]));
         setSourceTitle((t) => t || m.title);
@@ -196,6 +204,7 @@ export default function CreatePage() {
                   selected: true,
                   starred: true,
                   ...(q.discipline ? { discipline: q.discipline } : {}),
+                  ...(q.sourceFact.ref ? { sourceRef: q.sourceFact.ref } : {}),
                 },
               ]
             : [];
@@ -251,7 +260,9 @@ export default function CreatePage() {
     setExtractErrors([]);
     const nextSourceId = uid("src");
     const jobs: { text: string; images: ImagePart[]; label: string; pdfMeta?: PdfEnrichContext }[] = [];
-    let combinedText = text.trim();
+    const pastedText = text.trim();
+    let pdfText = "";
+    const visionTexts: string[] = [];
     let pdfMetaForText: PdfEnrichContext | undefined;
 
     if (pdfPick.docId && pdfPick.pages.length) {
@@ -268,6 +279,7 @@ export default function CreatePage() {
               .filter((pt) => group.includes(pt.page))
               .map((pt) => `[PDF page ${pt.page}]\n${pt.text}`)
               .join("\n\n");
+            if (t.replace(/\[PDF page \d+\]/g, "").trim()) visionTexts.push(t);
             jobs.push({
               text: t,
               images: imgs,
@@ -288,7 +300,7 @@ export default function CreatePage() {
             setExtractErrors(["The selected pages have no extractable text (scanned PDF?). Turn on Vision mode to read them as images."]);
             return;
           }
-          combinedText = [combinedText, t].filter(Boolean).join("\n\n");
+          pdfText = t;
           pdfMetaForText = {
             docId: doc.id,
             docName: doc.name,
@@ -301,12 +313,20 @@ export default function CreatePage() {
         if (!sourceTitle) setSourceTitle(`${doc.name} p. ${pdfPick.pages[0]}${pdfPick.pages.length > 1 ? `–${pdfPick.pages[pdfPick.pages.length - 1]}` : ""}`);
       }
     }
-    const chunks = chunkText(combinedText, extractionChunkSize());
-    chunks.forEach((c, i) =>
+    const pastedChunks = chunkText(pastedText, extractionChunkSize());
+    pastedChunks.forEach((c, i) =>
       jobs.push({
         text: c,
         images: [],
-        label: chunks.length > 1 ? `part ${i + 1} of ${chunks.length}` : "",
+        label: pastedChunks.length > 1 ? `notes part ${i + 1} of ${pastedChunks.length}` : "pasted notes",
+      }),
+    );
+    const pdfChunks = chunkText(pdfText, extractionChunkSize());
+    pdfChunks.forEach((c, i) =>
+      jobs.push({
+        text: c,
+        images: [],
+        label: pdfChunks.length > 1 ? `PDF part ${i + 1} of ${pdfChunks.length}` : "PDF pages",
         ...(pdfMetaForText ? { pdfMeta: pdfMetaForText } : {}),
       }),
     );
@@ -315,6 +335,7 @@ export default function CreatePage() {
     }
     if (!jobs.length) return;
 
+    const savedSourceText = [pastedText, pdfText, ...visionTexts].filter(Boolean).join("\n\n");
     const firstSnippetLabel = snippets.find((x) => x.text.trim())?.label?.trim();
     setExtracting({ done: 0, total: jobs.length });
     const errors: string[] = [];
@@ -327,7 +348,7 @@ export default function CreatePage() {
           ...res,
           facts: enrichExtractedFacts(res.facts, {
             pdf: job.pdfMeta,
-            sourceId: combinedText ? nextSourceId : undefined,
+            sourceId: savedSourceText ? nextSourceId : undefined,
             label: job.pdfMeta ? formatSourceRefLabel({ docId: job.pdfMeta.docId, docName: job.pdfMeta.docName, pdfPage: job.pdfMeta.pages[0] }) : fallbackLabel,
             rawText: job.text || undefined,
           }),
@@ -352,7 +373,7 @@ export default function CreatePage() {
     const title = sourceTitle || ok[0].sourceTitle;
     setSourceTitle(title);
     if (!blockTitle) setBlockTitle(title);
-    const src: Source = { id: nextSourceId, title, createdAt: Date.now(), text: combinedText.slice(0, 200_000), imageCount: images.length, facts: merged };
+    const src: Source = { id: nextSourceId, title, createdAt: Date.now(), text: savedSourceText.slice(0, 200_000), imageCount: images.length, facts: merged };
     await putOne("sources", src);
     setSourceId(src.id);
   };

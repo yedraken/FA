@@ -26,8 +26,9 @@ export function SourceAnchorLink({
   const pdfHref = sourceRefPdfHref(sourceRef, titleHint);
   const label = formatSourceRefLabel(sourceRef);
   const hasExcerpt = !!(sourceRef.excerpt || sourceRef.sourceId);
+  const isHttp = !pdfHref && /^https?:\/\//i.test(label);
 
-  if (!pdfHref && !hasExcerpt) return null;
+  if (!pdfHref && !hasExcerpt && !label) return null;
 
   const openExcerpt = async () => {
     setOpen(true);
@@ -45,7 +46,7 @@ export function SourceAnchorLink({
   return (
     <>
       <span className="inline-flex flex-wrap items-center gap-2">
-        {pdfHref && (
+        {pdfHref ? (
           <Link
             href={pdfHref}
             prefetch={false}
@@ -57,7 +58,31 @@ export function SourceAnchorLink({
           >
             Open {label || "PDF page"} →
           </Link>
-        )}
+        ) : isHttp ? (
+          <a
+            href={label}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className={
+              compact
+                ? "inline-flex items-center gap-1 rounded border border-app-border bg-app-surface px-2 py-0.5 text-xs font-medium text-app-accent hover:border-app-accent"
+                : `${btn.secondary} py-1 text-xs text-app-accent`
+            }
+          >
+            Open source ↗
+          </a>
+        ) : !hasExcerpt && label ? (
+          <span
+            className={
+              compact
+                ? "inline-flex items-center gap-1 rounded border border-app-border bg-app-surface px-2 py-0.5 text-xs text-app-muted"
+                : "inline-flex items-center gap-1 rounded-lg border border-app-border bg-app-bg px-2.5 py-1 text-xs text-app-muted"
+            }
+          >
+            Source: {label}
+          </span>
+        ) : null}
         {hasExcerpt && (
           <button
             type="button"
@@ -71,7 +96,7 @@ export function SourceAnchorLink({
                 : `${btn.ghost} text-xs`
             }
           >
-            {pdfHref ? "Excerpt" : `Source: ${label || "View excerpt"}`}
+            {pdfHref || isHttp ? "Excerpt" : `Source: ${label || "View excerpt"}`}
           </button>
         )}
       </span>
@@ -89,6 +114,13 @@ export function SourceAnchorLink({
               <Link href={pdfHref} prefetch={false} className={btn.primary}>
                 Jump to {label || "PDF page"} →
               </Link>
+            </div>
+          )}
+          {isHttp && (
+            <div>
+              <a href={label} target="_blank" rel="noopener noreferrer" className={btn.primary}>
+                Open external source ↗
+              </a>
             </div>
           )}
           {loading && <p className="text-xs text-app-muted">Loading full imported excerpt…</p>}

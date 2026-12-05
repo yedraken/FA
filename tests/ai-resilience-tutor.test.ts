@@ -285,3 +285,28 @@ test("tutorSystem assesses big ideas first, transitions to details, simplifies w
   assert.match(tutorSimplifyPrompt("pre"), /Do NOT reveal/);
   assert.ok(!tutorSimplifyPrompt("post").includes("Do NOT reveal"));
 });
+
+test("callJson lowers reasoningEffort to low when retrying output_limit errors", async () => {
+  const bodies: any[] = [];
+  const oa = mockFetchSeq((_u, body, _h, idx) => {
+    bodies.push(body);
+    return {
+      json:
+        idx === 1
+          ? { choices: [{ message: { content: '{"partial":' }, finish_reason: "length" }] }
+          : { choices: [{ message: { content: '{"ok":true}' }, finish_reason: "stop" }] },
+    };
+  });
+  try {
+    const out = await callJson<{ ok: boolean }>(
+      { provider: "openai", model: "gpt-5", apiKey: "k" },
+      { system: "S", prompt: "P", maxTokens: 65536, reasoningEffort: "medium" },
+    );
+    assert.equal(out.ok, true);
+    assert.equal(oa.getCalls(), 2);
+    assert.equal(bodies[0].reasoning_effort, "medium");
+    assert.equal(bodies[1].reasoning_effort, "low");
+  } finally {
+    oa.restore();
+  }
+});

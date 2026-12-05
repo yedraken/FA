@@ -85,30 +85,52 @@ app.whenReady().then(() => {
   ipcMain.handle("fa:http-get", async (_event, req) => {
     const { url, headers } = req || {};
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
-    const res = await net.fetch(url, { method: "GET", headers });
-    return { status: res.status, text: await res.text() };
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 25_000);
+    try {
+      const res = await net.fetch(url, { method: "GET", headers, signal: ac.signal });
+      return { status: res.status, text: await res.text() };
+    } catch (e) {
+      if (e && (e.name === "AbortError" || ac.signal.aborted)) {
+        throw new Error("Request timed out after 25s");
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
   });
 
   ipcMain.handle("fa:http-get-dataurl", async (_event, req) => {
     const { url, headers } = req || {};
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
-    const res = await net.fetch(url, { method: "GET", headers });
-    if (res.status < 200 || res.status >= 300) {
-      return { status: res.status, dataUrl: "", mimeType: "" };
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 25_000);
+    try {
+      const res = await net.fetch(url, { method: "GET", headers, signal: ac.signal });
+      if (res.status < 200 || res.status >= 300) {
+        return { status: res.status, dataUrl: "", mimeType: "" };
+      }
+      const rawType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (!rawType.startsWith("image/")) {
+        throw new Error(`Expected image/* response, got ${rawType || "unknown"}`);
+      }
+      const lenHeader = Number(res.headers.get("content-length") || 0);
+      if (lenHeader > MAX_IMAGE_BYTES) throw new Error("Image exceeds 10 MB limit.");
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > MAX_IMAGE_BYTES) throw new Error("Image exceeds 10 MB limit.");
+      return {
+        status: res.status,
+        mimeType: rawType,
+        dataUrl: `data:${rawType};base64,${buf.toString("base64")}`,
+      };
+    } catch (e) {
+      if (e && (e.name === "AbortError" || ac.signal.aborted)) {
+        throw new Error("Image request timed out after 25s");
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
     }
-    const rawType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-    if (!rawType.startsWith("image/")) {
-      throw new Error(`Expected image/* response, got ${rawType || "unknown"}`);
-    }
-    const lenHeader = Number(res.headers.get("content-length") || 0);
-    if (lenHeader > MAX_IMAGE_BYTES) throw new Error("Image exceeds 10 MB limit.");
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength > MAX_IMAGE_BYTES) throw new Error("Image exceeds 10 MB limit.");
-    return {
-      status: res.status,
-      mimeType: rawType,
-      dataUrl: `data:${rawType};base64,${buf.toString("base64")}`,
-    };
   });
 
   Menu.setApplicationMenu(
