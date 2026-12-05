@@ -16,23 +16,45 @@ import { coerceSystem } from "@/lib/ai/schemas";
 import { putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { EXAM_PRESETS, makeSections } from "@/lib/examSections";
-import { explainImported, mergeAcrossBoundary, tagQuestions, transcribeImages, visionAvailable } from "@/lib/import/aiImport";
+import {
+  explainImported,
+  mergeAcrossBoundary,
+  smartAssembleFromXberg,
+  tagQuestions,
+  transcribeImagesRich,
+  visionAvailable,
+  type AssembledQuestion,
+} from "@/lib/import/aiImport";
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
-import { applyAnswerKey, parseAnswerKey, parseDocument, type ParsedQuestion } from "@/lib/import/parseText";
+import { applyAnswerKey, applyExplanations, parseAnswerKey, parseDocument, type ParsedExplanation, type ParsedQuestion } from "@/lib/import/parseText";
+import {
+  getImportRuntime,
+  getImportState,
+  resetImportSession,
+  updateImportState,
+  upsertBackgroundJob,
+  useImportSession,
+  type ImportSourceImage,
+} from "@/lib/jobs/jobStore";
 import { defaultBlindedCaption, newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
-import { extractPdfPageImages, filterExtractedPdfImages, getPageText, openPdf, renderPagePng, type ExtractedPdfImage } from "@/lib/pdf/pdfProcessor";
+import {
+  extractPdfPageImages,
+  filterExtractedPdfImages,
+  getPageText,
+  openPdf,
+  parsePageRange,
+  renderPagePng,
+  type ExtractedPdfImage,
+} from "@/lib/pdf/pdfProcessor";
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
 import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
 import { formatSourceRefLabel } from "@/lib/util/sourceRef";
 
 type Tab = "text" | "pdf" | "images";
-interface SourceImage {
-  dataUrl: string;
-  label: string;
-}
+type SourceImage = ImportSourceImage;
 
 function toPart(dataUrl: string): ImagePart {
   const m = dataUrl.match(/^data:(image\/[a-z+]+);base64,(.*)$/);
@@ -43,11 +65,70 @@ const SOURCE_ORDER: ImportSourceKind[] = ["nbme_sa", "free120", "nbme_cms", "uwo
 
 export default function ImportPage() {
   const exam = useExam();
-  const [source, setSource] = useState<ImportSourceKind>("nbme_sa");
-  const [form, setForm] = useState("");
-  const [tab, setTab] = useState<Tab>("pdf");
-  const [text, setText] = useState("");
-  const [pick, setPick] = useState<PdfPick>({ docId: null, pages: [], vision: false });
+  const st = useImportSession();
+  const {
+    source,
+    form,
+    tab,
+    text,
+    pick,
+    expPagesText,
+    expText,
+    useAiAssemble,
+    shots,
+    keyText,
+    sources,
+    drafts,
+    busy,
+    err,
+    pdfSourceRef,
+    pdfPageOffset,
+    extractPdfFigs,
+    saveFigsToReservoir,
+    extractedFigCount,
+    stitchedExpCount,
+    presetId,
+    perSection,
+    minutes,
+    combine,
+    title,
+    doTag,
+    doExplain,
+    saved,
+  } = st;
+
+  // Persistent session setters (survive tab switches and route unmounts)
+  const setSource = (v: ImportSourceKind) => updateImportState({ source: v });
+  const setForm = (v: string) => updateImportState({ form: v });
+  const setTab = (v: Tab) => updateImportState({ tab: v });
+  const setText = (v: string) => updateImportState({ text: v });
+  const setPick = (v: PdfPick | ((p: PdfPick) => PdfPick)) =>
+    updateImportState((p) => ({ ...p, pick: typeof v === "function" ? v(p.pick) : v }));
+  const setExpPagesText = (v: string) => updateImportState({ expPagesText: v });
+  const setExpText = (v: string) => updateImportState({ expText: v });
+  const setUseAiAssemble = (v: boolean) => updateImportState({ useAiAssemble: v });
+  const setShots = (v: PastedImage[]) => updateImportState({ shots: v });
+  const setKeyText = (v: string) => updateImportState({ keyText: v });
+  const setSources = (v: SourceImage[]) => updateImportState({ sources: v });
+  const setDrafts = (v: DraftQuestion[] | ((p: DraftQuestion[]) => DraftQuestion[])) =>
+    updateImportState((p) => ({ ...p, drafts: typeof v === "function" ? v(p.drafts) : v }));
+  const setBusy = (v: string | null) => updateImportState({ busy: v });
+  const setErr = (v: string | null) => updateImportState({ err: v });
+  const setPdfSourceRef = (v: SourceRef | undefined) => updateImportState({ pdfSourceRef: v });
+  const setPdfPageOffset = (v: number) => updateImportState({ pdfPageOffset: v });
+  const setExtractPdfFigs = (v: boolean) => updateImportState({ extractPdfFigs: v });
+  const setSaveFigsToReservoir = (v: boolean) => updateImportState({ saveFigsToReservoir: v });
+  const setExtractedFigCount = (v: number) => updateImportState({ extractedFigCount: v });
+  const setStitchedExpCount = (v: number) => updateImportState({ stitchedExpCount: v });
+  const setPresetId = (v: string) => updateImportState({ presetId: v });
+  const setPerSection = (v: number) => updateImportState({ perSection: v });
+  const setMinutes = (v: number) => updateImportState({ minutes: v });
+  const setCombine = (v: boolean) => updateImportState({ combine: v });
+  const setTitle = (v: string) => updateImportState({ title: v });
+  const setDoTag = (v: boolean) => updateImportState({ doTag: v });
+  const setDoExplain = (v: boolean) => updateImportState({ doExplain: v });
+  const setSaved = (v: { blocks: { id: string; title: string }[]; reservoirCount: number } | null) => updateImportState({ saved: v });
+
   useEffect(() => {
     const sel = takeSelection();
     if (sel) {
@@ -55,35 +136,17 @@ export default function ImportPage() {
       setPick((prev) => ({ ...prev, docId: sel.docId, pages: sel.pages }));
     }
   }, []);
-  const [shots, setShots] = useState<PastedImage[]>([]);
-  const [keyText, setKeyText] = useState("");
 
-  const [sources, setSources] = useState<SourceImage[]>([]);
-  const [drafts, setDrafts] = useState<DraftQuestion[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  // Ephemeral modal / crop UI state
   const [cropFor, setCropFor] = useState<{ draft: string; figure?: string; source: number } | null>(null);
   const [pickerDraft, setPickerDraft] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<BBox | undefined>();
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [figPage, setFigPage] = useState(1);
-  const [pdfSourceRef, setPdfSourceRef] = useState<SourceRef | undefined>();
-  const [pdfPageOffset, setPdfPageOffset] = useState(0);
-  const [extractPdfFigs, setExtractPdfFigs] = useState(true);
-  const [saveFigsToReservoir, setSaveFigsToReservoir] = useState(true);
-  const [extractedFigCount, setExtractedFigCount] = useState(0);
-  const sourcesRef = useRef<SourceImage[]>([]);
+  const sourcesRef = useRef<SourceImage[]>(sources);
   sourcesRef.current = sources;
 
-  const [presetId, setPresetId] = useState("nbme");
-  const preset = EXAM_PRESETS.find((p) => p.id === presetId)!;
-  const [perSection, setPerSection] = useState(preset.perSection);
-  const [minutes, setMinutes] = useState(preset.minutes);
-  const [combine, setCombine] = useState(true);
-  const [title, setTitle] = useState("");
-  const [doTag, setDoTag] = useState(false);
-  const [doExplain, setDoExplain] = useState(false);
-  const [saved, setSaved] = useState<{ blocks: { id: string; title: string }[]; reservoirCount: number } | null>(null);
+  const preset = EXAM_PRESETS.find((p) => p.id === presetId) ?? EXAM_PRESETS[0];
 
   const included = drafts.filter((d) => d.include);
   const withIssues = included.filter((d) => validateDraft(d).length > 0).length;
@@ -92,15 +155,27 @@ export default function ImportPage() {
 
   const sourceLabel = IMPORT_SOURCE_LABELS[source];
 
+  const reportImportJob = (detail: string, status: "running" | "done" | "error" = "running") => {
+    upsertBackgroundJob({
+      id: "import",
+      kind: "import",
+      title: status === "done" ? "Import ready for review" : status === "error" ? "Import error" : "Importing questions",
+      detail,
+      status,
+      href: "/import/",
+    });
+  };
+
   // ---------- Parsing ----------
   const finishParse = async (
-    parsed: (ParsedQuestion & { partial?: boolean })[],
+    parsed: (ParsedQuestion & { partial?: boolean; matchedImageIndices?: number[]; imageCaptions?: Record<string, string> })[],
     imgs: SourceImage[],
     extractedPdfImages?: { docName: string; images: ExtractedPdfImage[] },
   ) => {
-    const keyed = keyText.trim() ? applyAnswerKey(parsed, parseAnswerKey(keyText)) : parsed;
+    const curKeyText = getImportState().keyText;
+    const keyed = curKeyText.trim() ? applyAnswerKey(parsed, parseAnswerKey(curKeyText)) : parsed;
     const ds = keyed.map((p) => toDraft(p as ParsedQuestion & { partial?: boolean }));
-    // auto-crop AI-detected figures
+    // Auto-crop AI-detected figures (from rendered page screenshots)
     for (const d of ds) {
       for (const f of d.figures) {
         const src = imgs[f.sourceIndex];
@@ -112,22 +187,20 @@ export default function ImportPage() {
         }
       }
     }
-    // Map offline-extracted PDF images onto the questions spanning their page
+    // Map extracted PDF images (from Xberg native Rust or pdf.js) onto matching questions (both stem AND explanation pages!)
     let attachedCount = 0;
     if (extractedPdfImages && extractedPdfImages.images.length > 0 && ds.length > 0) {
-      for (const img of extractedPdfImages.images) {
-        let target = ds.find(
-          (d) =>
-            d.sourcePage != null &&
-            img.page >= d.sourcePage &&
-            img.page <= (d.endPage ?? d.sourcePage),
-        );
-        if (!target) {
-          // Fallback: nearest question that started on or before this page
-          const before = ds.filter((d) => d.sourcePage != null && d.sourcePage <= img.page);
-          target = before[before.length - 1] ?? (ds.length === 1 ? ds[0] : undefined);
-        }
-        if (target) {
+      const usedImgIdx = new Set<number>();
+      // 1. Honor explicit AI-matched image indices first (when Xberg + AI Smart Piece-Together ran)
+      keyed.forEach((rawQ, qi) => {
+        const matched = (rawQ as AssembledQuestion).matchedImageIndices ?? [];
+        const captions = (rawQ as AssembledQuestion).imageCaptions ?? {};
+        const target = ds[qi];
+        if (!target || !matched.length) return;
+        for (const idx of matched) {
+          const img = extractedPdfImages.images[idx];
+          if (!img || usedImgIdx.has(idx)) continue;
+          usedImgIdx.add(idx);
           target.figures.push({
             id: uid("f_"),
             sourceIndex: -1,
@@ -135,35 +208,96 @@ export default function ImportPage() {
             width: img.width,
             height: img.height,
             pdfPage: img.page,
-            caption: defaultBlindedCaption("other"),
+            caption: captions[String(idx)] || defaultBlindedCaption("other"),
             sourceRef: `${extractedPdfImages.docName} · PDF p. ${img.page}`,
           });
           attachedCount++;
         }
-      }
+      });
+      // 2. Match remaining extracted PDF images by question page range OR later explanation page range
+      extractedPdfImages.images.forEach((img, idx) => {
+        if (usedImgIdx.has(idx)) return;
+        let target = ds.find(
+          (d) =>
+            (d.sourcePage != null && img.page >= d.sourcePage && img.page <= (d.endPage ?? d.sourcePage)) ||
+            (d.explanationPage != null && img.page >= d.explanationPage && img.page <= (d.explanationEndPage ?? d.explanationPage)),
+        );
+        if (!target) {
+          const before = ds.filter(
+            (d) =>
+              (d.sourcePage != null && d.sourcePage <= img.page) ||
+              (d.explanationPage != null && d.explanationPage <= img.page),
+          );
+          target = before[before.length - 1] ?? (ds.length === 1 ? ds[0] : undefined);
+        }
+        if (target) {
+          // Avoid attaching duplicate images if Vision already cropped a figure on the same page
+          const isExpImg =
+            target.explanationPage != null &&
+            img.page >= target.explanationPage &&
+            img.page <= (target.explanationEndPage ?? target.explanationPage);
+          target.figures.push({
+            id: uid("f_"),
+            sourceIndex: -1,
+            dataUrl: img.dataUrl,
+            width: img.width,
+            height: img.height,
+            pdfPage: img.page,
+            caption: isExpImg ? "Explanation figure" : defaultBlindedCaption("other"),
+            sourceRef: `${extractedPdfImages.docName} · PDF p. ${img.page}${isExpImg ? " (explanation)" : ""}`,
+          });
+          attachedCount++;
+        }
+      });
     }
+    const expCount = ds.filter((d) => !!(d.explanation && d.explanation.trim().length > 20)).length;
     setExtractedFigCount(attachedCount);
+    setStitchedExpCount(expCount);
     setSources(imgs);
     setDrafts(ds);
     setSaved(null);
-    if (!ds.length) setErr("No questions were found. For PDFs without selectable text (scans/screenshots) use “Vision mode”.");
+    if (!ds.length) {
+      const noMsg = "No questions were found. For PDFs without selectable text (scans/screenshots) use “Vision mode” or “AI Smart Piece-Together”.";
+      setErr(noMsg);
+      reportImportJob(noMsg, "error");
+    } else {
+      reportImportJob(
+        `${ds.length} Q(s)${expCount ? ` · ${expCount} with explanations` : ""}${attachedCount ? ` · ${attachedCount} figure(s)` : ""}`,
+        "done",
+      );
+    }
   };
 
   const parse = async () => {
+    const rt = getImportRuntime();
+    rt.abortCtrl?.abort();
+    const ctrl = new AbortController();
+    rt.abortCtrl = ctrl;
+
+    const snap = getImportState();
     setErr(null);
     setExtractedFigCount(0);
-    setBusy("Reading…");
+    setStitchedExpCount(0);
+    const setStatus = (m: string) => {
+      setBusy(m);
+      reportImportJob(m, "running");
+    };
+    setStatus("Reading…");
     try {
-      if (tab === "text") {
+      if (snap.tab === "text") {
         setPdfSourceRef(undefined);
         setPdfPageOffset(0);
-        const { questions } = parseDocument(text, keyText);
+        const { questions } = parseDocument(snap.text, snap.keyText, snap.expText);
         await finishParse(questions, []);
-      } else if (tab === "pdf") {
-        if (!pick.docId || !pick.pages.length) throw new Error("Choose a PDF and pages first.");
-        const doc = await getPdfDoc(pick.docId);
+      } else if (snap.tab === "pdf") {
+        if (!snap.pick.docId || !snap.pick.pages.length) throw new Error("Choose a PDF and pages first.");
+        const doc = await getPdfDoc(snap.pick.docId);
         if (!doc) throw new Error("PDF not found.");
-        const firstPg = pick.pages[0] ?? 1;
+        const expPages = snap.expPagesText.trim() ? parsePageRange(snap.expPagesText, doc.pageCount) : [];
+        const allWantedPages = Array.from(new Set([...snap.pick.pages, ...expPages])).sort((a, b) => a - b);
+        const wantedSet = new Set(allWantedPages);
+
+        const firstPg = snap.pick.pages[0] ?? 1;
         const pageOffset = doc.pageOffset ?? 0;
         const printedPg = pageOffset ? firstPg + pageOffset : undefined;
         const ref: SourceRef = {
@@ -175,63 +309,151 @@ export default function ImportPage() {
         ref.label = formatSourceRefLabel(ref);
         setPdfSourceRef(ref);
         setPdfPageOffset(pageOffset);
+
+        // Single fast Xberg pass (on PC desktop / local xberg serve): extracts BOTH text AND native embedded images across all pages!
+        setStatus("Checking Xberg fast PDF engine…");
+        const xb = await extractPdfWithXberg(doc.blob, doc.name, {
+          extractImages: snap.extractPdfFigs,
+        });
+        if (ctrl.signal.aborted) return;
+
+        const stored = await getPageTexts(doc.id, allWantedPages);
+        const byPage = new Map(stored.map((t) => [t.page, t.text]));
+        if (xb && xb.pages.length > 0) {
+          for (const xp of xb.pages) {
+            if (xp.text.trim()) byPage.set(xp.page, xp.text);
+          }
+        }
+
         const pdf = await openPdf(doc.id, doc.blob);
+        const collectPdfImages = async (targetPages: number[]): Promise<ExtractedPdfImage[]> => {
+          if (!snap.extractPdfFigs) return [];
+          const tSet = new Set(targetPages);
+          if (xb && xb.images.length > 0) {
+            const xFiltered = filterExtractedPdfImages(
+              xb.images.filter((im) => tSet.has(im.page)),
+              targetPages.length,
+            );
+            if (xFiltered.length > 0) return xFiltered;
+          }
+          const rawImgs: ExtractedPdfImage[] = [];
+          for (let i = 0; i < targetPages.length; i++) {
+            if (ctrl.signal.aborted) break;
+            const p = targetPages[i];
+            setStatus(`Extracting embedded figures from PDF page ${p} (${i + 1}/${targetPages.length})…`);
+            try {
+              const found = await extractPdfPageImages(pdf, p);
+              rawImgs.push(...found);
+            } catch {
+              /* skip unreadable image objects on this page */
+            }
+          }
+          return filterExtractedPdfImages(rawImgs, targetPages.length);
+        };
+
         const runPdfVision = async (statusPrefix = "Reading") => {
           if (!hasKey()) {
             openSettings();
             throw new Error("Add an API key to read scanned or complex PDF pages with Vision mode.");
           }
-          if (!visionAvailable()) throw new Error("The selected provider can't read images. Pick a vision provider (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings, or turn off “Vision mode”.");
+          if (!visionAvailable()) {
+            throw new Error("The selected provider can't read images. Pick a vision provider (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings, or turn off “Vision mode”.");
+          }
           const imgs: SourceImage[] = [];
-          const all: (ParsedQuestion & { partial?: boolean })[] = [];
-          for (let i = 0; i < pick.pages.length; i += 2) {
-            const pages = pick.pages.slice(i, i + 2);
-            setBusy(`${statusPrefix} pages ${pages[0]}–${pages[pages.length - 1]} with Vision (${Math.min(i + 2, pick.pages.length)}/${pick.pages.length})…`);
+          const allQs: (ParsedQuestion & { partial?: boolean })[] = [];
+          const allExps: ParsedExplanation[] = [];
+          for (let i = 0; i < allWantedPages.length; i += 2) {
+            if (ctrl.signal.aborted) return;
+            const pagesBatch = allWantedPages.slice(i, i + 2);
+            setStatus(`${statusPrefix} pages ${pagesBatch[0]}–${pagesBatch[pagesBatch.length - 1]} with Vision (${Math.min(i + 2, allWantedPages.length)}/${allWantedPages.length})…`);
             const offset = imgs.length;
-            for (const p of pages) imgs.push({ dataUrl: `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, label: `Page ${p}` });
-            all.push(...(await transcribeImages(imgs.slice(offset).map((x) => toPart(x.dataUrl)), offset, pages[0])));
-          }
-          await finishParse(mergeAcrossBoundary(all), imgs);
-        };
-        if (pick.vision) {
-          await runPdfVision("Reading");
-        } else {
-          const stored = await getPageTexts(doc.id, pick.pages);
-          const byPage = new Map(stored.map((t) => [t.page, t.text]));
-          const missingAny = pick.pages.some((p) => !byPage.has(p) || !(byPage.get(p) ?? "").trim());
-          if (missingAny) {
-            setBusy("Extracting PDF text with Xberg…");
-            const xb = await extractPdfWithXberg(doc.blob, doc.name);
-            if (xb && xb.pages.length > 0) {
-              for (const xp of xb.pages) {
-                if (xp.text.trim() && !(byPage.get(xp.page) ?? "").trim()) {
-                  byPage.set(xp.page, xp.text);
-                }
-              }
+            for (const p of pagesBatch) {
+              imgs.push({ dataUrl: `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, label: `Page ${p}` });
             }
+            // Supply Xberg-extracted text as a precision hint alongside the page images!
+            const xbergHint = pagesBatch
+              .map((p) => {
+                const txt = byPage.get(p)?.trim();
+                return txt ? `[PDF page ${p}]\n${txt}` : "";
+              })
+              .filter(Boolean)
+              .join("\n\n");
+            const batchRes = await transcribeImagesRich(
+              imgs.slice(offset).map((x) => toPart(x.dataUrl)),
+              offset,
+              pagesBatch[0],
+              xbergHint || undefined,
+              ctrl.signal,
+            );
+            for (const q of batchRes.questions) {
+              q.sourcePage ??= pagesBatch[0];
+              q.endPage ??= pagesBatch[pagesBatch.length - 1];
+            }
+            for (const e of batchRes.explanations) {
+              e.sourcePage ??= pagesBatch[0];
+              e.endPage ??= pagesBatch[pagesBatch.length - 1];
+            }
+            allQs.push(...batchRes.questions);
+            allExps.push(...batchRes.explanations);
           }
-          const parts: string[] = [];
-          for (const p of pick.pages) {
+          if (ctrl.signal.aborted) return;
+          const merged = applyExplanations(mergeAcrossBoundary(allQs), allExps) as (ParsedQuestion & { partial?: boolean })[];
+          // Also grab any native Xberg embedded images for pages where Vision didn't return a cropped figure
+          const visionCoveredPages = new Set(merged.flatMap((q) => (q.figures?.length ? [q.sourcePage, q.endPage] : [])).filter((x): x is number => x != null));
+          const xbergExtras =
+            xb && xb.images.length > 0 && snap.extractPdfFigs
+              ? filterExtractedPdfImages(
+                  xb.images.filter((im) => wantedSet.has(im.page) && !visionCoveredPages.has(im.page)),
+                  allWantedPages.length,
+                )
+              : [];
+          await finishParse(merged, imgs, xbergExtras.length ? { docName: doc.name, images: xbergExtras } : undefined);
+        };
+
+        if (snap.pick.vision) {
+          await runPdfVision(xb ? "Reading (Xberg + Vision)" : "Reading");
+        } else {
+          // Ensure every wanted page has text (using Xberg → IndexedDB → pdf.js)
+          const pageRows: { page: number; text: string }[] = [];
+          for (const p of allWantedPages) {
             const pageText = byPage.get(p) ?? (await getPageText(pdf, p));
-            parts.push(`[PDF page ${p}]\n${pageText}`);
+            byPage.set(p, pageText);
+            pageRows.push({ page: p, text: pageText });
           }
-          const raw = parts.join("\n");
-          const sparseText = raw.replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length < 50 * pick.pages.length * 0.2;
+          const qParts = snap.pick.pages.map((p) => `[PDF page ${p}]\n${byPage.get(p) ?? ""}`);
+          const expParts = expPages.map((p) => `[PDF page ${p}]\n${byPage.get(p) ?? ""}`);
+          const raw = qParts.join("\n");
+          const expRaw = [expParts.join("\n"), snap.expText].filter((s) => s.trim()).join("\n\n");
+          const allTextLen = pageRows.map((r) => r.text).join("").replace(/\s/g, "").length;
+          const sparseText = allTextLen < 50 * allWantedPages.length * 0.2;
+
           if (sparseText) {
-            // Try Xberg with OCR if available before falling back to paid AI Vision
-            setBusy("Sparse text detected — trying local Xberg OCR…");
-            const xbOcr = await extractPdfWithXberg(doc.blob, doc.name, { ocr: true });
-            const ocrParts =
-              xbOcr && xbOcr.pages.length > 0
-                ? pick.pages.map((p) => `[PDF page ${p}]\n${xbOcr.pages.find((x) => x.page === p)?.text ?? ""}`)
-                : [];
-            const ocrRaw = ocrParts.join("\n");
-            const ocrUsable = ocrRaw.replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length >= 50 * pick.pages.length * 0.2;
-            if (ocrUsable) {
-              const { questions } = parseDocument(ocrRaw, keyText);
-              if (questions.length > 0) {
-                await finishParse(questions, []);
-                return;
+            // Try local Xberg OCR before falling back to AI Vision
+            setStatus("Sparse text detected — trying local Xberg OCR…");
+            const xbOcr = await extractPdfWithXberg(doc.blob, doc.name, { ocr: true, extractImages: snap.extractPdfFigs });
+            if (xbOcr && xbOcr.pages.length > 0) {
+              const ocrMap = new Map(xbOcr.pages.map((x) => [x.page, x.text]));
+              const ocrQ = snap.pick.pages.map((p) => `[PDF page ${p}]\n${ocrMap.get(p) ?? ""}`).join("\n");
+              const ocrE = expPages.map((p) => `[PDF page ${p}]\n${ocrMap.get(p) ?? ""}`).join("\n");
+              const ocrUsable = (ocrQ + ocrE).replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length >= 50 * allWantedPages.length * 0.2;
+              if (ocrUsable) {
+                const ocrImgs = filterExtractedPdfImages(
+                  xbOcr.images.filter((im) => wantedSet.has(im.page)),
+                  allWantedPages.length,
+                );
+                if (snap.useAiAssemble && hasKey()) {
+                  const ocrRows = allWantedPages.map((p) => ({ page: p, text: ocrMap.get(p) ?? "" }));
+                  const assembled = await smartAssembleFromXberg(ocrRows, ocrImgs, setStatus, ctrl.signal);
+                  if (assembled.questions.length > 0) {
+                    await finishParse(assembled.questions, [], { docName: doc.name, images: ocrImgs });
+                    return;
+                  }
+                }
+                const { questions } = parseDocument(ocrQ, snap.keyText, [ocrE, snap.expText].filter(Boolean).join("\n\n"));
+                if (questions.length > 0) {
+                  await finishParse(questions, [], { docName: doc.name, images: ocrImgs });
+                  return;
+                }
               }
             }
             if (hasKey() && visionAvailable()) {
@@ -239,26 +461,18 @@ export default function ImportPage() {
             } else {
               throw new Error("These pages have almost no selectable text (scanned or image-only). Add an API key or tick “Vision mode” to transcribe them.");
             }
+          } else if (snap.useAiAssemble && hasKey()) {
+            // Xberg + AI Smart Piece-Together: stitches stems, later-page explanations & exact images cleanly!
+            const extractedImages = await collectPdfImages(allWantedPages);
+            const assembled = await smartAssembleFromXberg(pageRows, extractedImages, setStatus, ctrl.signal);
+            if (ctrl.signal.aborted) return;
+            await finishParse(assembled.questions, [], { docName: doc.name, images: extractedImages });
           } else {
-            const { questions } = parseDocument(raw, keyText);
+            const { questions } = parseDocument(raw, snap.keyText, expRaw);
             if (!questions.length && hasKey() && visionAvailable()) {
               await runPdfVision("Auto-switching to Vision mode for");
             } else {
-              let extractedImages: ExtractedPdfImage[] = [];
-              if (extractPdfFigs && questions.length > 0) {
-                const rawImgs: ExtractedPdfImage[] = [];
-                for (let i = 0; i < pick.pages.length; i++) {
-                  const p = pick.pages[i];
-                  setBusy(`Extracting embedded figures from PDF page ${p} (${i + 1}/${pick.pages.length})…`);
-                  try {
-                    const found = await extractPdfPageImages(pdf, p);
-                    rawImgs.push(...found);
-                  } catch {
-                    /* skip unreadable image objects on this page */
-                  }
-                }
-                extractedImages = filterExtractedPdfImages(rawImgs, pick.pages.length);
-              }
+              const extractedImages = questions.length > 0 ? await collectPdfImages(allWantedPages) : [];
               await finishParse(questions, [], { docName: doc.name, images: extractedImages });
             }
           }
@@ -266,23 +480,34 @@ export default function ImportPage() {
       } else {
         setPdfSourceRef(undefined);
         setPdfPageOffset(0);
-        if (!shots.length) throw new Error("Paste or drop screenshots first.");
+        if (!snap.shots.length) throw new Error("Paste or drop screenshots first.");
         if (!hasKey()) {
           openSettings();
           throw new Error("Screenshots are read by your AI model — add an API key first.");
         }
-        if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model (Gemini, OpenAI, Anthropic…) in Settings.");
-        const imgs = shots.map((s, i) => ({ dataUrl: s.dataUrl, label: s.name || `Screenshot ${i + 1}` }));
-        const all: (ParsedQuestion & { partial?: boolean })[] = [];
+        if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings.");
+        const imgs = snap.shots.map((s, i) => ({ dataUrl: s.dataUrl, label: s.name || `Screenshot ${i + 1}` }));
+        const allQs: (ParsedQuestion & { partial?: boolean })[] = [];
+        const allExps: ParsedExplanation[] = [];
         for (let i = 0; i < imgs.length; i += 2) {
-          setBusy(`Transcribing screenshots ${i + 1}–${Math.min(i + 2, imgs.length)} of ${imgs.length}…`);
-          all.push(...(await transcribeImages(imgs.slice(i, i + 2).map((x) => toPart(x.dataUrl)), i)));
+          if (ctrl.signal.aborted) return;
+          setStatus(`Transcribing screenshots ${i + 1}–${Math.min(i + 2, imgs.length)} of ${imgs.length}…`);
+          const batchRes = await transcribeImagesRich(imgs.slice(i, i + 2).map((x) => toPart(x.dataUrl)), i, undefined, undefined, ctrl.signal);
+          allQs.push(...batchRes.questions);
+          allExps.push(...batchRes.explanations);
         }
-        await finishParse(mergeAcrossBoundary(all), imgs);
+        if (ctrl.signal.aborted) return;
+        const stitched = applyExplanations(mergeAcrossBoundary(allQs), allExps) as (ParsedQuestion & { partial?: boolean })[];
+        await finishParse(stitched, imgs);
       }
     } catch (e) {
-      setErr((e as Error).message);
+      if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
+        const msg = (e as Error).message;
+        setErr(msg);
+        reportImportJob(msg, "error");
+      }
     } finally {
+      if (rt.abortCtrl === ctrl) rt.abortCtrl = null;
       setBusy(null);
     }
   };
@@ -410,6 +635,7 @@ export default function ImportPage() {
     let reservoirCount = 0;
     try {
       setBusy("Saving…");
+      reportImportJob(`Saving ${list.length} question(s)…`, "running");
       const groups: { title: string; drafts: DraftQuestion[]; multi: boolean }[] = [];
       if (combine && list.length > perSection) groups.push({ title: baseTitle, drafts: list, multi: true });
       else
@@ -438,13 +664,18 @@ export default function ImportPage() {
       setSaved({ blocks: out, reservoirCount });
       if (doTag && hasKey()) {
         setBusy(`Tagging systems & topics with AI (0/${allQs.length})…`);
-        const tagged = await tagQuestions(allQs, exam, (n) => setBusy(`Tagging systems & topics with AI (${n}/${allQs.length})…`));
+        reportImportJob(`Tagging 0/${allQs.length} Q(s)…`, "running");
+        const tagged = await tagQuestions(allQs, exam, (n) => {
+          setBusy(`Tagging systems & topics with AI (${n}/${allQs.length})…`);
+          reportImportJob(`Tagging ${n}/${allQs.length} Q(s)…`, "running");
+        });
         await putMany("questions", tagged);
         allQs.splice(0, allQs.length, ...tagged);
       }
       if (doExplain && hasKey()) {
         for (let i = 0; i < allQs.length; i++) {
           setBusy(`Writing UWorld-style explanations (${i + 1}/${allQs.length})…`);
+          reportImportJob(`Writing explanation ${i + 1}/${allQs.length}…`, "running");
           try {
             const { explanation, keyNote } = await explainImported(allQs[i]);
             await putOne("questions", { ...allQs[i], explanation, explanationStatus: "generated", keyNote });
@@ -453,8 +684,11 @@ export default function ImportPage() {
           }
         }
       }
+      reportImportJob(`Saved ${allQs.length} question(s) in ${out.length} block(s)`, "done");
     } catch (e) {
-      setErr((e as Error).message);
+      const msg = (e as Error).message;
+      setErr(msg);
+      reportImportJob(msg, "error");
     } finally {
       setBusy(null);
     }
@@ -464,16 +698,23 @@ export default function ImportPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      <header>
-        <h1 className="text-2xl font-bold">Import questions</h1>
-        <p className="text-sm text-app-muted">
-          Bring in NBME self-assessments, Free 120, shelf forms, UWorld, AMBOSS or any similar-style questions from PDFs, screenshots or pasted text, then take them in the
-          exam simulator ({EXAM_LABELS[exam]}). Text PDFs are parsed on your device for free; scans and screenshots are read by your AI model.
-        </p>
-        <p className="mt-1 text-xs text-app-muted">
-          Only import material you have access to. Imported questions stay on this device (and in backups you export) — nothing is uploaded except the pages you send to your
-          own AI provider for reading.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="max-w-3xl">
+          <h1 className="text-2xl font-bold">Import questions</h1>
+          <p className="text-sm text-app-muted">
+            Bring in NBME self-assessments, Free 120, shelf forms, UWorld, AMBOSS or any similar-style questions from PDFs, screenshots or pasted text, then take them in the
+            exam simulator ({EXAM_LABELS[exam]}). Later-page explanations &amp; embedded figures are automatically extracted and stitched onto each question.
+          </p>
+          <p className="mt-1 text-xs text-app-muted">
+            Only import material you have access to. Imported questions stay on this device (and in backups you export) — nothing is uploaded except the pages you send to your
+            own AI provider for reading.
+          </p>
+        </div>
+        {(drafts.length > 0 || saved) && !busy && (
+          <button type="button" className={btn.ghost} onClick={resetImportSession}>
+            New import
+          </button>
+        )}
       </header>
 
       {/* Step 1: source & input */}
@@ -522,9 +763,27 @@ export default function ImportPage() {
         </div>
 
         {tab === "pdf" && (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <PdfRangePicker value={pick} onChange={setPick} what="a question PDF (UWorld Q&A, AMBOSS, NBME form…)" autoSelectAllMax={120} />
-            {!pick.vision && (
+
+            {pick.docId && (
+              <label className="block rounded-lg border border-app-border bg-app-bg/40 px-3 py-2.5 text-sm">
+                <span className="mb-1 block font-medium">
+                  Later explanation pages in this PDF <span className="font-normal text-app-muted">(optional — if explanations are in a separate back section)</span>
+                </span>
+                <input
+                  className={input}
+                  value={expPagesText}
+                  onChange={(e) => setExpPagesText(e.target.value)}
+                  placeholder="e.g. 12-25 (or leave blank if already included in the Pages range above)"
+                />
+                <span className="mt-1 block text-xs text-app-muted">
+                  Already selected a single range covering both questions and explanations (e.g. 1-25)? Leave this blank — later-page Answers &amp; Explanations are stitched automatically.
+                </span>
+              </label>
+            )}
+
+            <div className="space-y-2">
               <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
                 <input
                   type="checkbox"
@@ -534,15 +793,34 @@ export default function ImportPage() {
                 />
                 <span>
                   <span className="font-medium">Extract embedded PDF figures automatically</span>{" "}
-                  <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good">$0 · Offline</span>
+                  <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good">⚡ Xberg / Offline</span>
                   <span className="mt-0.5 block text-xs text-app-muted">
-                    Pulls clinical images, ECGs, pathology photos, and charts directly out of UWorld/AMBOSS/NBME PDFs, filters out watermarks &amp; logos, attaches them to matching questions, and can save them to your Media Reservoir.
+                    Uses native Rust Xberg image extraction on PC (with pdf.js fallback) to pull ECGs, pathology, radiology &amp; explanation diagrams, filters out logos/watermarks, and attaches them to matching questions.
                   </span>
                 </span>
               </label>
-            )}
+
+              {!pick.vision && (
+                <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={useAiAssemble}
+                    onChange={(e) => setUseAiAssemble(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">AI Smart Piece-Together (Xberg + AI)</span>{" "}
+                    <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">Messy PDFs</span>
+                    <span className="mt-0.5 block text-xs text-app-muted">
+                      Feeds Xberg&apos;s fast extracted text + embedded image inventory to your AI model to cleanly stitch tricky layouts, multi-page explanations, and exact figure matches (faster &amp; cheaper than Vision-only).
+                    </span>
+                  </span>
+                </label>
+              )}
+            </div>
+
             <p className="text-xs text-app-muted">
-              Digital UWorld/AMBOSS/NBME PDFs parse offline at $0 (with embedded images). If a PDF is scanned or can&apos;t be parsed as text, Vision mode kicks in automatically when an API key is set — or tick Vision mode above to force AI page reading.
+              Digital UWorld/AMBOSS/NBME PDFs parse offline at $0 (with embedded images &amp; later-page explanations). Tick <strong>Vision mode</strong> above to send rendered pages + Xberg text hints to your vision model so it sees every layout, highlight, and diagram directly.
             </p>
           </div>
         )}
@@ -550,25 +828,48 @@ export default function ImportPage() {
           <div>
             <ImageDropzone images={shots} onChange={setShots} active={tab === "images"} />
             <p className="mt-2 text-xs text-app-muted">
-              Paste (Ctrl+V) or drop question screenshots in order. UWorld/AMBOSS review screens work too — the correct answer and explanation are captured when visible.
-              Highlights, strike-throughs and toolbars are ignored.
+              Paste (Ctrl+V) or drop question &amp; explanation screenshots in order. UWorld/AMBOSS review screens and separate explanation screenshots are automatically stitched onto matching questions.
             </p>
           </div>
         )}
         {tab === "text" && (
-          <textarea className={`${input} h-56 font-mono text-xs`} value={text} onChange={(e) => setText(e.target.value)} placeholder={"1. A 45-year-old man…\nWhich of the following…?\nA. …\nB. …\n\nAnswer: B"} />
+          <div className="space-y-3">
+            <textarea className={`${input} h-56 font-mono text-xs`} value={text} onChange={(e) => setText(e.target.value)} placeholder={"1. A 45-year-old man…\nWhich of the following…?\nA. …\nB. …\n\nAnswer: B"} />
+            <details className="text-sm" open={!!expText}>
+              <summary className="cursor-pointer font-medium">Separate explanations text (optional)</summary>
+              <textarea
+                className={`${input} mt-2 h-28 font-mono text-xs`}
+                value={expText}
+                onChange={(e) => setExpText(e.target.value)}
+                placeholder={"1. Correct Answer: B. Explanation text…\n2. Correct Answer: A. Explanation text…"}
+              />
+            </details>
+          </div>
         )}
 
         <details className="text-sm" open={!!keyText}>
           <summary className="cursor-pointer font-medium">Answer key (optional)</summary>
           <textarea className={`${input} mt-2 h-20 font-mono text-xs`} value={keyText} onChange={(e) => setKeyText(e.target.value)} placeholder={"1:C 2:A 3:E …  or one per line: 1. C"} />
-          <p className="mt-1 text-xs text-app-muted">An “Answer Key” page at the end of a PDF (or UWorld/AMBOSS ✓ markers) is detected automatically. Keys here override it.</p>
+          <p className="mt-1 text-xs text-app-muted">An “Answer Key” / “Answers &amp; Explanations” section at the end of a PDF (or UWorld/AMBOSS ✓ markers) is detected automatically. Keys here override it.</p>
         </details>
 
         <div className="flex flex-wrap items-center gap-3">
           <button className={btn.primary} onClick={() => void parse()} disabled={!!busy}>
             {busy ?? "Find questions"}
           </button>
+          {busy && (
+            <button
+              type="button"
+              className={btn.secondary}
+              onClick={() => {
+                getImportRuntime().abortCtrl?.abort();
+                setBusy(null);
+                reportImportJob("Import stopped", "error");
+              }}
+            >
+              Stop
+            </button>
+          )}
           {err && <span className="text-sm text-app-bad">{err}</span>}
         </div>
       </section>
@@ -580,6 +881,7 @@ export default function ImportPage() {
             <h2 className="text-lg font-semibold">Review {drafts.length} question(s)</h2>
             <span className="text-sm text-app-muted">
               {included.length} included · {withIssues} need attention · {missingKey} without key
+              {stitchedExpCount > 0 ? ` · ${stitchedExpCount} with explanations` : ""}
               {extractedFigCount > 0 ? ` · ${extractedFigCount} PDF figure(s) extracted` : ""}
             </span>
             <label className="ml-auto flex items-center gap-1.5 text-sm">

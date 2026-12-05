@@ -23,11 +23,27 @@ export interface ParsedQuestion {
   /** PDF page where the question begins/ends when parsed from page-annotated PDF text */
   sourcePage?: number;
   endPage?: number;
+  /** PDF page range where a later-page explanation for this question appears (for attaching explanation images) */
+  explanationPage?: number;
+  explanationEndPage?: number;
   /** Optional metadata extracted locally from UWorld/AMBOSS headers (0 AI tokens) */
   systemHint?: string;
   topicHint?: string;
   educationalObjective?: string;
   warnings: string[];
+}
+
+export interface ParsedExplanation {
+  number?: number;
+  externalId?: string;
+  correct?: string;
+  explanation: string;
+  educationalObjective?: string;
+  systemHint?: string;
+  topicHint?: string;
+  sourcePage?: number;
+  endPage?: number;
+  figures?: ParsedFigure[];
 }
 
 const FURNITURE: RegExp[] = [
@@ -136,8 +152,10 @@ function splitQuestions(lines: string[]): Chunk[] {
       const m = l.match(/^\s*(\d{1,3})\s*[.)]\s+(\S.*)$/);
       if (m) {
         const n = Number(m[1]);
-        // Accept only the next number in sequence (lab lists and numbered steps inside a stem stay put).
-        if ((lastNum === 0 && n <= 200) || n === lastNum + 1) {
+        // Accept next number in sequence, OR a restart at 1 once ≥2 items exist (later-page Explanations section!).
+        const isNext = (lastNum === 0 && n <= 200) || n === lastNum + 1;
+        const isRestart = n === 1 && lastNum >= 2 && chunks.length >= 1;
+        if (isNext || isRestart) {
           start({ number: n, lines: [m[2]] });
           lastNum = n;
           continue;
@@ -283,14 +301,164 @@ function tidy(text: string): string {
     .trim();
 }
 
+function parseExplanationChunk(c: Chunk): ParsedExplanation | null {
+  const joined = c.lines.join("\n");
+  if (!joined.trim()) return null;
+  let correct: string | undefined;
+  // Leading "B. ..." or "(B) ..." or "Correct Answer: B"
+  const leading = joined.match(/^\s*(?:correct\s+answer\s*(?:is|:|-)?\s*)?\(?([A-J])\)?(?:\s*[.):\-–]\s+|\s+is\s+(?:the\s+)?correct\b)/i);
+  if (leading) correct = leading[1].toUpperCase();
+  if (!correct) {
+    for (const r of ANSWER_RES) {
+      const m = joined.match(r);
+      if (m) {
+        correct = m[1].toUpperCase();
+        break;
+      }
+    }
+  }
+  const systemHint = joined.match(/^\s*(?:system|organ\s+system)\s*:\s*([^\n]{2,60})/im)?.[1]?.trim();
+  const topicHint = joined.match(/^\s*topic\s*:\s*([^\n]{2,100})/im)?.[1]?.trim();
+  const objective = joined
+    .match(/(?:educational\s+objective|learning\s+objective|bottom\s+line)\s*:?\s*\n?([\s\S]{15,500}?)(?:\n\s*\n|\n\s*(?:references?|subject|system|topic|copyright)\s*:|$)/i)?.[1]
+    ?.replace(/\s+/g, " ")
+    .trim();
+
+  const expStart = joined.search(/^\s*explanation\b\s*:?/im);
+  const body = tidy(expStart >= 0 ? joined.slice(expStart).replace(/^\s*explanation\b\s*:?/i, "") : joined);
+  if (!correct && body.length < 30) return null;
+  return {
+    number: c.number,
+    externalId: c.externalId,
+    correct,
+    explanation: body,
+    ...(objective ? { educationalObjective: objective } : {}),
+    ...(systemHint ? { systemHint } : {}),
+    ...(topicHint ? { topicHint } : {}),
+    sourcePage: c.sourcePage,
+    endPage: c.endPage,
+  };
+}
+
+/** Parses a standalone Answers & Explanations section (later PDF pages or pasted explanations). */
+export function parseExplanationsText(raw: string): ParsedExplanation[] {
+  const lines = cleanLines(raw);
+  const chunks: Chunk[] = [];
+  let cur: Chunk | null = null;
+  let currentPage: number | undefined;
+  const start = (c: Chunk) => {
+    if (cur && cur.lines.join("").trim()) chunks.push(cur);
+    cur = { ...c, sourcePage: c.sourcePage ?? currentPage, endPage: currentPage };
+  };
+  for (const l of lines) {
+    const pg = l.match(/^@@PAGE (\d+)@@$/);
+    if (pg) {
+      currentPage = Number(pg[1]);
+      continue;
+    }
+    const item = l.match(/^@@Q (\d+)@@$/);
+    if (item) {
+      start({ number: Number(item[1]), lines: [] });
+      continue;
+    }
+    const id = l.match(/^@@ID (\d+)@@$/);
+    if (id) {
+      if (cur && !(cur as Chunk).lines.join("").trim()) (cur as Chunk).externalId = id[1];
+      else start({ externalId: id[1], lines: [] });
+      continue;
+    }
+    // Match "1. Correct Answer: B...", "Q1. B — ...", "#1: ...", "Question 1 Explanation: ...", "Item 1. B..."
+    const m = l.match(/^\s*(?:(?:question|item|q)\s*#?\s*|#)?(\d{1,3})\s*(?:[.):\-–]|(?:\s+explanation\s*:?))\s*(.*)$/i);
+    if (m) {
+      const n = Number(m[1]);
+      const rest = (m[2] ?? "").trim();
+      // Guard against numbered prose lists inside an explanation (require either answer/explanation cue, fresh start, or sequential number)
+      const prevNum = cur?.number ?? 0;
+      const looksLikeExpHeader =
+        /^(?:(?:the\s+)?correct\s+answer|answer|explanation|choice\s+[a-j]|\(?[A-J]\)\s|(?=[A-J][.):\-–]\s))/i.test(rest) ||
+        !rest ||
+        n === prevNum + 1 ||
+        (prevNum === 0 && n <= 200);
+      if (n >= 1 && n <= 300 && looksLikeExpHeader) {
+        start({ number: n, lines: rest ? [rest] : [] });
+        continue;
+      }
+    }
+    if (!cur) cur = { lines: [], sourcePage: currentPage, endPage: currentPage };
+    (cur as Chunk).lines.push(l);
+    if (l.trim() && currentPage != null) {
+      if ((cur as Chunk).sourcePage == null) (cur as Chunk).sourcePage = currentPage;
+      (cur as Chunk).endPage = currentPage;
+    }
+  }
+  if (cur && (cur as Chunk).lines.join("").trim()) chunks.push(cur);
+
+  const out: ParsedExplanation[] = [];
+  for (const c of chunks) {
+    const parsed = parseExplanationChunk(c);
+    if (parsed && (parsed.number != null || parsed.externalId)) out.push(parsed);
+  }
+  return out;
+}
+
+/** Stitches parsed later-page explanations (answer key, full rationale, objective, figures, page range) onto matching questions. */
+export function applyExplanations(qs: ParsedQuestion[], exps: ParsedExplanation[]): ParsedQuestion[] {
+  if (!exps.length) return qs;
+  const byExtId = new Map<string, ParsedExplanation>();
+  const byNum = new Map<number, ParsedExplanation>();
+  for (const e of exps) {
+    if (e.externalId) byExtId.set(e.externalId, e);
+    if (e.number != null && !byNum.has(e.number)) byNum.set(e.number, e);
+  }
+  return qs.map((q, i) => {
+    const match = (q.externalId ? byExtId.get(q.externalId) : undefined) ?? byNum.get(q.number ?? i + 1);
+    if (!match) return q;
+    const validLetter = match.correct && q.choices.some((c) => c.id === match.correct) ? match.correct : undefined;
+    const nextCorrect = q.correct ?? validLetter;
+    const mergedExp =
+      match.explanation && (!q.explanation || match.explanation.length > q.explanation.length)
+        ? match.explanation
+        : q.explanation;
+    const mergedFigures = [...(q.figures ?? []), ...(match.figures ?? [])];
+    return {
+      ...q,
+      correct: nextCorrect,
+      explanation: mergedExp,
+      educationalObjective: q.educationalObjective ?? match.educationalObjective,
+      systemHint: q.systemHint ?? match.systemHint,
+      topicHint: q.topicHint ?? match.topicHint,
+      explanationPage: q.explanationPage ?? match.sourcePage,
+      explanationEndPage: q.explanationEndPage ?? match.endPage ?? match.sourcePage,
+      ...(mergedFigures.length ? { figures: mergedFigures } : {}),
+      warnings: nextCorrect ? q.warnings.filter((w) => !w.startsWith("No answer")) : q.warnings,
+    };
+  });
+}
+
 export function parseQuestionsText(raw: string): ParsedQuestion[] {
   const chunks = splitQuestions(cleanLines(raw));
   const out: ParsedQuestion[] = [];
+  const trailingExplanations: ParsedExplanation[] = [];
   for (const c of chunks) {
     const opts: { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string; markedCorrect?: string } | null =
       findOptions(c.lines) ?? findInlineOptions(c.lines);
     const warnings: string[] = [];
     if (!opts) {
+      // Option-less numbered chunk after questions have already started: likely a later-page explanation!
+      const alreadyHasMatch =
+        (c.externalId && out.some((q) => q.externalId === c.externalId)) ||
+        (c.number != null && out.some((q, idx) => (q.number ?? idx + 1) === c.number));
+      const joined = c.lines.join("\n");
+      const looksLikeExplanation =
+        alreadyHasMatch ||
+        /\b(?:correct\s+answer|explanation|educational\s+objective|choice\s+[a-j]\s+is\s+(?:correct|incorrect))\b/i.test(joined);
+      if (looksLikeExplanation && (c.number != null || c.externalId)) {
+        const exp = parseExplanationChunk(c);
+        if (exp) {
+          trailingExplanations.push(exp);
+          continue;
+        }
+      }
       // Not a question (cover page, key page, stray text) unless it looks like one.
       if (c.number && c.lines.join(" ").includes("?")) {
         const { stem, leadIn } = splitLeadIn(tidy(c.lines.join("\n")));
@@ -346,7 +514,7 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
       warnings,
     });
   }
-  return out;
+  return applyExplanations(out, trailingExplanations);
 }
 
 /** Parses keys like "1:C 2:A", "1. C\n2. A", "1-C, 2-A", or a two-column "1 C 2 A" table. */
@@ -371,24 +539,60 @@ export function applyAnswerKey(qs: ParsedQuestion[], key: Record<number, string>
   });
 }
 
+const TRAILING_SECTION_RE =
+  /(?:^|\n)\s*(?:answers?\s+(?:and|&)\s+explanations?|answer\s+key(?:\s+(?:and|&)\s+explanations?)?|answer\s+explanations?|explanations?\s+and\s+answers?|correct\s+answers?|solutions?\s*(?:&|and)?\s*explanations?|answers?\s*:\s*(?=\n)|key\s*:\s*(?=\n))/i;
+
 /** Finds an answer-key page at the end of a document ("Answer Key" heading followed by n–letter pairs). */
 export function extractEmbeddedKey(raw: string): Record<number, string> {
-  const i = raw.search(/answer\s+key|answers?\s*:\s*\n|key\s*:\s*\n/i);
+  const i = raw.search(TRAILING_SECTION_RE);
   if (i < 0) return {};
   const key = parseAnswerKey(raw.slice(i));
-  return Object.keys(key).length >= 5 ? key : {};
+  return Object.keys(key).length >= 2 ? key : {};
 }
 
-/** Whole-document parse: strips a trailing answer-key section, parses questions and applies the key. */
-export function parseDocument(raw: string, extraKey = ""): { questions: ParsedQuestion[]; keyCount: number } {
+/**
+ * Whole-document parse: detects any trailing Answer Key / Explanations section on later PDF pages,
+ * parses BOTH the compact answer key AND full multi-page explanations from it (instead of dropping them),
+ * and stitches everything cleanly onto the questions.
+ */
+export function parseDocument(
+  raw: string,
+  extraKey = "",
+  extraExplanations = "",
+): { questions: ParsedQuestion[]; keyCount: number; explanationCount: number } {
   let body = raw;
   let key: Record<number, string> = {};
-  const embedded = extractEmbeddedKey(raw);
-  if (Object.keys(embedded).length) {
-    key = embedded;
-    body = raw.slice(0, raw.search(/answer\s+key|answers?\s*:\s*\n|key\s*:\s*\n/i));
+  const explanations: ParsedExplanation[] = [];
+
+  const splitIdx = raw.search(TRAILING_SECTION_RE);
+  if (splitIdx > 0) {
+    const prefix = raw.slice(0, splitIdx);
+    const lastPageMatches = [...prefix.matchAll(/\[PDF page (\d+)\]/gi)];
+    const activePageTag = lastPageMatches.length ? `[PDF page ${lastPageMatches[lastPageMatches.length - 1][1]}]\n` : "";
+    const tail = activePageTag + raw.slice(splitIdx);
+    const tailExps = parseExplanationsText(tail);
+    const tailKey = parseAnswerKey(tail);
+    // Treat as a split Answer/Explanation section only if it genuinely yields explanations or ≥2 keys
+    // AND the prefix actually contains questions (don't split on an inline "Explanation:" inside Q1!).
+    const prefixHasOptions = /\n\s*A\s*[.)]\s+\S/.test(prefix) || /\n\s*A\s{2,}\S/.test(prefix);
+    if (prefixHasOptions && (tailExps.length >= 1 || Object.keys(tailKey).length >= 2)) {
+      body = prefix;
+      explanations.push(...tailExps);
+      if (Object.keys(tailKey).length >= 2) key = tailKey;
+    }
+  }
+
+  if (extraExplanations.trim()) {
+    explanations.push(...parseExplanationsText(extraExplanations));
+    const extraExpKeys = parseAnswerKey(extraExplanations);
+    if (Object.keys(extraExpKeys).length >= 1) key = { ...key, ...extraExpKeys };
   }
   if (extraKey.trim()) key = { ...key, ...parseAnswerKey(extraKey) };
-  const questions = applyAnswerKey(parseQuestionsText(body), key);
-  return { questions, keyCount: Object.keys(key).length };
+
+  let questions = parseQuestionsText(body);
+  if (explanations.length) questions = applyExplanations(questions, explanations);
+  if (Object.keys(key).length) questions = applyAnswerKey(questions, key);
+
+  const explanationCount = questions.filter((q) => !!(q.explanation && q.explanation.trim().length > 20)).length;
+  return { questions, keyCount: Object.keys(key).length, explanationCount };
 }

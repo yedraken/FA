@@ -2,12 +2,21 @@
 
 import { activeAiConfig } from "../ai/client";
 import { callJson, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
-import { explainImportedPrompt, explainImportedSystem, tagPrompt, tagSystem, VISION_IMPORT_SYSTEM, visionImportPrompt } from "../ai/prompts/importer";
+import {
+  explainImportedPrompt,
+  explainImportedSystem,
+  tagPrompt,
+  tagSystem,
+  VISION_IMPORT_SYSTEM,
+  visionImportPrompt,
+  XBERG_ASSEMBLE_SYSTEM,
+  xbergAssemblePrompt,
+} from "../ai/prompts/importer";
 import { coerceDiscipline, coerceSystem, coerceYieldTag } from "../ai/schemas";
 import type { Exam, Explanation, PhysicianTask, Question } from "../types";
 import { LETTERS } from "../util/id";
 import { clampBox } from "./figures";
-import type { ParsedQuestion } from "./parseText";
+import { applyExplanations, type ParsedExplanation, type ParsedQuestion } from "./parseText";
 
 const str = (x: unknown) => (typeof x === "string" ? x : x == null ? "" : String(x));
 
@@ -15,31 +24,69 @@ export function visionAvailable(): boolean {
   return PROVIDERS[activeAiConfig().provider].vision;
 }
 
-/** Transcribes a batch of ≤4 images, splitting automatically if output limit or timeout hits. imageOffset maps local indexes back to the caller's image list. */
-export async function transcribeImages(images: ImagePart[], imageOffset: number, firstPage?: number): Promise<(ParsedQuestion & { partial?: boolean })[]> {
+export interface VisionBatchResult {
+  questions: (ParsedQuestion & { partial?: boolean })[];
+  explanations: ParsedExplanation[];
+}
+
+function parseRawFigures(rawFigs: unknown, imageCount: number, imageOffset: number) {
+  return (Array.isArray(rawFigs) ? rawFigs : [])
+    .map((f) => {
+      const fo = (f ?? {}) as Record<string, unknown>;
+      const bb = Array.isArray(fo.bbox) ? (fo.bbox as unknown[]).map(Number) : [];
+      if (bb.length !== 4) return null;
+      const idx = Math.min(Math.max(0, imageCount - 1), Math.max(0, Number(fo.imageIndex) || 0));
+      return { imageIndex: imageOffset + idx, bbox: clampBox(bb as [number, number, number, number]), caption: str(fo.caption) || undefined };
+    })
+    .filter((f): f is NonNullable<typeof f> => !!f);
+}
+
+/** Transcribes a batch of ≤4 images (plus optional Xberg text hint), capturing both questions AND later-page explanations. */
+export async function transcribeImagesRich(
+  images: ImagePart[],
+  imageOffset: number,
+  firstPage?: number,
+  xbergHintText?: string,
+  signal?: AbortSignal,
+): Promise<VisionBatchResult> {
   const cfg = activeAiConfig();
-  if (!PROVIDERS[cfg.provider].vision) throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic…) in Settings, or use text import.`);
-  let raw: { questions?: unknown[] };
+  if (!PROVIDERS[cfg.provider].vision) {
+    throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings, or use text import.`);
+  }
+  let raw: { questions?: unknown[]; explanations?: unknown[] };
   try {
-    raw = await callJson<{ questions?: unknown[] }>(cfg, {
+    raw = await callJson<{ questions?: unknown[]; explanations?: unknown[] }>(cfg, {
       system: VISION_IMPORT_SYSTEM,
-      prompt: visionImportPrompt(images.length, firstPage),
+      prompt: visionImportPrompt(images.length, firstPage, xbergHintText),
       images,
       maxTokens: 20000,
       thinkingBudget: 1024,
       reasoningEffort: "low",
       timeoutMs: 150_000,
+      signal,
     });
   } catch (e) {
     if (images.length > 1 && e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout")) {
       const mid = Math.ceil(images.length / 2);
-      const left = await transcribeImages(images.slice(0, mid), imageOffset, firstPage);
-      const right = await transcribeImages(images.slice(mid), imageOffset + mid, firstPage != null ? firstPage + mid : undefined);
-      return mergeAcrossBoundary([...left, ...right]);
+      const left = await transcribeImagesRich(images.slice(0, mid), imageOffset, firstPage, xbergHintText, signal);
+      const right = await transcribeImagesRich(
+        images.slice(mid),
+        imageOffset + mid,
+        firstPage != null ? firstPage + mid : undefined,
+        xbergHintText,
+        signal,
+      );
+      return {
+        questions: mergeAcrossBoundary([...left.questions, ...right.questions]),
+        explanations: [...left.explanations, ...right.explanations],
+      };
     }
     throw e;
   }
-  const out: (ParsedQuestion & { partial?: boolean })[] = [];
+
+  const questions: (ParsedQuestion & { partial?: boolean })[] = [];
+  const explanations: ParsedExplanation[] = [];
+
   for (const r of raw.questions ?? []) {
     const o = (r ?? {}) as Record<string, unknown>;
     const choices = (Array.isArray(o.choices) ? o.choices : [])
@@ -50,31 +97,186 @@ export async function transcribeImages(images: ImagePart[], imageOffset: number,
       })
       .filter((c) => LETTERS.includes(c.id));
     const correct = str(o.correct).trim().toUpperCase().slice(0, 1);
-    const figures = (Array.isArray(o.figures) ? o.figures : [])
-      .map((f) => {
-        const fo = (f ?? {}) as Record<string, unknown>;
-        const bb = Array.isArray(fo.bbox) ? (fo.bbox as unknown[]).map(Number) : [];
-        if (bb.length !== 4) return null;
-        const idx = Math.min(images.length - 1, Math.max(0, Number(fo.imageIndex) || 0));
-        return { imageIndex: imageOffset + idx, bbox: clampBox(bb as [number, number, number, number]), caption: str(fo.caption) || undefined };
-      })
-      .filter((f): f is NonNullable<typeof f> => !!f);
+    const figures = parseRawFigures(o.figures, images.length, imageOffset);
+    const num = Number(o.number) || undefined;
+    const externalId = str(o.externalId).trim() || undefined;
+    const explanation = str(o.explanation).trim() || undefined;
+    const educationalObjective = str(o.educationalObjective).trim() || undefined;
+    const stem = str(o.stem).trim();
+    const leadIn = str(o.leadIn).trim();
+
+    // If the model returned an explanation-only block inside "questions" (no choices, no stem/leadIn), capture it as an explanation!
+    if (!choices.length && !leadIn && explanation && (num != null || externalId)) {
+      explanations.push({
+        number: num,
+        externalId,
+        correct: LETTERS.includes(correct) ? correct : undefined,
+        explanation,
+        educationalObjective,
+        figures,
+      });
+      continue;
+    }
+
     const q: ParsedQuestion & { partial?: boolean } = {
-      number: Number(o.number) || undefined,
-      externalId: str(o.externalId) || undefined,
-      stem: str(o.stem).trim(),
-      leadIn: str(o.leadIn).trim(),
+      number: num,
+      externalId,
+      stem,
+      leadIn,
       choices,
       correct: choices.some((c) => c.id === correct) ? correct : undefined,
-      explanation: str(o.explanation).trim() || undefined,
+      explanation,
+      educationalObjective,
       figures,
       partial: o.partial === true,
       warnings: [],
     };
     if (!q.stem && !q.leadIn && !choices.length) continue;
-    out.push(q);
+    questions.push(q);
   }
-  return out;
+
+  for (const e of raw.explanations ?? []) {
+    const o = (e ?? {}) as Record<string, unknown>;
+    const num = Number(o.number) || undefined;
+    const externalId = str(o.externalId).trim() || undefined;
+    const correct = str(o.correct).trim().toUpperCase().slice(0, 1);
+    const explanation = str(o.explanation).trim();
+    const educationalObjective = str(o.educationalObjective).trim() || undefined;
+    const figures = parseRawFigures(o.figures, images.length, imageOffset);
+    if (!explanation && !LETTERS.includes(correct)) continue;
+    explanations.push({
+      number: num,
+      externalId,
+      correct: LETTERS.includes(correct) ? correct : undefined,
+      explanation,
+      educationalObjective,
+      figures,
+    });
+  }
+
+  return { questions, explanations };
+}
+
+/** Back-compatible wrapper returning stitched questions from transcribeImagesRich. */
+export async function transcribeImages(images: ImagePart[], imageOffset: number, firstPage?: number): Promise<(ParsedQuestion & { partial?: boolean })[]> {
+  const { questions, explanations } = await transcribeImagesRich(images, imageOffset, firstPage);
+  return applyExplanations(questions, explanations) as (ParsedQuestion & { partial?: boolean })[];
+}
+
+export interface AssembledQuestion extends ParsedQuestion {
+  matchedImageIndices?: number[];
+  imageCaptions?: Record<string, string>;
+}
+
+/**
+ * Pieces together questions, later-page explanations, answer keys, and extracted PDF images
+ * from fast Xberg text using your configured AI model. Works in chunks so long PDFs stay reliable.
+ */
+export async function smartAssembleFromXberg(
+  pages: { page: number; text: string }[],
+  images: { page: number; width: number; height: number }[],
+  onStatus?: (msg: string) => void,
+  signal?: AbortSignal,
+): Promise<{ questions: AssembledQuestion[]; explanations: ParsedExplanation[] }> {
+  const cfg = activeAiConfig();
+  const MAX_CHARS = 18_000;
+  const batches: { pages: { page: number; text: string }[]; text: string }[] = [];
+  let curPages: { page: number; text: string }[] = [];
+  let curLen = 0;
+  for (const p of pages) {
+    const chunk = `[PDF page ${p.page}]\n${p.text}`;
+    if (curPages.length > 0 && curLen + chunk.length > MAX_CHARS) {
+      batches.push({ pages: curPages, text: curPages.map((x) => `[PDF page ${x.page}]\n${x.text}`).join("\n\n") });
+      curPages = [];
+      curLen = 0;
+    }
+    curPages.push(p);
+    curLen += chunk.length;
+  }
+  if (curPages.length > 0) {
+    batches.push({ pages: curPages, text: curPages.map((x) => `[PDF page ${x.page}]\n${x.text}`).join("\n\n") });
+  }
+
+  const allQuestions: AssembledQuestion[] = [];
+  const allExplanations: ParsedExplanation[] = [];
+
+  for (let b = 0; b < batches.length; b++) {
+    if (signal?.aborted) break;
+    const batch = batches[b];
+    const pageSet = new Set(batch.pages.map((p) => p.page));
+    const batchImgs = images
+      .map((im, idx) => ({ idx, ...im }))
+      .filter((im) => pageSet.has(im.page));
+    onStatus?.(`AI piecing together Xberg pages ${batch.pages[0].page}–${batch.pages[batch.pages.length - 1].page} (chunk ${b + 1}/${batches.length})…`);
+    const raw = await callJson<{ questions?: unknown[]; explanations?: unknown[] }>(cfg, {
+      system: XBERG_ASSEMBLE_SYSTEM,
+      prompt: xbergAssemblePrompt(batch.text, batchImgs),
+      maxTokens: 16000,
+      thinkingBudget: 1024,
+      reasoningEffort: "low",
+      timeoutMs: 150_000,
+      signal,
+    });
+    for (const r of raw.questions ?? []) {
+      const o = (r ?? {}) as Record<string, unknown>;
+      const choices = (Array.isArray(o.choices) ? o.choices : [])
+        .map((c, i) => {
+          const co = (c ?? {}) as Record<string, unknown>;
+          const id = str(co.id).trim().toUpperCase().slice(0, 1) || LETTERS[i];
+          return { id, text: str(co.text).trim() };
+        })
+        .filter((c) => LETTERS.includes(c.id) && c.text);
+      const correct = str(o.correct).trim().toUpperCase().slice(0, 1);
+      const matchedImageIndices = Array.isArray(o.matchedImageIndices)
+        ? o.matchedImageIndices.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < images.length)
+        : [];
+      const imageCaptions: Record<string, string> = {};
+      if (o.imageCaptions && typeof o.imageCaptions === "object") {
+        for (const [k, v] of Object.entries(o.imageCaptions as Record<string, unknown>)) {
+          if (typeof v === "string" && v.trim()) imageCaptions[k] = v.trim();
+        }
+      }
+      const q: AssembledQuestion = {
+        number: Number(o.number) || undefined,
+        externalId: str(o.externalId).trim() || undefined,
+        sourcePage: Number(o.sourcePage) || batch.pages[0].page,
+        endPage: Number(o.endPage) || Number(o.sourcePage) || batch.pages[batch.pages.length - 1].page,
+        stem: str(o.stem).trim(),
+        leadIn: str(o.leadIn).trim(),
+        choices,
+        correct: choices.some((c) => c.id === correct) ? correct : undefined,
+        explanation: str(o.explanation).trim() || undefined,
+        educationalObjective: str(o.educationalObjective).trim() || undefined,
+        systemHint: str(o.systemHint).trim() || undefined,
+        topicHint: str(o.topicHint).trim() || undefined,
+        matchedImageIndices,
+        imageCaptions,
+        warnings: [],
+      };
+      if (q.stem || q.leadIn || choices.length) allQuestions.push(q);
+    }
+    for (const e of raw.explanations ?? []) {
+      const o = (e ?? {}) as Record<string, unknown>;
+      const num = Number(o.number) || undefined;
+      const externalId = str(o.externalId).trim() || undefined;
+      const correct = str(o.correct).trim().toUpperCase().slice(0, 1);
+      const explanation = str(o.explanation).trim();
+      const educationalObjective = str(o.educationalObjective).trim() || undefined;
+      if (!explanation && !LETTERS.includes(correct)) continue;
+      allExplanations.push({
+        number: num,
+        externalId,
+        correct: LETTERS.includes(correct) ? correct : undefined,
+        explanation,
+        educationalObjective,
+        sourcePage: batch.pages[0].page,
+        endPage: batch.pages[batch.pages.length - 1].page,
+      });
+    }
+  }
+
+  const stitched = applyExplanations(allQuestions, allExplanations) as AssembledQuestion[];
+  return { questions: stitched, explanations: allExplanations };
 }
 
 /** Merges a question cut at a page/screenshot boundary into the previous one. */
@@ -90,6 +292,7 @@ export function mergeAcrossBoundary<T extends ParsedQuestion & { partial?: boole
         choices: prev.choices.length ? prev.choices : q.choices,
         correct: prev.correct ?? q.correct,
         explanation: prev.explanation ?? q.explanation,
+        educationalObjective: prev.educationalObjective ?? q.educationalObjective,
         figures: [...(prev.figures ?? []), ...(q.figures ?? [])],
         partial: false,
       };

@@ -8,6 +8,7 @@ import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { PROVIDER_LABELS } from "@/lib/ai/providers";
 import { getAll } from "@/lib/db/qbankDb";
 import { setExam, useExam } from "@/lib/exam";
+import { dismissBackgroundJob, useBackgroundJobs } from "@/lib/jobs/jobStore";
 import { EXAM_LABELS, type Exam } from "@/lib/types";
 
 type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "blocks" | "library" | "review" | "notes" | "stats" | "more";
@@ -162,6 +163,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [due, setDue] = useState(0);
+  const bgJobs = useBackgroundJobs();
 
   useEffect(() => {
     try {
@@ -299,6 +301,46 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="space-y-2 border-t border-app-border p-3">
+          {bgJobs.length > 0 && (
+            <div className="space-y-1.5" aria-label="Background tasks">
+              {bgJobs.slice(0, 3).map((job) => (
+                <div
+                  key={job.id}
+                  className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                    job.status === "running"
+                      ? "border-app-accent/40 bg-app-accent-soft/70 text-app-accent"
+                      : job.status === "done"
+                        ? "border-app-good/40 bg-app-good-soft text-app-good"
+                        : "border-app-bad/40 bg-red-500/10 text-app-bad"
+                  }`}
+                >
+                  <span
+                    className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
+                      job.status === "running"
+                        ? "animate-pulse bg-app-accent"
+                        : job.status === "done"
+                          ? "bg-app-good"
+                          : "bg-app-bad"
+                    }`}
+                  />
+                  <Link href={job.href} prefetch={false} className="min-w-0 flex-1 hover:underline">
+                    <span className="block truncate font-semibold">{job.title}</span>
+                    <span className="block truncate text-[11px] opacity-85">{job.detail}</span>
+                  </Link>
+                  {job.status !== "running" && (
+                    <button
+                      type="button"
+                      onClick={() => dismissBackgroundJob(job.id)}
+                      className="shrink-0 px-1 text-current opacity-70 hover:opacity-100"
+                      aria-label={`Dismiss ${job.title}`}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setOpen(true)}
@@ -373,6 +415,27 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>{keyed ? "AI" : "Key"}</span>
           </button>
         </div>
+        {bgJobs.length > 0 && (
+          <div className="border-t border-app-border bg-app-bg/90 px-3 py-1.5">
+            {bgJobs.slice(0, 1).map((job) => (
+              <div key={job.id} className="mx-auto flex max-w-5xl items-center gap-2 text-xs">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    job.status === "running" ? "animate-pulse bg-app-accent" : job.status === "done" ? "bg-app-good" : "bg-app-bad"
+                  }`}
+                />
+                <Link href={job.href} prefetch={false} className="min-w-0 flex-1 truncate font-medium text-app-text">
+                  {job.title}: <span className="text-app-muted">{job.detail}</span>
+                </Link>
+                {job.status !== "running" && (
+                  <button type="button" className="px-1 text-app-muted" onClick={() => dismissBackgroundJob(job.id)} aria-label="Dismiss">
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </header>
 
       {/* Main Content */}

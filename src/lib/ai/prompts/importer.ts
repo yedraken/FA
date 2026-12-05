@@ -6,7 +6,7 @@ import { ORGAN_SYSTEMS, STEP2_SYSTEMS, DISCIPLINES, YIELD_TAGS } from "../../typ
 import { JSON_ONLY } from "./nbmeRules";
 import { examRules } from "./step2Prompts";
 
-export const VISION_IMPORT_SYSTEM = `You transcribe USMLE-style multiple-choice questions from screenshots or scanned pages (NBME self-assessments, USMLE Free 120, NBME shelf/CMS forms, UWorld, AMBOSS and similar banks).
+export const VISION_IMPORT_SYSTEM = `You transcribe USMLE-style multiple-choice questions AND later-page answer/explanation sections from screenshots or scanned PDF pages (NBME self-assessments, USMLE Free 120, NBME shelf/CMS forms, UWorld, AMBOSS and similar banks).
 
 Rules:
 - Transcribe VERBATIM into clean NBME/UWorld exam format (vignette stem, bolded lead-in question, plain A–J choices). Do not paraphrase, fix, shorten, summarise or "improve" anything. Keep units, lab values, punctuation and line breaks of tables.
@@ -14,16 +14,48 @@ Rules:
 - A stem's lab table becomes plain lines like "Hemoglobin 10.2 g/dL".
 - Options: keep the original letters (A, B, C… up to J — including AMBOSS circled badges Ⓐ–Ⓙ). Do not include trailing "×" icons or peer percentages in option text. Do not reorder.
 - If the image shows the answer (a review/explanation screen, a check mark, "Correct answer: C", a highlighted correct option, an answer key), set "correct". Do NOT guess the answer yourself — if it isn't shown, leave "correct" empty.
-- If an explanation / educational objective is visible, transcribe it into "explanation" verbatim (markdown allowed for its tables/bullets).
+- If an explanation / educational objective is visible next to a question, transcribe it into "explanation" and "educationalObjective" verbatim (markdown allowed for its tables/bullets).
+- LATER-PAGE EXPLANATIONS: If any attached page is an Answer Key or Explanations page (numbered answers/explanations for earlier questions WITHOUT repeating the full A–E choices), DO NOT skip it! Transcribe every numbered explanation into the "explanations" array with its "number" (and "externalId" if shown), "correct" letter, verbatim "explanation", "educationalObjective", and any explanation "figures" (diagrams, tables, histology shown in the explanation).
 - Figures (ECG, X-ray, CT, histology, gross photo, graph, pedigree, diagram, table rendered as an image): add an entry to "figures" with the 0-based image index and a TIGHT normalised bounding box [x0, y0, x1, y1] (0–1, origin top-left) around the figure only — no surrounding text or UI.
-- A question can continue from one image to the next (stem on image 1, options on image 2): merge it into one question. A question that starts before the first image or is cut off at the end gets "partial": true.
+- A question (or explanation) can continue from one image to the next (stem on image 1, options on image 2): merge it into one entry. A question that starts before the first image or is cut off at the end gets "partial": true.
 - If a printed question number or Question Id is visible, return it in "number" / "externalId".
 ${JSON_ONLY}
 Shape:
-{"questions":[{"number":12,"externalId":"","stem":"…","leadIn":"Which of the following…?","choices":[{"id":"A","text":"…"}],"correct":"","explanation":"","figures":[{"imageIndex":0,"bbox":[0.1,0.3,0.6,0.7],"caption":"ECG"}],"partial":false}]}`;
+{"questions":[{"number":12,"externalId":"","stem":"…","leadIn":"Which of the following…?","choices":[{"id":"A","text":"…"}],"correct":"","explanation":"","educationalObjective":"","figures":[{"imageIndex":0,"bbox":[0.1,0.3,0.6,0.7],"caption":"ECG"}],"partial":false}],"explanations":[{"number":12,"externalId":"","correct":"B","explanation":"…","educationalObjective":"…","figures":[]}]}`;
 
-export function visionImportPrompt(nImages: number, firstPage?: number): string {
-  return `${nImages} image(s) attached${firstPage ? ` (PDF pages ${firstPage}–${firstPage + nImages - 1}, in order)` : " (in order)"}. Transcribe every complete question. Return the JSON.`;
+export function visionImportPrompt(nImages: number, firstPage?: number, xbergHintText?: string): string {
+  const header = `${nImages} image(s) attached${firstPage ? ` (PDF pages ${firstPage}–${firstPage + nImages - 1}, in order)` : " (in order)"}. Transcribe every question AND any answer-key / explanation sections verbatim.`;
+  if (!xbergHintText?.trim()) return `${header} Return the JSON.`;
+  return `${header}
+
+Fast local text extracted by Xberg for these exact pages (use it to verify exact lab values, wording, and spelling — trust the images for layout, visual highlights, and figure bounding boxes):
+---
+${xbergHintText.slice(0, 24_000)}
+---
+Return the JSON.`;
+}
+
+export const XBERG_ASSEMBLE_SYSTEM = `You assemble USMLE-style multiple-choice questions, later-page explanations, answer keys, and extracted PDF figures from fast Xberg-extracted PDF text into clean NBME/UWorld exam format.
+
+Rules:
+- Preserve stems, lead-ins, choices (A–J), and explanations VERBATIM. Do not invent facts or guess answers that aren't in the text.
+- Strip UI furniture, headers, footers, page numbers, watermarks, peer percentages, and strike-out icons.
+- Match every later-page explanation / answer key entry to its exact question by Question Number or Question Id, merging "correct", "explanation", and "educationalObjective".
+- An inventory of embedded PDF images is provided with 0-based image indices and PDF page numbers (e.g. "Image #0 — PDF p. 2 (640x480)"). Put each image index that belongs to a question (either in its stem or its explanation) into "matchedImageIndices" for that question, along with a short blinded clinical caption in "imageCaptions" (object mapping index string to caption, e.g. {"0": "Histopathology specimen"}).
+- If a chunk only contains explanations for questions from earlier chunks, return them in "explanations" instead of dropping them.
+${JSON_ONLY}
+Shape:
+{"questions":[{"number":1,"externalId":"","sourcePage":1,"endPage":1,"stem":"…","leadIn":"…","choices":[{"id":"A","text":"…"}],"correct":"B","explanation":"…","educationalObjective":"…","systemHint":"","topicHint":"","matchedImageIndices":[0],"imageCaptions":{"0":"Chest radiograph"}}],"explanations":[{"number":1,"externalId":"","correct":"B","explanation":"…","educationalObjective":"…","matchedImageIndices":[]}]}`;
+
+export function xbergAssemblePrompt(pageText: string, imageList: { idx: number; page: number; width: number; height: number }[]): string {
+  const imgBlock = imageList.length
+    ? `\nEmbedded PDF images available on these pages:\n${imageList.map((im) => `- Image #${im.idx}: PDF page ${im.page} (${im.width}×${im.height})`).join("\n")}\n`
+    : "";
+  return `Extract and piece together all questions, choices, answers, later-page explanations, and image matches from this Xberg-extracted PDF text:${imgBlock}
+---
+${pageText}
+---
+Return the JSON.`;
 }
 
 export function tagSystem(exam: Exam): string {

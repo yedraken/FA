@@ -41,6 +41,15 @@ import {
   type Source,
   type TaskMixPreset,
 } from "@/lib/types";
+import {
+  getCreateRuntime,
+  getCreateState,
+  resetCreateSession,
+  updateCreateState,
+  upsertBackgroundJob,
+  useCreateSession,
+  type CreateSlotStatus,
+} from "@/lib/jobs/jobStore";
 import { chunkText, mapLimit } from "@/lib/util/async";
 import { uid } from "@/lib/util/id";
 import { enrichExtractedFacts, formatSourceRefLabel, type PdfEnrichContext } from "@/lib/util/sourceRef";
@@ -64,15 +73,7 @@ const FORMAT_OPTIONS: Record<Exam, { id: ItemFormat; label: string; hint: string
 
 const DEFAULT_FORMATS: Record<Exam, ItemFormat[]> = { step1: ["vignette", "ehr", "arrow"], step2ck: ["vignette", "ehr", "abstract"] };
 
-interface SlotStatus {
-  plan: BlueprintPlan;
-  state: "planning" | "media" | "queued" | "writing" | "done" | "error";
-  error?: string;
-  questionIds?: string[];
-  repaired?: boolean;
-  mediaTitle?: string;
-  statusNote?: string;
-}
+type SlotStatus = CreateSlotStatus;
 
 function dataUrlToPart(dataUrl: string): ImagePart {
   const m = dataUrl.match(/^data:(image\/[a-z+]+);base64,(.*)$/);
@@ -100,61 +101,92 @@ export default function CreatePage() {
   const router = useRouter();
   const ai = useAiSettings();
   const exam = useExam();
-  const [tab, setTab] = useState<Tab>("text");
-  const [snippets, setSnippets] = useState<SourceSnippet[]>(() => [newSnippet("step1")]);
+  const cs = useCreateSession();
+  const {
+    tab,
+    snippets,
+    topic,
+    topicDiscipline,
+    pdfPick,
+    images,
+    extracting,
+    extractErrors,
+    facts,
+    sourceTitle,
+    sourceId,
+    pinnedMedia,
+    settings,
+    blockTitle,
+    phase,
+    genError,
+    genStatus,
+    genLog,
+    genStartedAt,
+    bpProgress,
+    slots,
+    generatedMap,
+    openSlots: openSlotsArr,
+    revealGenAnswers,
+  } = cs;
+
   const text = useMemo(() => combineSnippets(snippets), [snippets]);
-  const [topic, setTopic] = useState("");
-  const [topicDiscipline, setTopicDiscipline] = useState<Discipline | "">("");
-  const [pdfPick, setPdfPick] = useState<PdfPick>({ docId: null, pages: [], vision: true });
-  const [images, setImages] = useState<PastedImage[]>([]);
-
-  const [extracting, setExtracting] = useState<{ done: number; total: number } | null>(null);
-  const [extractErrors, setExtractErrors] = useState<string[]>([]);
-  const [facts, setFacts] = useState<ExtractedFact[]>([]);
-  const [sourceTitle, setSourceTitle] = useState("");
-  const [sourceId, setSourceId] = useState<string | null>(null);
-
+  const openSlots = useMemo(() => new Set(openSlotsArr), [openSlotsArr]);
   const [reservoirPool, setReservoirPool] = useState<MediaItem[]>([]);
-  const [pinnedMedia, setPinnedMedia] = useState<MediaItem[]>([]);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [genElapsedSec, setGenElapsedSec] = useState(() =>
+    genStartedAt && (phase === "blueprint" || phase === "writing") ? Math.max(0, Math.floor((Date.now() - genStartedAt) / 1000)) : 0,
+  );
 
-  const [settings, setSettings] = useState<BlockSettings>({
-    count: 10,
-    uworldPercent: 50,
-    nichePercent: 50,
-    formats: DEFAULT_FORMATS.step1,
-    mode: "tutor",
-    llmReview: false,
-    fastMode: false,
-    exam: "step1",
-    step2: { taskMix: "official", discipline: "all", injectEthicsQI: true },
-    useReservoirImages: true,
-    autoSearchOnlineImages: false,
-    generateGraphs: true,
-  });
+  // Persistent session setters (survive tab switches and route unmounts)
+  const setTab = (v: Tab) => updateCreateState({ tab: v });
+  const setSnippets = (v: SourceSnippet[] | ((p: SourceSnippet[]) => SourceSnippet[])) =>
+    updateCreateState((p) => ({ ...p, snippets: typeof v === "function" ? v(p.snippets) : v }));
+  const setTopic = (v: string) => updateCreateState({ topic: v });
+  const setTopicDiscipline = (v: Discipline | "") => updateCreateState({ topicDiscipline: v });
+  const setPdfPick = (v: PdfPick) => updateCreateState({ pdfPick: v });
+  const setImages = (v: PastedImage[]) => updateCreateState({ images: v });
+  const setExtracting = (v: { done: number; total: number } | null | ((p: { done: number; total: number } | null) => { done: number; total: number } | null)) =>
+    updateCreateState((p) => ({ ...p, extracting: typeof v === "function" ? v(p.extracting) : v }));
+  const setExtractErrors = (v: string[]) => updateCreateState({ extractErrors: v });
+  const setFacts = (v: ExtractedFact[] | ((p: ExtractedFact[]) => ExtractedFact[])) =>
+    updateCreateState((p) => ({ ...p, facts: typeof v === "function" ? v(p.facts) : v }));
+  const setSourceTitle = (v: string | ((p: string) => string)) =>
+    updateCreateState((p) => ({ ...p, sourceTitle: typeof v === "function" ? v(p.sourceTitle) : v }));
+  const setSourceId = (v: string | null) => updateCreateState({ sourceId: v });
+  const setPinnedMedia = (v: MediaItem[] | ((p: MediaItem[]) => MediaItem[])) =>
+    updateCreateState((p) => ({ ...p, pinnedMedia: typeof v === "function" ? v(p.pinnedMedia) : v }));
+  const setSettings = (v: BlockSettings | ((p: BlockSettings) => BlockSettings)) =>
+    updateCreateState((p) => ({ ...p, settings: typeof v === "function" ? v(p.settings) : v }));
+  const setBlockTitle = (v: string | ((p: string) => string)) =>
+    updateCreateState((p) => ({ ...p, blockTitle: typeof v === "function" ? v(p.blockTitle) : v }));
+  const setPhase = (v: "idle" | "blueprint" | "writing" | "done") => updateCreateState({ phase: v });
+  const setGenError = (v: string | null) => updateCreateState({ genError: v });
+  const setGenStatus = (v: string) => updateCreateState({ genStatus: v });
+  const setGenLog = (v: { t: string; msg: string }[] | ((p: { t: string; msg: string }[]) => { t: string; msg: string }[])) =>
+    updateCreateState((p) => ({ ...p, genLog: typeof v === "function" ? v(p.genLog) : v }));
+  const setGenStartedAt = (v: number | null) => updateCreateState({ genStartedAt: v });
+  const setBpProgress = (v: { done: number; total: number } | null) => updateCreateState({ bpProgress: v });
+  const setSlots = (v: SlotStatus[] | ((p: SlotStatus[]) => SlotStatus[])) =>
+    updateCreateState((p) => ({ ...p, slots: typeof v === "function" ? v(p.slots) : v }));
+  const setGeneratedMap = (v: Record<string, Question> | ((p: Record<string, Question>) => Record<string, Question>)) =>
+    updateCreateState((p) => ({ ...p, generatedMap: typeof v === "function" ? v(p.generatedMap) : v }));
+  const setOpenSlots = (v: Set<number> | ((p: Set<number>) => Set<number>)) =>
+    updateCreateState((p) => {
+      const next = typeof v === "function" ? v(new Set(p.openSlots)) : v;
+      return { ...p, openSlots: [...next] };
+    });
+  const setRevealGenAnswers = (v: boolean) => updateCreateState({ revealGenAnswers: v });
 
   // Switching exam swaps the extraction schema, categories and formats.
   useEffect(() => {
-    setSettings((s) => (s.exam === exam ? s : { ...s, exam, formats: DEFAULT_FORMATS[exam] }));
-    setFacts((fs) => fs.filter((f) => examOfKind(f.kind) === exam));
-    setSnippets((sn) => sn.map((x) => (x.text.trim() ? x : { ...x, kind: newSnippet(exam).kind })));
+    const cur = getCreateState();
+    if (cur.phase === "blueprint" || cur.phase === "writing" || cur.extracting) return;
+    if (cur.settings.exam !== exam) {
+      setSettings((s) => (s.exam === exam ? s : { ...s, exam, formats: DEFAULT_FORMATS[exam] }));
+      setFacts((fs) => fs.filter((f) => examOfKind(f.kind) === exam));
+      setSnippets((sn) => sn.map((x) => (x.text.trim() ? x : { ...x, kind: newSnippet(exam).kind })));
+    }
   }, [exam]);
-  const [blockTitle, setBlockTitle] = useState("");
-  const [phase, setPhase] = useState<"idle" | "blueprint" | "writing" | "done">("idle");
-  const [genError, setGenError] = useState<string | null>(null);
-  const [genStatus, setGenStatus] = useState<string>("");
-  const [genLog, setGenLog] = useState<{ t: string; msg: string }[]>([]);
-  const [genStartedAt, setGenStartedAt] = useState<number | null>(null);
-  const [genElapsedSec, setGenElapsedSec] = useState(0);
-  const [bpProgress, setBpProgress] = useState<{ done: number; total: number } | null>(null);
-  const [slots, setSlots] = useState<SlotStatus[]>([]);
-  const [generatedMap, setGeneratedMap] = useState<Record<string, Question>>({});
-  const [openSlots, setOpenSlots] = useState<Set<number>>(() => new Set());
-  const [revealGenAnswers, setRevealGenAnswers] = useState(false);
-  const blockRef = useRef<Block | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const extractAbortRef = useRef<AbortController | null>(null);
-  const slotMediaRef = useRef<Map<number, MediaItem>>(new Map());
 
   // Hand-off from PDF library, Stats ("Drill weak topics"), or Media Reservoir ("Create Q").
   useEffect(() => {
@@ -243,35 +275,54 @@ export default function CreatePage() {
   // ---------- Topic / blueprint-only mode ----------
   const planTopic = async () => {
     if (!topic.trim()) return;
-    extractAbortRef.current?.abort();
+    const rt = getCreateRuntime();
+    rt.extractAbortCtrl?.abort();
     const ctrl = new AbortController();
-    extractAbortRef.current = ctrl;
+    rt.extractAbortCtrl = ctrl;
     setExtractErrors([]);
     setExtracting({ done: 0, total: 1 });
+    upsertBackgroundJob({
+      id: "create",
+      kind: "create",
+      title: "Drafting testable facts",
+      detail: topic.slice(0, 48),
+      status: "running",
+      href: "/create/",
+    });
     try {
       const r = await topicPlan(topic, exam, topicDiscipline || undefined, ctrl.signal);
       if (ctrl.signal.aborted) return;
-      const merged = mergeFacts([facts, r.facts]);
+      const merged = mergeFacts([getCreateState().facts, r.facts]);
       setFacts(merged);
-      const title = sourceTitle || r.sourceTitle || topic.slice(0, 80);
+      const title = getCreateState().sourceTitle || r.sourceTitle || topic.slice(0, 80);
       setSourceTitle(title);
-      if (!blockTitle) setBlockTitle(title);
+      if (!getCreateState().blockTitle) setBlockTitle(title);
       if (step2 && topicDiscipline) setSettings((s) => ({ ...s, step2: { ...s.step2!, discipline: topicDiscipline } }));
+      upsertBackgroundJob({
+        id: "create",
+        kind: "create",
+        title: "Facts ready",
+        detail: `${merged.length} testable fact(s) drafted`,
+        status: "done",
+        href: "/create/",
+      });
     } catch (e) {
       if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
         setExtractErrors([(e as Error).message]);
+        upsertBackgroundJob({ id: "create", kind: "create", title: "Extraction failed", detail: (e as Error).message, status: "error", href: "/create/" });
       }
     } finally {
-      if (extractAbortRef.current === ctrl) extractAbortRef.current = null;
+      if (rt.extractAbortCtrl === ctrl) rt.extractAbortCtrl = null;
       setExtracting(null);
     }
   };
 
   // ---------- Stage 1 ----------
   const extract = async () => {
-    extractAbortRef.current?.abort();
+    const rt = getCreateRuntime();
+    rt.extractAbortCtrl?.abort();
     const ctrl = new AbortController();
-    extractAbortRef.current = ctrl;
+    rt.extractAbortCtrl = ctrl;
     setExtractErrors([]);
     const nextSourceId = uid("src");
     const jobs: { text: string; images: ImagePart[]; label: string; pdfMeta?: PdfEnrichContext }[] = [];
@@ -373,12 +424,23 @@ export default function CreatePage() {
     const savedSourceText = [pastedText, pdfText, ...visionTexts].filter(Boolean).join("\n\n");
     const firstSnippetLabel = snippets.find((x) => x.text.trim())?.label?.trim();
     setExtracting({ done: 0, total: jobs.length });
+    upsertBackgroundJob({
+      id: "create",
+      kind: "create",
+      title: "Extracting testable facts",
+      detail: `0/${jobs.length} source chunks…`,
+      status: "running",
+      href: "/create/",
+      done: 0,
+      total: jobs.length,
+    });
     const errors: string[] = [];
+    let completed = 0;
     const results = await mapLimit(jobs, 2, async (job) => {
       if (ctrl.signal.aborted) return null;
       try {
         const res = await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam, ctrl.signal);
-        const fallbackLabel = sourceTitle || firstSnippetLabel || res.sourceTitle || job.label || "Imported material";
+        const fallbackLabel = getCreateState().sourceTitle || firstSnippetLabel || res.sourceTitle || job.label || "Imported material";
         return {
           ...res,
           facts: enrichExtractedFacts(res.facts, {
@@ -394,23 +456,52 @@ export default function CreatePage() {
         }
         return null;
       } finally {
+        completed++;
         setExtracting((p) => (p ? { ...p, done: p.done + 1 } : p));
+        upsertBackgroundJob({
+          id: "create",
+          kind: "create",
+          title: "Extracting testable facts",
+          detail: `${completed}/${jobs.length} source chunks…`,
+          status: "running",
+          href: "/create/",
+          done: completed,
+          total: jobs.length,
+        });
       }
     });
-    if (extractAbortRef.current === ctrl) extractAbortRef.current = null;
+    if (rt.extractAbortCtrl === ctrl) rt.extractAbortCtrl = null;
     setExtracting(null);
     setExtractErrors(errors);
     if (ctrl.signal.aborted) return;
     const ok = results.filter((r): r is NonNullable<typeof r> => !!r);
-    if (!ok.length) return;
-    const merged = mergeFacts([facts.filter((f) => f.custom || f.sourceLabel === "Topic mode"), ...ok.map((r) => r.facts)]);
+    if (!ok.length) {
+      upsertBackgroundJob({
+        id: "create",
+        kind: "create",
+        title: "Extraction finished with errors",
+        detail: errors[0] || "No facts extracted",
+        status: "error",
+        href: "/create/",
+      });
+      return;
+    }
+    const merged = mergeFacts([getCreateState().facts.filter((f) => f.custom || f.sourceLabel === "Topic mode"), ...ok.map((r) => r.facts)]);
     setFacts(merged);
-    const title = sourceTitle || ok[0].sourceTitle;
+    const title = getCreateState().sourceTitle || ok[0].sourceTitle;
     setSourceTitle(title);
-    if (!blockTitle) setBlockTitle(title);
+    if (!getCreateState().blockTitle) setBlockTitle(title);
     const src: Source = { id: nextSourceId, title, createdAt: Date.now(), text: savedSourceText.slice(0, 200_000), imageCount: images.length, facts: merged };
     await putOne("sources", src);
     setSourceId(src.id);
+    upsertBackgroundJob({
+      id: "create",
+      kind: "create",
+      title: "Facts extracted",
+      detail: `${merged.length} testable fact(s) ready in Create`,
+      status: "done",
+      href: "/create/",
+    });
   };
 
   const pushLog = (msg: string) => {
@@ -434,15 +525,17 @@ export default function CreatePage() {
     signal: AbortSignal,
     mediaCtx?: { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> },
   ) => {
-    const fact = slotFact(plan, facts);
+    const rt = getCreateRuntime();
+    const curState = getCreateState();
+    const fact = slotFact(plan, curState.facts);
     if (!fact) {
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "error", error: "Fact no longer exists" } : x)));
       return;
     }
 
-    let attachedMedia = slotMediaRef.current.get(index);
+    let attachedMedia = rt.slotMedia.get(index);
     if (!attachedMedia && mediaCtx) {
-      if (settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
+      if (curState.settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
         const match = matchReservoirMedia(
           {
             title: fact.title,
@@ -458,11 +551,11 @@ export default function CreatePage() {
           attachedMedia = match;
           mediaCtx.usedIds.add(match.id);
           if (match.sourceRef) mediaCtx.usedRefs.add(match.sourceRef);
-          slotMediaRef.current.set(index, match);
+          rt.slotMedia.set(index, match);
           pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${match.title}”`);
         }
       }
-      if (!attachedMedia && settings.autoSearchOnlineImages) {
+      if (!attachedMedia && curState.settings.autoSearchOnlineImages) {
         setSlots((prev) =>
           prev.map((x, i) => (i === index ? { ...x, plan, state: "media", statusNote: "Searching Wikimedia / Open-i…" } : x)),
         );
@@ -488,7 +581,7 @@ export default function CreatePage() {
             mediaCtx.pool.unshift(found);
             setReservoirPool((prev) => (prev.some((m) => m.id === found.id) ? prev : [found, ...prev]));
           }
-          slotMediaRef.current.set(index, found);
+          rt.slotMedia.set(index, found);
           pushLog(`Slot ${index + 1}: found & cached online exhibit “${found.title}”`);
         }
       }
@@ -502,9 +595,9 @@ export default function CreatePage() {
       ),
     );
     try {
-      const r = await writeOne(plan, fact, settings.llmReview, {
+      const r = await writeOne(plan, fact, curState.settings.llmReview, {
         attachedMedia,
-        allowGraphs: settings.generateGraphs !== false,
+        allowGraphs: curState.settings.generateGraphs !== false,
         signal,
         onStatus: (m) => {
           pushLog(`Slot ${index + 1}: ${m}`);
@@ -512,10 +605,11 @@ export default function CreatePage() {
         },
       });
       if (signal.aborted) return;
-      const block = blockRef.current!;
+      const block = getCreateState().block!;
       const qs: Question[] = r.questions.map((x) => ({ ...x, blockId: block.id }));
-      block.questionIds = [...block.questionIds, ...qs.map((q) => q.id)];
-      await saveBlockWithQuestions({ ...block }, qs);
+      const nextBlock: Block = { ...block, questionIds: [...block.questionIds, ...qs.map((q) => q.id)] };
+      updateCreateState({ block: nextBlock });
+      await saveBlockWithQuestions(nextBlock, qs);
       setGeneratedMap((prev) => {
         const next = { ...prev };
         for (const q of qs) next[q.id] = q;
@@ -528,6 +622,18 @@ export default function CreatePage() {
             : x,
         ),
       );
+      const after = getCreateState();
+      const readyNow = after.slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
+      upsertBackgroundJob({
+        id: "create",
+        kind: "create",
+        title: `Generating ${nextBlock.title}`,
+        detail: `${readyNow}/${after.slots.length} Qs ready…`,
+        status: "running",
+        href: "/create/",
+        done: readyNow,
+        total: after.slots.length,
+      });
       pushLog(`Slot ${index + 1}: ready (${fact.title.slice(0, 48)})`);
     } catch (e) {
       if (signal.aborted || (e as Error).name === "AbortError") return;
@@ -538,6 +644,8 @@ export default function CreatePage() {
   };
 
   const generate = async () => {
+    const rt = getCreateRuntime();
+    rt.abortCtrl?.abort();
     setGenError(null);
     setGenLog([]);
     setGeneratedMap({});
@@ -548,7 +656,7 @@ export default function CreatePage() {
     setBpProgress(null);
 
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    rt.abortCtrl = ctrl;
 
     const selectedFacts = facts.filter((f) => f.selected);
     const runSettings: BlockSettings = { ...settings, exam };
@@ -565,8 +673,19 @@ export default function CreatePage() {
       kind: "generated",
       exam,
     };
-    blockRef.current = block;
+    updateCreateState({ block });
     await saveBlockWithQuestions(block, []);
+
+    upsertBackgroundJob({
+      id: "create",
+      kind: "create",
+      title: `Generating ${block.title}`,
+      detail: runSettings.fastMode ? `0/${skeletonPlans.length} Qs (fast mode)…` : `Planning blueprint for ${skeletonPlans.length} Qs…`,
+      status: "running",
+      href: "/create/",
+      done: 0,
+      total: skeletonPlans.length,
+    });
 
     const mediaMap = new Map<number, MediaItem>();
     const usedIds = new Set<string>();
@@ -578,7 +697,7 @@ export default function CreatePage() {
         if (m.sourceRef) usedRefs.add(m.sourceRef);
       }
     });
-    slotMediaRef.current = mediaMap;
+    rt.slotMedia = mediaMap;
     const mediaCtx = { pool: [...reservoirPool], usedIds, usedRefs };
 
     const initialSlots: SlotStatus[] = skeletonPlans.map((plan, idx) => ({
@@ -639,39 +758,54 @@ export default function CreatePage() {
           await Promise.all(writePromises);
         }
       }
-      if (!ctrl.signal.aborted) pushLog("Block generation complete.");
+      if (!ctrl.signal.aborted) {
+        pushLog("Block generation complete.");
+        const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
+        upsertBackgroundJob({
+          id: "create",
+          kind: "create",
+          title: `Ready: ${block.title}`,
+          detail: `${finalReady} question(s) generated — click to view`,
+          status: "done",
+          href: "/create/",
+          done: finalReady,
+          total: skeletonPlans.length,
+        });
+      }
       setPhase("done");
     } catch (e) {
       if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
         const msg = (e as Error).message;
         setGenError(msg);
         pushLog(`Error: ${msg}`);
+        upsertBackgroundJob({ id: "create", kind: "create", title: "Generation error", detail: msg, status: "error", href: "/create/" });
       }
-      setPhase(blockRef.current ? "done" : "idle");
+      setPhase(getCreateState().block ? "done" : "idle");
     }
   };
 
   const retry = async (i: number) => {
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    await writeSlot(slots[i].plan, i, ctrl.signal);
+    getCreateRuntime().abortCtrl = ctrl;
+    await writeSlot(getCreateState().slots[i].plan, i, ctrl.signal);
   };
 
   const retryFailed = async () => {
-    const failedIdx = slots.map((s, i) => (s.state === "error" ? i : -1)).filter((i) => i >= 0);
+    const curSlots = getCreateState().slots;
+    const failedIdx = curSlots.map((s, i) => (s.state === "error" ? i : -1)).filter((i) => i >= 0);
     if (!failedIdx.length) return;
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    getCreateRuntime().abortCtrl = ctrl;
     setPhase("writing");
-    await mapLimit(failedIdx, 3, (idx) => writeSlot(slots[idx].plan, idx, ctrl.signal));
+    await mapLimit(failedIdx, 3, (idx) => writeSlot(getCreateState().slots[idx].plan, idx, ctrl.signal));
     setPhase("done");
   };
 
   const start = async () => {
-    const block = blockRef.current;
+    const block = getCreateState().block;
     if (!block) return;
     // Re-read questions so the saved block order matches slot order.
-    const done = slots.flatMap((s) => s.questionIds ?? []);
+    const done = getCreateState().slots.flatMap((s) => s.questionIds ?? []);
     const qs = await getQuestions(done);
     await saveBlockWithQuestions({ ...block, questionIds: qs.map((q) => q.id) }, []);
     router.push(`/exam/?id=${block.id}`);
@@ -720,11 +854,18 @@ export default function CreatePage() {
             ))}
           </div>
         </div>
-        {!keyed && (
-          <button type="button" className={btn.primary} onClick={openSettings}>
-            Add an API key to start
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {(facts.length > 0 || slots.length > 0) && !busy && !extracting && (
+            <button type="button" className={btn.ghost} onClick={resetCreateSession}>
+              New block
+            </button>
+          )}
+          {!keyed && (
+            <button type="button" className={btn.primary} onClick={openSettings}>
+              Add an API key to start
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Step 1 */}
@@ -795,7 +936,7 @@ export default function CreatePage() {
               type="button"
               className={btn.secondary}
               onClick={() => {
-                extractAbortRef.current?.abort();
+                getCreateRuntime().extractAbortCtrl?.abort();
                 setExtracting(null);
               }}
             >
@@ -1071,8 +1212,8 @@ export default function CreatePage() {
               <button
                 className={btn.secondary}
                 onClick={() => {
-                  abortRef.current?.abort();
-                  setPhase(blockRef.current ? "done" : "idle");
+                  getCreateRuntime().abortCtrl?.abort();
+                  setPhase(getCreateState().block ? "done" : "idle");
                 }}
               >
                 Stop

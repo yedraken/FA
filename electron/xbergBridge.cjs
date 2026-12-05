@@ -79,12 +79,31 @@ function sanitizeServerUrl(raw) {
   }
 }
 
+function imageBytesToBase64(data) {
+  if (!data) return "";
+  if (typeof data === "string") {
+    return data.startsWith("data:") ? data.split(",")[1] || "" : data;
+  }
+  if (Buffer.isBuffer(data)) return data.toString("base64");
+  if (data instanceof Uint8Array) return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+  if (Array.isArray(data)) return Buffer.from(data).toString("base64");
+  return "";
+}
+
+function normalizeImageMime(fmt) {
+  const f = String(fmt || "png").toLowerCase().replace(/^\./, "");
+  if (f === "jpg" || f === "jpeg") return "image/jpeg";
+  if (f === "webp") return "image/webp";
+  if (f === "gif") return "image/gif";
+  return "image/png";
+}
+
 /**
  * Normalizes any Xberg extraction payload (Node NAPI envelope, CLI JSON, or REST JSON)
- * into { text, pages: [{ page, text }], pageCount }.
+ * into { text, pages: [{ page, text }], images: [{ page, dataUrl, width, height, signature }], pageCount }.
  */
 function normalizeXbergResult(raw) {
-  if (!raw) return { text: "", pages: [], pageCount: 0 };
+  if (!raw) return { text: "", pages: [], images: [], pageCount: 0 };
 
   // Unwrap v1 ExtractionResult envelope: { results: [ExtractedDocument, ...] }
   let doc = raw;
@@ -127,11 +146,34 @@ function normalizeXbergResult(raw) {
     }
   }
 
+  const images = [];
+  if (Array.isArray(doc.images) && doc.images.length > 0) {
+    for (const im of doc.images) {
+      if (!im || typeof im !== "object") continue;
+      if (im.isMask || im.is_mask) continue;
+      const width = Number(im.width || 0);
+      const height = Number(im.height || 0);
+      if ((width > 0 && width < 70) || (height > 0 && height < 55)) continue;
+      const b64 = imageBytesToBase64(im.data);
+      if (!b64 || b64.length > 10 * 1024 * 1024) continue;
+      const mime = normalizeImageMime(im.format);
+      const dataUrl = `data:${mime};base64,${b64}`;
+      const pageNum = Number(im.pageNumber ?? im.page_number ?? im.page ?? 1);
+      images.push({
+        page: Number.isFinite(pageNum) && pageNum >= 1 ? Math.trunc(pageNum) : 1,
+        dataUrl,
+        width,
+        height,
+        signature: `${width}x${height}:${dataUrl.slice(0, 80)}:${dataUrl.slice(-40)}`,
+      });
+    }
+  }
+
   pages.sort((a, b) => a.page - b.page);
   const metaPages = Number(doc.counts?.pages ?? doc.metadata?.page_count ?? doc.metadata?.pageCount ?? 0);
   const pageCount = Math.max(pages.length, Number.isFinite(metaPages) ? metaPages : 0);
 
-  return { text: fullText, pages, pageCount };
+  return { text: fullText, pages, images, pageCount };
 }
 
 async function checkCli(cliPath) {
@@ -213,16 +255,23 @@ function buildXbergConfig(opts = {}) {
     outputFormat: opts.outputFormat === "markdown" ? "markdown" : "plain",
     ocr: { enabled: useOcr },
   };
+  if (opts.extractImages) {
+    cfg.images = { extractImages: true, injectPlaceholders: false, maxImageDimension: 1400 };
+  }
   return cfg;
 }
 
 function buildSnakeXbergConfig(opts = {}) {
   const useOcr = Boolean(opts.ocr);
-  return {
+  const cfg = {
     pages: { extract_pages: true },
     output_format: opts.outputFormat === "markdown" ? "markdown" : "plain",
     ocr: { enabled: useOcr },
   };
+  if (opts.extractImages) {
+    cfg.images = { extract_images: true, inject_placeholders: false, max_image_dimension: 1400 };
+  }
+  return cfg;
 }
 
 async function extractViaNode(nodeMod, bytes, filename, opts) {
@@ -280,7 +329,16 @@ async function extractViaServer(serverUrl, bytes, filename, opts, fetchImpl = gl
 }
 
 async function extractPdf(req = {}, deps = {}) {
-  const { bytes, filename = "document.pdf", ocr = false, outputFormat = "plain", serverUrl, cliPath, timeoutMs } = req || {};
+  const {
+    bytes,
+    filename = "document.pdf",
+    ocr = false,
+    outputFormat = "plain",
+    extractImages = false,
+    serverUrl,
+    cliPath,
+    timeoutMs,
+  } = req || {};
   if (!bytes || typeof bytes.byteLength !== "number" || bytes.byteLength === 0) {
     return { ok: false, error: "Empty PDF payload." };
   }
@@ -288,7 +346,7 @@ async function extractPdf(req = {}, deps = {}) {
     return { ok: false, error: "PDF exceeds 400 MB limit." };
   }
 
-  const opts = { ocr, outputFormat, timeoutMs };
+  const opts = { ocr, outputFormat, extractImages, timeoutMs };
   const t0 = Date.now();
 
   // Tier 1: Native @xberg-io/xberg NAPI-RS bindings

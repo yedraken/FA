@@ -1,6 +1,7 @@
 // Whole-PDF library: import once, index every page's text in IndexedDB, search across pages.
 
 import { getAll, getByIndex, getOne, putMany, putOne } from "../db/qbankDb";
+import { upsertBackgroundJob } from "../jobs/jobStore";
 import type { PdfDoc, PdfPageText } from "../types";
 import { uid } from "../util/id";
 import { getPageText, openPdf } from "./pdfProcessor";
@@ -42,56 +43,120 @@ export async function indexPdf(
   onProgress?: (done: number, total: number) => void,
   opts?: IndexPdfOptions,
 ): Promise<PdfDoc> {
-  // Fast path on PC (Electron native Rust / CLI / local xberg serve): extract the entire PDF in one native pass!
-  if (doc.indexedPages === 0 || opts?.forceXberg) {
-    const xb = await extractPdfWithXberg(doc.blob, doc.name, {
-      ocr: opts?.ocr,
-      outputFormat: opts?.outputFormat,
-    });
-    if (xb && xb.pages.length > 0) {
-      const byPage = new Map(xb.pages.map((p) => [p.page, p.text]));
-      const BATCH = 100;
-      let current: PdfDoc = { ...doc, indexedPages: 0 };
-      for (let start = 1; start <= doc.pageCount; start += BATCH) {
-        const end = Math.min(doc.pageCount, start + BATCH - 1);
-        const pages: PdfPageText[] = [];
-        for (let p = start; p <= end; p++) {
-          pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text: byPage.get(p) ?? "" });
-        }
-        await putMany("pdfPages", pages);
-        current = { ...current, indexedPages: end };
-        await putOne("pdfDocs", current);
-        pageCache.delete(doc.id);
-        onProgress?.(end, doc.pageCount);
-      }
-      opts?.onEngine?.({ engine: "xberg", backend: xb.backend, elapsedMs: xb.elapsedMs });
-      return current;
-    }
-  }
+  const jobId = `pdf:${doc.id}`;
+  upsertBackgroundJob({
+    id: jobId,
+    kind: "pdf",
+    title: `Indexing ${doc.name}`,
+    detail: `0 / ${doc.pageCount} pages…`,
+    status: "running",
+    href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
+    done: 0,
+    total: doc.pageCount,
+  });
 
-  opts?.onEngine?.({ engine: "pdfjs" });
-  const pdf = await openPdf(doc.id, doc.blob);
-  const BATCH = 20;
-  let current = doc;
-  for (let start = doc.indexedPages + 1; start <= doc.pageCount; start += BATCH) {
-    const end = Math.min(doc.pageCount, start + BATCH - 1);
-    const pages: PdfPageText[] = [];
-    for (let p = start; p <= end; p++) {
-      let text = "";
-      try {
-        text = await getPageText(pdf, p);
-      } catch {
-        text = "";
+  try {
+    // Fast path on PC (Electron native Rust / CLI / local xberg serve): extract the entire PDF in one native pass!
+    if (doc.indexedPages === 0 || opts?.forceXberg) {
+      const xb = await extractPdfWithXberg(doc.blob, doc.name, {
+        ocr: opts?.ocr,
+        outputFormat: opts?.outputFormat,
+      });
+      if (xb && xb.pages.length > 0) {
+        const byPage = new Map(xb.pages.map((p) => [p.page, p.text]));
+        const BATCH = 100;
+        let current: PdfDoc = { ...doc, indexedPages: 0 };
+        for (let start = 1; start <= doc.pageCount; start += BATCH) {
+          const end = Math.min(doc.pageCount, start + BATCH - 1);
+          const pages: PdfPageText[] = [];
+          for (let p = start; p <= end; p++) {
+            pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text: byPage.get(p) ?? "" });
+          }
+          await putMany("pdfPages", pages);
+          current = { ...current, indexedPages: end };
+          await putOne("pdfDocs", current);
+          pageCache.delete(doc.id);
+          onProgress?.(end, doc.pageCount);
+          upsertBackgroundJob({
+            id: jobId,
+            kind: "pdf",
+            title: `Indexing ${doc.name}`,
+            detail: `⚡ Xberg · ${end}/${doc.pageCount} pages`,
+            status: "running",
+            href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
+            done: end,
+            total: doc.pageCount,
+          });
+        }
+        opts?.onEngine?.({ engine: "xberg", backend: xb.backend, elapsedMs: xb.elapsedMs });
+        upsertBackgroundJob({
+          id: jobId,
+          kind: "pdf",
+          title: `Indexed ${doc.name}`,
+          detail: `⚡ Xberg · ${doc.pageCount} pages (${xb.elapsedMs} ms)`,
+          status: "done",
+          href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
+          done: doc.pageCount,
+          total: doc.pageCount,
+        });
+        return current;
       }
-      pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text });
     }
-    await putMany("pdfPages", pages);
-    current = { ...current, indexedPages: end };
-    await putOne("pdfDocs", current);
-    pageCache.delete(doc.id);
-    onProgress?.(end, doc.pageCount);
+
+    opts?.onEngine?.({ engine: "pdfjs" });
+    const pdf = await openPdf(doc.id, doc.blob);
+    const BATCH = 20;
+    let current = doc;
+    for (let start = doc.indexedPages + 1; start <= doc.pageCount; start += BATCH) {
+      const end = Math.min(doc.pageCount, start + BATCH - 1);
+      const pages: PdfPageText[] = [];
+      for (let p = start; p <= end; p++) {
+        let text = "";
+        try {
+          text = await getPageText(pdf, p);
+        } catch {
+          text = "";
+        }
+        pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text });
+      }
+      await putMany("pdfPages", pages);
+      current = { ...current, indexedPages: end };
+      await putOne("pdfDocs", current);
+      pageCache.delete(doc.id);
+      onProgress?.(end, doc.pageCount);
+      upsertBackgroundJob({
+        id: jobId,
+        kind: "pdf",
+        title: `Indexing ${doc.name}`,
+        detail: `${end}/${doc.pageCount} pages…`,
+        status: "running",
+        href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
+        done: end,
+        total: doc.pageCount,
+      });
+    }
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "pdf",
+      title: `Indexed ${doc.name}`,
+      detail: `${doc.pageCount} pages ready`,
+      status: "done",
+      href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
+      done: doc.pageCount,
+      total: doc.pageCount,
+    });
+    return current;
+  } catch (e) {
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "pdf",
+      title: `PDF indexing failed`,
+      detail: (e as Error).message,
+      status: "error",
+      href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
+    });
+    throw e;
   }
-  return current;
 }
 
 /** Re-indexes every page of an existing PDF from scratch (e.g. with Xberg or OCR enabled). */
