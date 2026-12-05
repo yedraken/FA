@@ -136,7 +136,7 @@ export default function StatsPage() {
         </div>
         <div className="flex items-center gap-2">
           {examPicker}
-          <Link href={`/create?weak=1${exam !== "all" ? `&exam=${exam}` : ""}`} className={btn.primary}>
+          <Link href={`/create/?weak=1${exam !== "all" ? `&exam=${exam}` : ""}`} prefetch={false} className={btn.primary}>
             Generate a block on my weak topics
           </Link>
         </div>

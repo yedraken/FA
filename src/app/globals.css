@@ -5,19 +5,20 @@
    [data-exam-theme] on its root: prometric | uworld-light | uworld-dark. */
 
 :root {
-  --app-bg: #f4f6f9;
+  --app-bg: #f7f8fa;
   --app-surface: #ffffff;
-  --app-border: #dde3ea;
-  --app-text: #1b2430;
-  --app-muted: #5d6b7c;
-  --app-accent: #1f5fa8;
-  --app-accent-soft: #e6effa;
-  --app-amber: #b86e00;
-  --app-amber-soft: #fff3dc;
-  --app-good: #1d7a46;
-  --app-good-soft: #e3f4ea;
+  --app-sidebar: #f1f4f8;
+  --app-border: #e1e6ee;
+  --app-text: #0f172a;
+  --app-muted: #526071;
+  --app-accent: #135d8a;
+  --app-accent-soft: #e6f0f7;
+  --app-amber: #b46500;
+  --app-amber-soft: #fff4df;
+  --app-good: #16794c;
+  --app-good-soft: #e4f4ec;
   --app-bad: #b42318;
-  --app-bad-soft: #fde8e6;
+  --app-bad-soft: #fde8e7;
 
   --ex-bar: #2c4f7c;
   --ex-bar-text: #ffffff;
@@ -32,6 +33,23 @@
   --ex-hl: #fff176;
   --ex-font: Arial, "Helvetica Neue", Helvetica, sans-serif;
   --ex-size: 16px;
+}
+
+[data-studio-theme="dark"] {
+  --app-bg: #0f141b;
+  --app-surface: #171f2b;
+  --app-sidebar: #131922;
+  --app-border: #283447;
+  --app-text: #e6ebf2;
+  --app-muted: #93a3b8;
+  --app-accent: #4c9be0;
+  --app-accent-soft: #1a2d42;
+  --app-amber: #e6a23c;
+  --app-amber-soft: #2e2414;
+  --app-good: #34a86e;
+  --app-good-soft: #132c20;
+  --app-bad: #e05d53;
+  --app-bad-soft: #31191a;
 }
 
 [data-exam-theme="prometric"] {
@@ -79,6 +97,7 @@
 @theme inline {
   --color-app-bg: var(--app-bg);
   --color-app-surface: var(--app-surface);
+  --color-app-sidebar: var(--app-sidebar);
   --color-app-border: var(--app-border);
   --color-app-text: var(--app-text);
   --color-app-muted: var(--app-muted);
@@ -102,13 +121,20 @@
   --color-ex-border: var(--ex-border);
   --color-ex-panel: var(--ex-panel);
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
 }
 
 html,
 body {
   background: var(--app-bg);
   color: var(--app-text);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* ---------- Highlighter & strike ---------- */

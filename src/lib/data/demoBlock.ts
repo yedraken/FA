@@ -18,10 +18,26 @@ export const DEMO_QUESTIONS: Question[] = [
     system: "Cardiovascular",
     yieldTag: "Pharm",
     stem: [
-      "A 64-year-old man comes to the physician for a follow-up examination 4 months after an anterior wall myocardial infarction. Since discharge, he has had shortness of breath when climbing one flight of stairs and must sleep propped up on two pillows. Echocardiography performed 1 month ago showed a left ventricular ejection fraction of 30%. His medications are aspirin, atorvastatin, lisinopril, and metoprolol succinate. At that visit, an additional drug was added that has been shown to reduce mortality in patients with his condition.",
+      "A 64-year-old man comes to the physician for a follow-up examination 4 months after an anterior wall myocardial infarction. Since discharge, he has had shortness of breath when climbing one flight of stairs and must sleep propped up on two pillows. Echocardiography performed 1 month ago showed a left ventricular ejection fraction of 30% (pressure–volume tracing shown). His medications are aspirin, atorvastatin, lisinopril, and metoprolol succinate. At that visit, an additional drug was added that has been shown to reduce mortality in patients with his condition.",
       "Today, he reports tender enlargement beneath both nipples that began 6 weeks after the new drug was started. Temperature is 36.8°C (98.2°F), pulse is 64/min, respirations are 16/min, and blood pressure is 112/70 mm Hg. Examination shows a 2-cm, rubbery, tender subareolar disc of tissue bilaterally. There is no jugular venous distention. The lungs are clear to auscultation. There is trace pitting edema of the ankles.",
       "Serum studies show:\nNa⁺ 136 mEq/L\nK⁺ 5.3 mEq/L\nCl⁻ 102 mEq/L\nHCO₃⁻ 24 mEq/L\nCreatinine 1.1 mg/dL",
     ].join("\n\n"),
+    images: [
+      {
+        id: "demo_fig_pv",
+        caption: "Left ventricular pressure–volume loop",
+        graphSpec: {
+          kind: "pv_loop",
+          caption: "Left ventricular pressure–volume loop",
+          showEspvr: true,
+          showEdpvr: true,
+          loops: [
+            { label: "Normal baseline", preset: "normal", dashed: true },
+            { label: "Patient (LVEF 30%)", preset: "decreased_contractility" },
+          ],
+        },
+      },
+    ],
     leadIn: "The drug most likely responsible for this patient's new finding acts by which of the following mechanisms?",
     choices: [
       { id: "A", text: "Blockade of the epithelial Na⁺ channel in principal cells" },

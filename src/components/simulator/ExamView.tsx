@@ -331,23 +331,25 @@ export function ExamView() {
   };
 
   // ---------- Keyboard ----------
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || !q) return;
+    const k = e.key.toUpperCase();
+    if (onBreak) return;
+    if (/^[A-J]$/.test(k) && q.choices.some((c) => c.id === k)) {
+      select(k);
+      e.preventDefault();
+    } else if (e.key === "ArrowRight" || k === "N") go(idx + 1);
+    else if (e.key === "ArrowLeft" || k === "P") go(idx - 1);
+    else if (e.key === "Enter" && session?.mode === "tutor") void submitTutor();
+  };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey || !q) return;
-      const k = e.key.toUpperCase();
-      if (onBreak) return;
-      if (/^[A-J]$/.test(k) && q.choices.some((c) => c.id === k)) {
-        select(k);
-        e.preventDefault();
-      } else if (e.key === "ArrowRight" || k === "N") go(idx + 1);
-      else if (e.key === "ArrowLeft" || k === "P") go(idx - 1);
-      else if (e.key === "Enter" && session?.mode === "tutor") void submitTutor();
-    };
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   const score = useMemo(() => {
     if (!session) return { answered: 0, correct: 0 };
@@ -367,7 +369,7 @@ export function ExamView() {
       <div className="grid min-h-screen place-items-center p-6 text-center">
         <div>
           <p className="text-lg font-semibold">{loadError}</p>
-          <Link href="/library" className="mt-3 inline-block text-app-accent underline">
+          <Link href="/library/" prefetch={false} className="mt-3 inline-block text-app-accent underline">
             Back to library
           </Link>
         </div>
@@ -559,16 +561,16 @@ export function ExamView() {
             <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10" onClick={() => router.push(`/report/?id=${encodeURIComponent(block.id)}`)}>
               Score report
             </button>
-            <button className="hidden rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 sm:block" onClick={() => router.push("/library")}>
+            <button className="hidden rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 sm:block" onClick={() => router.push("/library/")}>
               Library
             </button>
-            <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10" onClick={() => router.push("/review")}>
+            <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10" onClick={() => router.push("/review/")}>
               Review deck
             </button>
           </>
         ) : (
           <>
-            <button className="hidden rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 sm:block" onClick={() => router.push("/library")} title="Progress is saved; resume from the Library">
+            <button className="hidden rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 sm:block" onClick={() => router.push("/library/")} title="Progress is saved; resume from the Library">
               Suspend
             </button>
             <button className="whitespace-nowrap rounded border border-white/40 px-3 py-1.5 text-sm font-semibold hover:bg-white/10 sm:px-4" onClick={() => setConfirmEnd(true)}>
@@ -595,7 +597,7 @@ export function ExamView() {
               Next: {sections[sec]?.title ?? `Block ${sec + 1}`} · {sections[sec]?.questionIds.length ?? 0} questions · {sections[sec]?.minutes ?? 0} min
             </p>
             <div className="mt-5 flex justify-center gap-2">
-              <button className="rounded border border-ex-border px-4 py-2 text-sm font-semibold" onClick={() => router.push("/library")}>
+              <button className="rounded border border-ex-border px-4 py-2 text-sm font-semibold" onClick={() => router.push("/library/")}>
                 Suspend
               </button>
               <button className="rounded bg-ex-bar px-5 py-2 text-sm font-bold text-ex-bar-text" onClick={resumeFromBreak}>

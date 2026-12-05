@@ -1,0 +1,282 @@
+// Parametric pure-SVG medical graph specifications (zero API image tokens).
+
+export type GraphKind =
+  | "xy_curves"
+  | "pv_loop"
+  | "flow_volume"
+  | "ecg"
+  | "kaplan_meier"
+  | "forest_plot"
+  | "roc_curve"
+  | "cutoff_distribution"
+  | "bar_chart"
+  | "pedigree"
+  | "acid_base"
+  | "wiggers";
+
+export interface GraphBase {
+  kind: GraphKind;
+  title?: string;
+  caption?: string;
+}
+
+export interface XyCurveSeries {
+  label: string; // e.g. "A", "B", "Baseline", "With inhibitor"
+  color?: string;
+  dashed?: boolean;
+  /** Optional mathematical generator so AI/users only emit 3-5 params instead of 50 points */
+  fn?: "sigmoid" | "michaelis" | "lineweaver" | "starling" | "linear";
+  /** For sigmoid/hill: { yMax, k50 (half-max x), hill, baseline }; for michaelis: { vmax, km }; for lineweaver: { vmax, km }; for starling: { yMax, k50, baseline }; for linear: { m, b } */
+  params?: Record<string, number>;
+  /** Or explicit [x, y] coordinate pairs */
+  points?: [number, number][];
+}
+
+export interface XyReferenceLine {
+  axis: "x" | "y";
+  value: number;
+  label?: string;
+  dashed?: boolean;
+}
+
+export interface XyPointMarker {
+  x: number;
+  y: number;
+  label: string;
+}
+
+export interface XyCurvesSpec extends GraphBase {
+  kind: "xy_curves";
+  xLabel: string;
+  yLabel: string;
+  xRange: [number, number];
+  yRange: [number, number];
+  logX?: boolean;
+  series: XyCurveSeries[];
+  referenceLines?: XyReferenceLine[];
+  markers?: XyPointMarker[];
+  arrowNote?: string;
+}
+
+export type PvPresetId =
+  | "normal"
+  | "increased_preload"
+  | "increased_afterload"
+  | "increased_contractility"
+  | "decreased_contractility"
+  | "aortic_stenosis"
+  | "aortic_regurgitation"
+  | "mitral_regurgitation"
+  | "mitral_stenosis";
+
+export interface PvLoopConfig {
+  label: string;
+  preset?: PvPresetId;
+  edv?: number; // mL
+  esv?: number; // mL
+  edp?: number; // mm Hg
+  peakSbp?: number; // mm Hg
+  esp?: number; // mm Hg
+  dashed?: boolean;
+  color?: string;
+  roundedEjection?: boolean;
+  roundedDiastole?: boolean;
+}
+
+export interface PvLoopSpec extends GraphBase {
+  kind: "pv_loop";
+  loops: PvLoopConfig[];
+  showEspvr?: boolean;
+  showEdpvr?: boolean;
+  labelValveEvents?: boolean; // A (MV opens), B (MV closes), C (AV opens), D (AV closes)
+}
+
+export type FlowVolumePresetId =
+  | "normal"
+  | "obstructive"
+  | "restrictive"
+  | "fixed_upper_airway"
+  | "variable_extrathoracic"
+  | "variable_intrathoracic";
+
+export interface FlowVolumeSpec extends GraphBase {
+  kind: "flow_volume";
+  pattern: FlowVolumePresetId;
+  showNormalRef?: boolean;
+  label?: string;
+}
+
+export type EcgPresetId =
+  | "normal_sinus"
+  | "afib"
+  | "aflutter"
+  | "svt"
+  | "vtach"
+  | "torsades"
+  | "av_block_1"
+  | "av_block_2_mobitz1"
+  | "av_block_2_mobitz2"
+  | "av_block_3"
+  | "stemi"
+  | "hyperkalemia"
+  | "wpw"
+  | "long_qt";
+
+export interface EcgSpec extends GraphBase {
+  kind: "ecg";
+  preset: EcgPresetId;
+  leadLabel?: string; // e.g. "Lead II", "V2–V4"
+  heartRate?: number;
+  prMs?: number;
+  qrsMs?: number;
+  stShiftMm?: number; // + elevation, - depression
+  tHeightMm?: number;
+  seconds?: number; // default 5s
+  showPaperGrid?: boolean;
+}
+
+export interface KaplanMeierGroup {
+  label: string;
+  color?: string;
+  dashed?: boolean;
+  /** [time, survivalPct (0..100)] step drops */
+  steps: [number, number][];
+  /** Times where censoring ticks '+' are drawn */
+  censoredAt?: number[];
+}
+
+export interface KaplanMeierSpec extends GraphBase {
+  kind: "kaplan_meier";
+  xLabel: string; // e.g. "Time (months)"
+  yLabel?: string; // default "Survival (%)"
+  xMax: number;
+  groups: KaplanMeierGroup[];
+  statsNote?: string; // e.g. "HR 0.68 (95% CI 0.51–0.90), p = 0.008"
+  showMedianLine?: boolean;
+}
+
+export interface ForestStudy {
+  study: string;
+  estimate: number;
+  low: number;
+  high: number;
+  weight?: number;
+  isSummary?: boolean;
+}
+
+export interface ForestPlotSpec extends GraphBase {
+  kind: "forest_plot";
+  metricLabel: string; // e.g. "Odds Ratio (95% CI)" or "Hazard Ratio (95% CI)"
+  nullValue?: number; // 1 for OR/HR/RR, 0 for mean diff
+  logScale?: boolean;
+  leftFavors?: string; // e.g. "Favors Drug A"
+  rightFavors?: string; // e.g. "Favors Placebo"
+  rows: ForestStudy[];
+}
+
+export interface RocCurveSeries {
+  label: string;
+  auc: number;
+  color?: string;
+  dashed?: boolean;
+  /** Optional explicit [fpr, tpr] points (0..1), otherwise smooth curve derived from AUC */
+  points?: [number, number][];
+}
+
+export interface RocCurveSpec extends GraphBase {
+  kind: "roc_curve";
+  curves: RocCurveSeries[];
+  markers?: { x: number; y: number; label: string }[];
+}
+
+export interface CutoffDistributionSpec extends GraphBase {
+  kind: "cutoff_distribution";
+  xLabel: string; // e.g. "Serum biomarker concentration (ng/mL)"
+  healthyMean: number;
+  healthySd: number;
+  diseaseMean: number;
+  diseaseSd: number;
+  healthyLabel?: string;
+  diseaseLabel?: string;
+  cutoffs: { value: number; label: string }[]; // e.g. X, Y
+  shadeRegions?: boolean;
+}
+
+export interface BarChartGroup {
+  category: string;
+  values: { series: string; value: number; sem?: number }[];
+}
+
+export interface BarChartSpec extends GraphBase {
+  kind: "bar_chart";
+  yLabel: string;
+  yRange?: [number, number];
+  groups: BarChartGroup[];
+  sigNote?: string; // e.g. "* p < 0.01 vs control"
+}
+
+export type PedigreePresetId =
+  | "autosomal_dominant"
+  | "autosomal_recessive"
+  | "x_linked_recessive"
+  | "x_linked_dominant"
+  | "mitochondrial";
+
+export interface PedigreeIndividual {
+  id: string;
+  gen: number; // 1..4
+  slot: number; // 1..8 horizontal index
+  sex: "M" | "F";
+  affected?: boolean;
+  carrier?: boolean;
+  deceased?: boolean;
+  proband?: boolean;
+  label?: string;
+}
+
+export interface PedigreeMarriage {
+  leftId: string;
+  rightId: string;
+  consanguineous?: boolean;
+  childrenIds: string[];
+}
+
+export interface PedigreeSpec extends GraphBase {
+  kind: "pedigree";
+  preset?: PedigreePresetId;
+  individuals?: PedigreeIndividual[];
+  marriages?: PedigreeMarriage[];
+}
+
+export interface AcidBasePoint {
+  label: string; // A..E
+  ph: number;
+  hco3: number;
+}
+
+export interface AcidBaseSpec extends GraphBase {
+  kind: "acid_base";
+  points: AcidBasePoint[];
+  highlightRegion?: string;
+}
+
+export interface WiggersSpec extends GraphBase {
+  kind: "wiggers";
+  /** Optional labeled vertical phase markers A..E across 0..0.85s cardiac cycle */
+  markers?: { timeSec: number; label: string }[];
+  highlightPhase?: string;
+}
+
+export type GraphSpec =
+  | XyCurvesSpec
+  | PvLoopSpec
+  | FlowVolumeSpec
+  | EcgSpec
+  | KaplanMeierSpec
+  | ForestPlotSpec
+  | RocCurveSpec
+  | CutoffDistributionSpec
+  | BarChartSpec
+  | PedigreeSpec
+  | AcidBaseSpec
+  | WiggersSpec;

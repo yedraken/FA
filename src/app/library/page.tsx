@@ -187,7 +187,7 @@ export default function LibraryPage() {
       breakMinutes: multi ? preset?.breakMinutes ?? 10 : undefined,
     };
     await saveBlockWithQuestions(b, []);
-    router.push(`/exam?id=${b.id}${selfAssessment ? "" : `&mode=${builder.mode}`}`);
+    router.push(`/exam/?id=${b.id}${selfAssessment ? "" : `&mode=${builder.mode}`}`);
   };
 
   const exportAnki = () => {
@@ -197,7 +197,7 @@ export default function LibraryPage() {
   const exportMd = () => downloadText(`step1-qbank-${new Date().toISOString().slice(0, 10)}.md`, buildMarkdown(filtered.map((v) => v.q)), "text/markdown");
 
   const exportBackup = async () => {
-    const [sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets] = await Promise.all([
+    const [sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media] = await Promise.all([
       getAll("sources"),
       getAll("cards"),
       getAll("reviewLogs"),
@@ -205,8 +205,9 @@ export default function LibraryPage() {
       getAll("flashcards"),
       getAll("tutorThreads"),
       getAll("assets"),
+      getAll("media"),
     ]);
-    const data = { app: "fa-step1-qbank", version: 3, exportedAt: Date.now(), blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets };
+    const data = { app: "fa-step1-qbank", version: 4, exportedAt: Date.now(), blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media };
     downloadText(`step1-qbank-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data), "application/json");
   };
   const importBackup = async (file: File) => {
@@ -224,7 +225,8 @@ export default function LibraryPage() {
       await putMany("flashcards", arr("flashcards"));
       await putMany("tutorThreads", arr("tutorThreads"));
       await putMany("assets", arr("assets"));
-      setMsg(`Imported ${arr("questions").length} questions and ${arr("blocks").length} blocks.`);
+      await putMany("media", arr("media"));
+      setMsg(`Imported ${arr("questions").length} questions, ${arr("blocks").length} blocks, and ${arr("media").length} reservoir figures.`);
       await load();
     } catch (e) {
       setMsg((e as Error).message);
@@ -233,7 +235,7 @@ export default function LibraryPage() {
 
   const restart = async (b: Block) => {
     await deleteOne("sessions", b.id);
-    router.push(`/exam?id=${b.id}`);
+    router.push(`/exam/?id=${b.id}`);
   };
 
   const chip = (active: boolean) => `rounded-full px-3 py-1 text-sm ${active ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`;
@@ -248,7 +250,7 @@ export default function LibraryPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/import" className={btn.secondary}>
+          <Link href="/import/" prefetch={false} className={btn.secondary}>
             Import NBME / UWorld…
           </Link>
           <button className={btn.secondary} onClick={exportBackup} title="Includes imported questions and figures — keep the file private">
@@ -266,8 +268,8 @@ export default function LibraryPage() {
         <h2 className="border-b border-app-border px-5 py-3 text-base font-semibold">Blocks</h2>
         {loaded && blocks.length === 0 ? (
           <div className="px-5 py-8 text-center text-sm text-app-muted">
-            No blocks yet. <Link href="/create" className="text-app-accent underline">Create one</Link> or try the{" "}
-            <Link href={globalExam === "step2ck" ? "/exam?id=demo_step2ck" : "/exam?id=demo_cardio_renal"} className="text-app-accent underline">demo block</Link>.
+            No blocks yet. <Link href="/create/" prefetch={false} className="text-app-accent underline">Create one</Link> or try the{" "}
+            <Link href={globalExam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"} prefetch={false} className="text-app-accent underline">demo block</Link>.
           </div>
         ) : (
           <ul className="divide-y divide-app-border">
@@ -288,11 +290,11 @@ export default function LibraryPage() {
                       {b.sections && b.sections.length > 1 ? ` in ${b.sections.length} blocks` : ""} · {b.format === "self_assessment" ? "Self-assessment" : (s?.mode ?? b.settings.mode) === "timed" ? "Timed" : "Tutor"} · {stateLabel}
                     </div>
                   </div>
-                  <Link href={`/exam?id=${b.id}`} className={btn.primary}>
+                  <Link href={`/exam/?id=${b.id}`} prefetch={false} className={btn.primary}>
                     {!s ? "Start" : s.status === "completed" ? "Review" : "Resume"}
                   </Link>
                   {s?.status === "completed" && (
-                    <Link href={`/report?id=${b.id}`} className={btn.ghost}>
+                    <Link href={`/report/?id=${b.id}`} prefetch={false} className={btn.ghost}>
                       Report
                     </Link>
                   )}
@@ -412,7 +414,7 @@ export default function LibraryPage() {
                     {v.q.format !== "arrow" ? ` — ${v.q.choices.find((c) => c.id === v.q.correctChoiceId)?.text ?? ""}` : ""}
                   </p>
                   <p className="text-app-muted">{v.q.explanation.educationalObjective}</p>
-                  <Link className="text-sm font-medium text-app-accent hover:underline" href={`/exam?id=${v.q.blockId}&q=${v.q.id}`}>
+                  <Link className="text-sm font-medium text-app-accent hover:underline" href={`/exam/?id=${v.q.blockId}&q=${v.q.id}`} prefetch={false}>
                     Open question → tutor, notes, generate similar
                   </Link>
                 </div>

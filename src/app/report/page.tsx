@@ -211,7 +211,7 @@ function Report() {
       <div className={`${card} mx-auto mt-8 max-w-xl p-6 text-center`}>
         <p className="font-semibold">This exam isn&apos;t finished yet.</p>
         <p className="mt-1 text-sm text-app-muted">The score report appears after you end the last block.</p>
-        <Link href={`/exam/?id=${encodeURIComponent(block.id)}`} className={`${btn.primary} mt-4`}>
+        <Link href={`/exam/?id=${encodeURIComponent(block.id)}`} prefetch={false} className={`${btn.primary} mt-4`}>
           {session ? "Resume" : "Start"}
         </Link>
       </div>
@@ -236,7 +236,7 @@ function Report() {
           <button className={btn.secondary} onClick={() => router.push(`/exam/?id=${encodeURIComponent(block.id)}`)}>
             Review questions
           </button>
-          <Link href="/stats" className={btn.secondary}>
+          <Link href="/stats/" prefetch={false} className={btn.secondary}>
             All stats
           </Link>
         </div>
@@ -329,7 +329,7 @@ function Report() {
         {rem.blockId && (
           <p className="mt-3 text-sm">
             Remediation block ready{rem.failed ? ` (${rem.failed} item(s) failed)` : ""}.{" "}
-            <Link href={`/exam/?id=${encodeURIComponent(rem.blockId)}`} className="font-semibold text-app-accent underline">
+            <Link href={`/exam/?id=${encodeURIComponent(rem.blockId)}`} prefetch={false} className="font-semibold text-app-accent underline">
               Start it →
             </Link>
           </p>
@@ -350,7 +350,7 @@ function Report() {
                     {q.sourceFact.fact || q.sourceFact.title} <span className="text-app-muted">· {q.system}</span>
                   </span>
                   <span className="shrink-0 text-xs text-app-muted">{st?.selected ? `You: ${st.selected} · Key: ${q.correctChoiceId}` : "Omitted"}</span>
-                  <Link href={`/exam/?id=${encodeURIComponent(block.id)}&q=${encodeURIComponent(q.id)}`} className="shrink-0 text-app-accent underline">
+                  <Link href={`/exam/?id=${encodeURIComponent(block.id)}&q=${encodeURIComponent(q.id)}`} prefetch={false} className="shrink-0 text-app-accent underline">
                     Review
                   </Link>
                 </li>

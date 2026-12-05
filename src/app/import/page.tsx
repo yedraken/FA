@@ -6,6 +6,8 @@ import { openSettings } from "@/components/AppShell";
 import { CropEditor } from "@/components/import/CropEditor";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
+import { MediaPickerModal, type PickedFigure } from "@/components/media/MediaPickerModal";
+import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
@@ -50,6 +52,7 @@ export default function ImportPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [cropFor, setCropFor] = useState<{ draft: string; figure?: string; source: number } | null>(null);
+  const [pickerDraft, setPickerDraft] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<BBox | undefined>();
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [figPage, setFigPage] = useState(1);
@@ -80,7 +83,7 @@ export default function ImportPage() {
     for (const d of ds) {
       for (const f of d.figures) {
         const src = imgs[f.sourceIndex];
-        if (!src) continue;
+        if (!src || !f.bbox) continue;
         try {
           Object.assign(f, await cropDataUrl(src.dataUrl, f.bbox));
         } catch {
@@ -193,14 +196,12 @@ export default function ImportPage() {
   };
 
   const startAddFigure = (draftKey: string) => {
-    if (!sources.length && !pick.docId) {
-      setErr("Figures are cut from a screenshot or a PDF page. Choose the PDF in the PDF tab (or import screenshots) to add one.");
-      return;
+    if (pick.docId) {
+      setFigPage(pick.pages[0] ?? 1);
     }
-    const d = drafts.find((x) => x.key === draftKey);
-    setFigPage(d?.number ? pick.pages[0] ?? 1 : pick.pages[0] ?? 1);
     setCropBox(undefined);
-    setCropFor({ draft: draftKey, source: sources.length ? 0 : -1 });
+    setCropFor(null);
+    setPickerDraft(draftKey);
   };
 
   const saveCrop = async () => {
@@ -449,31 +450,38 @@ export default function ImportPage() {
 
                 <div className="mt-3 flex flex-wrap items-start gap-3">
                   {d.figures.map((f) => (
-                    <div key={f.id} className="rounded border border-app-border p-1 text-xs">
-                      {f.dataUrl ? (
+                    <div key={f.id} className="rounded border border-app-border p-1.5 text-xs">
+                      {f.graphSpec ? (
+                        <div className="w-60 overflow-hidden rounded bg-white p-1">
+                          <MedicalGraph spec={f.graphSpec} />
+                        </div>
+                      ) : f.dataUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img src={f.dataUrl} alt={f.caption || "Figure"} className="max-h-32 max-w-[220px] object-contain" />
                       ) : (
                         <div className="grid h-20 w-32 place-items-center text-app-muted">Not cropped</div>
                       )}
+                      {f.caption && <div className="mt-1 max-w-[220px] truncate text-[11px] text-app-muted">{f.caption}</div>}
                       <div className="mt-1 flex gap-1">
-                        <button
-                          className={btn.ghost}
-                          onClick={() => {
-                            setCropBox(f.bbox);
-                            setCropFor({ draft: d.key, figure: f.id, source: f.sourceIndex });
-                          }}
-                          disabled={!sources[f.sourceIndex]}
-                        >
-                          Adjust crop
-                        </button>
-                        <button className={btn.ghost} onClick={() => patch(d.key, (x) => ({ ...x, figures: x.figures.filter((ff) => ff.id !== f.id) }))}>
+                        {sources[f.sourceIndex] && (
+                          <button
+                            type="button"
+                            className={btn.ghost}
+                            onClick={() => {
+                              setCropBox(f.bbox);
+                              setCropFor({ draft: d.key, figure: f.id, source: f.sourceIndex });
+                            }}
+                          >
+                            Adjust crop
+                          </button>
+                        )}
+                        <button type="button" className={btn.ghost} onClick={() => patch(d.key, (x) => ({ ...x, figures: x.figures.filter((ff) => ff.id !== f.id) }))}>
                           Remove
                         </button>
                       </div>
                     </div>
                   ))}
-                  <button className={btn.secondary} onClick={() => startAddFigure(d.key)}>
+                  <button type="button" className={btn.secondary} onClick={() => startAddFigure(d.key)}>
                     + Figure
                   </button>
                 </div>
@@ -559,7 +567,7 @@ export default function ImportPage() {
                     </span>
                   ))}
                   {" · "}
-                  <Link href="/library" className="underline">
+                  <Link href="/library/" prefetch={false} className="underline">
                     Library
                   </Link>
                 </span>
@@ -620,6 +628,59 @@ export default function ImportPage() {
           </div>
         )}
       </Modal>
+
+      <MediaPickerModal
+        open={!!pickerDraft}
+        onClose={() => setPickerDraft(null)}
+        title="Add exhibit or medical figure"
+        cropTab={
+          sources.length > 0 || pick.docId ? (
+            <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-5 text-center">
+              <p className="text-sm text-app-text">
+                {sources.length > 0
+                  ? `You have ${sources.length} uploaded screenshot(s) ready to crop.`
+                  : "Crop directly from a page of your selected PDF."}
+              </p>
+              <button
+                type="button"
+                className={btn.primary}
+                onClick={() => {
+                  const target = pickerDraft;
+                  setPickerDraft(null);
+                  if (target) {
+                    setCropBox(undefined);
+                    setCropFor({ draft: target, source: sources.length ? 0 : -1 });
+                  }
+                }}
+              >
+                Open {sources.length > 0 ? "Screenshot" : "PDF Page"} Cropper
+              </button>
+            </div>
+          ) : undefined
+        }
+        onPick={(picked) => {
+          if (!pickerDraft) return;
+          patch(pickerDraft, (d) => ({
+            ...d,
+            figures: [
+              ...d.figures,
+              {
+                id: uid("f_"),
+                sourceIndex: -1,
+                mediaId: picked.mediaItem?.id,
+                graphSpec: picked.graphSpec,
+                dataUrl: picked.dataUrl,
+                width: picked.width,
+                height: picked.height,
+                caption: picked.caption,
+                attribution: picked.attribution,
+                sourceRef: picked.sourceRef,
+              },
+            ],
+          }));
+          setPickerDraft(null);
+        }}
+      />
     </div>
   );
 }

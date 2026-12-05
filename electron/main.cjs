@@ -4,28 +4,18 @@
 const { app, BrowserWindow, protocol, net, ipcMain, shell, Menu } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
-const { pathToFileURL } = require("node:url");
+const { resolveAppFile } = require("./resolveAppFile.cjs");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
 
 const OUT = path.join(__dirname, "..", "out");
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 // Keep using the original data folder so questions, notes and review history survive the rename
 // from "FA Step 1 QBank" to "USMLE QBank Studio".
 app.setPath("userData", path.join(app.getPath("appData"), "FA Step 1 QBank"));
-
-function resolveFile(urlPath) {
-  const clean = decodeURIComponent(urlPath.split("?")[0]);
-  let file = path.normalize(path.join(OUT, clean));
-  if (!file.startsWith(OUT)) return path.join(OUT, "index.html");
-  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
-  if (!fs.existsSync(file) && fs.existsSync(`${file}.html`)) file = `${file}.html`;
-  if (!fs.existsSync(file)) file = path.join(OUT, "404.html");
-  if (!fs.existsSync(file)) file = path.join(OUT, "index.html");
-  return file;
-}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -34,7 +24,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     title: "USMLE QBank Studio",
-    backgroundColor: "#f4f6f9",
+    backgroundColor: "#f7f8fa",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -56,9 +46,21 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  protocol.handle("app", (request) => {
+  protocol.handle("app", async (request) => {
     const { pathname } = new URL(request.url);
-    return net.fetch(pathToFileURL(resolveFile(pathname)).toString());
+    const { filePath, status, mime } = resolveAppFile(OUT, pathname);
+    if (!filePath) {
+      return new Response(null, { status, headers: { "content-type": mime } });
+    }
+    const buf = await fs.promises.readFile(filePath);
+    const isHead = request.method && request.method.toUpperCase() === "HEAD";
+    return new Response(isHead ? null : buf, {
+      status,
+      headers: {
+        "content-type": mime,
+        "content-length": String(buf.byteLength),
+      },
+    });
   });
 
   ipcMain.handle("fa:http-post", async (_event, req) => {
@@ -66,6 +68,35 @@ app.whenReady().then(() => {
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
     const res = await net.fetch(url, { method: "POST", headers, body });
     return { status: res.status, text: await res.text() };
+  });
+
+  ipcMain.handle("fa:http-get", async (_event, req) => {
+    const { url, headers } = req || {};
+    if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
+    const res = await net.fetch(url, { method: "GET", headers });
+    return { status: res.status, text: await res.text() };
+  });
+
+  ipcMain.handle("fa:http-get-dataurl", async (_event, req) => {
+    const { url, headers } = req || {};
+    if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
+    const res = await net.fetch(url, { method: "GET", headers });
+    if (res.status < 200 || res.status >= 300) {
+      return { status: res.status, dataUrl: "", mimeType: "" };
+    }
+    const rawType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!rawType.startsWith("image/")) {
+      throw new Error(`Expected image/* response, got ${rawType || "unknown"}`);
+    }
+    const lenHeader = Number(res.headers.get("content-length") || 0);
+    if (lenHeader > MAX_IMAGE_BYTES) throw new Error("Image exceeds 10 MB limit.");
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > MAX_IMAGE_BYTES) throw new Error("Image exceeds 10 MB limit.");
+    return {
+      status: res.status,
+      mimeType: rawType,
+      dataUrl: `data:${rawType};base64,${buf.toString("base64")}`,
+    };
   });
 
   Menu.setApplicationMenu(

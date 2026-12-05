@@ -1,0 +1,731 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CropEditor } from "@/components/import/CropEditor";
+import { GraphStudio } from "@/components/media/GraphStudio";
+import { Modal } from "@/components/ui/Modal";
+import { btn, card, input, inputBase } from "@/components/ui/buttons";
+import { hasKey } from "@/lib/ai/client";
+import { listPdfDocs } from "@/lib/db/qbankDb";
+import { useExam } from "@/lib/exam";
+import { cropDataUrl, type BBox } from "@/lib/import/figures";
+import {
+  cacheOnlineImageToReservoir,
+  ONLINE_CATEGORIES,
+  searchOpenIImages,
+  searchWikimediaImages,
+  type OnlineImageHit,
+  type OnlineSearchCategory,
+} from "@/lib/media/onlineSearch";
+import {
+  autoTagMediaImage,
+  defaultBlindedCaption,
+  deleteMedia,
+  downscaleDataUrl,
+  listMedia,
+  MEDIA_KINDS,
+  newMediaId,
+  normalizeTags,
+  saveMedia,
+} from "@/lib/media/reservoir";
+import { getPdfDoc, printedPage } from "@/lib/pdf/pdfLibrary";
+import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
+import { ORGAN_SYSTEMS, type MediaItem, type MediaKind, type OrganSystem, type PdfDoc } from "@/lib/types";
+
+type MediaTab = "reservoir" | "crop" | "online" | "graphs";
+type DocMeta = Omit<PdfDoc, "blob">;
+
+export default function MediaStudioPage() {
+  const router = useRouter();
+  const exam = useExam();
+  const [tab, setTab] = useState<MediaTab>("reservoir");
+  const [items, setItems] = useState<MediaItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  // Reservoir filters & edit modal
+  const [query, setQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState<MediaKind | "all">("all");
+  const [sysFilter, setSysFilter] = useState<string>("all");
+  const [editing, setEditing] = useState<MediaItem | null>(null);
+  const [editTags, setEditTags] = useState("");
+  const [graphToEdit, setGraphToEdit] = useState<MediaItem | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // Crop from PDF state
+  const [docs, setDocs] = useState<DocMeta[]>([]);
+  const [docId, setDocId] = useState<string>("");
+  const [pageNum, setPageNum] = useState(1);
+  const [pageDataUrl, setPageDataUrl] = useState<string | null>(null);
+  const [cropBox, setCropBox] = useState<BBox | undefined>();
+  const [renderingPage, setRenderingPage] = useState(false);
+  const [cropTitle, setCropTitle] = useState("");
+  const [cropCaption, setCropCaption] = useState("Histopathologic section");
+  const [cropDesc, setCropDesc] = useState("");
+  const [cropKind, setCropKind] = useState<MediaKind>("diagram");
+  const [cropSystem, setCropSystem] = useState<OrganSystem>("Multisystem");
+  const [cropTags, setCropTags] = useState("");
+  const [cropBusy, setCropBusy] = useState(false);
+  const [cropMsg, setCropMsg] = useState<string | null>(null);
+
+  // Online search state
+  const [onlineQ, setOnlineQ] = useState("");
+  const [onlineCat, setOnlineCat] = useState<OnlineSearchCategory>("all");
+  const [onlineHits, setOnlineHits] = useState<OnlineImageHit[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [onlineErr, setOnlineErr] = useState<string | null>(null);
+  const [savingHitId, setSavingHitId] = useState<string | null>(null);
+  const [savedHitIds, setSavedHitIds] = useState<Set<string>>(new Set());
+
+  const refresh = useCallback(async () => {
+    const [m, pdfs] = await Promise.all([listMedia(), listPdfDocs()]);
+    setItems(m);
+    setDocs(pdfs);
+    if (!docId && pdfs[0]) setDocId(pdfs[0].id);
+    setLoaded(true);
+  }, [docId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get("tab");
+    const d = params.get("doc");
+    const p = Number(params.get("page"));
+    if (t === "crop" || t === "online" || t === "graphs") setTab(t);
+    if (d) setDocId(d);
+    if (p > 0) setPageNum(p);
+  }, []);
+
+  const selectedDoc = docs.find((d) => d.id === docId) ?? null;
+
+  const loadPdfPage = useCallback(async (id: string, p: number) => {
+    if (!id || p < 1) return;
+    setRenderingPage(true);
+    setCropMsg(null);
+    setCropBox(undefined);
+    try {
+      const full = await getPdfDoc(id);
+      if (!full) return;
+      const clamped = Math.max(1, Math.min(full.pageCount, p));
+      if (clamped !== p) setPageNum(clamped);
+      const pdf = await openPdf(full.id, full.blob);
+      const b64 = await renderPagePng(pdf, clamped, 1500);
+      setPageDataUrl(`data:image/png;base64,${b64}`);
+    } catch (e) {
+      setCropMsg((e as Error).message);
+    } finally {
+      setRenderingPage(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "crop" && docId) {
+      void loadPdfPage(docId, pageNum);
+    }
+  }, [tab, docId, pageNum, loadPdfPage]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return items.filter((m) => {
+      if (kindFilter !== "all" && m.kind !== kindFilter) return false;
+      if (sysFilter !== "all" && m.system !== sysFilter) return false;
+      if (!needle) return true;
+      return (
+        m.title.toLowerCase().includes(needle) ||
+        m.description.toLowerCase().includes(needle) ||
+        (m.caption ?? "").toLowerCase().includes(needle) ||
+        m.tags.some((t) => t.toLowerCase().includes(needle))
+      );
+    });
+  }, [items, query, kindFilter, sysFilter]);
+
+  const uploadImages = async (files: File[]) => {
+    const imgs = files.filter((f) => f.type.startsWith("image/"));
+    if (!imgs.length) return;
+    for (const file of imgs) {
+      const raw = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(file);
+      });
+      const scaled = await downscaleDataUrl(raw, 1400);
+      const cleanName = file.name.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim() || "Medical figure";
+      const item: MediaItem = {
+        id: newMediaId(),
+        title: cleanName,
+        caption: "Clinical exhibit",
+        description: cleanName,
+        kind: "other",
+        system: "Multisystem",
+        tags: normalizeTags(cleanName.split(/\s+/)),
+        origin: "upload",
+        dataUrl: scaled.dataUrl,
+        width: scaled.width,
+        height: scaled.height,
+        createdAt: Date.now(),
+      };
+      await saveMedia(item);
+    }
+    await refresh();
+  };
+
+  const autoTagCrop = async () => {
+    if (!pageDataUrl || !cropBox) return;
+    setCropBusy(true);
+    setCropMsg(null);
+    try {
+      const crop = await cropDataUrl(pageDataUrl, cropBox);
+      const meta = await autoTagMediaImage(crop.dataUrl, {
+        hint: selectedDoc ? `${selectedDoc.name} page ${pageNum}` : undefined,
+        exam,
+      });
+      setCropTitle(meta.title);
+      setCropCaption(meta.caption);
+      setCropDesc(meta.description);
+      setCropKind(meta.kind);
+      setCropSystem(meta.system);
+      setCropTags(meta.tags.join(", "));
+    } catch (e) {
+      setCropMsg((e as Error).message);
+    } finally {
+      setCropBusy(false);
+    }
+  };
+
+  const saveCropToReservoir = async () => {
+    if (!pageDataUrl || !cropBox) return;
+    setCropBusy(true);
+    setCropMsg(null);
+    try {
+      const crop = await cropDataUrl(pageDataUrl, cropBox);
+      const faPage = selectedDoc?.pageOffset ? ` (FA p. ${printedPage(pageNum, selectedDoc.pageOffset)})` : "";
+      const ref = selectedDoc ? `${selectedDoc.name} · PDF p. ${pageNum}${faPage}` : undefined;
+      const item: MediaItem = {
+        id: newMediaId(),
+        title: cropTitle.trim() || `Figure from ${selectedDoc?.name ?? "PDF"} p. ${pageNum}`,
+        caption: cropCaption.trim() || defaultBlindedCaption(cropKind),
+        description: cropDesc.trim(),
+        kind: cropKind,
+        system: cropSystem,
+        tags: normalizeTags(cropTags),
+        origin: "fa_pdf",
+        sourceRef: ref,
+        dataUrl: crop.dataUrl,
+        width: crop.width,
+        height: crop.height,
+        createdAt: Date.now(),
+      };
+      await saveMedia(item);
+      setCropBox(undefined);
+      setCropTitle("");
+      setCropDesc("");
+      setCropTags("");
+      setCropMsg("Saved to Reservoir! Drag another box or switch pages to keep cropping.");
+      await refresh();
+    } catch (e) {
+      setCropMsg((e as Error).message);
+    } finally {
+      setCropBusy(false);
+    }
+  };
+
+  const runOnlineSearch = async () => {
+    if (!onlineQ.trim()) return;
+    setSearching(true);
+    setOnlineErr(null);
+    try {
+      const [wm, oi] = await Promise.all([
+        searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
+          setOnlineErr((e as Error).message);
+          return [] as OnlineImageHit[];
+        }),
+        searchOpenIImages(onlineQ, onlineCat),
+      ]);
+      const combined = [...wm, ...oi.hits];
+      setOnlineHits(combined);
+      if (!combined.length) {
+        setOnlineErr(oi.error ?? "No matching open-access medical images found. Try another keyword.");
+      } else if (oi.error && !oi.hits.length) {
+        setOnlineErr(oi.error);
+      }
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const saveOnlineHit = async (hit: OnlineImageHit) => {
+    setSavingHitId(hit.id);
+    setOnlineErr(null);
+    try {
+      await cacheOnlineImageToReservoir(hit);
+      setSavedHitIds((prev) => new Set(prev).add(hit.id));
+      await refresh();
+    } catch (e) {
+      setOnlineErr(`Failed to download ${hit.title}: ${(e as Error).message}`);
+    } finally {
+      setSavingHitId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Media Reservoir &amp; Graph Studio</h1>
+          <p className="mt-1 text-sm text-app-muted">
+            Build an offline reservoir of First Aid diagrams, histology, radiology, and open-access clinical images — or craft $0-API parametric ECGs &amp; curves.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={btn.secondary} onClick={() => fileRef.current?.click()}>
+            + Upload images
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              void uploadImages(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+          <Link href="/create/" prefetch={false} className={btn.primary}>
+            Use in Create studio →
+          </Link>
+        </div>
+      </div>
+
+      {/* Mode Tabs */}
+      <div className="flex flex-wrap gap-1.5 rounded-xl border border-app-border bg-app-surface p-1.5 shadow-sm">
+        {(
+          [
+            ["reservoir", `My Reservoir (${items.length})`],
+            ["crop", "Crop from First Aid PDF"],
+            ["online", "Find Online (Wikimedia & NIH Open-i)"],
+            ["graphs", "Graph & ECG Studio ($0 API)"],
+          ] as [MediaTab, string][]
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+              tab === id ? "bg-app-accent text-white shadow-sm" : "text-app-muted hover:bg-app-bg hover:text-app-text"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab 1: My Reservoir */}
+      {tab === "reservoir" && (
+        <section className="space-y-4">
+          <div className={`${card} flex flex-wrap items-center gap-3 p-4`}>
+            <input
+              className={`${input} min-w-52 flex-1`}
+              placeholder="Search Reservoir by title, tag, finding, or organ system…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <select
+              className={`${inputBase} w-auto`}
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value as MediaKind | "all")}
+              aria-label="Filter by media type"
+            >
+              <option value="all">All types</option>
+              {MEDIA_KINDS.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.label}
+                </option>
+              ))}
+            </select>
+            <select
+              className={`${inputBase} w-auto`}
+              value={sysFilter}
+              onChange={(e) => setSysFilter(e.target.value)}
+              aria-label="Filter by organ system"
+            >
+              <option value="all">All systems</option>
+              {ORGAN_SYSTEMS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {loaded && filtered.length === 0 ? (
+            <div className={`${card} p-10 text-center`}>
+              <h2 className="text-base font-semibold">No figures in your Reservoir yet</h2>
+              <p className="mx-auto mt-1 max-w-md text-sm text-app-muted">
+                Crop diagrams directly from your First Aid PDF, search free open-access medical images on Wikimedia/NIH Open-i, or build crisp vector ECGs &amp; curves in Graph Studio.
+              </p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <button type="button" className={btn.primary} onClick={() => setTab("graphs")}>
+                  Open Graph &amp; ECG Studio
+                </button>
+                <button type="button" className={btn.secondary} onClick={() => setTab("online")}>
+                  Search Free Medical Images
+                </button>
+                <button type="button" className={btn.secondary} onClick={() => setTab("crop")}>
+                  Crop from PDF
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {filtered.map((m) => (
+                <article key={m.id} className={`${card} flex flex-col overflow-hidden transition hover:border-app-accent/60`}>
+                  <div className="relative flex h-44 items-center justify-center bg-white p-2">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={m.dataUrl} alt={m.title} className="max-h-full max-w-full object-contain" />
+                    <span className="absolute left-2 top-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                      {m.kind}
+                    </span>
+                  </div>
+                  <div className="flex flex-1 flex-col gap-2 border-t border-app-border p-3.5">
+                    <div>
+                      <h3 className="truncate text-sm font-semibold">{m.title}</h3>
+                      <p className="truncate text-xs text-app-muted">
+                        {m.system} · {m.caption || "No blinded caption"}
+                      </p>
+                    </div>
+                    {m.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {m.tags.slice(0, 4).map((t) => (
+                          <span key={t} className="rounded-md bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted">
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-auto flex flex-wrap gap-1.5 pt-2">
+                      <button
+                        type="button"
+                        className={btn.secondary}
+                        onClick={() => router.push(`/create/?media=${encodeURIComponent(m.id)}`)}
+                      >
+                        Create Q
+                      </button>
+                      {m.graphSpec && (
+                        <button
+                          type="button"
+                          className={btn.ghost}
+                          onClick={() => {
+                            setGraphToEdit(m);
+                            setTab("graphs");
+                          }}
+                        >
+                          Edit Graph
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={btn.ghost}
+                        onClick={() => {
+                          setEditing(m);
+                          setEditTags(m.tags.join(", "));
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="ml-auto rounded-md px-2 py-1 text-xs text-app-muted hover:bg-app-bad-soft hover:text-app-bad"
+                        onClick={async () => {
+                          await deleteMedia(m.id);
+                          await refresh();
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Tab 2: Crop from PDF */}
+      {tab === "crop" && (
+        <section className={`${card} p-5`}>
+          {!docs.length ? (
+            <div className="py-8 text-center text-sm text-app-muted">
+              No PDFs in your library yet. <Link href="/pdf/" prefetch={false} className="font-semibold text-app-accent underline">Add your First Aid PDF</Link> first, then return here to crop figures into your Reservoir.
+            </div>
+          ) : (
+            <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select className={`${inputBase} min-w-52 flex-1`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); }}>
+                    {docs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.pageCount} pages)
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" className={btn.secondary} disabled={pageNum <= 1} onClick={() => setPageNum((p) => Math.max(1, p - 1))}>
+                    ◀
+                  </button>
+                  <label className="flex items-center gap-1.5 text-sm">
+                    Page
+                    <input
+                      type="number"
+                      min={1}
+                      max={selectedDoc?.pageCount ?? 9999}
+                      className={`${inputBase} w-20 py-1`}
+                      value={pageNum}
+                      onChange={(e) => setPageNum(Math.max(1, Number(e.target.value) || 1))}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className={btn.secondary}
+                    disabled={!!selectedDoc && pageNum >= selectedDoc.pageCount}
+                    onClick={() => setPageNum((p) => p + 1)}
+                  >
+                    ▶
+                  </button>
+                  {selectedDoc?.pageOffset ? (
+                    <span className="text-xs text-app-muted">FA p. {printedPage(pageNum, selectedDoc.pageOffset)}</span>
+                  ) : null}
+                </div>
+                <div className="rounded-xl border border-app-border bg-white p-2">
+                  {renderingPage || !pageDataUrl ? (
+                    <div className="grid h-96 place-items-center text-sm text-app-muted">Rendering PDF page…</div>
+                  ) : (
+                    <CropEditor key={`${docId}-${pageNum}`} src={pageDataUrl} box={cropBox} onChange={setCropBox} />
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-3 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold">Crop details</h2>
+                  {hasKey() && (
+                    <button type="button" className={btn.secondary} disabled={!cropBox || cropBusy} onClick={() => void autoTagCrop()}>
+                      {cropBusy ? "Tagging…" : "Auto-tag selection"}
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-app-muted">
+                  Drag a rectangle around any First Aid diagram, histology photo, or table on the left. Keep the exam caption blinded (no diagnosis spoiler).
+                </p>
+                <label className="block">
+                  <span className="mb-1 block font-medium">Reservoir title</span>
+                  <input className={input} value={cropTitle} onChange={(e) => setCropTitle(e.target.value)} placeholder="e.g. Nephritic vs Nephrotic EM" />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-medium">Blinded exhibit caption</span>
+                  <input className={input} value={cropCaption} onChange={(e) => setCropCaption(e.target.value)} placeholder="e.g. Electron micrograph of glomerulus" />
+                </label>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label>
+                    <span className="mb-1 block font-medium">Type</span>
+                    <select
+                      className={input}
+                      value={cropKind}
+                      onChange={(e) => {
+                        const k = e.target.value as MediaKind;
+                        setCropKind(k);
+                        setCropCaption(defaultBlindedCaption(k));
+                      }}
+                    >
+                      {MEDIA_KINDS.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="mb-1 block font-medium">System</span>
+                    <select className={input} value={cropSystem} onChange={(e) => setCropSystem(e.target.value as OrganSystem)}>
+                      {ORGAN_SYSTEMS.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <label className="block">
+                  <span className="mb-1 block font-medium">Tags (for auto-matching during generation)</span>
+                  <input className={input} value={cropTags} onChange={(e) => setCropTags(e.target.value)} placeholder="glomerulonephritis, subepithelial humps, psgn" />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-medium">Visual findings (optional)</span>
+                  <textarea className={`${input} min-h-20`} value={cropDesc} onChange={(e) => setCropDesc(e.target.value)} placeholder="Helps the AI writer reference what is visible without naming the disease" />
+                </label>
+                <button type="button" className={`${btn.primary} w-full`} disabled={!cropBox || cropBusy} onClick={() => void saveCropToReservoir()}>
+                  Save crop to Reservoir
+                </button>
+                {cropMsg && <p className="text-xs font-medium text-app-good">{cropMsg}</p>}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Tab 3: Find Online */}
+      {tab === "online" && (
+        <section className={`${card} space-y-4 p-5`}>
+          <div>
+            <h2 className="text-base font-semibold">Search Free Open-Access Medical Images</h2>
+            <p className="mt-0.5 text-xs text-app-muted">
+              Queries Wikimedia Commons (histology, dermatology, gross path, microbiology, ECGs) and NIH/NLM Open-i (PubMed Central open-access figures). Images are cached locally in your Reservoir with blinded exam captions and explanation-only attribution.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              className={`${input} min-w-56 flex-1`}
+              placeholder="Search e.g. 'psoriasis plaque', 'Reed-Sternberg', 'pneumothorax chest x-ray', 'gram positive diplococci'…"
+              value={onlineQ}
+              onChange={(e) => setOnlineQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void runOnlineSearch();
+                }
+              }}
+            />
+            <button type="button" className={btn.primary} disabled={searching || !onlineQ.trim()} onClick={() => void runOnlineSearch()}>
+              {searching ? "Searching…" : "Search"}
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {ONLINE_CATEGORIES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setOnlineCat(c.id)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                  onlineCat === c.id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+          {onlineErr && <p className="rounded-lg bg-app-amber-soft px-3 py-2 text-xs text-app-amber">{onlineErr}</p>}
+          {onlineHits.length > 0 && (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {onlineHits.map((hit) => {
+                const isSaved = savedHitIds.has(hit.id);
+                return (
+                  <article key={hit.id} className="flex flex-col overflow-hidden rounded-xl border border-app-border bg-app-surface">
+                    <div className="flex h-40 items-center justify-center bg-white p-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={hit.thumbUrl} alt={hit.title} className="max-h-full max-w-full object-contain" />
+                    </div>
+                    <div className="flex flex-1 flex-col gap-1.5 border-t border-app-border p-3">
+                      <div className="line-clamp-2 text-xs font-semibold">{hit.title}</div>
+                      <p className="line-clamp-2 text-[11px] text-app-muted">{hit.description}</p>
+                      <div className="text-[10px] text-app-muted">
+                        {hit.source === "wikimedia" ? "Wikimedia Commons" : "NIH Open-i"} · {hit.license}
+                      </div>
+                      <button
+                        type="button"
+                        className={`${isSaved ? btn.secondary : btn.primary} mt-auto w-full py-1.5 text-xs`}
+                        disabled={savingHitId === hit.id || isSaved}
+                        onClick={() => void saveOnlineHit(hit)}
+                      >
+                        {isSaved ? "✓ In Reservoir" : savingHitId === hit.id ? "Saving…" : "Save to Reservoir"}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Tab 4: Graph & ECG Studio */}
+      {tab === "graphs" && (
+        <section className={`${card} p-5`}>
+          <GraphStudio
+            initialMedia={graphToEdit}
+            onSaved={() => {
+              setGraphToEdit(null);
+              void refresh();
+            }}
+          />
+        </section>
+      )}
+
+      {/* Edit Metadata Modal */}
+      <Modal open={!!editing} onClose={() => setEditing(null)} title="Edit Reservoir figure" width="max-w-lg">
+        {editing && (
+          <div className="space-y-3 text-sm">
+            <label className="block">
+              <span className="mb-1 block font-medium">Reservoir title</span>
+              <input className={input} value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} />
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-medium">Blinded exhibit caption (shown during exam)</span>
+              <input className={input} value={editing.caption ?? ""} onChange={(e) => setEditing({ ...editing, caption: e.target.value })} />
+            </label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label>
+                <span className="mb-1 block font-medium">Type</span>
+                <select className={input} value={editing.kind} onChange={(e) => setEditing({ ...editing, kind: e.target.value as MediaKind })}>
+                  {MEDIA_KINDS.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {k.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="mb-1 block font-medium">Organ system</span>
+                <select className={input} value={editing.system} onChange={(e) => setEditing({ ...editing, system: e.target.value as OrganSystem })}>
+                  {ORGAN_SYSTEMS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="block">
+              <span className="mb-1 block font-medium">Matching tags</span>
+              <input className={input} value={editTags} onChange={(e) => setEditTags(e.target.value)} />
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-medium">Visual description</span>
+              <textarea className={`${input} min-h-20`} value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" className={btn.secondary} onClick={() => setEditing(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={btn.primary}
+                onClick={async () => {
+                  await saveMedia({ ...editing, tags: normalizeTags(editTags) });
+                  setEditing(null);
+                  await refresh();
+                }}
+              >
+                Save changes
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

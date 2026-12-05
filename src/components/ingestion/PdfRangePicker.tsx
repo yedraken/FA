@@ -96,8 +96,8 @@ export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onCh
             ))}
           </select>
         </label>
-        <Link href={value.docId ? `/pdf?doc=${value.docId}` : "/pdf"} className="pb-2 text-sm font-medium text-app-accent hover:underline">
-          Search & browse pages →
+        <Link href={value.docId ? `/pdf/?doc=${value.docId}` : "/pdf/"} prefetch={false} className="pb-2 text-sm font-medium text-app-accent hover:underline">
+          Search &amp; browse pages →
         </Link>
       </div>
 

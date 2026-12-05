@@ -112,7 +112,7 @@ export default function PdfLibraryPage() {
   const sendToCreate = (ps: number[]) => {
     if (!docId || !ps.length) return;
     stashSelection(docId, ps);
-    router.push("/create");
+    router.push("/create/");
   };
 
   return (
@@ -319,10 +319,19 @@ export default function PdfLibraryPage() {
                   <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
                   Select this page
                 </label>
-                <button className={btn.secondary} onClick={() => sendToCreate([page])}>
+                <button type="button" className={btn.secondary} onClick={() => sendToCreate([page])}>
                   Generate from this page
                 </button>
-                <button className={btn.ghost} onClick={() => setShowText((v) => !v)}>
+                {docId && (
+                  <button
+                    type="button"
+                    className={btn.secondary}
+                    onClick={() => router.push(`/media/?tab=crop&doc=${encodeURIComponent(docId)}&page=${page}`)}
+                  >
+                    Crop figure
+                  </button>
+                )}
+                <button type="button" className={btn.ghost} onClick={() => setShowText((v) => !v)}>
                   {showText ? "Hide text" : "Show text"}
                 </button>
               </div>

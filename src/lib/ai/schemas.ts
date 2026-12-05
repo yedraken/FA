@@ -22,6 +22,7 @@ import {
 } from "../types";
 import type { DraftItem } from "./quality";
 import { normalizeArrowCells } from "./quality";
+import { normalizeGraphSpec } from "../media/graphEngine";
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => !!x && typeof x === "object" && !Array.isArray(x);
@@ -261,11 +262,14 @@ export function normalizeDraftItem(raw: unknown, format: ItemFormat): DraftItem 
   const leadIn = str(r.leadIn ?? r.lead_in ?? r.question).trim();
   if (!leadIn) throw new SchemaError("Item is missing a lead-in question.");
 
+  const figureSpec = normalizeGraphSpec(r.figureSpec ?? r.figure_spec ?? r.graphSpec) ?? undefined;
+
   return {
     meta: { discipline: coerceDiscipline(r.discipline), system: str(r.system) || undefined },
     stem: str(r.stem).trim(),
     ehrTabs: normalizeTabs(r.ehrTabs ?? r.ehr_tabs),
     arrowHeaders: format === "arrow" ? arr(r.arrowHeaders ?? r.arrow_headers).map((h) => str(h)).filter(Boolean) : undefined,
+    ...(figureSpec ? { figureSpec } : {}),
     leadIn,
     choices,
     correctChoiceId: correct,

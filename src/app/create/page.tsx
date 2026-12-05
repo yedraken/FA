@@ -8,6 +8,7 @@ import { FactSelector } from "@/components/ingestion/FactSelector";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
 import { SourceTray, combineSnippets, newSnippet, type SourceSnippet } from "@/components/ingestion/SourceTray";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
+import { MediaPickerModal } from "@/components/media/MediaPickerModal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { blueprint as runBlueprintStage, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
@@ -18,10 +19,25 @@ import type { ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { getMedia, listMedia, matchReservoirMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { buildAttempts, summarize } from "@/lib/stats";
-import { EXAM_LABELS, examOf, examOfKind, type Block, type BlockSettings, type Discipline, type Exam, type ExtractedFact, type ItemFormat, type Question, type Source, type TaskMixPreset } from "@/lib/types";
+import {
+  EXAM_LABELS,
+  examOf,
+  examOfKind,
+  type Block,
+  type BlockSettings,
+  type Discipline,
+  type Exam,
+  type ExtractedFact,
+  type ItemFormat,
+  type MediaItem,
+  type Question,
+  type Source,
+  type TaskMixPreset,
+} from "@/lib/types";
 import { chunkText, mapLimit } from "@/lib/util/async";
 import { uid } from "@/lib/util/id";
 
@@ -92,6 +108,10 @@ export default function CreatePage() {
   const [sourceTitle, setSourceTitle] = useState("");
   const [sourceId, setSourceId] = useState<string | null>(null);
 
+  const [reservoirPool, setReservoirPool] = useState<MediaItem[]>([]);
+  const [pinnedMedia, setPinnedMedia] = useState<MediaItem[]>([]);
+  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+
   const [settings, setSettings] = useState<BlockSettings>({
     count: 10,
     uworldPercent: 50,
@@ -101,6 +121,8 @@ export default function CreatePage() {
     llmReview: true,
     exam: "step1",
     step2: { taskMix: "official", discipline: "all", injectEthicsQI: true },
+    useReservoirImages: true,
+    generateGraphs: true,
   });
 
   // Switching exam swaps the extraction schema, categories and formats.
@@ -115,15 +137,40 @@ export default function CreatePage() {
   const [slots, setSlots] = useState<SlotStatus[]>([]);
   const blockRef = useRef<Block | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const slotMediaRef = useRef<Map<number, MediaItem>>(new Map());
 
-  // Hand-off from the PDF library ("Use these pages") or the Stats page ("Drill weak topics").
+  // Hand-off from PDF library, Stats ("Drill weak topics"), or Media Reservoir ("Create Q").
   useEffect(() => {
+    void listMedia().then(setReservoirPool).catch(() => setReservoirPool([]));
     const sel = takeSelection();
     if (sel) {
       setTab("pdf");
       setPdfPick({ docId: sel.docId, pages: sel.pages, vision: false });
     }
     const params = new URLSearchParams(window.location.search);
+    const mediaId = params.get("media");
+    if (mediaId) {
+      void (async () => {
+        const m = await getMedia(mediaId);
+        if (!m) return;
+        setPinnedMedia((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+        const fact: ExtractedFact = {
+          id: uid("fact"),
+          kind: exam === "step2ck" ? "mimic" : "big_concept",
+          title: m.title.slice(0, 120),
+          fact: [m.description || m.title, m.tags.length ? `Keywords: ${m.tags.join(", ")}` : ""].filter(Boolean).join(". "),
+          yieldTag: "Pathophys",
+          system: m.system,
+          selected: true,
+          starred: true,
+          custom: true,
+          sourceLabel: "Media Reservoir",
+        };
+        setFacts((prev) => (prev.length ? prev : [fact]));
+        setSourceTitle((t) => t || m.title);
+        setBlockTitle((t) => t || m.title);
+      })();
+    }
     if (params.get("weak") === "1") {
       void (async () => {
         const [sessions, all] = await Promise.all([getAll("sessions"), getAll("questions")]);
@@ -157,7 +204,7 @@ export default function CreatePage() {
         }
       })();
     }
-  }, []);
+  }, [exam]);
 
   const keyed = hasKey(ai);
   const selectedCount = facts.filter((f) => f.selected).length;
@@ -260,7 +307,11 @@ export default function CreatePage() {
     }
     setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "writing", error: undefined } : x)));
     try {
-      const r = await writeOne(s.plan, fact, settings.llmReview);
+      const attachedMedia = slotMediaRef.current.get(index);
+      const r = await writeOne(s.plan, fact, settings.llmReview, {
+        attachedMedia,
+        allowGraphs: settings.generateGraphs !== false,
+      });
       if (signal.aborted) return;
       const block = blockRef.current!;
       const qs: Question[] = r.questions.map((x) => ({ ...x, blockId: block.id }));
@@ -281,6 +332,39 @@ export default function CreatePage() {
     try {
       const plans = await runBlueprintStage(facts.filter((f) => f.selected), { ...settings, exam });
       if (ctrl.signal.aborted) return;
+
+      // Pair pinned and matched Reservoir images across slots (zero API tokens).
+      const mediaMap = new Map<number, MediaItem>();
+      const usedMedia = new Set<string>();
+      pinnedMedia.forEach((m, idx) => {
+        if (idx < plans.length) {
+          mediaMap.set(idx, m);
+          usedMedia.add(m.id);
+        }
+      });
+      if (settings.useReservoirImages !== false && reservoirPool.length > 0) {
+        plans.forEach((p, idx) => {
+          if (mediaMap.has(idx)) return;
+          const fact = slotFact(p, facts);
+          const match = matchReservoirMedia(
+            {
+              title: fact?.title ?? "",
+              fact: fact?.fact ?? "",
+              hiddenDiagnosis: p.hiddenDiagnosis,
+              testedConcept: p.testedConcept,
+              system: fact?.system,
+            },
+            reservoirPool,
+            usedMedia,
+          );
+          if (match) {
+            mediaMap.set(idx, match);
+            usedMedia.add(match.id);
+          }
+        });
+      }
+      slotMediaRef.current = mediaMap;
+
       const block: Block = {
         id: uid("blk"),
         title: blockTitle.trim() || sourceTitle || "Untitled block",
@@ -317,7 +401,7 @@ export default function CreatePage() {
     const done = slots.flatMap((s) => s.questionIds ?? []);
     const qs = await getQuestions(done);
     await saveBlockWithQuestions({ ...block, questionIds: qs.map((q) => q.id) }, []);
-    router.push(`/exam?id=${block.id}`);
+    router.push(`/exam/?id=${block.id}`);
   };
 
   const doneCount = slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
@@ -333,19 +417,38 @@ export default function CreatePage() {
     return parts.join(" · ");
   }, [text, snippets, pdfPick, images]);
 
+  const extractDisabledHint = !keyed
+    ? "Add an API key first to extract facts."
+    : !canExtract && !extracting
+      ? "Paste ≥ 40 characters of notes, pick PDF pages, or drop screenshots to enable extraction."
+      : null;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Create a {EXAM_LABELS[exam]} block</h1>
-          <p className="mt-1 text-sm text-app-muted">
-            {step2
-              ? "1 · Add notes from any resource (or just a topic) → 2 · Extract decision points → 3 · Blueprint → 4 · Generate"
-              : "1 · Add First Aid content → 2 · Extract testable facts → 3 · Configure → 4 · Generate"}
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight">Create a {EXAM_LABELS[exam]} block</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            {[
+              { label: "1 · Sources", done: facts.length > 0 },
+              { label: step2 ? "2 · Decision points" : "2 · Facts", done: facts.length > 0 && selectedCount > 0 },
+              { label: "3 · Visuals & Config", done: slots.length > 0 },
+              { label: "4 · Generate", done: phase === "done" },
+            ].map((st, idx) => (
+              <span
+                key={st.label}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium ${
+                  st.done ? "bg-app-good-soft text-app-good" : "bg-app-surface text-app-muted border border-app-border"
+                }`}
+              >
+                {idx > 0 && <span className="sr-only">→</span>}
+                {st.label}
+              </span>
+            ))}
+          </div>
         </div>
         {!keyed && (
-          <button className={btn.primary} onClick={openSettings}>
+          <button type="button" className={btn.primary} onClick={openSettings}>
             Add an API key to start
           </button>
         )}
@@ -365,8 +468,9 @@ export default function CreatePage() {
           ).map(([id, label]) => (
             <button
               key={id}
+              type="button"
               onClick={() => setTab(id)}
-              className={`rounded-full px-3 py-1 text-sm ${tab === id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`}
+              className={`rounded-full px-3 py-1 text-sm font-medium transition ${tab === id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`}
             >
               {label}
               {id === "pdf" && pdfPick.pages.length > 0 && ` (${pdfPick.pages.length})`}
@@ -399,9 +503,10 @@ export default function CreatePage() {
                   ))}
                 </select>
               )}
-              <button className={btn.primary} onClick={() => void planTopic()} disabled={!keyed || !topic.trim() || !!extracting}>
+              <button type="button" className={btn.primary} onClick={() => void planTopic()} disabled={!keyed || !topic.trim() || !!extracting}>
                 {extracting ? "Planning…" : step2 ? "Draft decision points" : "Draft testable facts"}
               </button>
+              {!keyed && <span className="text-xs text-app-amber">Add an API key in Settings to use Topic mode.</span>}
             </div>
           </div>
         )}
@@ -409,10 +514,10 @@ export default function CreatePage() {
         {tab === "images" && <ImageDropzone images={images} onChange={setImages} active={tab === "images"} />}
 
         <div className={`mt-4 flex flex-wrap items-center gap-3 border-t border-app-border pt-4 ${tab === "topic" ? "hidden" : ""}`}>
-          <button className={btn.primary} onClick={extract} disabled={!canExtract}>
+          <button type="button" className={btn.primary} onClick={extract} disabled={!canExtract}>
             {extracting ? `Extracting… ${extracting.done}/${extracting.total}` : step2 ? "Extract decision points" : "Extract testable facts"}
           </button>
-          <span className="text-sm text-app-muted">{inputSummary || "Add content from any tab — they are combined."}</span>
+          <span className="text-sm text-app-muted">{inputSummary || extractDisabledHint || "Add content from any tab — they are combined."}</span>
         </div>
         {extractErrors.length > 0 && (
           <ul className="mt-3 space-y-1 text-sm text-app-bad">
@@ -577,6 +682,64 @@ export default function CreatePage() {
                   </span>
                 </span>
               </label>
+
+              <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/60 p-3.5 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-app-text">Visuals &amp; Exhibits</span>
+                  <Link href="/media/" prefetch={false} className="text-xs font-medium text-app-accent hover:underline">
+                    Open Media &amp; Graphs →
+                  </Link>
+                </div>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={settings.useReservoirImages !== false}
+                    onChange={(e) => setSettings({ ...settings, useReservoirImages: e.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Match &amp; attach Reservoir images ({reservoirPool.length} saved)</span>
+                    <span className="block text-xs text-app-muted">
+                      Zero-API-cost local matching attaches matching microscopy, radiology, ECG, or First Aid crops from your Reservoir.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={settings.generateGraphs !== false}
+                    onChange={(e) => setSettings({ ...settings, generateGraphs: e.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Auto-generate medical graphs &amp; ECGs (API-cheap SVG)</span>
+                    <span className="block text-xs text-app-muted">
+                      Model emits a tiny ~100-token graph spec instead of raster images; rendered as crisp vector exhibits.
+                    </span>
+                  </span>
+                </label>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button type="button" className={btn.secondary} onClick={() => setMediaModalOpen(true)}>
+                    Pin Reservoir exhibits
+                  </button>
+                  {pinnedMedia.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-app-border bg-app-surface px-2.5 py-1 text-xs"
+                    >
+                      <span className="max-w-[140px] truncate font-medium">{m.title}</span>
+                      <button
+                        type="button"
+                        className="text-app-muted hover:text-app-bad"
+                        aria-label={`Unpin ${m.title}`}
+                        onClick={() => setPinnedMedia((prev) => prev.filter((x) => x.id !== m.id))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -615,7 +778,7 @@ export default function CreatePage() {
                 </button>
               )}
               {phase === "done" && (
-                <Link href="/library" className={btn.secondary}>
+                <Link href="/library/" prefetch={false} className={btn.secondary}>
                   Library
                 </Link>
               )}
@@ -654,6 +817,18 @@ export default function CreatePage() {
           </ol>
         </section>
       )}
+
+      <MediaPickerModal
+        open={mediaModalOpen}
+        onClose={() => setMediaModalOpen(false)}
+        title="Pin exhibit from Reservoir, Online Search, or Graph Studio"
+        onPick={(picked) => {
+          const m = picked.mediaItem;
+          if (!m) return;
+          setPinnedMedia((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+          setReservoirPool((prev) => (prev.some((x) => x.id === m.id) ? prev : [m, ...prev]));
+        }}
+      />
     </div>
   );
 }

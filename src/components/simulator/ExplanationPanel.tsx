@@ -206,13 +206,22 @@ export function ExplanationPanel({
           {similarState.blockId && !similarState.busy && (
             <span className="text-sm">
               {similarState.made} new item(s) ready —{" "}
-              <Link href={`/exam?id=${similarState.blockId}`} className="font-semibold text-ex-nav-active underline">
+              <Link href={`/exam/?id=${similarState.blockId}`} prefetch={false} className="font-semibold text-ex-nav-active underline">
                 open block
               </Link>{" "}
               (saved in Library)
             </span>
           )}
         </div>
+        {(q.images ?? []).some((im) => im.attribution || im.sourceRef) && (
+          <div className="rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs text-ex-muted">
+            <span className="font-semibold">Exhibit source: </span>
+            {(q.images ?? [])
+              .filter((im) => im.attribution || im.sourceRef)
+              .map((im) => [im.attribution, im.sourceRef].filter(Boolean).join(" · "))
+              .join(" | ")}
+          </div>
+        )}
         <QuestionNotes q={q} />
       </div>
     </section>

@@ -246,7 +246,25 @@ export const STEP2_DEMO_QUESTIONS: Question[] = [
     setId: "demo2_set1",
     setIndex: 1,
     setSize: 2,
-    stem: "Refer to the drug advertisement.",
+    stem: "Refer to the drug advertisement and trial survival curve.",
+    images: [
+      {
+        id: "demo2_fig_km",
+        caption: "Kaplan–Meier curve — freedom from stroke or systemic embolism",
+        graphSpec: {
+          kind: "kaplan_meier",
+          caption: "Kaplan–Meier curve — freedom from stroke or systemic embolism",
+          xLabel: "Follow-up (months)",
+          yLabel: "Event-free survival (%)",
+          xMax: 24,
+          statsNote: "HR 0.75 (95% CI 0.59–0.95), p = 0.02",
+          groups: [
+            { label: "Ortavixan (3.0% events)", steps: [[0, 100], [6, 99.1], [12, 98.3], [18, 97.6], [24, 97.0]], censoredAt: [9, 15, 21] },
+            { label: "Warfarin (4.0% events)", dashed: true, steps: [[0, 100], [6, 98.8], [12, 97.7], [18, 96.8], [24, 96.0]], censoredAt: [8, 16, 20] },
+          ],
+        },
+      },
+    ],
     leadIn:
       "Based on the trial results, how many patients would need to be treated with ortavixan instead of warfarin for 2 years to prevent 1 additional stroke or systemic embolism?",
     choices: [

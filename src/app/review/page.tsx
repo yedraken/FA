@@ -6,6 +6,7 @@ import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { EhrChartView } from "@/components/simulator/EhrChartView";
 import { HL } from "@/components/simulator/Highlight";
 import { OptionList } from "@/components/simulator/OptionList";
+import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { Markdown } from "@/components/ui/Markdown";
 import { btn, card } from "@/components/ui/buttons";
 import { deleteOne, getAll, putMany, putOne } from "@/lib/db/qbankDb";
@@ -191,6 +192,7 @@ export default function ReviewPage() {
                     <HL unit={`r${i}`} text={p} />
                   </p>
                 ))}
+              {q.images && q.images.length > 0 && <QuestionFigures images={q.images} />}
               {q.ehrTabs && (
                 <div className="mb-4">
                   <EhrChartView tabs={q.ehrTabs} qid={q.id} />
@@ -296,7 +298,7 @@ export default function ReviewPage() {
         <h2 className="border-b border-app-border px-5 py-3 text-base font-semibold">Cards</h2>
         {loaded && !cards.length ? (
           <p className="px-5 py-8 text-center text-sm text-app-muted">
-            No mistakes yet. Missed questions appear here automatically — try the <Link className="text-app-accent underline" href="/exam?id=demo_cardio_renal">demo block</Link>.
+            No mistakes yet. Missed questions appear here automatically — try the <Link className="text-app-accent underline" href="/exam/?id=demo_cardio_renal" prefetch={false}>demo block</Link>.
           </p>
         ) : (
           <div className="overflow-x-auto">

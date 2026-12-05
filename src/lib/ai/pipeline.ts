@@ -1,8 +1,9 @@
 // The 4-stage pipeline (extract → blueprint → write → quality gate) for Step 1 and Step 2 CK.
 // Runs in the app; the UI drives the per-item fan-out so one failed item never sinks a whole block.
 
-import type { AiConfig, Exam, ExtractedFact, ItemFormat, ItemStyle, Question } from "../types";
+import type { AiConfig, Exam, ExtractedFact, ItemFormat, ItemStyle, MediaItem, Question, QuestionImage } from "../types";
 import { examOf } from "../types";
+import { defaultBlindedCaption } from "../media/reservoir";
 import { uid } from "../util/id";
 import { callJson, type ImagePart } from "./providers";
 import { EXTRACTOR_SYSTEM, extractorPrompt } from "./prompts/extractor";
@@ -72,13 +73,38 @@ export interface WrittenItem {
   repaired: boolean;
 }
 
-function finalize(draft: DraftItem, plan: BlueprintPlan, fact: ExtractedFact, flags: string[]): Omit<Question, "blockId"> {
+function finalize(
+  draft: DraftItem,
+  plan: BlueprintPlan,
+  fact: ExtractedFact,
+  flags: string[],
+  attachedMedia?: MediaItem,
+  allowGraphs = true,
+): Omit<Question, "blockId"> {
   const sorted = sortAndRelabel(draft, plan.format);
   const exam: Exam = plan.exam ?? "step1";
   const step2 = exam === "step2ck";
   const synthetic = fact.id.startsWith("gap_");
   const topicTitle = synthetic ? sorted.explanation.faFactTag || plan.testedConcept || fact.title : fact.title;
   const discipline = draft.meta?.discipline ?? plan.discipline ?? fact.discipline;
+
+  const images: QuestionImage[] = [];
+  if (attachedMedia) {
+    images.push({
+      id: uid("fig"),
+      ...(attachedMedia.graphSpec ? { graphSpec: attachedMedia.graphSpec } : { mediaId: attachedMedia.id }),
+      caption: attachedMedia.caption || defaultBlindedCaption(attachedMedia.kind),
+      attribution: attachedMedia.attribution,
+      sourceRef: attachedMedia.sourceRef,
+    });
+  } else if (allowGraphs && sorted.figureSpec) {
+    images.push({
+      id: uid("fig"),
+      graphSpec: sorted.figureSpec,
+      caption: sorted.figureSpec.caption || sorted.figureSpec.title || "Quantitative exhibit",
+    });
+  }
+
   return {
     id: uid("q"),
     createdAt: Date.now(),
@@ -90,6 +116,7 @@ function finalize(draft: DraftItem, plan: BlueprintPlan, fact: ExtractedFact, fl
     stem: sorted.stem,
     ...(sorted.ehrTabs ? { ehrTabs: sorted.ehrTabs } : {}),
     ...(sorted.arrowHeaders?.length ? { arrowHeaders: sorted.arrowHeaders } : {}),
+    ...(images.length ? { images } : {}),
     leadIn: sorted.leadIn,
     choices: sorted.choices,
     correctChoiceId: sorted.correctChoiceId,
@@ -111,7 +138,14 @@ async function critique(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, ha
     });
     if (!reviewed.item) return {};
     const item = normalizeDraftItem(reviewed.item, plan.format);
-    return { item: { ...item, meta: item.meta?.discipline || item.meta?.system ? item.meta : draft.meta }, verdict: reviewed.verdict };
+    return {
+      item: {
+        ...item,
+        meta: item.meta?.discipline || item.meta?.system ? item.meta : draft.meta,
+        figureSpec: item.figureSpec ?? draft.figureSpec,
+      },
+      verdict: reviewed.verdict,
+    };
   } catch {
     return {}; // Critic failure is non-fatal: keep the draft and surface its flags.
   }
@@ -138,15 +172,21 @@ async function gate(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, llmRev
 }
 
 /** Stage 3 + 4 for one blueprint slot. Linked sets return 2–3 questions. */
-export async function writeItem(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact, opts: { llmReview: boolean }): Promise<WrittenItem> {
+export async function writeItem(
+  cfg: AiConfig,
+  plan: BlueprintPlan,
+  fact: ExtractedFact,
+  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean },
+): Promise<WrittenItem> {
   if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
+  const allowGraphs = opts.allowGraphs ?? true;
   const raw = await callJson<unknown>(cfg, {
     system: itemWriterSystem(plan.exam),
-    prompt: itemWriterPrompt(plan, fact),
+    prompt: itemWriterPrompt(plan, fact, { attachedMedia: opts.attachedMedia, allowGraphs }),
     maxTokens: 8000,
   });
   const g = await gate(cfg, normalizeDraftItem(raw, plan.format), plan, opts.llmReview);
-  return { questions: [finalize(g.draft, plan, fact, g.flags)], repaired: g.repaired };
+  return { questions: [finalize(g.draft, plan, fact, g.flags, opts.attachedMedia, allowGraphs)], repaired: g.repaired };
 }
 
 async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact, opts: { llmReview: boolean }): Promise<WrittenItem> {

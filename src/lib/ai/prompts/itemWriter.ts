@@ -1,6 +1,6 @@
 // Stages 2–3 — blueprint planner and item writer prompts.
 
-import { FACT_KIND_META, type Exam, type ExtractedFact, type ItemFormat, type ItemStyle } from "../../types";
+import { FACT_KIND_META, type Exam, type ExtractedFact, type ItemFormat, type ItemStyle, type MediaItem } from "../../types";
 import { slotFact, type BlueprintPlan, type BlueprintSlot } from "../schemas";
 import { JSON_ONLY } from "./nbmeRules";
 import { examRules, taskLine } from "./step2Prompts";
@@ -117,6 +117,19 @@ export function itemWriterSystem(exam: Exam | undefined): string {
 }
 
 
+const GRAPH_SPEC_GUIDE = `Optional visual exhibit ("figureSpec"): ONLY include "figureSpec" when a quantitative plot, hemodynamic loop, ECG, or pedigree genuinely makes the item stronger (omit entirely otherwise, or when an exhibit is already attached). Keep it tiny — use one of these parametric shapes:
+- {"kind":"xy_curves","caption":"...","xLabel":"...","yLabel":"...","xRange":[min,max],"yRange":[min,max],"logX":false,"series":[{"label":"A","fn":"sigmoid|michaelis|lineweaver|starling|linear","params":{"yMax":100,"k50":27},"dashed":false}]}
+- {"kind":"pv_loop","caption":"Left ventricular pressure-volume loop","showEspvr":true,"labelValveEvents":false,"loops":[{"label":"Baseline","preset":"normal","dashed":true},{"label":"Patient","preset":"increased_afterload|decreased_contractility|aortic_stenosis|aortic_regurgitation|mitral_regurgitation|mitral_stenosis|increased_preload|increased_contractility"}]}
+- {"kind":"flow_volume","caption":"Spirometry flow-volume loop","pattern":"obstructive|restrictive|fixed_upper_airway|variable_extrathoracic|variable_intrathoracic","showNormalRef":true}
+- {"kind":"ecg","caption":"Rhythm strip","preset":"normal_sinus|afib|aflutter|svt|vtach|torsades|av_block_1|av_block_2_mobitz1|av_block_2_mobitz2|av_block_3|stemi|hyperkalemia|wpw|long_qt","leadLabel":"Lead II","heartRate":110}
+- {"kind":"kaplan_meier","caption":"Kaplan-Meier survival curve","xLabel":"Time (months)","xMax":48,"statsNote":"HR ...","groups":[{"label":"Drug","steps":[[0,100],[24,78],[48,64]]},{"label":"Control","dashed":true,"steps":[[0,100],[24,55],[48,38]]}]}
+- {"kind":"forest_plot","caption":"Forest plot","metricLabel":"Odds Ratio (95% CI)","nullValue":1,"logScale":true,"rows":[{"study":"Trial A","estimate":0.68,"low":0.45,"high":1.02},{"study":"Pooled","estimate":0.66,"low":0.52,"high":0.84,"isSummary":true}]}
+- {"kind":"cutoff_distribution","caption":"Test value distribution","xLabel":"Biomarker","healthyMean":35,"healthySd":10,"diseaseMean":70,"diseaseSd":10,"cutoffs":[{"value":45,"label":"X"},{"value":60,"label":"Y"}]}
+- {"kind":"bar_chart","caption":"Experimental assay","yLabel":"...","groups":[{"category":"Wild-type","values":[{"series":"Control","value":20,"sem":3},{"series":"Treated","value":90,"sem":8}]}]}
+- {"kind":"pedigree","caption":"Family pedigree","preset":"autosomal_dominant|autosomal_recessive|x_linked_recessive|x_linked_dominant|mitochondrial"}
+- {"kind":"acid_base","caption":"Acid-base nomogram","points":[{"label":"A","ph":7.22,"hco3":12},{"label":"B","ph":7.56,"hco3":19}]}
+- {"kind":"wiggers","caption":"Cardiac cycle tracing","markers":[{"timeSec":0.14,"label":"A"},{"timeSec":0.42,"label":"B"}]}`;
+
 export const ITEM_WRITER_SYSTEM = `${examRules("step1")}
 
 You are now the ITEM WRITER. Write one complete item from the blueprint you are given.
@@ -126,6 +139,7 @@ You are now the ITEM WRITER. Write one complete item from the blueprint you are 
 - Write options in any order; they will be sorted alphabetically afterwards and every "(Choice X)" reference remapped. Set "preserveOrder": true only when the options are an ordered numeric scale or anatomical sequence.
 - The breakdown covers EVERY option, including the correct one ("(Choice C) Correct — ...").
 - Explanations are UWorld-grade whatever the stem style.
+- ${GRAPH_SPEC_GUIDE}
 
 Output JSON shape:
 ${ITEM_SHAPE}
@@ -158,13 +172,27 @@ You are now the ITEM WRITER for Step 2 CK. Write one complete item from the blue
 - Omit "ehrTabs" unless the format is EHR.
 - Write options in any order; they are sorted afterwards and every "(Choice X)" reference remapped. Set "preserveOrder": true only for ordered numeric scales.
 - The breakdown covers EVERY option, including the correct one.
+- ${GRAPH_SPEC_GUIDE}
 
 Output JSON shape:
 ${ITEM_SHAPE_STEP2}
 ${JSON_ONLY}`;
 
-export function itemWriterPrompt(plan: BlueprintPlan, fact: ExtractedFact | undefined): string {
+export function itemWriterPrompt(
+  plan: BlueprintPlan,
+  fact: ExtractedFact | undefined,
+  opts?: { attachedMedia?: MediaItem; allowGraphs?: boolean },
+): string {
   const step2 = plan.exam === "step2ck";
+  const mediaNote = opts?.attachedMedia
+    ? `ATTACHED EXHIBIT (already paired to this item — DO NOT emit "figureSpec"):
+Blinded exhibit label: "${opts.attachedMedia.caption || opts.attachedMedia.kind}"
+Visual findings in the exhibit: ${opts.attachedMedia.description || opts.attachedMedia.title}
+Incorporate this exhibit naturally into the vignette (e.g. "A biopsy specimen is shown." or "An electrocardiogram is shown.") without revealing the hidden diagnosis.`
+    : opts?.allowGraphs === false
+      ? 'Visuals rule: Do NOT include "figureSpec" for this item.'
+      : "";
+
   return [
     `Style: ${styleSpec(plan.exam, plan.style)}`,
     `Format: ${formatSpec(plan.exam, plan.format)}`,
@@ -173,6 +201,7 @@ export function itemWriterPrompt(plan: BlueprintPlan, fact: ExtractedFact | unde
       : `Granularity: ${plan.granularity === "niche_pearl" ? "Niche FA pearl — recognisable vignette, lead-in zooms in on the niche detail." : "Core mechanism — test cause-and-effect / perturbation reasoning."}`,
     step2 && plan.discipline ? `Discipline: ${plan.discipline}` : "",
     plan.pivot ? `CLINICAL PIVOT (must drive the answer): ${plan.pivot}` : "",
+    mediaNote,
     fact ? `${step2 ? (fact.id.startsWith("gap_") ? "Blueprint brief" : "Source note") : "First Aid source fact"}: ${factLine(fact)}` : "",
     `Blueprint:\n${JSON.stringify(
       {

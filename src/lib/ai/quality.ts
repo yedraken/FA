@@ -2,7 +2,7 @@
 // Pure functions: used server-side in the pipeline and covered by unit tests.
 
 import { LETTERS } from "../util/id";
-import type { Choice, Discipline, EhrTab, Explanation, Exam, ItemFormat, ItemStyle, PhysicianTask } from "../types";
+import type { Choice, Discipline, EhrTab, Explanation, Exam, GraphSpec, ItemFormat, ItemStyle, PhysicianTask } from "../types";
 import { GLOBAL_BUZZWORDS } from "./prompts/nbmeRules";
 
 /** The item as written by the model, before ids/metadata are attached. */
@@ -12,6 +12,7 @@ export interface DraftItem {
   stem: string;
   ehrTabs?: EhrTab[];
   arrowHeaders?: string[];
+  figureSpec?: GraphSpec;
   leadIn: string;
   choices: Choice[];
   correctChoiceId: string;

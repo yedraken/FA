@@ -1,5 +1,8 @@
 // Core domain types shared by the UI, the AI pipeline and the IndexedDB layer.
 
+import type { GraphSpec } from "./media/graphTypes";
+export type { GraphSpec };
+
 export type Provider = "gemini" | "openai" | "anthropic" | "deepseek" | "openrouter" | "groq" | "mistral" | "xai" | "ollama" | "custom";
 
 export interface AiConfig {
@@ -194,10 +197,50 @@ export const IMPORT_SOURCE_LABELS: Record<ImportSourceKind, string> = {
   other: "Other question bank",
 };
 
+export type MediaKind =
+  | "histology"
+  | "pathology"
+  | "radiology"
+  | "dermatology"
+  | "ecg"
+  | "microbiology"
+  | "anatomy"
+  | "graph"
+  | "diagram"
+  | "other";
+
+export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "openi" | "generated_graph";
+
+export interface MediaItem {
+  id: string;
+  title: string;
+  /** Blinded NBME exhibit label shown during an exam (never reveals the diagnosis) */
+  caption?: string;
+  /** Visual findings / summary used for Reservoir matching and AI generation */
+  description: string;
+  kind: MediaKind;
+  system: OrganSystem;
+  tags: string[];
+  origin: MediaOrigin;
+  /** e.g. "First Aid p. 312" or Wikimedia file page URL */
+  sourceRef?: string;
+  /** Author / license credit shown only in Explanations */
+  attribution?: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  graphSpec?: GraphSpec;
+  createdAt: number;
+}
+
 export interface QuestionImage {
   id: string;
-  assetId: string;
+  assetId?: string;
+  mediaId?: string;
+  graphSpec?: GraphSpec;
   caption?: string;
+  attribution?: string;
+  sourceRef?: string;
 }
 
 /** Binary-ish assets (cropped figures) kept out of the question records */
@@ -226,6 +269,8 @@ export interface BlockSettings {
   llmReview: boolean;
   exam?: Exam;
   step2?: Step2Settings;
+  useReservoirImages?: boolean;
+  generateGraphs?: boolean;
 }
 
 export type TaskMixPreset = "official" | "nbsim" | "diagnosis" | "screening" | "qi_ethics";

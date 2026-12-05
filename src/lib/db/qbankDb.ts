@@ -2,10 +2,10 @@
 // Stores: sources (FA input + extracted facts), questions, blocks, sessions (one per block).
 // Browser-only: import from client components.
 
-import type { Asset, Block, Flashcard, Note, PdfDoc, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
+import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
 
 const DB_NAME = "fa-step1-qbank";
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 interface StoreMap {
   sources: Source;
@@ -20,6 +20,7 @@ interface StoreMap {
   notes: Note;
   flashcards: Flashcard;
   assets: Asset;
+  media: MediaItem;
 }
 type StoreName = keyof StoreMap;
 
@@ -59,6 +60,15 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("flashcards")) db.createObjectStore("flashcards", { keyPath: "id" });
       if (!db.objectStoreNames.contains("assets")) db.createObjectStore("assets", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("media")) {
+        const ms = db.createObjectStore("media", { keyPath: "id" });
+        ms.createIndex("system", "system", { unique: false });
+        ms.createIndex("kind", "kind", { unique: false });
+      }
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error("Database upgrade blocked by another open tab. Please close other tabs of this app and reload."));
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => {
@@ -121,7 +131,7 @@ export async function deleteOne(store: StoreName, key: string): Promise<void> {
   });
 }
 
-export async function getByIndex<S extends "questions" | "pdfPages" | "reviewLogs" | "notes">(
+export async function getByIndex<S extends "questions" | "pdfPages" | "reviewLogs" | "notes" | "media">(
   store: S,
   index: string,
   value: string,
@@ -154,14 +164,16 @@ export async function getQuestions(ids: string[]): Promise<Question[]> {
   return all.filter((q): q is Question => !!q);
 }
 
-/** Deletes a block, its session, and any questions no other block still references. */
+/** Deletes a block, its session, and any questions no other block still references. Permanent Reservoir media items are preserved. */
 export async function deleteBlock(blockId: string): Promise<void> {
   const [block, blocks] = await Promise.all([getOne("blocks", blockId), getAll("blocks")]);
   if (!block) return;
   const stillUsed = new Set<string>();
   for (const b of blocks) if (b.id !== blockId) b.questionIds.forEach((id) => stillUsed.add(id));
   const orphanIds = block.questionIds.filter((id) => !stillUsed.has(id));
-  const assetIds = (await getQuestions(orphanIds)).flatMap((q) => (q.images ?? []).map((i) => i.assetId));
+  const assetIds = (await getQuestions(orphanIds))
+    .flatMap((q) => (q.images ?? []).map((i) => i.assetId))
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
   const db = await openDb();
   const t = db.transaction(["blocks", "sessions", "questions", "cards", "assets"], "readwrite");
   for (const id of assetIds) t.objectStore("assets").delete(id);

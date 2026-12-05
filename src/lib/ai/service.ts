@@ -1,6 +1,6 @@
 // Client-side facade over the AI pipeline. Every call uses the provider/key from Settings.
 
-import type { BlockSettings, Exam, ExtractedFact, Question } from "../types";
+import type { BlockSettings, Exam, ExtractedFact, MediaItem, Question } from "../types";
 import { allocateSlots } from "./blueprint";
 import { activeAiConfig, tutorAiConfig } from "./client";
 import { runBlueprint, runExtraction, runSimilar, runTopicPlan, writeItem, type WrittenItem } from "./pipeline";
@@ -38,8 +38,13 @@ export function blueprint(facts: ExtractedFact[], settings: BlockSettings): Prom
   return runBlueprint(activeAiConfig(), slots, facts);
 }
 
-export function write(plan: BlueprintPlan, fact: ExtractedFact, llmReview: boolean): Promise<WrittenItem> {
-  return writeItem(activeAiConfig(), plan, fact, { llmReview });
+export function write(
+  plan: BlueprintPlan,
+  fact: ExtractedFact,
+  llmReview: boolean,
+  opts?: { attachedMedia?: MediaItem; allowGraphs?: boolean },
+): Promise<WrittenItem> {
+  return writeItem(activeAiConfig(), plan, fact, { llmReview, ...opts });
 }
 
 export function similar(q: Question, opts: { missedChoiceId?: string; llmReview: boolean; count: number; pivot?: string }) {

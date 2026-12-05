@@ -29,7 +29,13 @@ export function Calculator({ open, onClose }: { open: boolean; onClose: () => vo
   const startDrag = (e: ReactMouseEvent) => {
     const sx = e.clientX - pos.x;
     const sy = e.clientY - pos.y;
-    const move = (ev: MouseEvent) => setPos({ x: ev.clientX - sx, y: ev.clientY - sy });
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+    const move = (ev: MouseEvent) => {
+      const nextX = Math.max(-vw + 280, Math.min(12, ev.clientX - sx));
+      const nextY = Math.max(-52, Math.min(vh - 280, ev.clientY - sy));
+      setPos({ x: nextX, y: nextY });
+    };
     const up = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
@@ -40,7 +46,7 @@ export function Calculator({ open, onClose }: { open: boolean; onClose: () => vo
 
   return (
     <div
-      className="fixed right-[400px] top-20 z-40 w-64 overflow-hidden rounded-lg border border-ex-border bg-ex-bg text-ex-text shadow-2xl"
+      className="fixed right-3 top-16 z-40 w-64 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-lg border border-ex-border bg-ex-bg text-ex-text shadow-2xl sm:right-6"
       style={{ transform: `translate(${pos.x}px, ${pos.y}px)` }}
       role="dialog"
       aria-label="Calculator"

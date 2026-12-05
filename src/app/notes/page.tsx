@@ -171,7 +171,7 @@ export default function NotesPage() {
                       {n.topic && <span className="mr-2 truncate text-xs text-app-muted">FA: {n.topic}</span>}
                       <span className="flex-1" />
                       {q && (
-                        <Link className={btn.ghost} href={`/exam?id=${q.blockId}&q=${q.id}`}>
+                        <Link className={btn.ghost} href={`/exam/?id=${q.blockId}&q=${q.id}`} prefetch={false}>
                           Open question
                         </Link>
                       )}
