@@ -8,8 +8,8 @@ It runs as a **Windows app**, an **Android app**, or in a **browser**. Everythin
 
 The GitHub Action **Build apps** (`.github/workflows/build-apps.yml`) builds both installers:
 
-1. On GitHub, open **Actions → Build apps (Android APK + Windows installer) → Run workflow**.
-2. When it finishes (about 10 minutes), download the **android-apk** and **windows-installer** artifacts from the run page.
+1. Every push to `main` builds both apps automatically (or run **Actions → Build apps → Run workflow**).
+2. When it finishes (about 10–15 minutes), download them from **Releases → Latest build (main)** — `https://github.com/<you>/<repo>/releases/tag/latest` — or from the run's artifacts.
    - **Windows:** run `FA-Step1-QBank-Setup-x.y.z.exe`. It isn't code-signed, so SmartScreen may show "Windows protected your PC". Click **More info → Run anyway**.
    - **Android:** copy the `.apk` to your phone and open it. Allow "Install unknown apps" for your file manager or browser when asked.
 3. To publish a GitHub Release with both files attached, push a tag: `git tag v0.2.0 && git push --tags`.

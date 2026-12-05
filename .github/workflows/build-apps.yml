@@ -1,10 +1,13 @@
 name: Build apps (Android APK + Windows installer)
 
-# Run manually from the Actions tab, or push a tag like v0.2.0 to also publish a GitHub Release.
+# Runs on every push to main (→ rolling "latest" pre-release), on tags like v0.2.0 (→ versioned
+# release), or manually from the Actions tab (→ downloadable artifacts only).
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ["v*"]
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: write
@@ -90,16 +93,33 @@ jobs:
           path: release/*.exe
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push'
     needs: [android, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - uses: softprops/action-gh-release@v2
+      - name: Versioned release (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             artifacts/android-apk/*.apk
             artifacts/windows-installer/*.exe
           generate_release_notes: true
+      - name: Rolling "latest" pre-release (main)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build (main)
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: |
+            Automatic build of the newest commit on main (${{ github.sha }}).
+            - **Android:** download the `.apk`, open it on your phone, allow "Install unknown apps".
+            - **Windows:** run `FA-Step1-QBank-Setup-*.exe` (unsigned → More info → Run anyway).
+          files: |
+            artifacts/android-apk/*.apk
+            artifacts/windows-installer/*.exe
