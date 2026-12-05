@@ -125,11 +125,17 @@ export async function findTextBoxes(
   return boxes;
 }
 
-/** Parses "12-15, 18, 20–22" into sorted unique page numbers within 1..max. */
+/** Parses "12-15, 18, 20–22", "1 - 5", or "all" into sorted unique page numbers within 1..max. */
 export function parsePageRange(input: string, max: number): number[] {
+  const trimmed = input.trim();
+  if (!trimmed || max < 1) return [];
+  if (/^(all|\*)$/i.test(trimmed)) {
+    return Array.from({ length: max }, (_, i) => i + 1);
+  }
+  const normalized = trimmed.replace(/\s*([-–—])\s*/g, "$1");
   const pages = new Set<number>();
-  for (const part of input.split(/[,;\s]+/).filter(Boolean)) {
-    const m = part.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
+  for (const part of normalized.split(/[,;\s]+/).filter(Boolean)) {
+    const m = part.match(/^(\d+)[-–—](\d+)$/);
     if (m) {
       let a = Number(m[1]);
       let b = Number(m[2]);

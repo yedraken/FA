@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { CropEditor } from "@/components/import/CropEditor";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
@@ -21,7 +21,7 @@ import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure,
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import { applyAnswerKey, parseAnswerKey, parseDocument, type ParsedQuestion } from "@/lib/import/parseText";
 import { defaultBlindedCaption, newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
-import { getPageTexts, getPdfDoc } from "@/lib/pdf/pdfLibrary";
+import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { extractPdfPageImages, filterExtractedPdfImages, getPageText, openPdf, renderPagePng, type ExtractedPdfImage } from "@/lib/pdf/pdfProcessor";
 import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
@@ -47,6 +47,13 @@ export default function ImportPage() {
   const [tab, setTab] = useState<Tab>("pdf");
   const [text, setText] = useState("");
   const [pick, setPick] = useState<PdfPick>({ docId: null, pages: [], vision: false });
+  useEffect(() => {
+    const sel = takeSelection();
+    if (sel) {
+      setTab("pdf");
+      setPick((prev) => ({ ...prev, docId: sel.docId, pages: sel.pages }));
+    }
+  }, []);
   const [shots, setShots] = useState<PastedImage[]>([]);
   const [keyText, setKeyText] = useState("");
 
@@ -487,7 +494,7 @@ export default function ImportPage() {
 
         {tab === "pdf" && (
           <div className="space-y-2.5">
-            <PdfRangePicker value={pick} onChange={setPick} what="a question PDF (UWorld Q&A, AMBOSS, NBME form…)" />
+            <PdfRangePicker value={pick} onChange={setPick} what="a question PDF (UWorld Q&A, AMBOSS, NBME form…)" autoSelectAllMax={120} />
             {!pick.vision && (
               <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
                 <input

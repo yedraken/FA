@@ -1,0 +1,751 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { DECK_CHANGED_EVENT } from "@/components/AppShell";
+import { btn, card, input, inputBase } from "@/components/ui/buttons";
+import { listPdfDocs } from "@/lib/db/qbankDb";
+import { downloadText } from "@/lib/export/anki";
+import { closePdf } from "@/lib/pdf/pdfProcessor";
+import {
+  collectLocalSnapshot,
+  DEFAULT_SYNC_PREFS,
+  formatBytes,
+  importStudySnapshot,
+  loadSyncPrefs,
+  measureLocalStorage,
+  parseStudySnapshot,
+  removeLocalPdfKeepMetadata,
+  saveSyncPrefs,
+  type StorageBreakdown,
+  type SyncPrefs,
+} from "@/lib/sync/backup";
+import {
+  deleteDriveFile,
+  downloadCloudPdfToDevice,
+  fetchDriveUser,
+  inspectDriveSyncState,
+  requestDriveAccessToken,
+  syncStudyCoreWithDrive,
+  uploadSelectedPdfToDrive,
+  type CloudPdfItem,
+  type DriveSyncState,
+  type DriveUser,
+} from "@/lib/sync/googleDrive";
+import type { PdfDoc } from "@/lib/types";
+
+type DocMeta = Omit<PdfDoc, "blob">;
+
+interface UnifiedPdfRow {
+  docId: string;
+  name: string;
+  size: number;
+  pageCount: number;
+  local?: DocMeta;
+  cloud?: CloudPdfItem;
+}
+
+export default function SyncPage() {
+  const [prefs, setPrefs] = useState<SyncPrefs>(() => ({ ...DEFAULT_SYNC_PREFS }));
+  const [storage, setStorage] = useState<StorageBreakdown | null>(null);
+  const [localPdfs, setLocalPdfs] = useState<DocMeta[]>([]);
+  const [originUrl, setOriginUrl] = useState("http://localhost:3000");
+
+  // Google Drive live session state (access token kept in memory only, never persisted)
+  const [token, setToken] = useState<string | null>(null);
+  const [driveUser, setDriveUser] = useState<DriveUser | null>(null);
+  const [driveState, setDriveState] = useState<DriveSyncState | null>(null);
+  const [manualToken, setManualToken] = useState("");
+  const [copiedOrigin, setCopiedOrigin] = useState(false);
+
+  // Offline backup/restore options
+  const [exportMedia, setExportMedia] = useState(true);
+  const [restoreMode, setRestoreMode] = useState<"merge" | "replace">("merge");
+
+  // Activity state
+  const [busy, setBusy] = useState<string | null>(null);
+  const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const refreshLocal = useCallback(async () => {
+    const [st, docs] = await Promise.all([measureLocalStorage(), listPdfDocs()]);
+    setStorage(st);
+    setLocalPdfs(docs);
+  }, []);
+
+  useEffect(() => {
+    setPrefs(loadSyncPrefs());
+    if (typeof window !== "undefined") setOriginUrl(window.location.origin);
+    void refreshLocal();
+  }, [refreshLocal]);
+
+  const updatePrefs = (patch: Partial<SyncPrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveSyncPrefs(next);
+      return next;
+    });
+  };
+
+  const togglePdfOptIn = (docId: string) => {
+    const set = new Set(prefs.syncedPdfIds);
+    if (set.has(docId)) set.delete(docId);
+    else set.add(docId);
+    updatePrefs({ syncedPdfIds: [...set] });
+  };
+
+  // Unified local + cloud PDF rows
+  const pdfRows = useMemo<UnifiedPdfRow[]>(() => {
+    const map = new Map<string, UnifiedPdfRow>();
+    for (const d of localPdfs) {
+      map.set(d.id, { docId: d.id, name: d.name, size: d.size, pageCount: d.pageCount, local: d });
+    }
+    for (const c of driveState?.cloudPdfs ?? []) {
+      const existing = map.get(c.docId);
+      if (existing) {
+        existing.cloud = c;
+      } else {
+        map.set(c.docId, {
+          docId: c.docId,
+          name: c.name,
+          size: c.size,
+          pageCount: c.pageCount,
+          cloud: c,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [localPdfs, driveState]);
+
+  const checkedUploadCandidates = useMemo(
+    () => pdfRows.filter((r) => r.local && prefs.syncedPdfIds.includes(r.docId)),
+    [pdfRows, prefs.syncedPdfIds],
+  );
+
+  // ---------- Google Drive Connect & Sync ----------
+
+  const finishConnect = async (accessToken: string) => {
+    setBusy("Connecting to Google Drive…");
+    setErr(null);
+    setMsg(null);
+    try {
+      const [user, state] = await Promise.all([
+        fetchDriveUser(accessToken),
+        inspectDriveSyncState(
+          accessToken,
+          localPdfs.map((d) => ({
+            id: d.id,
+            name: d.name,
+            size: d.size,
+            pageCount: d.pageCount,
+            pageOffset: d.pageOffset,
+            addedAt: d.addedAt,
+          })),
+        ),
+      ]);
+      setToken(accessToken);
+      setDriveUser(user);
+      setDriveState(state);
+      updatePrefs({ lastSyncAccount: user.emailAddress || user.displayName });
+      setMsg(
+        `Connected to Google Drive (${user.emailAddress || user.displayName}). ${
+          state.coreFile ? `Found cloud backup (${formatBytes(state.coreFile.size ?? 0)}).` : "Ready for your first sync."
+        }`,
+      );
+    } catch (e) {
+      setErr((e as Error).message);
+      setToken(null);
+      setDriveUser(null);
+      setDriveState(null);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const connectGoogleDrive = async () => {
+    setErr(null);
+    setMsg(null);
+    if (!prefs.googleClientId.trim()) {
+      setErr("Paste your Google OAuth Web Client ID below (see the 2-minute setup steps) to link Google Drive.");
+      return;
+    }
+    setBusy("Opening Google Sign-In…");
+    try {
+      const { accessToken } = await requestDriveAccessToken(prefs.googleClientId.trim(), "select_account");
+      await finishConnect(accessToken);
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(null);
+    }
+  };
+
+  const disconnectDrive = () => {
+    setToken(null);
+    setDriveUser(null);
+    setDriveState(null);
+    setMsg("Disconnected from Google Drive (local data untouched).");
+  };
+
+  const runDriveSync = async (direction: "merge" | "push" | "pull") => {
+    if (!token) return;
+    setErr(null);
+    setMsg(null);
+    setBusy(direction === "push" ? "Pushing to Drive…" : direction === "pull" ? "Pulling from Drive…" : "Syncing with Google Drive…");
+    try {
+      const { state, summary } = await syncStudyCoreWithDrive(token, {
+        direction,
+        includeMedia: prefs.includeMediaInCore,
+        onStatus: setBusy,
+      });
+
+      // Optionally upload any local PDFs the user explicitly opted into
+      let uploadedPdfs = 0;
+      if (direction !== "pull" && prefs.syncedPdfIds.length > 0) {
+        const cloudById = new Map(state.cloudPdfs.map((c) => [c.docId, c]));
+        for (const docId of prefs.syncedPdfIds) {
+          const localDoc = localPdfs.find((d) => d.id === docId);
+          if (!localDoc) continue;
+          const existingCloud = cloudById.get(docId);
+          // Skip re-uploading unchanged PDF binary if size already matches on Drive
+          if (existingCloud && existingCloud.size === localDoc.size) continue;
+          const uploaded = await uploadSelectedPdfToDrive(token, state.folderId, docId, existingCloud, setBusy);
+          cloudById.set(docId, uploaded);
+          uploadedPdfs++;
+        }
+        state.cloudPdfs = [...cloudById.values()];
+      }
+
+      setDriveState(state);
+      await refreshLocal();
+      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+
+      const detailParts: string[] = [];
+      if (summary.addedQuestions) detailParts.push(`+${summary.addedQuestions} Q(s)`);
+      if (summary.addedBlocks) detailParts.push(`+${summary.addedBlocks} block(s)`);
+      if (summary.mergedSessions) detailParts.push(`${summary.mergedSessions} session(s) updated`);
+      if (summary.addedFlashcards) detailParts.push(`+${summary.addedFlashcards} flashcard(s)`);
+      if (summary.addedMedia) detailParts.push(`+${summary.addedMedia} Reservoir item(s)`);
+      if (uploadedPdfs) detailParts.push(`${uploadedPdfs} selected PDF(s) uploaded`);
+      const summaryLine = detailParts.length ? detailParts.join(" · ") : "Everything is up to date";
+      updatePrefs({ lastSyncAt: Date.now(), lastSyncSummary: summaryLine });
+      setMsg(`Google Drive sync complete — ${summaryLine}.`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const uploadSinglePdf = async (row: UnifiedPdfRow) => {
+    if (!token || !driveState || !row.local) return;
+    setErr(null);
+    setMsg(null);
+    setPdfBusyId(row.docId);
+    try {
+      const uploaded = await uploadSelectedPdfToDrive(token, driveState.folderId, row.docId, row.cloud, setBusy);
+      setDriveState((prev) =>
+        prev
+          ? {
+              ...prev,
+              cloudPdfs: [...prev.cloudPdfs.filter((c) => c.docId !== row.docId), uploaded],
+            }
+          : prev,
+      );
+      if (!prefs.syncedPdfIds.includes(row.docId)) {
+        updatePrefs({ syncedPdfIds: [...prefs.syncedPdfIds, row.docId] });
+      }
+      setMsg(`Uploaded “${row.name}” (${formatBytes(row.size)}) to Google Drive.`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+      setBusy(null);
+    }
+  };
+
+  const downloadSinglePdf = async (row: UnifiedPdfRow) => {
+    if (!token || !row.cloud) return;
+    setErr(null);
+    setMsg(null);
+    setPdfBusyId(row.docId);
+    try {
+      await downloadCloudPdfToDevice(token, row.cloud, setBusy);
+      await refreshLocal();
+      setMsg(`Downloaded & indexed “${row.name}” onto this device.`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+      setBusy(null);
+    }
+  };
+
+  const freeLocalPdf = async (row: UnifiedPdfRow) => {
+    if (!row.local) return;
+    setErr(null);
+    setMsg(null);
+    setPdfBusyId(row.docId);
+    try {
+      closePdf(row.docId);
+      await removeLocalPdfKeepMetadata(row.docId);
+      await refreshLocal();
+      setMsg(
+        `Removed local copy of “${row.name}” (freed ${formatBytes(row.size)}). ${
+          row.cloud ? "It remains safely backed up in Google Drive whenever you want it back." : "Questions generated from it remain in your Library."
+        }`,
+      );
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+    }
+  };
+
+  const deleteCloudPdf = async (row: UnifiedPdfRow) => {
+    if (!token || !row.cloud) return;
+    setErr(null);
+    setMsg(null);
+    setPdfBusyId(row.docId);
+    try {
+      await deleteDriveFile(token, row.cloud.pdfFileId);
+      if (row.cloud.metaFileId) await deleteDriveFile(token, row.cloud.metaFileId).catch(() => undefined);
+      setDriveState((prev) =>
+        prev ? { ...prev, cloudPdfs: prev.cloudPdfs.filter((c) => c.docId !== row.docId) } : prev,
+      );
+      updatePrefs({ syncedPdfIds: prefs.syncedPdfIds.filter((id) => id !== row.docId) });
+      setMsg(`Removed “${row.name}” from Google Drive (local copy untouched).`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+    }
+  };
+
+  // ---------- Offline Local File Backup & Restore ----------
+
+  const exportOfflineJson = async () => {
+    setErr(null);
+    setMsg(null);
+    setBusy("Preparing local backup…");
+    try {
+      const snap = await collectLocalSnapshot({ includeMedia: exportMedia });
+      const stamp = new Date().toISOString().slice(0, 10);
+      const name = `usmle-studio-backup-${exportMedia ? "full" : "lite"}-${stamp}.json`;
+      downloadText(name, JSON.stringify(snap), "application/json");
+      setMsg(
+        `Exported ${snap.questions.length} question(s), ${snap.blocks.length} block(s), and ${snap.media.length} Reservoir figure(s) (PDFs excluded to keep the file compact).`,
+      );
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const restoreOfflineJson = async (file: File) => {
+    setErr(null);
+    setMsg(null);
+    setBusy("Restoring backup…");
+    try {
+      const parsed = parseStudySnapshot(JSON.parse(await file.text()));
+      const { summary } = await importStudySnapshot(parsed, restoreMode);
+      await refreshLocal();
+      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      setMsg(
+        `${restoreMode === "merge" ? "Merged" : "Restored"} backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s), +${summary.addedFlashcards} flashcard(s), +${summary.addedMedia} Reservoir figure(s).`,
+      );
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const totalLocalBytes = (storage?.coreBytes ?? 0) + (storage?.mediaBytes ?? 0) + (storage?.pdfBytes ?? 0);
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Backup &amp; Cloud Sync</h1>
+          <p className="mt-1 text-sm text-app-muted">
+            Keep your questions, progress, flashcards, notes, and Media Reservoir in sync across laptop &amp; phone via Google Drive — while choosing exactly which PDFs (if any) use storage on each device.
+          </p>
+        </div>
+        <Link href="/library/" prefetch={false} className={btn.secondary}>
+          Back to Library
+        </Link>
+      </header>
+
+      {busy && (
+        <div className="flex items-center gap-2 rounded-xl border border-app-accent/40 bg-app-accent-soft px-4 py-2.5 text-sm font-medium text-app-accent">
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-app-accent" />
+          <span>{busy}</span>
+        </div>
+      )}
+      {msg && <p className="rounded-xl border border-app-good/30 bg-app-good-soft px-4 py-2.5 text-sm text-app-good">✓ {msg}</p>}
+      {err && <p className="rounded-xl border border-app-bad/30 bg-red-500/10 px-4 py-2.5 text-sm text-app-bad">{err}</p>}
+
+      {/* 1. Device Storage Overview */}
+      <section className={`${card} p-5`}>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">This Device&apos;s Storage</h2>
+          <span className="text-xs text-app-muted">Total local footprint: {formatBytes(totalLocalBytes)}</span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-app-border bg-app-bg/60 p-3.5">
+            <div className="text-xs font-medium uppercase tracking-wide text-app-muted">Study Core (Always Synced)</div>
+            <div className="mt-1 text-xl font-bold tabular-nums">{formatBytes(storage?.coreBytes ?? 0)}</div>
+            <div className="mt-1 text-xs text-app-muted">
+              {storage?.counts.blocks ?? 0} blocks · {storage?.counts.questions ?? 0} questions · {storage?.counts.flashcards ?? 0} flashcards · {storage?.counts.notes ?? 0} notes
+            </div>
+          </div>
+          <div className="rounded-xl border border-app-border bg-app-bg/60 p-3.5">
+            <div className="text-xs font-medium uppercase tracking-wide text-app-muted">Media Reservoir &amp; Figures</div>
+            <div className="mt-1 text-xl font-bold tabular-nums">{formatBytes(storage?.mediaBytes ?? 0)}</div>
+            <div className="mt-1 text-xs text-app-muted">
+              {storage?.counts.media ?? 0} reservoir item(s) · {prefs.includeMediaInCore ? "Included in sync" : "Skipped on this device"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-app-border bg-app-bg/60 p-3.5">
+            <div className="text-xs font-medium uppercase tracking-wide text-app-muted">Local PDFs (Opt-In Only)</div>
+            <div className="mt-1 text-xl font-bold tabular-nums">{formatBytes(storage?.pdfBytes ?? 0)}</div>
+            <div className="mt-1 text-xs text-app-muted">
+              {storage?.counts.pdfs ?? 0} PDF(s) on device · {prefs.syncedPdfIds.length} opted into Drive sync
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Google Drive Sync */}
+      <section className={`${card} space-y-4 p-5`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold">Google Drive Sync</h2>
+            <p className="mt-0.5 text-xs text-app-muted">
+              Stores a single lightweight <code className="rounded bg-app-bg px-1 py-0.5">usmle-studio-core.json</code> inside your own{" "}
+              <strong>USMLE Studio Sync</strong> folder using least-privilege <code className="rounded bg-app-bg px-1 py-0.5">drive.file</code> access (this app can never read your other Google Drive files).
+            </p>
+          </div>
+          {driveUser ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-app-good-soft px-3 py-1 text-xs font-semibold text-app-good">
+              ● Connected: {driveUser.emailAddress || driveUser.displayName}
+            </span>
+          ) : (
+            <span className="rounded-full bg-app-bg px-3 py-1 text-xs text-app-muted">Not connected</span>
+          )}
+        </div>
+
+        {!token ? (
+          <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-4">
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Google OAuth Web Client ID</span>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  className={`${input} min-w-[260px] flex-1 font-mono text-xs`}
+                  value={prefs.googleClientId}
+                  onChange={(e) => updatePrefs({ googleClientId: e.target.value.trim() })}
+                  placeholder="1234567890-abcdefg.apps.googleusercontent.com"
+                  spellCheck={false}
+                />
+                <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void connectGoogleDrive()}>
+                  Connect Google Drive
+                </button>
+              </div>
+            </label>
+
+            <details className="text-xs text-app-muted">
+              <summary className="cursor-pointer font-medium text-app-text">How to create your free Google OAuth Client ID (takes ~2 min)</summary>
+              <ol className="mt-2 list-decimal space-y-1.5 pl-5 leading-relaxed">
+                <li>
+                  Open{" "}
+                  <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer" className="text-app-accent underline">
+                    Google Cloud Console → Google Drive API
+                  </a>{" "}
+                  and click <strong>Enable</strong>.
+                </li>
+                <li>
+                  In <strong>APIs &amp; Services → OAuth consent screen</strong>, pick <em>External</em>, add your own Gmail under <strong>Test users</strong>, and save.
+                </li>
+                <li>
+                  In <strong>APIs &amp; Services → Credentials → Create Credentials → OAuth client ID</strong>, choose <strong>Web application</strong>.
+                </li>
+                <li>
+                  Under <strong>Authorized JavaScript origins</strong>, add this exact URL:{" "}
+                  <code className="rounded bg-app-surface px-1.5 py-0.5 text-app-text">{originUrl}</code>{" "}
+                  <button
+                    type="button"
+                    className="ml-1 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[11px] font-medium text-app-text hover:bg-app-bg"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(originUrl);
+                      setCopiedOrigin(true);
+                      setTimeout(() => setCopiedOrigin(false), 2000);
+                    }}
+                  >
+                    {copiedOrigin ? "Copied!" : "Copy"}
+                  </button>
+                </li>
+                <li>Copy the generated Client ID and paste it above. Your Client ID is saved locally on this device.</li>
+              </ol>
+            </details>
+
+            <details className="text-xs text-app-muted">
+              <summary className="cursor-pointer font-medium">Advanced: connect using an existing OAuth access token</summary>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <input
+                  type="password"
+                  className={`${input} min-w-[220px] flex-1 font-mono text-xs`}
+                  placeholder="Paste ya29.… Drive access token"
+                  value={manualToken}
+                  onChange={(e) => setManualToken(e.target.value.trim())}
+                />
+                <button
+                  type="button"
+                  className={btn.secondary}
+                  disabled={!manualToken || !!busy}
+                  onClick={() => void finishConnect(manualToken)}
+                >
+                  Use token
+                </button>
+              </div>
+            </details>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void runDriveSync("merge")}>
+                Sync Study Data Now (Smart Merge)
+              </button>
+              <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void runDriveSync("push")}>
+                Push Local → Drive
+              </button>
+              <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void runDriveSync("pull")}>
+                Pull Drive → Local
+              </button>
+              <button type="button" className={btn.ghost} disabled={!!busy} onClick={disconnectDrive}>
+                Disconnect
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs text-app-muted">
+              {driveState?.coreFile ? (
+                <span>
+                  Cloud core file: <strong>{formatBytes(driveState.coreFile.size ?? 0)}</strong>
+                  {driveState.coreFile.modifiedTime ? ` · updated ${new Date(driveState.coreFile.modifiedTime).toLocaleString()}` : ""}
+                </span>
+              ) : (
+                <span>No cloud backup on Drive yet — click Sync Study Data Now to create it.</span>
+              )}
+              {prefs.lastSyncAt && (
+                <span>
+                  Last sync: {new Date(prefs.lastSyncAt).toLocaleString()}
+                  {prefs.lastSyncSummary ? ` (${prefs.lastSyncSummary})` : ""}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/40 px-3 py-2.5 text-sm">
+          <input
+            type="checkbox"
+            checked={prefs.includeMediaInCore}
+            onChange={(e) => updatePrefs({ includeMediaInCore: e.target.checked })}
+            className="mt-0.5"
+          />
+          <span>
+            <span className="font-medium">Include Media Reservoir images in sync</span>
+            <span className="mt-0.5 block text-xs text-app-muted">
+              Keep this ON to sync cropped diagrams, pathology images, and saved graphs. Turn OFF on ultra-low-storage phones to sync questions, answers, notes, and vector graphs only (your cloud Reservoir images stay safe on Drive).
+            </span>
+          </span>
+        </label>
+      </section>
+
+      {/* 3. Selective PDF Sync (Opt-in Only — Phone-Friendly) */}
+      <section className={`${card} space-y-4 p-5`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold">Selective PDF Sync (Opt-In Only)</h2>
+            <p className="mt-0.5 text-xs text-app-muted">
+              Incorporated PDFs (First Aid, UWorld exports, shelf PDFs) are <strong>excluded by default</strong> so you don&apos;t burn phone storage. Tick only the specific PDFs you want backed up to Google Drive, and download only the ones you want on this device.
+            </p>
+          </div>
+          {token && checkedUploadCandidates.length > 0 && (
+            <button
+              type="button"
+              className={btn.secondary}
+              disabled={!!busy || !!pdfBusyId}
+              onClick={async () => {
+                for (const r of checkedUploadCandidates) await uploadSinglePdf(r);
+              }}
+            >
+              Upload {checkedUploadCandidates.length} checked PDF(s)
+            </button>
+          )}
+        </div>
+
+        {pdfRows.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-app-border p-5 text-center text-sm text-app-muted">
+            No PDFs on this device{token ? " or in your Google Drive sync folder" : ""} yet.{" "}
+            <Link href="/pdf/" prefetch={false} className="font-medium text-app-accent underline">
+              Open PDF library →
+            </Link>
+          </div>
+        ) : (
+          <div className="divide-y divide-app-border rounded-xl border border-app-border">
+            {pdfRows.map((row) => {
+              const optedIn = prefs.syncedPdfIds.includes(row.docId);
+              const isRowBusy = pdfBusyId === row.docId;
+              return (
+                <div key={row.docId} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+                  <label className="flex items-center gap-2" title="Include this PDF when pushing/syncing to Google Drive">
+                    <input
+                      type="checkbox"
+                      checked={optedIn}
+                      disabled={!row.local && !row.cloud}
+                      onChange={() => togglePdfOptIn(row.docId)}
+                    />
+                    <span className="sr-only">Sync {row.name} to Google Drive</span>
+                  </label>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate font-medium">{row.name}</span>
+                      {row.local && (
+                        <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-app-accent">
+                          On device · {formatBytes(row.size)}
+                        </span>
+                      )}
+                      {row.cloud && (
+                        <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-medium text-app-good">
+                          In Google Drive
+                        </span>
+                      )}
+                      {!row.local && row.cloud && (
+                        <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted">
+                          Cloud only (0 MB on device)
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-xs text-app-muted">
+                      {row.pageCount > 0 ? `${row.pageCount} pages · ` : ""}
+                      {formatBytes(row.size)} · {optedIn ? "Selected for Drive sync" : "Excluded from Drive sync (default)"}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {token && row.local && (
+                      <button
+                        type="button"
+                        className={btn.secondary}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void uploadSinglePdf(row)}
+                      >
+                        {isRowBusy ? "Working…" : row.cloud ? "Re-upload" : "Upload to Drive"}
+                      </button>
+                    )}
+                    {token && !row.local && row.cloud && (
+                      <button
+                        type="button"
+                        className={btn.primary}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void downloadSinglePdf(row)}
+                      >
+                        {isRowBusy ? "Downloading…" : `Download (${formatBytes(row.size)})`}
+                      </button>
+                    )}
+                    {row.local && (
+                      <button
+                        type="button"
+                        className={btn.ghost}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void freeLocalPdf(row)}
+                        title={
+                          row.cloud
+                            ? "Free storage on this device while keeping the PDF safely in Google Drive"
+                            : "Remove this PDF from this device (questions generated from it stay in your Library)"
+                        }
+                      >
+                        Free {formatBytes(row.size)}
+                      </button>
+                    )}
+                    {token && row.cloud && (
+                      <button
+                        type="button"
+                        className={btn.ghost}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void deleteCloudPdf(row)}
+                      >
+                        Delete from Drive
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 4. Offline Local Backup & Restore (.json) */}
+      <section className={`${card} space-y-4 p-5`}>
+        <div>
+          <h2 className="text-base font-semibold">Offline File Backup &amp; Restore (.json)</h2>
+          <p className="mt-0.5 text-xs text-app-muted">
+            Export a portable backup file anytime (works offline — transfer via AirDrop, USB, email, or any cloud folder). Bulky PDFs are always excluded so the file stays fast and phone-friendly.
+          </p>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-4">
+            <div className="text-sm font-semibold">Export backup</div>
+            <label className="flex items-center gap-2 text-xs text-app-muted">
+              <input type="checkbox" checked={exportMedia} onChange={(e) => setExportMedia(e.target.checked)} />
+              Include Media Reservoir images ({formatBytes(storage?.mediaBytes ?? 0)})
+            </label>
+            <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void exportOfflineJson()}>
+              Download Backup (.json)
+            </button>
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-4">
+            <div className="text-sm font-semibold">Restore / merge from file</div>
+            <div className="flex flex-wrap gap-3 text-xs">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  checked={restoreMode === "merge"}
+                  onChange={() => setRestoreMode("merge")}
+                />
+                Smart Merge (recommended)
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  checked={restoreMode === "replace"}
+                  onChange={() => setRestoreMode("replace")}
+                />
+                Overwrite matching IDs
+              </label>
+            </div>
+            <label className={`${btn.secondary} inline-block cursor-pointer`}>
+              Choose Backup (.json)…
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void restoreOfflineJson(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

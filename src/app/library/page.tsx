@@ -15,6 +15,7 @@ import { TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
 import { uid } from "@/lib/util/id";
 import { collectTopTags, collectTopTopics, normalizeQuestionTags, questionMatchesQuery, questionTopicLabel } from "@/lib/util/questionSearch";
+import { collectLocalSnapshot, importStudySnapshot, parseStudySnapshot } from "@/lib/sync/backup";
 
 type StatusFilter = "all" | "missed" | "flagged" | "missed_flagged" | "correct" | "unseen";
 type GranFilter = "all" | "niche_pearl" | "big_concept" | PhysicianTask;
@@ -241,36 +242,16 @@ export default function LibraryPage() {
   const exportMd = () => downloadText(`step1-qbank-${new Date().toISOString().slice(0, 10)}.md`, buildMarkdown(filtered.map((v) => v.q)), "text/markdown");
 
   const exportBackup = async () => {
-    const [sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media] = await Promise.all([
-      getAll("sources"),
-      getAll("cards"),
-      getAll("reviewLogs"),
-      getAll("notes"),
-      getAll("flashcards"),
-      getAll("tutorThreads"),
-      getAll("assets"),
-      getAll("media"),
-    ]);
-    const data = { app: "fa-step1-qbank", version: 4, exportedAt: Date.now(), blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media };
-    downloadText(`step1-qbank-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data), "application/json");
+    const snap = await collectLocalSnapshot({ includeMedia: true });
+    downloadText(`usmle-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(snap), "application/json");
   };
   const importBackup = async (file: File) => {
     try {
-      const data = JSON.parse(await file.text()) as Record<string, unknown>;
-      if (data.app !== "fa-step1-qbank") throw new Error("Not a QBank backup file.");
-      const arr = <T,>(k: string) => (Array.isArray(data[k]) ? (data[k] as T[]) : []);
-      await putMany("questions", arr<Question>("questions"));
-      await putMany("blocks", arr<Block>("blocks"));
-      await putMany("sessions", arr<Session>("sessions"));
-      await putMany("sources", arr("sources"));
-      await putMany("cards", arr("cards"));
-      await putMany("reviewLogs", arr("reviewLogs"));
-      await putMany("notes", arr("notes"));
-      await putMany("flashcards", arr("flashcards"));
-      await putMany("tutorThreads", arr("tutorThreads"));
-      await putMany("assets", arr("assets"));
-      await putMany("media", arr("media"));
-      setMsg(`Imported ${arr("questions").length} questions, ${arr("blocks").length} blocks, and ${arr("media").length} reservoir figures.`);
+      const snap = parseStudySnapshot(JSON.parse(await file.text()));
+      const { summary } = await importStudySnapshot(snap, "merge");
+      setMsg(
+        `Merged backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s) updated, +${summary.addedMedia} reservoir figure(s).`,
+      );
       await load();
     } catch (e) {
       setMsg((e as Error).message);
@@ -297,11 +278,14 @@ export default function LibraryPage() {
           <Link href="/import/" prefetch={false} className={btn.secondary}>
             Import NBME / UWorld…
           </Link>
-          <button className={btn.secondary} onClick={exportBackup} title="Includes imported questions and figures — keep the file private">
-            Back up everything
+          <Link href="/sync/" prefetch={false} className={btn.primary}>
+            Google Drive Sync &amp; Storage
+          </Link>
+          <button className={btn.secondary} onClick={exportBackup} title="Exports questions, progress, flashcards & figures (excludes bulky PDFs)">
+            Quick Backup (.json)
           </button>
           <label className={`${btn.secondary} cursor-pointer`}>
-            Restore backup
+            Merge Backup
             <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => e.target.files?.[0] && void importBackup(e.target.files[0])} />
           </label>
         </div>

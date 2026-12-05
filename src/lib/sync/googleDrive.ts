@@ -1,0 +1,439 @@
+// Zero-backend Google Drive Sync via Google Identity Services (OAuth 2.0) + Drive REST API v3.
+// Uses least-privilege `drive.file` scope: only accesses the app's own "USMLE Studio Sync" folder.
+// Study Core (questions, progress, notes, flashcards, media) syncs separately from optional PDFs
+// so phones with limited storage never download huge PDFs unless explicitly selected.
+
+import { getOne, putOne } from "../db/qbankDb";
+import { indexPdf } from "../pdf/pdfLibrary";
+import type { PdfDoc } from "../types";
+import {
+  collectLocalSnapshot,
+  mergeStudySnapshots,
+  parseStudySnapshot,
+  writeSnapshotToLocalDb,
+  type MergeSummary,
+  type PdfManifestEntry,
+  type StudySnapshot,
+} from "./backup";
+
+export const DRIVE_SYNC_FOLDER = "USMLE Studio Sync";
+export const CORE_FILENAME = "usmle-studio-core.json";
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+
+export interface DriveUser {
+  displayName: string;
+  emailAddress: string;
+}
+
+export interface DriveFileMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: number;
+  modifiedTime?: string;
+}
+
+export interface CloudPdfItem {
+  docId: string;
+  pdfFileId: string;
+  metaFileId?: string;
+  name: string;
+  size: number;
+  pageCount: number;
+  pageOffset: number;
+  modifiedTime?: string;
+}
+
+export interface DriveSyncState {
+  folderId: string;
+  coreFile?: DriveFileMeta;
+  cloudPdfs: CloudPdfItem[];
+}
+
+// ---------- Google Identity Services (GIS) Browser OAuth ----------
+
+interface GisTokenResponse {
+  access_token?: string;
+  expires_in?: number;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisWindow extends Window {
+  google?: {
+    accounts?: {
+      oauth2?: {
+        initTokenClient: (cfg: {
+          client_id: string;
+          scope: string;
+          callback: (resp: GisTokenResponse) => void;
+          error_callback?: (err: { type?: string; message?: string }) => void;
+        }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
+      };
+    };
+  };
+}
+
+let gisLoadPromise: Promise<void> | null = null;
+
+export function loadGisScript(): Promise<void> {
+  if (typeof window === "undefined") return Promise.reject(new Error("Google Drive sign-in requires a browser."));
+  if ((window as GisWindow).google?.accounts?.oauth2) return Promise.resolve();
+  if (gisLoadPromise) return gisLoadPromise;
+  gisLoadPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
+    if (existing) {
+      existing.addEventListener("load", () => resolve());
+      existing.addEventListener("error", () => {
+        gisLoadPromise = null;
+        reject(new Error("Could not load Google Sign-In script (check your internet connection)."));
+      });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisLoadPromise = null;
+      reject(new Error("Could not load Google Sign-In script (check your internet connection)."));
+    };
+    document.head.appendChild(script);
+  });
+  return gisLoadPromise;
+}
+
+export async function requestDriveAccessToken(
+  clientId: string,
+  prompt: "" | "consent" | "select_account" = "select_account",
+): Promise<{ accessToken: string; expiresAt: number }> {
+  const cid = clientId.trim();
+  if (!cid) throw new Error("Enter your Google OAuth Web Client ID first.");
+  await loadGisScript();
+  const oauth2 = (window as GisWindow).google?.accounts?.oauth2;
+  if (!oauth2) throw new Error("Google Identity Services did not initialize.");
+
+  return new Promise((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: cid,
+      scope: DRIVE_SCOPE,
+      callback: (resp) => {
+        if (resp.error || !resp.access_token) {
+          reject(new Error(resp.error_description || resp.error || "Google Drive sign-in was cancelled."));
+          return;
+        }
+        const ttl = Number(resp.expires_in) || 3500;
+        resolve({ accessToken: resp.access_token, expiresAt: Date.now() + ttl * 1000 });
+      },
+      error_callback: (err) => {
+        reject(new Error(err.message || err.type || "Google sign-in popup was closed or blocked."));
+      },
+    });
+    client.requestAccessToken({ prompt });
+  });
+}
+
+// ---------- Google Drive REST API v3 ----------
+
+async function driveFetch(token: string, url: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401) {
+    throw new Error("Google Drive session expired — click Connect Google Drive to sign in again.");
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    let detail = body.slice(0, 200);
+    try {
+      const parsed = JSON.parse(body) as { error?: { message?: string } };
+      if (parsed.error?.message) detail = parsed.error.message;
+    } catch {
+      /* keep raw */
+    }
+    throw new Error(`Google Drive error (${res.status}): ${detail || res.statusText}`);
+  }
+  return res;
+}
+
+export async function fetchDriveUser(token: string): Promise<DriveUser> {
+  const res = await driveFetch(token, "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)");
+  const data = (await res.json()) as { user?: Partial<DriveUser> };
+  return {
+    displayName: data.user?.displayName || "Google Account",
+    emailAddress: data.user?.emailAddress || "",
+  };
+}
+
+export async function findOrCreateSyncFolder(token: string): Promise<string> {
+  const q = `name='${DRIVE_SYNC_FOLDER.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+  const listUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&spaces=drive`;
+  const res = await driveFetch(token, listUrl);
+  const data = (await res.json()) as { files?: { id: string; name: string }[] };
+  if (data.files?.length) return data.files[0].id;
+
+  const createRes = await driveFetch(token, "https://www.googleapis.com/drive/v3/files?fields=id", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: DRIVE_SYNC_FOLDER,
+      mimeType: "application/vnd.google-apps.folder",
+    }),
+  });
+  const created = (await createRes.json()) as { id: string };
+  return created.id;
+}
+
+export async function listDriveSyncFiles(token: string, folderId: string): Promise<DriveFileMeta[]> {
+  const q = `'${folderId}' in parents and trashed=false`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,size,modifiedTime)&pageSize=200`;
+  const res = await driveFetch(token, url);
+  const data = (await res.json()) as { files?: { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string }[] };
+  return (data.files ?? []).map((f) => ({
+    id: f.id,
+    name: f.name,
+    mimeType: f.mimeType,
+    size: f.size ? Number(f.size) : undefined,
+    modifiedTime: f.modifiedTime,
+  }));
+}
+
+async function uploadMultipart(
+  token: string,
+  folderId: string,
+  name: string,
+  mimeType: string,
+  bodyBlob: Blob,
+  existingFileId?: string,
+): Promise<DriveFileMeta> {
+  const meta = existingFileId ? { name } : { name, parents: [folderId] };
+  const form = new FormData();
+  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json; charset=UTF-8" }));
+  form.append("file", bodyBlob, name);
+  const url = existingFileId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime`;
+  const res = await driveFetch(token, url, {
+    method: existingFileId ? "PATCH" : "POST",
+    body: form,
+  });
+  const f = (await res.json()) as { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string };
+  return {
+    id: f.id,
+    name: f.name,
+    mimeType: f.mimeType,
+    size: f.size ? Number(f.size) : undefined,
+    modifiedTime: f.modifiedTime,
+  };
+}
+
+export async function uploadDriveJson(
+  token: string,
+  folderId: string,
+  name: string,
+  payload: unknown,
+  existingFileId?: string,
+): Promise<DriveFileMeta> {
+  const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+  return uploadMultipart(token, folderId, name, "application/json", blob, existingFileId);
+}
+
+export async function downloadDriveJson<T>(token: string, fileId: string): Promise<T> {
+  const res = await driveFetch(token, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`);
+  return (await res.json()) as T;
+}
+
+export async function deleteDriveFile(token: string, fileId: string): Promise<void> {
+  await driveFetch(token, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, { method: "DELETE" });
+}
+
+export function pdfDriveFilename(docId: string): string {
+  return `usmle-studio-pdf-${docId}.pdf`;
+}
+
+export function pdfMetaDriveFilename(docId: string): string {
+  return `usmle-studio-pdf-${docId}.meta.json`;
+}
+
+export function parseCloudPdfList(files: DriveFileMeta[], coreManifest: PdfManifestEntry[] = []): CloudPdfItem[] {
+  const manifestById = new Map(coreManifest.map((m) => [m.id, m]));
+  const metaFileById = new Map<string, DriveFileMeta>();
+  for (const f of files) {
+    const mm = f.name.match(/^usmle-studio-pdf-(.+)\.meta\.json$/);
+    if (mm) metaFileById.set(mm[1], f);
+  }
+  const out: CloudPdfItem[] = [];
+  for (const f of files) {
+    const pm = f.name.match(/^usmle-studio-pdf-(.+)\.pdf$/);
+    if (!pm) continue;
+    const docId = pm[1];
+    const man = manifestById.get(docId);
+    out.push({
+      docId,
+      pdfFileId: f.id,
+      metaFileId: metaFileById.get(docId)?.id,
+      name: man?.name ?? `${docId}.pdf`,
+      size: f.size ?? man?.size ?? 0,
+      pageCount: man?.pageCount ?? 0,
+      pageOffset: man?.pageOffset ?? 0,
+      modifiedTime: f.modifiedTime,
+    });
+  }
+  return out;
+}
+
+/** Loads Drive folder contents and enriches cloud PDF metadata from .meta.json / core manifest. */
+export async function inspectDriveSyncState(token: string, manifestHint: PdfManifestEntry[] = []): Promise<DriveSyncState> {
+  const folderId = await findOrCreateSyncFolder(token);
+  const files = await listDriveSyncFiles(token, folderId);
+  const coreFile = files.find((f) => f.name === CORE_FILENAME);
+  const cloudPdfs = parseCloudPdfList(files, manifestHint);
+
+  // Enrich any cloud PDF whose name wasn't in local manifest via its tiny .meta.json file
+  for (const cp of cloudPdfs) {
+    if (cp.metaFileId && (cp.pageCount === 0 || cp.name === `${cp.docId}.pdf`)) {
+      try {
+        const meta = await downloadDriveJson<Partial<PdfManifestEntry>>(token, cp.metaFileId);
+        if (meta.name) cp.name = meta.name;
+        if (meta.pageCount) cp.pageCount = meta.pageCount;
+        if (typeof meta.pageOffset === "number") cp.pageOffset = meta.pageOffset;
+        if (meta.size && !cp.size) cp.size = meta.size;
+      } catch {
+        /* fallback to filename */
+      }
+    }
+  }
+  return { folderId, coreFile, cloudPdfs };
+}
+
+/** Bidirectional Study Core sync (Pull -> Smart Merge -> Apply Local -> Push Merged). Never auto-syncs PDF blobs. */
+export async function syncStudyCoreWithDrive(
+  token: string,
+  opts: {
+    direction: "merge" | "push" | "pull";
+    includeMedia: boolean;
+    onStatus?: (msg: string) => void;
+  },
+): Promise<{
+  state: DriveSyncState;
+  snapshot: StudySnapshot;
+  summary: MergeSummary;
+}> {
+  opts.onStatus?.("Checking USMLE Studio Sync folder on Google Drive…");
+  const state = await inspectDriveSyncState(token);
+  const local = await collectLocalSnapshot({ includeMedia: opts.includeMedia });
+
+  let finalSnap: StudySnapshot = local;
+  let summary: MergeSummary = {
+    addedQuestions: 0,
+    addedBlocks: 0,
+    mergedSessions: 0,
+    addedCards: 0,
+    addedNotes: 0,
+    addedFlashcards: 0,
+    addedMedia: 0,
+  };
+
+  if (opts.direction === "pull") {
+    if (!state.coreFile) throw new Error("No study backup found on Google Drive yet. Push from another device first.");
+    opts.onStatus?.("Downloading study data from Google Drive…");
+    const remote = parseStudySnapshot(await downloadDriveJson<unknown>(token, state.coreFile.id));
+    const remoteToApply = opts.includeMedia ? remote : { ...remote, media: [] };
+    const mergedRes = mergeStudySnapshots(local, remoteToApply);
+    finalSnap = mergedRes.merged;
+    summary = mergedRes.summary;
+    opts.onStatus?.("Applying merged study data locally…");
+    await writeSnapshotToLocalDb(finalSnap);
+  } else if (opts.direction === "push") {
+    opts.onStatus?.("Uploading local study data to Google Drive…");
+    state.coreFile = await uploadDriveJson(token, state.folderId, CORE_FILENAME, local, state.coreFile?.id);
+  } else {
+    // Smart bidirectional merge
+    if (state.coreFile) {
+      opts.onStatus?.("Downloading remote study data for smart merge…");
+      const remote = parseStudySnapshot(await downloadDriveJson<unknown>(token, state.coreFile.id));
+      const remoteForLocal = opts.includeMedia ? remote : { ...remote, media: [] };
+      const mergedForLocal = mergeStudySnapshots(local, remoteForLocal);
+      summary = mergedForLocal.summary;
+      opts.onStatus?.("Saving merged progress to this device…");
+      await writeSnapshotToLocalDb(mergedForLocal.merged);
+
+      // Preserve remote Media Reservoir on Drive even if this low-storage phone skipped downloading media
+      finalSnap = opts.includeMedia ? mergedForLocal.merged : mergeStudySnapshots(local, remote).merged;
+    }
+    opts.onStatus?.("Uploading merged study data to Google Drive…");
+    state.coreFile = await uploadDriveJson(token, state.folderId, CORE_FILENAME, finalSnap, state.coreFile?.id);
+  }
+
+  // Refresh cloud PDF list using latest manifest
+  const refreshed = await inspectDriveSyncState(token, finalSnap.pdfManifest);
+  return { state: refreshed, snapshot: finalSnap, summary };
+}
+
+/** Uploads a single user-selected local PDF to Google Drive (opt-in only). */
+export async function uploadSelectedPdfToDrive(
+  token: string,
+  folderId: string,
+  docId: string,
+  existing?: CloudPdfItem,
+  onStatus?: (msg: string) => void,
+): Promise<CloudPdfItem> {
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc) throw new Error("PDF not found locally.");
+  onStatus?.(`Uploading ${doc.name} (${(doc.size / 1024 / 1024).toFixed(1)} MB) to Google Drive…`);
+  const uploadedPdf = await uploadMultipart(token, folderId, pdfDriveFilename(doc.id), "application/pdf", doc.blob, existing?.pdfFileId);
+  const metaPayload: PdfManifestEntry = {
+    id: doc.id,
+    name: doc.name,
+    size: doc.size,
+    pageCount: doc.pageCount,
+    pageOffset: doc.pageOffset,
+    addedAt: doc.addedAt,
+  };
+  const uploadedMeta = await uploadDriveJson(token, folderId, pdfMetaDriveFilename(doc.id), metaPayload, existing?.metaFileId);
+  return {
+    docId: doc.id,
+    pdfFileId: uploadedPdf.id,
+    metaFileId: uploadedMeta.id,
+    name: doc.name,
+    size: doc.size,
+    pageCount: doc.pageCount,
+    pageOffset: doc.pageOffset,
+    modifiedTime: uploadedPdf.modifiedTime,
+  };
+}
+
+/** Downloads a single chosen PDF from Google Drive and restores it with its exact docId & pageOffset. */
+export async function downloadCloudPdfToDevice(
+  token: string,
+  cloudPdf: CloudPdfItem,
+  onStatus?: (msg: string) => void,
+): Promise<PdfDoc> {
+  onStatus?.(`Downloading ${cloudPdf.name} from Google Drive…`);
+  const res = await driveFetch(token, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cloudPdf.pdfFileId)}?alt=media`);
+  const blob = await res.blob();
+  let meta: Partial<PdfManifestEntry> = {};
+  if (cloudPdf.metaFileId) {
+    try {
+      meta = await downloadDriveJson<Partial<PdfManifestEntry>>(token, cloudPdf.metaFileId);
+    } catch {
+      /* use cloudPdf metadata */
+    }
+  }
+  const { openPdf } = await import("../pdf/pdfProcessor");
+  const pdf = await openPdf(cloudPdf.docId, blob);
+  const doc: PdfDoc = {
+    id: cloudPdf.docId,
+    name: meta.name || cloudPdf.name,
+    size: blob.size,
+    pageCount: pdf.numPages,
+    addedAt: meta.addedAt || Date.now(),
+    indexedPages: 0,
+    pageOffset: typeof meta.pageOffset === "number" ? meta.pageOffset : cloudPdf.pageOffset,
+    blob,
+  };
+  await putOne("pdfDocs", doc);
+  onStatus?.(`Indexing ${doc.name} (0/${doc.pageCount} pages)…`);
+  return indexPdf(doc, (done, total) => onStatus?.(`Indexing ${doc.name} (${done}/${total} pages)…`));
+}

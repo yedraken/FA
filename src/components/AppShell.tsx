@@ -10,7 +10,7 @@ import { getAll } from "@/lib/db/qbankDb";
 import { setExam, useExam } from "@/lib/exam";
 import { EXAM_LABELS, type Exam } from "@/lib/types";
 
-type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "library" | "review" | "notes" | "stats" | "more";
+type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "library" | "review" | "notes" | "stats" | "more";
 
 interface NavItem {
   href: string;
@@ -26,6 +26,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/import/", label: "Import", icon: "import", group: "Study" },
   { href: "/media/", label: "Media & Graphs", shortLabel: "Media", icon: "media", group: "Resources" },
   { href: "/pdf/", label: "PDFs", icon: "pdf", group: "Resources" },
+  { href: "/sync/", label: "Backup & Sync", shortLabel: "Sync", icon: "sync", group: "Resources" },
   { href: "/library/", label: "Library", icon: "library", group: "Practice" },
   { href: "/review/", label: "Review", icon: "review", group: "Practice" },
   { href: "/notes/", label: "Notes", icon: "notes", group: "Practice" },
@@ -88,6 +89,13 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
         <svg {...common}>
           <path d="M6 3h9l4 4v14H6z" />
           <path d="M15 3v4h4M9 12h6M9 16h4" />
+        </svg>
+      );
+    case "sync":
+      return (
+        <svg {...common}>
+          <path d="M6.5 18a4.5 4.5 0 01-.4-8.98A6 6 0 0117.7 8.2 4 4 0 0118 16h-1.5" />
+          <path d="M12 12v7m0 0l-2.5-2.5M12 19l2.5-2.5" />
         </svg>
       );
     case "library":

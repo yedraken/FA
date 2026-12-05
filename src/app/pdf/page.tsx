@@ -119,6 +119,12 @@ export default function PdfLibraryPage() {
     router.push("/create/");
   };
 
+  const sendToImport = (ps: number[]) => {
+    if (!docId || !ps.length) return;
+    stashSelection(docId, ps);
+    router.push("/import/");
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -282,9 +288,12 @@ export default function PdfLibraryPage() {
                       ))}
                     </div>
                     <p className="mt-2 text-xs text-app-muted">PDF {formatPageList(selected)}</p>
-                    <div className="mt-3 flex gap-2">
+                    <div className="mt-3 flex flex-wrap gap-2">
                       <button className={btn.primary} onClick={() => sendToCreate(selected)}>
                         Generate from {selected.length} page(s) →
+                      </button>
+                      <button className={btn.secondary} onClick={() => sendToImport(selected)}>
+                        Import Qs ({selected.length}) →
                       </button>
                       <button className={btn.ghost} onClick={() => setSelected([])}>
                         Clear

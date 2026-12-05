@@ -20,7 +20,19 @@ export interface PdfPick {
 type DocMeta = Omit<PdfDoc, "blob">;
 const THUMB_LIMIT = 24;
 
-export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onChange: (v: PdfPick) => void; /** e.g. "a question PDF" */ what?: string }) {
+export function PdfRangePicker({
+  value,
+  onChange,
+  what,
+  autoSelectAllMax,
+}: {
+  value: PdfPick;
+  onChange: (v: PdfPick) => void;
+  /** e.g. "a question PDF" */
+  what?: string;
+  /** If set, automatically selects all pages (1..N) when picking/dropping a PDF with <= N pages */
+  autoSelectAllMax?: number;
+}) {
   const [docs, setDocs] = useState<DocMeta[]>([]);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [rangeText, setRangeText] = useState(() => formatPageList(value.pages));
@@ -53,6 +65,11 @@ export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onCh
     };
   }, [value.docId]);
 
+  const defaultPagesFor = (pageCount: number): number[] =>
+    autoSelectAllMax && pageCount > 0 && pageCount <= autoSelectAllMax
+      ? Array.from({ length: pageCount }, (_, i) => i + 1)
+      : [];
+
   const applyRange = (text: string, printed = usePrinted) => {
     setRangeText(text);
     if (!doc) return;
@@ -62,15 +79,21 @@ export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onCh
     onChange({ ...value, pages });
   };
 
+  const setPages = (pages: number[]) => {
+    onChange({ ...value, pages });
+    setRangeText(formatPageList(usePrinted ? pages.map((p) => printedPage(p, offset)) : pages));
+  };
+
   const thumbs = useMemo(() => value.pages.slice(0, THUMB_LIMIT), [value.pages]);
 
   if (!docs.length) {
     return (
       <div className="space-y-3">
-        <PdfDropzone what={what}
+        <PdfDropzone
+          what={what}
           onImported={(d) => {
             void refreshDocs();
-            onChange({ docId: d.id, pages: [], vision: value.vision });
+            onChange({ docId: d.id, pages: defaultPagesFor(d.pageCount), vision: value.vision });
           }}
         />
         <p className="text-xs text-app-muted">{what ? "The PDF is stored in your PDF library and indexed for search, so you only add it once." : "The PDF is stored in your First Aid library and every page is indexed for search, so you only add it once."}</p>
@@ -86,7 +109,11 @@ export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onCh
           <select
             className={input}
             value={value.docId ?? ""}
-            onChange={(e) => onChange({ docId: e.target.value || null, pages: [], vision: value.vision })}
+            onChange={(e) => {
+              const nextId = e.target.value || null;
+              const nextDoc = docs.find((d) => d.id === nextId);
+              onChange({ docId: nextId, pages: nextDoc ? defaultPagesFor(nextDoc.pageCount) : [], vision: value.vision });
+            }}
           >
             <option value="">Choose a PDF from your library…</option>
             {docs.map((d) => (
@@ -105,15 +132,44 @@ export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onCh
         <>
           <div className="flex flex-wrap items-end gap-3">
             <label className="min-w-64 flex-1 text-sm">
-              <span className="mb-1 block font-medium">Pages</span>
+              <span className="mb-1 block font-medium">Pages (single, ranges, or comma-separated)</span>
               <input
                 className={input}
-                placeholder={usePrinted ? "e.g. 312–318 (printed First Aid page numbers)" : "e.g. 1–6, 9"}
+                placeholder={usePrinted ? "e.g. 312–318 (printed First Aid page numbers)" : "e.g. 1–6, 9, 12–15"}
                 value={rangeText}
                 onChange={(e) => applyRange(e.target.value)}
               />
             </label>
-            <label className="flex items-center gap-2 pb-2 text-sm">
+            <div className="flex flex-wrap items-center gap-1.5 pb-1 text-xs">
+              <button
+                type="button"
+                className="rounded-md border border-app-border bg-app-surface px-2.5 py-1.5 font-medium hover:bg-app-bg"
+                onClick={() => setPages(Array.from({ length: doc.pageCount }, (_, i) => i + 1))}
+              >
+                All pages (1–{doc.pageCount})
+              </button>
+              {doc.pageCount > 10 && (
+                <button
+                  type="button"
+                  className="rounded-md border border-app-border bg-app-surface px-2.5 py-1.5 font-medium hover:bg-app-bg"
+                  onClick={() => setPages(Array.from({ length: 10 }, (_, i) => i + 1))}
+                >
+                  First 10
+                </button>
+              )}
+              {value.pages.length > 0 && (
+                <button
+                  type="button"
+                  className="rounded-md px-2 py-1.5 text-app-muted hover:bg-app-bg hover:text-app-text"
+                  onClick={() => setPages([])}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-sm">
+            <label className="flex items-center gap-2">
               <input
                 type="checkbox"
                 checked={usePrinted}
@@ -124,20 +180,29 @@ export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onCh
               />
               Printed FA page numbers{offset ? ` (offset ${offset > 0 ? "+" : ""}${offset})` : " (set offset in PDF library)"}
             </label>
-            <label className="flex items-center gap-2 pb-2 text-sm" title="Rasterise the selected pages and send them to the vision model so tables, pathways and two-column layouts are read correctly.">
+            <label className="flex items-center gap-2" title="Rasterise the selected pages and send them to the vision model so tables, pathways and two-column layouts are read correctly.">
               <input type="checkbox" checked={value.vision} onChange={(e) => onChange({ ...value, vision: e.target.checked })} />
-              Vision mode (tables & diagrams)
+              Vision mode (tables &amp; diagrams)
             </label>
           </div>
           <p className="text-xs text-app-muted">
             {value.pages.length ? `${value.pages.length} page(s) selected: PDF ${formatPageList(value.pages)}` : "No pages selected."}
-            {value.pages.length > 40 && " — large selections are split into several extraction requests."}
+            {value.pages.length > 40 && " — large selections are processed in batches automatically."}
           </p>
           {pdf && thumbs.length > 0 && (
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-6">
               {thumbs.map((p) => (
-                <figure key={p} className="overflow-hidden rounded-md border border-app-border">
+                <figure key={p} className="group relative overflow-hidden rounded-md border border-app-border">
                   <PdfPageCanvas pdf={pdf} page={p} width={150} />
+                  <button
+                    type="button"
+                    aria-label={`Remove page ${p}`}
+                    title={`Remove page ${p}`}
+                    onClick={() => setPages(value.pages.filter((x) => x !== p))}
+                    className="absolute right-1 top-1 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white opacity-80 hover:bg-red-600 hover:opacity-100"
+                  >
+                    ✕
+                  </button>
                   <figcaption className="border-t border-app-border px-2 py-1 text-center text-[11px] text-app-muted">
                     PDF {p}
                     {offset ? ` · FA ${printedPage(p, offset)}` : ""}
@@ -154,11 +219,12 @@ export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onCh
       <details className="text-sm">
         <summary className="cursor-pointer text-app-muted">Add another PDF</summary>
         <div className="mt-2">
-          <PdfDropzone what={what}
+          <PdfDropzone
+            what={what}
             compact
             onImported={(d) => {
               void refreshDocs();
-              onChange({ docId: d.id, pages: [], vision: value.vision });
+              onChange({ docId: d.id, pages: defaultPagesFor(d.pageCount), vision: value.vision });
             }}
           />
         </div>

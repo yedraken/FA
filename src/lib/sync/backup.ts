@@ -1,0 +1,432 @@
+// Local backup, storage accounting, sync preferences, and deterministic bidirectional merge
+// for USMLE Studio. Keeps bulky PDF blobs separate from lightweight study data so low-storage
+// mobile devices can sync all questions, progress, notes, flashcards, and figures without PDFs.
+
+import { deletePdfDoc, getAll, listPdfDocs, putMany } from "../db/qbankDb";
+import type {
+  Asset,
+  Block,
+  Flashcard,
+  ItemState,
+  MediaItem,
+  Note,
+  Question,
+  ReviewLog,
+  Session,
+  Source,
+  SrsCard,
+  TutorThread,
+} from "../types";
+
+export const BACKUP_APP_ID = "fa-step1-qbank";
+export const BACKUP_VERSION = 5;
+const SYNC_PREFS_KEY = "fa-qbank:sync-prefs";
+
+export interface PdfManifestEntry {
+  id: string;
+  name: string;
+  size: number;
+  pageCount: number;
+  pageOffset: number;
+  addedAt: number;
+}
+
+export interface StudySnapshot {
+  app: typeof BACKUP_APP_ID;
+  version: number;
+  exportedAt: number;
+  includesMedia?: boolean;
+  blocks: Block[];
+  questions: Question[];
+  sessions: Session[];
+  sources: Source[];
+  cards: SrsCard[];
+  reviewLogs: ReviewLog[];
+  notes: Note[];
+  flashcards: Flashcard[];
+  tutorThreads: TutorThread[];
+  assets: Asset[];
+  media: MediaItem[];
+  /** Metadata only — PDF binary blobs are synced selectively, never bundled automatically. */
+  pdfManifest: PdfManifestEntry[];
+}
+
+export interface SyncPrefs {
+  googleClientId: string;
+  /** Sync Media Reservoir images & graphs with study core (default true; can disable on tiny phones) */
+  includeMediaInCore: boolean;
+  /** Explicit opt-in list of PDF doc IDs allowed to sync to Google Drive (default empty: NO PDFs synced) */
+  syncedPdfIds: string[];
+  lastSyncAt?: number;
+  lastSyncAccount?: string;
+  lastSyncSummary?: string;
+}
+
+export const DEFAULT_SYNC_PREFS: SyncPrefs = {
+  googleClientId: typeof process !== "undefined" ? process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "" : "",
+  includeMediaInCore: true,
+  syncedPdfIds: [],
+};
+
+export function loadSyncPrefs(): SyncPrefs {
+  try {
+    const raw = localStorage.getItem(SYNC_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_SYNC_PREFS };
+    const parsed = JSON.parse(raw) as Partial<SyncPrefs>;
+    return {
+      googleClientId: typeof parsed.googleClientId === "string" ? parsed.googleClientId : DEFAULT_SYNC_PREFS.googleClientId,
+      includeMediaInCore: parsed.includeMediaInCore !== false,
+      syncedPdfIds: Array.isArray(parsed.syncedPdfIds) ? Array.from(new Set(parsed.syncedPdfIds.map(String))) : [],
+      lastSyncAt: typeof parsed.lastSyncAt === "number" ? parsed.lastSyncAt : undefined,
+      lastSyncAccount: typeof parsed.lastSyncAccount === "string" ? parsed.lastSyncAccount : undefined,
+      lastSyncSummary: typeof parsed.lastSyncSummary === "string" ? parsed.lastSyncSummary : undefined,
+    };
+  } catch {
+    return { ...DEFAULT_SYNC_PREFS };
+  }
+}
+
+export function saveSyncPrefs(prefs: SyncPrefs): void {
+  try {
+    localStorage.setItem(SYNC_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+// ---------- Deterministic Bidirectional Merge ----------
+
+function mergeByKey<T>(
+  local: T[],
+  remote: T[],
+  keyFn: (item: T) => string,
+  pick: (a: T, b: T) => T,
+): { items: T[]; addedFromRemote: number; updatedFromRemote: number } {
+  const map = new Map<string, T>();
+  for (const item of local) map.set(keyFn(item), item);
+  let addedFromRemote = 0;
+  let updatedFromRemote = 0;
+  for (const r of remote) {
+    const k = keyFn(r);
+    const existing = map.get(k);
+    if (!existing) {
+      map.set(k, r);
+      addedFromRemote++;
+    } else {
+      const chosen = pick(existing, r);
+      if (chosen !== existing) updatedFromRemote++;
+      map.set(k, chosen);
+    }
+  }
+  return { items: [...map.values()], addedFromRemote, updatedFromRemote };
+}
+
+function mergeQuestion(local: Question, remote: Question): Question {
+  const mergedTags = Array.from(new Set([...(local.tags ?? []), ...(remote.tags ?? [])]));
+  // Merge attached images by id or mediaId without losing figures attached on either device
+  const imgMap = new Map<string, NonNullable<Question["images"]>[number]>();
+  for (const im of [...(local.images ?? []), ...(remote.images ?? [])]) {
+    const k = im.mediaId ? `m:${im.mediaId}` : im.assetId ? `a:${im.assetId}` : im.id;
+    if (!imgMap.has(k)) imgMap.set(k, im);
+  }
+  const mergedImages = [...imgMap.values()];
+  // Prefer whichever has a generated explanation if the other is missing one
+  const base =
+    remote.explanationStatus === "generated" && local.explanationStatus !== "generated"
+      ? remote
+      : local.createdAt >= remote.createdAt
+        ? local
+        : remote;
+  const changed =
+    base !== local ||
+    mergedTags.length !== (local.tags?.length ?? 0) ||
+    mergedImages.length !== (local.images?.length ?? 0);
+  if (!changed) return local;
+  return {
+    ...base,
+    ...(mergedTags.length ? { tags: mergedTags } : {}),
+    ...(mergedImages.length ? { images: mergedImages } : {}),
+  };
+}
+
+function mergeItemState(a: ItemState, b: ItemState): ItemState {
+  const aAt = a.answeredAt ?? 0;
+  const bAt = b.answeredAt ?? 0;
+  if (bAt > aAt) return { ...b, flagged: a.flagged || b.flagged, timeSpentMs: Math.max(a.timeSpentMs, b.timeSpentMs) };
+  if (aAt > bAt) return { ...a, flagged: a.flagged || b.flagged, timeSpentMs: Math.max(a.timeSpentMs, b.timeSpentMs) };
+  if (b.submitted && !a.submitted) return { ...b, flagged: a.flagged || b.flagged };
+  if (a.submitted && !b.submitted) return { ...a, flagged: a.flagged || b.flagged };
+  if (b.selected && !a.selected) return { ...b, flagged: a.flagged || b.flagged };
+  return b.timeSpentMs > a.timeSpentMs ? { ...b, flagged: a.flagged || b.flagged } : { ...a, flagged: a.flagged || b.flagged };
+}
+
+function mergeSession(local: Session, remote: Session): Session {
+  const items: Record<string, ItemState> = { ...local.items };
+  let itemChanged = false;
+  for (const [qid, rState] of Object.entries(remote.items)) {
+    const lState = items[qid];
+    if (!lState) {
+      items[qid] = rState;
+      itemChanged = true;
+    } else {
+      const m = mergeItemState(lState, rState);
+      if (m !== lState) {
+        items[qid] = m;
+        itemChanged = true;
+      }
+    }
+  }
+  const completed = local.status === "completed" || remote.status === "completed";
+  const completedAt =
+    local.completedAt && remote.completedAt
+      ? Math.max(local.completedAt, remote.completedAt)
+      : local.completedAt ?? remote.completedAt;
+  const remoteNewer = (remote.completedAt ?? remote.startedAt) > (local.completedAt ?? local.startedAt);
+  if (!itemChanged && !remoteNewer && local.status === (completed ? "completed" : "in_progress")) {
+    return local;
+  }
+  return {
+    ...(remoteNewer ? remote : local),
+    status: completed ? "completed" : "in_progress",
+    ...(completedAt ? { completedAt } : {}),
+    items,
+  };
+}
+
+function mergeCard(local: SrsCard, remote: SrsCard): SrsCard {
+  const lRev = local.lastReview ?? 0;
+  const rRev = remote.lastReview ?? 0;
+  if (rRev !== lRev) return rRev > lRev ? remote : local;
+  if (remote.reps !== local.reps) return remote.reps > local.reps ? remote : local;
+  return remote.due > local.due ? remote : local;
+}
+
+function mergeTutorThread(local: TutorThread, remote: TutorThread): TutorThread {
+  if (remote.messages.length !== local.messages.length) {
+    return remote.messages.length > local.messages.length ? remote : local;
+  }
+  return remote.updatedAt > local.updatedAt ? remote : local;
+}
+
+export interface MergeSummary {
+  addedQuestions: number;
+  addedBlocks: number;
+  mergedSessions: number;
+  addedCards: number;
+  addedNotes: number;
+  addedFlashcards: number;
+  addedMedia: number;
+}
+
+/** Pure, non-destructive merge of two study snapshots (local + remote). */
+export function mergeStudySnapshots(
+  local: StudySnapshot,
+  remote: StudySnapshot,
+): { merged: StudySnapshot; summary: MergeSummary } {
+  const blocks = mergeByKey(local.blocks, remote.blocks, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const questions = mergeByKey(local.questions, remote.questions, (x) => x.id, mergeQuestion);
+  const sessions = mergeByKey(local.sessions, remote.sessions, (x) => x.blockId, mergeSession);
+  const sources = mergeByKey(local.sources, remote.sources, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const cards = mergeByKey(local.cards, remote.cards, (x) => x.id, mergeCard);
+  const reviewLogs = mergeByKey(local.reviewLogs, remote.reviewLogs, (x) => x.id, (a, b) => (b.reviewedAt > a.reviewedAt ? b : a));
+  const notes = mergeByKey(local.notes, remote.notes, (x) => x.id, (a, b) => (b.updatedAt > a.updatedAt ? b : a));
+  const flashcards = mergeByKey(local.flashcards, remote.flashcards, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const tutorThreads = mergeByKey(local.tutorThreads, remote.tutorThreads, (x) => x.questionId, mergeTutorThread);
+  const assets = mergeByKey(local.assets, remote.assets, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const media = mergeByKey(local.media, remote.media, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const pdfManifest = mergeByKey(local.pdfManifest, remote.pdfManifest, (x) => x.id, (a, b) => (b.addedAt > a.addedAt ? b : a));
+
+  return {
+    merged: {
+      app: BACKUP_APP_ID,
+      version: BACKUP_VERSION,
+      exportedAt: Date.now(),
+      includesMedia: (local.includesMedia !== false) || (remote.includesMedia !== false),
+      blocks: blocks.items,
+      questions: questions.items,
+      sessions: sessions.items,
+      sources: sources.items,
+      cards: cards.items,
+      reviewLogs: reviewLogs.items,
+      notes: notes.items,
+      flashcards: flashcards.items,
+      tutorThreads: tutorThreads.items,
+      assets: assets.items,
+      media: media.items,
+      pdfManifest: pdfManifest.items,
+    },
+    summary: {
+      addedQuestions: questions.addedFromRemote,
+      addedBlocks: blocks.addedFromRemote,
+      mergedSessions: sessions.addedFromRemote + sessions.updatedFromRemote,
+      addedCards: cards.addedFromRemote + cards.updatedFromRemote,
+      addedNotes: notes.addedFromRemote + notes.updatedFromRemote,
+      addedFlashcards: flashcards.addedFromRemote + flashcards.updatedFromRemote,
+      addedMedia: media.addedFromRemote,
+    },
+  };
+}
+
+export function parseStudySnapshot(raw: unknown): StudySnapshot {
+  if (!raw || typeof raw !== "object") throw new Error("Backup file is not valid JSON.");
+  const d = raw as Record<string, unknown>;
+  if (d.app !== BACKUP_APP_ID) throw new Error("This file is not a USMLE Studio backup.");
+  const arr = <T,>(k: string) => (Array.isArray(d[k]) ? (d[k] as T[]) : []);
+  return {
+    app: BACKUP_APP_ID,
+    version: typeof d.version === "number" ? d.version : 4,
+    exportedAt: typeof d.exportedAt === "number" ? d.exportedAt : Date.now(),
+    includesMedia: d.includesMedia !== false,
+    blocks: arr<Block>("blocks"),
+    questions: arr<Question>("questions"),
+    sessions: arr<Session>("sessions"),
+    sources: arr<Source>("sources"),
+    cards: arr<SrsCard>("cards"),
+    reviewLogs: arr<ReviewLog>("reviewLogs"),
+    notes: arr<Note>("notes"),
+    flashcards: arr<Flashcard>("flashcards"),
+    tutorThreads: arr<TutorThread>("tutorThreads"),
+    assets: arr<Asset>("assets"),
+    media: arr<MediaItem>("media"),
+    pdfManifest: arr<PdfManifestEntry>("pdfManifest"),
+  };
+}
+
+// ---------- IndexedDB Snapshot Collection & Storage Accounting ----------
+
+export interface StorageBreakdown {
+  coreBytes: number;
+  mediaBytes: number;
+  pdfBytes: number;
+  counts: {
+    blocks: number;
+    questions: number;
+    sessions: number;
+    cards: number;
+    notes: number;
+    flashcards: number;
+    media: number;
+    pdfs: number;
+  };
+}
+
+export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): Promise<StudySnapshot> {
+  const includeMedia = opts?.includeMedia !== false;
+  const [blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media, pdfDocs] =
+    await Promise.all([
+      getAll("blocks"),
+      getAll("questions"),
+      getAll("sessions"),
+      getAll("sources"),
+      getAll("cards"),
+      getAll("reviewLogs"),
+      getAll("notes"),
+      getAll("flashcards"),
+      getAll("tutorThreads"),
+      getAll("assets"),
+      includeMedia ? getAll("media") : Promise.resolve([] as MediaItem[]),
+      listPdfDocs(),
+    ]);
+
+  return {
+    app: BACKUP_APP_ID,
+    version: BACKUP_VERSION,
+    exportedAt: Date.now(),
+    includesMedia: includeMedia,
+    blocks,
+    questions,
+    sessions,
+    sources,
+    cards,
+    reviewLogs,
+    notes,
+    flashcards,
+    tutorThreads,
+    assets,
+    media,
+    pdfManifest: pdfDocs.map((d) => ({
+      id: d.id,
+      name: d.name,
+      size: d.size,
+      pageCount: d.pageCount,
+      pageOffset: d.pageOffset,
+      addedAt: d.addedAt,
+    })),
+  };
+}
+
+export async function measureLocalStorage(): Promise<StorageBreakdown> {
+  const snap = await collectLocalSnapshot({ includeMedia: true });
+  const mediaBytes = snap.media.reduce((s, m) => s + (m.dataUrl?.length ?? 0), 0) + snap.assets.reduce((s, a) => s + (a.dataUrl?.length ?? 0), 0);
+  const coreOnly = { ...snap, media: [], assets: [] };
+  const coreBytes = new TextEncoder().encode(JSON.stringify(coreOnly)).length;
+  const pdfBytes = snap.pdfManifest.reduce((s, p) => s + (p.size || 0), 0);
+  return {
+    coreBytes,
+    mediaBytes,
+    pdfBytes,
+    counts: {
+      blocks: snap.blocks.length,
+      questions: snap.questions.length,
+      sessions: snap.sessions.length,
+      cards: snap.cards.length,
+      notes: snap.notes.length,
+      flashcards: snap.flashcards.length,
+      media: snap.media.length,
+      pdfs: snap.pdfManifest.length,
+    },
+  };
+}
+
+export async function writeSnapshotToLocalDb(snapshot: StudySnapshot): Promise<void> {
+  await Promise.all([
+    putMany("blocks", snapshot.blocks),
+    putMany("questions", snapshot.questions),
+    putMany("sessions", snapshot.sessions),
+    putMany("sources", snapshot.sources),
+    putMany("cards", snapshot.cards),
+    putMany("reviewLogs", snapshot.reviewLogs),
+    putMany("notes", snapshot.notes),
+    putMany("flashcards", snapshot.flashcards),
+    putMany("tutorThreads", snapshot.tutorThreads),
+    putMany("assets", snapshot.assets),
+    putMany("media", snapshot.media),
+  ]);
+}
+
+export async function importStudySnapshot(
+  remote: StudySnapshot,
+  mode: "merge" | "replace" = "merge",
+): Promise<{ snapshot: StudySnapshot; summary: MergeSummary }> {
+  if (mode === "replace") {
+    await writeSnapshotToLocalDb(remote);
+    return {
+      snapshot: remote,
+      summary: {
+        addedQuestions: remote.questions.length,
+        addedBlocks: remote.blocks.length,
+        mergedSessions: remote.sessions.length,
+        addedCards: remote.cards.length,
+        addedNotes: remote.notes.length,
+        addedFlashcards: remote.flashcards.length,
+        addedMedia: remote.media.length,
+      },
+    };
+  }
+  const local = await collectLocalSnapshot({ includeMedia: true });
+  const { merged, summary } = mergeStudySnapshots(local, remote);
+  await writeSnapshotToLocalDb(merged);
+  return { snapshot: merged, summary };
+}
+
+export async function removeLocalPdfKeepMetadata(docId: string): Promise<void> {
+  await deletePdfDoc(docId);
+}
