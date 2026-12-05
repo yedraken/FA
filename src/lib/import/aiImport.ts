@@ -1,7 +1,7 @@
 // AI side of the importer: vision transcription, tagging, and explanations for imported questions.
 
 import { activeAiConfig } from "../ai/client";
-import { callJson, PROVIDERS, type ImagePart } from "../ai/providers";
+import { callJson, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
 import { explainImportedPrompt, explainImportedSystem, tagPrompt, tagSystem, VISION_IMPORT_SYSTEM, visionImportPrompt } from "../ai/prompts/importer";
 import { coerceDiscipline, coerceSystem, coerceYieldTag } from "../ai/schemas";
 import type { Exam, Explanation, PhysicianTask, Question } from "../types";
@@ -15,16 +15,30 @@ export function visionAvailable(): boolean {
   return PROVIDERS[activeAiConfig().provider].vision;
 }
 
-/** Transcribes a batch of ≤4 images. imageOffset maps local indexes back to the caller's image list. */
+/** Transcribes a batch of ≤4 images, splitting automatically if output limit or timeout hits. imageOffset maps local indexes back to the caller's image list. */
 export async function transcribeImages(images: ImagePart[], imageOffset: number, firstPage?: number): Promise<(ParsedQuestion & { partial?: boolean })[]> {
   const cfg = activeAiConfig();
   if (!PROVIDERS[cfg.provider].vision) throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic…) in Settings, or use text import.`);
-  const raw = await callJson<{ questions?: unknown[] }>(cfg, {
-    system: VISION_IMPORT_SYSTEM,
-    prompt: visionImportPrompt(images.length, firstPage),
-    images,
-    maxTokens: Math.min(PROVIDERS[cfg.provider].maxOutput ?? 16000, 16000),
-  });
+  let raw: { questions?: unknown[] };
+  try {
+    raw = await callJson<{ questions?: unknown[] }>(cfg, {
+      system: VISION_IMPORT_SYSTEM,
+      prompt: visionImportPrompt(images.length, firstPage),
+      images,
+      maxTokens: 20000,
+      thinkingBudget: 1024,
+      reasoningEffort: "low",
+      timeoutMs: 150_000,
+    });
+  } catch (e) {
+    if (images.length > 1 && e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout")) {
+      const mid = Math.ceil(images.length / 2);
+      const left = await transcribeImages(images.slice(0, mid), imageOffset, firstPage);
+      const right = await transcribeImages(images.slice(mid), imageOffset + mid, firstPage != null ? firstPage + mid : undefined);
+      return mergeAcrossBoundary([...left, ...right]);
+    }
+    throw e;
+  }
   const out: (ParsedQuestion & { partial?: boolean })[] = [];
   for (const r of raw.questions ?? []) {
     const o = (r ?? {}) as Record<string, unknown>;
@@ -95,7 +109,13 @@ export async function tagQuestions(qs: Question[], exam: Exam, onProgress?: (don
   for (let i = 0; i < qs.length; i += 10) {
     const batch = qs.slice(i, i + 10);
     try {
-      const raw = await callJson<{ tags?: unknown[] }>(cfg, { system: tagSystem(exam), prompt: tagPrompt(batch), maxTokens: 2000 });
+      const raw = await callJson<{ tags?: unknown[] }>(cfg, {
+        system: tagSystem(exam),
+        prompt: tagPrompt(batch),
+        maxTokens: 6000,
+        thinkingBudget: 512,
+        reasoningEffort: "low",
+      });
       for (const t of raw.tags ?? []) {
         const o = (t ?? {}) as Record<string, unknown>;
         const k = Number(o.i);
@@ -125,7 +145,9 @@ export async function explainImported(q: Question): Promise<{ explanation: Expla
   const raw = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: explainImportedSystem(q.exam ?? "step1"),
     prompt: explainImportedPrompt(q),
-    maxTokens: 4000,
+    maxTokens: 12000,
+    thinkingBudget: 1024,
+    reasoningEffort: "low",
   });
   const breakdown = (Array.isArray(raw.choiceBreakdown) ? raw.choiceBreakdown : [])
     .map((c) => {

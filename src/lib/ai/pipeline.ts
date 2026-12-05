@@ -4,8 +4,9 @@
 import type { AiConfig, Exam, ExtractedFact, ItemFormat, ItemStyle, MediaItem, Question, QuestionImage } from "../types";
 import { examOf } from "../types";
 import { defaultBlindedCaption } from "../media/reservoir";
+import { mapLimit } from "../util/async";
 import { uid } from "../util/id";
-import { callJson, type ImagePart } from "./providers";
+import { callJson, ProviderError, type ImagePart } from "./providers";
 import { EXTRACTOR_SYSTEM, extractorPrompt } from "./prompts/extractor";
 import { blueprintPrompt, blueprintSystem, itemWriterPrompt, itemWriterSystem } from "./prompts/itemWriter";
 import { criticPrompt, criticSystem } from "./prompts/critic";
@@ -13,6 +14,7 @@ import { STEP2_EXTRACTOR_SYSTEM, setWriterSystem, taskLine, topicPlannerPrompt, 
 import { checkItem, sortAndRelabel, type DraftItem } from "./quality";
 import {
   coerceSystem,
+  mergeFacts,
   normalizeBlueprint,
   normalizeDraftItem,
   normalizeDraftSet,
@@ -23,47 +25,105 @@ import {
   type ExtractionResult,
 } from "./schemas";
 
+function isRetryableSplitError(e: unknown): boolean {
+  return e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout");
+}
+
+function splitTextMidpoint(text: string): [string, string] | null {
+  const mid = Math.floor(text.length / 2);
+  let cut = text.lastIndexOf("\n\n", mid);
+  if (cut < text.length * 0.25) cut = text.indexOf("\n\n", mid);
+  if (cut < 0 || cut > text.length * 0.8) cut = text.lastIndexOf("\n", mid);
+  if (cut < text.length * 0.2) cut = mid;
+  const left = text.slice(0, cut).trim();
+  const right = text.slice(cut).trim();
+  return left && right ? [left, right] : null;
+}
+
 export async function runExtraction(
   cfg: AiConfig,
   input: { text: string; images: ImagePart[]; chunkLabel?: string },
   exam: Exam = "step1",
+  signal?: AbortSignal,
+  depth = 0,
 ): Promise<ExtractionResult> {
-  const raw = await callJson<unknown>(cfg, {
-    system: exam === "step2ck" ? STEP2_EXTRACTOR_SYSTEM : EXTRACTOR_SYSTEM,
-    prompt: extractorPrompt(input.text, input.images.length, input.chunkLabel, exam),
-    images: input.images,
-    maxTokens: 16000,
-  });
-  return normalizeExtraction(raw, exam);
+  try {
+    const raw = await callJson<unknown>(cfg, {
+      system: exam === "step2ck" ? STEP2_EXTRACTOR_SYSTEM : EXTRACTOR_SYSTEM,
+      prompt: extractorPrompt(input.text, input.images.length, input.chunkLabel, exam),
+      images: input.images,
+      maxTokens: 20000,
+      thinkingBudget: 1024,
+      reasoningEffort: "low",
+      timeoutMs: 150_000,
+      signal,
+    });
+    return normalizeExtraction(raw, exam);
+  } catch (e) {
+    if (!signal?.aborted && depth < 3 && isRetryableSplitError(e)) {
+      if (input.images.length > 1) {
+        const mid = Math.ceil(input.images.length / 2);
+        const a = await runExtraction(cfg, { text: input.text, images: input.images.slice(0, mid), chunkLabel: input.chunkLabel ? `${input.chunkLabel} (a)` : "part 1 of 2" }, exam, signal, depth + 1);
+        const b = await runExtraction(cfg, { text: input.text, images: input.images.slice(mid), chunkLabel: input.chunkLabel ? `${input.chunkLabel} (b)` : "part 2 of 2" }, exam, signal, depth + 1);
+        return { sourceTitle: a.sourceTitle || b.sourceTitle, system: a.system, facts: mergeFacts([a.facts, b.facts]) };
+      }
+      if (input.images.length === 0 && input.text.length > 1600) {
+        const parts = splitTextMidpoint(input.text);
+        if (parts) {
+          const a = await runExtraction(cfg, { text: parts[0], images: [], chunkLabel: input.chunkLabel ? `${input.chunkLabel} (a)` : "part 1 of 2" }, exam, signal, depth + 1);
+          const b = await runExtraction(cfg, { text: parts[1], images: [], chunkLabel: input.chunkLabel ? `${input.chunkLabel} (b)` : "part 2 of 2" }, exam, signal, depth + 1);
+          return { sourceTitle: a.sourceTitle || b.sourceTitle, system: a.system, facts: mergeFacts([a.facts, b.facts]) };
+        }
+      }
+    }
+    throw e;
+  }
 }
 
 /** Topic / blueprint-only mode: testable facts from the model's own knowledge (no notes needed). */
-export async function runTopicPlan(cfg: AiConfig, topic: string, exam: Exam, discipline?: string): Promise<ExtractionResult> {
+export async function runTopicPlan(cfg: AiConfig, topic: string, exam: Exam, discipline?: string, signal?: AbortSignal): Promise<ExtractionResult> {
   const raw = await callJson<unknown>(cfg, {
     system: topicPlannerSystem(exam),
     prompt: topicPlannerPrompt(topic, discipline),
-    maxTokens: 12000,
+    maxTokens: 16000,
+    thinkingBudget: 1024,
+    reasoningEffort: "low",
+    signal,
   });
   const out = normalizeExtraction(raw, exam);
   return { ...out, facts: out.facts.map((f) => ({ ...f, sourceLabel: "Topic mode" })) };
 }
 
-const BLUEPRINT_BATCH = 8;
+const BLUEPRINT_BATCH = 4;
 
-export async function runBlueprint(cfg: AiConfig, slots: BlueprintSlot[], facts: ExtractedFact[], notes?: string): Promise<BlueprintPlan[]> {
+export async function runBlueprint(cfg: AiConfig, slots: BlueprintSlot[], facts: ExtractedFact[], notes?: string, signal?: AbortSignal): Promise<BlueprintPlan[]> {
   const byId = new Map(facts.map((f) => [f.id, f]));
   const batches: BlueprintSlot[][] = [];
   for (let i = 0; i < slots.length; i += BLUEPRINT_BATCH) batches.push(slots.slice(i, i + BLUEPRINT_BATCH));
-  const results = await Promise.all(
-    batches.map(async (batch) => {
+
+  const planBatch = async (batch: BlueprintSlot[], depth = 0): Promise<BlueprintPlan[]> => {
+    try {
       const raw = await callJson<unknown>(cfg, {
         system: blueprintSystem(batch[0]?.exam),
         prompt: blueprintPrompt(batch, byId, notes),
-        maxTokens: 12000,
+        maxTokens: 16000,
+        thinkingBudget: 1024,
+        reasoningEffort: "low",
+        signal,
       });
       return normalizeBlueprint(raw, batch);
-    }),
-  );
+    } catch (e) {
+      if (!signal?.aborted && batch.length > 1 && depth < 3 && isRetryableSplitError(e)) {
+        const mid = Math.ceil(batch.length / 2);
+        const left = await planBatch(batch.slice(0, mid), depth + 1);
+        const right = await planBatch(batch.slice(mid), depth + 1);
+        return [...left, ...right];
+      }
+      throw e;
+    }
+  };
+
+  const results = await mapLimit(batches, 2, (batch) => planBatch(batch));
   return results.flat();
 }
 
@@ -129,12 +189,15 @@ function finalize(
   };
 }
 
-async function critique(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, hard: string[]): Promise<{ item?: DraftItem; verdict?: string }> {
+async function critique(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, hard: string[], signal?: AbortSignal): Promise<{ item?: DraftItem; verdict?: string }> {
   try {
     const reviewed = await callJson<{ verdict?: string; item?: unknown }>(cfg, {
       system: criticSystem(plan.exam),
       prompt: criticPrompt(draft, hard, plan.format, plan.style, plan.task, plan.pivot),
-      maxTokens: 9000,
+      maxTokens: 16000,
+      thinkingBudget: 1024,
+      reasoningEffort: "low",
+      signal,
     });
     if (!reviewed.item) return {};
     const item = normalizeDraftItem(reviewed.item, plan.format);
@@ -146,18 +209,19 @@ async function critique(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, ha
       },
       verdict: reviewed.verdict,
     };
-  } catch {
+  } catch (e) {
+    if (signal?.aborted || (e as Error)?.name === "AbortError") throw e;
     return {}; // Critic failure is non-fatal: keep the draft and surface its flags.
   }
 }
 
 /** Automated checks → (critic review / repair) for a single draft. */
-async function gate(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, llmReview: boolean): Promise<{ draft: DraftItem; flags: string[]; repaired: boolean }> {
+async function gate(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, llmReview: boolean, signal?: AbortSignal): Promise<{ draft: DraftItem; flags: string[]; repaired: boolean }> {
   const checkOpts = { format: plan.format, style: plan.style, forbidden: plan.forbiddenBuzzwords, exam: plan.exam, task: plan.task };
   let report = checkItem(draft, checkOpts);
   let repaired = false;
   if (report.hard.length || llmReview) {
-    const { item, verdict } = await critique(cfg, draft, plan, report.hard);
+    const { item, verdict } = await critique(cfg, draft, plan, report.hard, signal);
     if (item) {
       const candidateReport = checkItem(item, checkOpts);
       // Keep the repair only if it did not make things worse.
@@ -176,20 +240,23 @@ export async function writeItem(
   cfg: AiConfig,
   plan: BlueprintPlan,
   fact: ExtractedFact,
-  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean },
+  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal },
 ): Promise<WrittenItem> {
   if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
   const allowGraphs = opts.allowGraphs ?? true;
   const raw = await callJson<unknown>(cfg, {
     system: itemWriterSystem(plan.exam),
     prompt: itemWriterPrompt(plan, fact, { attachedMedia: opts.attachedMedia, allowGraphs }),
-    maxTokens: 8000,
+    maxTokens: 16000,
+    thinkingBudget: 2048,
+    reasoningEffort: "medium",
+    signal: opts.signal,
   });
-  const g = await gate(cfg, normalizeDraftItem(raw, plan.format), plan, opts.llmReview);
+  const g = await gate(cfg, normalizeDraftItem(raw, plan.format), plan, opts.llmReview, opts.signal);
   return { questions: [finalize(g.draft, plan, fact, g.flags, opts.attachedMedia, allowGraphs)], repaired: g.repaired };
 }
 
-async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact, opts: { llmReview: boolean }): Promise<WrittenItem> {
+async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact, opts: { llmReview: boolean; signal?: AbortSignal }): Promise<WrittenItem> {
   const raw = await callJson<unknown>(cfg, {
     system: setWriterSystem(),
     prompt: [
@@ -201,14 +268,17 @@ async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact,
     ]
       .filter(Boolean)
       .join("\n\n"),
-    maxTokens: 12000,
+    maxTokens: 24000,
+    thinkingBudget: 2048,
+    reasoningEffort: "medium",
+    signal: opts.signal,
   });
   const set = normalizeDraftSet(raw);
   const setId = uid("set");
   let repaired = false;
   const questions: Omit<Question, "blockId">[] = [];
   for (let i = 0; i < set.items.length; i++) {
-    const g = await gate(cfg, set.items[i], plan, opts.llmReview);
+    const g = await gate(cfg, set.items[i], plan, opts.llmReview, opts.signal);
     repaired ||= g.repaired;
     questions.push({ ...finalize(g.draft, plan, fact, g.flags), stimulus: set.stimulus, setId, setIndex: i + 1, setSize: set.items.length });
   }
@@ -222,7 +292,7 @@ async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact,
 export async function runSimilar(
   cfg: AiConfig,
   q: Question,
-  opts: { missedChoiceId?: string; llmReview: boolean; count: number; pivot?: string; onItem?: (w: WrittenItem) => void },
+  opts: { missedChoiceId?: string; llmReview: boolean; count: number; pivot?: string; onItem?: (w: WrittenItem) => void; signal?: AbortSignal },
 ): Promise<{ items: WrittenItem[]; errors: string[] }> {
   const exam = examOf(q);
   const count = Math.max(1, Math.min(10, Math.round(opts.count)));
@@ -277,20 +347,18 @@ export async function runSimilar(
   ]
     .filter(Boolean)
     .join("\n");
-  const plans = await runBlueprint(cfg, slots, [fact], notes);
+  const plans = await runBlueprint(cfg, slots, [fact], notes, opts.signal);
   const items: WrittenItem[] = [];
   const errors: string[] = [];
-  await Promise.all(
-    plans.map(async (plan) => {
-      try {
-        const w = await writeItem(cfg, plan, slotFact(plan, [fact]) ?? fact, { llmReview: opts.llmReview });
-        items.push(w);
-        opts.onItem?.(w);
-      } catch (e) {
-        errors.push((e as Error).message);
-      }
-    }),
-  );
+  await mapLimit(plans, 2, async (plan) => {
+    try {
+      const w = await writeItem(cfg, plan, slotFact(plan, [fact]) ?? fact, { llmReview: opts.llmReview, signal: opts.signal });
+      items.push(w);
+      opts.onItem?.(w);
+    } catch (e) {
+      if (!opts.signal?.aborted) errors.push((e as Error).message);
+    }
+  });
   if (!items.length) throw new Error(errors[0] ?? "No items were generated.");
   return { items, errors };
 }

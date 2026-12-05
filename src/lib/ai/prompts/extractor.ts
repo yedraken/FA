@@ -18,7 +18,7 @@ Rules:
 - Be exhaustive. Small footnotes, parenthetical asides, table cells, arrows in pathway diagrams and margin notes all count.
   Do not skip a niche pearl because a nearby heading is more prominent.
 - Each item is self-contained and exact: keep First Aid's specifics (enzyme names, chromosome loci, numbers, drug names,
-  associations). "fact" is 1–3 sentences that a question writer could build an item from without seeing the page.
+  associations). "fact" is 1–2 concise sentences that a question writer could build an item from without seeing the page; never put the same fact in both buckets.
 - "title" is a short label (≤ 10 words), e.g. "Avidin binds biotin (raw egg whites)".
 - yieldTag is one of: ${YIELD_TAGS.join(", ")}.
 - system is one of: ${ORGAN_SYSTEMS.join(", ")}.

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { Markdown } from "@/components/ui/Markdown";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
-import { TUTOR_KICKOFF, type TutorPhase } from "@/lib/ai/prompts/tutor";
+import { tutorKickoff, tutorSimplifyPrompt, type TutorMode, type TutorPhase } from "@/lib/ai/prompts/tutor";
 import { extractInsights, tutorReply } from "@/lib/ai/service";
 import { getOne, putOne } from "@/lib/db/qbankDb";
 import { createNote } from "@/lib/notes";
@@ -21,40 +21,107 @@ interface Props {
   onClose: () => void;
 }
 
-function chips(q: Question, phase: TutorPhase, selected?: string): string[] {
-  if (phase === "pre") {
+interface ChipAction {
+  label: string;
+  prompt: string;
+  nextMode?: TutorMode;
+  nextSimplify?: boolean;
+}
+
+function buildChips(q: Question, phase: TutorPhase, mode: TutorMode, selected?: string): ChipAction[] {
+  if (mode === "big_idea") {
     return [
-      "Give me a hint",
-      "Which clue in the vignette matters most?",
-      "What is the question actually asking?",
-      ...(selected ? [`I'm leaning toward ${selected} — test my reasoning`] : []),
+      {
+        label: "Got the big idea → quiz the details",
+        prompt: "I've got the big picture — now quiz me on the fine testable details and exact discriminators.",
+        nextMode: "details",
+      },
+      {
+        label: "Simplify + why it's tested",
+        prompt: tutorSimplifyPrompt(phase),
+        nextSimplify: true,
+      },
+      ...(phase === "pre"
+        ? [
+            { label: "Walk me through the big picture", prompt: "Check my understanding of the big overarching idea here before we look at details." },
+            ...(selected ? [{ label: `Test my reasoning on ${selected}`, prompt: `I'm leaning toward ${selected} — test whether my big-picture reasoning holds up.` }] : []),
+          ]
+        : [
+            ...(selected && selected !== q.correctChoiceId
+              ? [{ label: `Why is ${selected} wrong here?`, prompt: `Why does ${selected} fail the core logic here?` }]
+              : [{ label: "What's the big-picture rule?", prompt: "Summarize the overarching clinical/physiological rule this question is testing." }]),
+          ]),
     ];
   }
+
+  if (mode === "details") {
+    return [
+      {
+        label: "Back to the big picture",
+        prompt: "Step back and check my grasp of the big overarching idea first.",
+        nextMode: "big_idea",
+      },
+      {
+        label: "Simplify + why it's tested",
+        prompt: tutorSimplifyPrompt(phase),
+        nextSimplify: true,
+      },
+      ...(phase === "pre"
+        ? [
+            { label: "Which clue rules out the mimic?", prompt: "Which specific clue in the stem discriminates between the leading mechanism and its closest mimic?" },
+            { label: "Drill the exact detail", prompt: "Quiz me on the fine mechanism, enzyme, or cutoff the lead-in hinges on without revealing the answer." },
+          ]
+        : [
+            { label: "Compare vs closest distractor", prompt: "Compare the keyed answer against the closest distractor side by side on the discriminating detail." },
+            { label: "Quiz high-yield exceptions", prompt: "Ask me one follow-up detail or classic USMLE exception on this same concept." },
+          ]),
+    ];
+  }
+
   const wrong = selected && selected !== q.correctChoiceId;
   return [
-    ...(wrong ? [`Why is ${selected} wrong here?`] : ["How would they test this concept next?"]),
-    "Explain the mechanism step by step",
-    "Compare the answer with the closest distractor",
-    "Quiz me on this concept",
+    { label: "Simplify + why it's tested", prompt: tutorSimplifyPrompt(phase), nextSimplify: true },
+    ...(phase === "pre"
+      ? [
+          { label: "Give me a hint", prompt: "Give me a hint." },
+          { label: "Which clue matters most?", prompt: "Which clue in the vignette matters most?" },
+          ...(selected ? [{ label: `Test my pick (${selected})`, prompt: `I'm leaning toward ${selected} — test my reasoning.` }] : []),
+        ]
+      : [
+          ...(wrong ? [{ label: `Why is ${selected} wrong here?`, prompt: `Why is ${selected} wrong here?` }] : [{ label: "How is this tested next?", prompt: "How would they test this concept next?" }]),
+          { label: "Compare vs distractor", prompt: "Compare the answer with the closest distractor." },
+        ]),
   ];
 }
 
 export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Props) {
   const settings = useAiSettings();
   const [messages, setMessages] = useState<TutorMessage[]>([]);
+  const [mode, setMode] = useState<TutorMode>("big_idea");
+  const [simplify, setSimplify] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let alive = true;
+    abortRef.current?.abort();
     setMessages([]);
+    setMode("big_idea");
+    setSimplify(false);
     setError(null);
-    getOne("tutorThreads", q.id).then((t) => alive && setMessages(t?.messages ?? []));
+    getOne("tutorThreads", q.id).then((t) => {
+      if (!alive || !t) return;
+      setMessages(t.messages ?? []);
+      if (t.mode) setMode(t.mode);
+      if (typeof t.simplify === "boolean") setSimplify(t.simplify);
+    });
     return () => {
       alive = false;
+      abortRef.current?.abort();
     };
   }, [q.id]);
 
@@ -68,38 +135,64 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
     return () => clearTimeout(t);
   }, [toast]);
 
-  const persist = async (msgs: TutorMessage[]) => {
-    const thread: TutorThread = { questionId: q.id, messages: msgs, updatedAt: Date.now() };
+  const persist = async (msgs: TutorMessage[], nextMode: TutorMode = mode, nextSimplify: boolean = simplify) => {
+    const thread: TutorThread = { questionId: q.id, messages: msgs, updatedAt: Date.now(), mode: nextMode, simplify: nextSimplify };
     await putOne("tutorThreads", thread);
   };
 
-  const send = async (text: string, hidden = false) => {
+  const updateMode = (nextMode: TutorMode) => {
+    setMode(nextMode);
+    if (messages.length > 0) void persist(messages, nextMode, simplify);
+  };
+
+  const toggleSimplify = () => {
+    const nextSimplify = !simplify;
+    setSimplify(nextSimplify);
+    if (messages.length > 0) void persist(messages, mode, nextSimplify);
+  };
+
+  const send = async (text: string, hidden = false, opts?: { mode?: TutorMode; simplify?: boolean }) => {
     const content = text.trim();
     if (!content || busy) return;
     if (!hasKey(settings)) {
       openSettings();
       return;
     }
+    const activeMode = opts?.mode ?? mode;
+    const activeSimplify = opts?.simplify ?? simplify;
+    if (opts?.mode && opts.mode !== mode) setMode(opts.mode);
+    if (opts?.simplify !== undefined && opts.simplify !== simplify) setSimplify(opts.simplify);
+
     setError(null);
     const userMsg: TutorMessage = { id: uid("tm"), role: "user", content, createdAt: Date.now(), phase, hidden };
     const next = [...messages, userMsg];
     setMessages(next);
-    setInput("");
+    if (!hidden) setInput("");
     setBusy(true);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     try {
       const reply = await tutorReply(
         q,
-        { phase, selected, struck },
+        { phase, selected, struck, mode: activeMode, simplify: activeSimplify },
         next.map((m) => ({ role: m.role, content: m.content })),
+        ctrl.signal,
       );
+      if (ctrl.signal.aborted) {
+        setMessages(messages);
+        return;
+      }
       const done = [...next, { id: uid("tm"), role: "assistant" as const, content: reply || "…", createdAt: Date.now(), phase }];
       setMessages(done);
-      await persist(done);
+      await persist(done, activeMode, activeSimplify);
     } catch (e) {
-      setError((e as Error).message);
       setMessages(messages); // roll back the unanswered user turn
+      if ((e as Error).name !== "AbortError" && !ctrl.signal.aborted) {
+        setError((e as Error).message);
+      }
       if (!hidden) setInput(content);
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
     }
   };
@@ -132,12 +225,14 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
   };
 
   const clear = async () => {
+    abortRef.current?.abort();
     setMessages([]);
-    await persist([]);
+    await persist([], mode, simplify);
   };
 
   const visible = messages.filter((m) => !m.hidden);
   const phaseStarted = messages.some((m) => m.phase === phase);
+  const quickChips = buildChips(q, phase, mode, selected);
 
   return (
     <aside className="fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:border-l lg:border-ex-border" aria-label="Socratic tutor">
@@ -146,19 +241,59 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
         <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] uppercase tracking-wide">{phase === "pre" ? "Answer hidden" : "Debrief"}</span>
         <span className="flex-1" />
         {visible.length > 1 && (
-          <button onClick={() => void insights()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10" title="Turn this conversation into saved insights">
+          <button type="button" onClick={() => void insights()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10" title="Turn this conversation into saved insights">
             ★ Save insights
           </button>
         )}
         {visible.length > 0 && (
-          <button onClick={() => void clear()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10">
+          <button type="button" onClick={() => void clear()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10">
             Clear
           </button>
         )}
-        <button onClick={onClose} className="rounded px-2 text-sm hover:bg-white/10" aria-label="Close tutor">
+        <button type="button" onClick={onClose} className="rounded px-2 text-sm hover:bg-white/10" aria-label="Close tutor">
           ✕
         </button>
       </div>
+
+      {!locked && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ex-border bg-ex-panel px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-0.5 rounded-md border border-ex-border bg-ex-bg p-0.5" role="radiogroup" aria-label="Tutor focus">
+            {(
+              [
+                ["big_idea", "1 · Big ideas"],
+                ["details", "2 · Details"],
+                ["open", "Open"],
+              ] as [TutorMode, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={mode === id}
+                onClick={() => updateMode(id)}
+                className={`rounded px-2 py-0.5 font-medium transition ${
+                  mode === id ? "bg-ex-nav-active text-white" : "text-ex-muted hover:text-ex-text"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-pressed={simplify}
+            onClick={toggleSimplify}
+            title="Plain-language biomedical intuition + why USMLE tests this (no childish analogies)"
+            className={`rounded-md border px-2.5 py-0.5 font-medium transition ${
+              simplify
+                ? "border-ex-nav-active bg-ex-nav-active/15 text-ex-text"
+                : "border-ex-border bg-ex-bg text-ex-muted hover:text-ex-text"
+            }`}
+          >
+            {simplify ? "✓ Simplify" : "Simplify"}
+          </button>
+        </div>
+      )}
 
       {locked ? (
         <div className="p-5 text-sm text-ex-muted">{locked}</div>
@@ -167,22 +302,31 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
           <div ref={scrollRef} className="thin-scroll flex-1 space-y-3 overflow-y-auto p-3 text-[14px]">
             {!phaseStarted && (
               <div className="rounded-lg border border-ex-border bg-ex-panel p-3 text-sm">
-                <p className="mb-2">
-                  {phase === "pre"
-                    ? "I'll ask you questions that walk you to the answer without giving it away. You can also ask me anything."
-                    : "Let's debrief: I'll probe your reasoning, then nail down the discriminator. Ask follow-ups anytime."}
+                <p className="mb-2.5">
+                  Start by checking the <strong>big picture</strong>, then zoom into the exact high-yield <strong>details</strong> — or click <strong>Simplify</strong> for plain biomedical intuition and why the exam tests this.
                 </p>
-                <button
-                  onClick={() => void send(TUTOR_KICKOFF[phase], true)}
-                  disabled={busy}
-                  className="rounded-md bg-ex-nav-active px-3 py-1.5 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-60"
-                >
-                  {phase === "pre" ? "Start guided reasoning" : "Start debrief"}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void send(tutorKickoff(phase, mode, simplify), true)}
+                    disabled={busy}
+                    className="rounded-md bg-ex-nav-active px-3 py-1.5 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-60"
+                  >
+                    {mode === "big_idea" ? "Check big idea first" : mode === "details" ? "Quiz fine details" : phase === "pre" ? "Start guided reasoning" : "Start debrief"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void send(tutorSimplifyPrompt(phase), false, { simplify: true })}
+                    disabled={busy}
+                    className="rounded-md border border-ex-border bg-ex-bg px-3 py-1.5 text-sm font-medium text-ex-text hover:bg-white/60 disabled:opacity-60"
+                  >
+                    Simplify &amp; why it&apos;s tested
+                  </button>
+                </div>
                 {!hasKey(settings) && (
                   <p className="mt-2 text-xs text-ex-muted">
                     Needs an AI provider —{" "}
-                    <button className="underline" onClick={openSettings}>
+                    <button type="button" className="underline" onClick={openSettings}>
                       add a key
                     </button>
                     .
@@ -195,8 +339,18 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
                 <div className={`max-w-[92%] rounded-lg px-3 py-2 ${m.role === "user" ? "bg-ex-nav-active text-white" : "border border-ex-border bg-ex-panel"}`}>
                   {m.role === "assistant" ? <Markdown text={m.content} className="[&_p:last-child]:mb-0" /> : <p className="whitespace-pre-wrap">{m.content}</p>}
                   {m.role === "assistant" && (
-                    <div className="mt-1 flex justify-end">
+                    <div className="mt-1.5 flex items-center justify-end gap-3">
                       <button
+                        type="button"
+                        onClick={() => void send(tutorSimplifyPrompt(phase, m.content), false, { simplify: true })}
+                        disabled={busy}
+                        className="text-xs text-ex-muted hover:text-ex-text disabled:opacity-50"
+                        title="Re-explain in plain biomedical terms + why USMLE tests this"
+                      >
+                        Simplify
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void saveInsight(m)}
                         disabled={!!m.savedNoteId}
                         className="text-xs text-ex-muted hover:text-ex-text disabled:text-amber-600"
@@ -215,9 +369,15 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
 
           <div className="border-t border-ex-border p-3">
             <div className="mb-2 flex flex-wrap gap-1.5">
-              {chips(q, phase, selected).map((c) => (
-                <button key={c} onClick={() => void send(c)} disabled={busy} className="rounded-full border border-ex-border px-2.5 py-1 text-xs hover:bg-ex-panel disabled:opacity-50">
-                  {c}
+              {quickChips.map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  onClick={() => void send(c.prompt, false, { mode: c.nextMode, simplify: c.nextSimplify })}
+                  disabled={busy}
+                  className="rounded-full border border-ex-border px-2.5 py-1 text-xs hover:bg-ex-panel disabled:opacity-50"
+                >
+                  {c.label}
                 </button>
               ))}
             </div>
@@ -242,9 +402,15 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
                 placeholder={phase === "pre" ? "Your reasoning or a question… (Enter to send)" : "Ask a follow-up… (Enter to send)"}
                 className="min-h-[44px] flex-1 resize-none rounded-md border border-ex-border bg-ex-bg px-2.5 py-2 text-sm text-ex-text focus:outline-none"
               />
-              <button type="submit" disabled={busy || !input.trim()} className="rounded-md bg-ex-nav-active px-3 text-sm font-semibold text-white disabled:opacity-50">
-                Send
-              </button>
+              {busy ? (
+                <button type="button" onClick={() => abortRef.current?.abort()} className="rounded-md border border-ex-border bg-ex-panel px-3 text-sm font-semibold text-ex-text hover:bg-ex-bg">
+                  Stop
+                </button>
+              ) : (
+                <button type="submit" disabled={!input.trim()} className="rounded-md bg-ex-nav-active px-3 text-sm font-semibold text-white disabled:opacity-50">
+                  Send
+                </button>
+              )}
             </form>
             {toast && <p className="mt-2 text-xs text-amber-600">{toast}</p>}
           </div>

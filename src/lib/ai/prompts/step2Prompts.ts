@@ -94,7 +94,7 @@ You are a USMLE Step 2 CK content analyst. Step 2 CK notes come from anywhere �
 4. thresholds — Epidemiologic thresholds: #1 modifiable/non-modifiable risk factors, USPSTF grade A/B screening ages/intervals/modalities, ACIP vaccine schedules, prophylaxis windows, surveillance intervals, decision cutoffs (scores, lab thresholds).
 
 Rules:
-- Be exhaustive; keep exact numbers, drugs, tests and cutoffs. Each item's "fact" is 1–3 sentences a question writer can use without the source.
+- Be exhaustive; keep exact numbers, drugs, tests and cutoffs. Each item's "fact" is 1–2 concise sentences a question writer can use without the source; never repeat the same node in multiple buckets.
 - "title" ≤ 10 words, e.g. "Unstable ruptured ectopic → straight to surgery".
 - discipline is one of: ${DISCIPLINES.join(", ")}.
 - system is one of: ${STEP2_SYSTEMS.join(", ")}.

@@ -24,6 +24,11 @@ export interface ProviderSpec {
   note?: string;
 }
 
+export function effectiveMaxOutput(spec: ProviderSpec, model: string): number {
+  if (spec.id === "deepseek" && /reasoner/i.test(model)) return 32768;
+  return spec.maxOutput;
+}
+
 export const PROVIDERS: Record<Provider, ProviderSpec> = {
   gemini: {
     id: "gemini",
@@ -36,7 +41,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
     vision: true,
     jsonMode: true,
     tokenParam: "max_tokens",
-    maxOutput: 32000,
+    maxOutput: 65536,
   },
   openai: {
     id: "openai",
@@ -49,7 +54,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
     vision: true,
     jsonMode: true,
     tokenParam: "max_completion_tokens",
-    maxOutput: 32000,
+    maxOutput: 65536,
   },
   anthropic: {
     id: "anthropic",
@@ -62,7 +67,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
     vision: true,
     jsonMode: false,
     tokenParam: "max_tokens",
-    maxOutput: 32000,
+    maxOutput: 64000,
   },
   deepseek: {
     id: "deepseek",
@@ -89,7 +94,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
     vision: true,
     jsonMode: true,
     tokenParam: "max_tokens",
-    maxOutput: 16000,
+    maxOutput: 32000,
     note: "Use the exact model id from openrouter.ai/models. Vision depends on the model.",
   },
   groq: {
@@ -186,13 +191,21 @@ export interface CallOptions {
   maxTokens?: number;
   json?: boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
+  thinkingBudget?: number;
+  reasoningEffort?: "low" | "medium" | "high";
+  retryDelayMs?: number;
 }
+
+export type ProviderErrorCode = "output_limit" | "timeout" | "rate_limit" | "network" | "parse" | "http";
 
 export class ProviderError extends Error {
   status: number;
-  constructor(message: string, status = 502) {
+  code: ProviderErrorCode;
+  constructor(message: string, status = 502, code: ProviderErrorCode = "http") {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -208,7 +221,7 @@ function errorMessage(text: string, status: number): string {
 
 function conversation(o: CallOptions): ChatMessage[] {
   const msgs = o.messages?.length ? o.messages : [{ role: "user" as const, content: o.prompt }];
-  if (msgs[msgs.length - 1].role !== "user") throw new ProviderError("Conversation must end with a user message.", 400);
+  if (msgs[msgs.length - 1].role !== "user") throw new ProviderError("Conversation must end with a user message.", 400, "http");
   return msgs;
 }
 
@@ -216,16 +229,55 @@ function firstUserIndex(msgs: ChatMessage[]): number {
   return msgs.findIndex((m) => m.role === "user");
 }
 
-async function send(url: string, headers: Record<string, string>, body: unknown, label: string, signal?: AbortSignal): Promise<unknown> {
-  const r = await postJson(url, headers, body, signal);
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const e = new Error("Aborted");
+      e.name = "AbortError";
+      return reject(e);
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const e = new Error("Aborted");
+      e.name = "AbortError";
+      reject(e);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function send(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  label: string,
+  signal?: AbortSignal,
+  timeoutMs = 120_000,
+): Promise<unknown> {
+  let r: { status: number; text: string };
+  try {
+    r = await postJson(url, headers, body, signal, timeoutMs);
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    if ((e as Error).name === "TimeoutError" || /timed out/i.test((e as Error).message)) {
+      throw new ProviderError((e as Error).message, 504, "timeout");
+    }
+    throw new ProviderError((e as Error).message, 503, "network");
+  }
   if (r.status < 200 || r.status >= 300) {
     const hint = r.status === 401 || r.status === 403 ? " — check the API key in Settings." : r.status === 404 ? " — check the model id." : r.status === 429 ? " — rate limited; wait a moment or lower concurrency." : "";
-    throw new ProviderError(`${label} ${r.status}: ${errorMessage(r.text, r.status)}${hint}`, r.status);
+    const code: ProviderErrorCode = r.status === 429 ? "rate_limit" : "http";
+    throw new ProviderError(`${label} ${r.status}: ${errorMessage(r.text, r.status)}${hint}`, r.status, code);
   }
   try {
     return JSON.parse(r.text);
   } catch {
-    throw new ProviderError(`${label} returned a non-JSON response.`);
+    throw new ProviderError(`${label} returned a non-JSON response.`, 502, "parse");
   }
 }
 
@@ -242,27 +294,29 @@ async function callAnthropic(cfg: AiConfig, spec: ProviderSpec, o: CallOptions):
       ],
     };
   });
+  const maxCap = effectiveMaxOutput(spec, cfg.model);
   const data = (await send(
     `${cfg.baseUrl || spec.baseUrl}/messages`,
     { "x-api-key": cfg.apiKey, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-    { model: cfg.model, max_tokens: Math.min(o.maxTokens ?? 8000, spec.maxOutput), system: o.system, messages },
+    { model: cfg.model, max_tokens: Math.min(o.maxTokens ?? 16000, maxCap), system: o.system, messages },
     "Anthropic",
     o.signal,
+    o.timeoutMs,
   )) as { content?: { type: string; text?: string }[]; stop_reason?: string };
-  if (data.stop_reason === "max_tokens") throw new ProviderError("The response was cut off (output limit). Try fewer questions per request.");
+  if (data.stop_reason === "max_tokens") throw new ProviderError("The response hit the model's output token limit.", 502, "output_limit");
   return (data.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
 }
 
 async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Promise<string> {
   const base = (cfg.baseUrl || spec.baseUrl).replace(/\/+$/, "");
-  if (!base) throw new ProviderError("Set the endpoint URL for the custom provider in Settings.", 400);
+  if (!base) throw new ProviderError("Set the endpoint URL for the custom provider in Settings.", 400, "http");
   const msgs = conversation(o);
   const fi = firstUserIndex(msgs);
   const messages: unknown[] = [{ role: "system", content: o.system }];
   msgs.forEach((m, i) => {
     if (i === fi && o.images?.length) {
       messages.push({
-        role: "user",
+        role: m.role,
         content: [{ type: "text", text: m.content }, ...o.images.map((img) => ({ type: "image_url", image_url: { url: `data:${img.mimeType};base64,${img.base64}` } }))],
       });
     } else messages.push({ role: m.role, content: m.content });
@@ -273,20 +327,29 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
     headers["HTTP-Referer"] = "https://github.com/yedraken/FA";
     headers["X-Title"] = "USMLE QBank Studio";
   }
-  const data = (await send(
-    `${base}/chat/completions`,
-    headers,
-    {
-      model: cfg.model,
-      [spec.tokenParam]: Math.min(o.maxTokens ?? 8000, spec.maxOutput),
-      ...(o.json && spec.jsonMode ? { response_format: { type: "json_object" } } : {}),
-      messages,
-    },
-    spec.label,
-    o.signal,
-  )) as { choices?: { message?: { content?: string | null }; finish_reason?: string }[] };
+  const maxCap = effectiveMaxOutput(spec, cfg.model);
+  const useEffort = spec.id === "openai" && /^(gpt-5|o[134])(?:\b|[-.])/i.test(cfg.model) && !!o.reasoningEffort;
+  const buildBody = (withEffort: boolean) => ({
+    model: cfg.model,
+    [spec.tokenParam]: Math.min(o.maxTokens ?? 16000, maxCap),
+    ...(o.json && spec.jsonMode ? { response_format: { type: "json_object" } } : {}),
+    ...(withEffort && o.reasoningEffort ? { reasoning_effort: o.reasoningEffort } : {}),
+    messages,
+  });
+
+  type OpenAiResp = { choices?: { message?: { content?: string | null }; finish_reason?: string }[] };
+  let data: OpenAiResp;
+  try {
+    data = (await send(`${base}/chat/completions`, headers, buildBody(useEffort), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+  } catch (e) {
+    if (useEffort && e instanceof ProviderError && e.status === 400 && /reasoning_effort|Unsupported parameter|Invalid/i.test(e.message)) {
+      data = (await send(`${base}/chat/completions`, headers, buildBody(false), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+    } else {
+      throw e;
+    }
+  }
   const choice = data.choices?.[0];
-  if (choice?.finish_reason === "length") throw new ProviderError("The response was cut off (output limit). Try fewer questions per request.");
+  if (choice?.finish_reason === "length") throw new ProviderError("The response hit the model's output token limit.", 502, "output_limit");
   return choice?.message?.content ?? "";
 }
 
@@ -297,41 +360,99 @@ async function callGemini(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Pr
     role: m.role === "assistant" ? "model" : "user",
     parts: [...(i === fi ? (o.images ?? []).map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })) : []), { text: m.content }],
   }));
-  const data = (await send(
-    `${cfg.baseUrl || spec.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent`,
-    { "x-goog-api-key": cfg.apiKey },
-    {
-      systemInstruction: { parts: [{ text: o.system }] },
-      contents,
-      generationConfig: { maxOutputTokens: Math.min(o.maxTokens ?? 8000, spec.maxOutput), ...(o.json ? { responseMimeType: "application/json" } : {}) },
+  const maxCap = effectiveMaxOutput(spec, cfg.model);
+  const thinkingCfg = (() => {
+    if (/^gemini-2\.5-/i.test(cfg.model) && o.thinkingBudget != null) {
+      return { thinkingBudget: Math.max(512, o.thinkingBudget) };
+    }
+    if (/^gemini-3/i.test(cfg.model) && o.reasoningEffort) {
+      return { thinkingLevel: o.reasoningEffort.toUpperCase() };
+    }
+    return undefined;
+  })();
+
+  const buildBody = (withThinking: boolean) => ({
+    systemInstruction: { parts: [{ text: o.system }] },
+    contents,
+    generationConfig: {
+      maxOutputTokens: Math.min(o.maxTokens ?? 16000, maxCap),
+      ...(o.json ? { responseMimeType: "application/json" } : {}),
+      ...(withThinking && thinkingCfg ? { thinkingConfig: thinkingCfg } : {}),
     },
-    "Gemini",
-    o.signal,
-  )) as {
+  });
+
+  type GeminiResp = {
     candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
     promptFeedback?: { blockReason?: string };
   };
-  if (data.promptFeedback?.blockReason) throw new ProviderError(`Gemini blocked the request: ${data.promptFeedback.blockReason}`);
+  const url = `${cfg.baseUrl || spec.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent`;
+  const headers = { "x-goog-api-key": cfg.apiKey };
+  let data: GeminiResp;
+  try {
+    data = (await send(url, headers, buildBody(!!thinkingCfg), "Gemini", o.signal, o.timeoutMs)) as GeminiResp;
+  } catch (e) {
+    if (
+      thinkingCfg &&
+      e instanceof ProviderError &&
+      e.status === 400 &&
+      /thinkingConfig|thinkingBudget|thinkingLevel|Unknown name|Invalid JSON payload/i.test(e.message)
+    ) {
+      data = (await send(url, headers, buildBody(false), "Gemini", o.signal, o.timeoutMs)) as GeminiResp;
+    } else {
+      throw e;
+    }
+  }
+  if (data.promptFeedback?.blockReason) throw new ProviderError(`Gemini blocked the request: ${data.promptFeedback.blockReason}`, 400, "http");
   const cand = data.candidates?.[0];
-  if (cand?.finishReason === "MAX_TOKENS") throw new ProviderError("The response was cut off (output limit). Try fewer questions per request.");
+  if (cand?.finishReason === "MAX_TOKENS") throw new ProviderError("The response hit the model's output token limit.", 502, "output_limit");
   return (cand?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("");
 }
 
 export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> {
   const spec = PROVIDERS[cfg.provider];
-  if (!spec) throw new ProviderError(`Unknown provider ${String(cfg.provider)}`, 400);
-  if (spec.keyRequired && !cfg.apiKey) throw new ProviderError(`No API key set for ${spec.label}. Open Settings.`, 400);
-  if (!cfg.model) throw new ProviderError("No model selected. Open Settings.", 400);
+  if (!spec) throw new ProviderError(`Unknown provider ${String(cfg.provider)}`, 400, "http");
+  if (spec.keyRequired && !cfg.apiKey) throw new ProviderError(`No API key set for ${spec.label}. Open Settings.`, 400, "http");
+  if (!cfg.model) throw new ProviderError("No model selected. Open Settings.", 400, "http");
   if (o.images?.length && !spec.vision) {
-    throw new ProviderError(`${spec.label} can't read images. Switch to Gemini, OpenAI or Claude for screenshots / Vision mode, or turn Vision mode off.`, 400);
+    throw new ProviderError(`${spec.label} can't read images. Switch to Gemini, OpenAI or Claude for screenshots / Vision mode, or turn Vision mode off.`, 400, "http");
   }
-  switch (spec.api) {
-    case "anthropic":
-      return callAnthropic(cfg, spec, o);
-    case "gemini":
-      return callGemini(cfg, spec, o);
-    default:
-      return callOpenAICompatible(cfg, spec, o);
+
+  const maxCap = effectiveMaxOutput(spec, cfg.model);
+  let reqMaxTokens = Math.min(o.maxTokens ?? 16000, maxCap);
+  let reqThinkingBudget = o.thinkingBudget;
+  let outputLimitRetried = false;
+  let transientAttempt = 0;
+
+  while (true) {
+    const reqOpts: CallOptions = { ...o, maxTokens: reqMaxTokens, thinkingBudget: reqThinkingBudget };
+    try {
+      switch (spec.api) {
+        case "anthropic":
+          return await callAnthropic(cfg, spec, reqOpts);
+        case "gemini":
+          return await callGemini(cfg, spec, reqOpts);
+        default:
+          return await callOpenAICompatible(cfg, spec, reqOpts);
+      }
+    } catch (e) {
+      if (o.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
+      if (e instanceof ProviderError) {
+        if (e.code === "output_limit" && !outputLimitRetried && (reqMaxTokens < maxCap || (reqThinkingBudget != null && reqThinkingBudget > 512))) {
+          outputLimitRetried = true;
+          reqMaxTokens = Math.min(maxCap, Math.max(reqMaxTokens * 2, 24000));
+          if (reqThinkingBudget != null) reqThinkingBudget = Math.max(512, Math.floor(reqThinkingBudget / 2));
+          continue;
+        }
+        const isTransient = e.code === "timeout" || e.code === "rate_limit" || e.code === "network" || e.status === 502 || e.status === 503 || e.status === 504;
+        if (isTransient && e.code !== "output_limit" && transientAttempt < 2) {
+          const delay = (o.retryDelayMs ?? 1200) * (transientAttempt + 1);
+          transientAttempt++;
+          await sleepAbortable(delay, o.signal);
+          continue;
+        }
+      }
+      throw e;
+    }
   }
 }
 
@@ -344,7 +465,7 @@ export function parseJsonLoose<T = unknown>(raw: string): T {
     return JSON.parse(s) as T;
   } catch {
     const start = s.search(/[[{]/);
-    if (start < 0) throw new ProviderError("Model did not return JSON.");
+    if (start < 0) throw new ProviderError("Model did not return JSON.", 502, "parse");
     const open = s[start];
     const close = open === "{" ? "}" : "]";
     let depth = 0;
@@ -366,18 +487,37 @@ export function parseJsonLoose<T = unknown>(raw: string): T {
           try {
             return JSON.parse(s.slice(start, i + 1)) as T;
           } catch (e) {
-            throw new ProviderError(`Model returned malformed JSON: ${(e as Error).message}`);
+            throw new ProviderError(`Model returned malformed JSON: ${(e as Error).message}`, 502, "parse");
           }
         }
       }
     }
-    throw new ProviderError("Model returned truncated JSON.");
+    throw new ProviderError("Model returned truncated JSON.", 502, "output_limit");
   }
 }
 
 export async function callJson<T>(cfg: AiConfig, o: CallOptions): Promise<T> {
   const raw = await callModel(cfg, { ...o, json: true });
-  return parseJsonLoose<T>(raw);
+  try {
+    return parseJsonLoose<T>(raw);
+  } catch (e) {
+    if (e instanceof ProviderError && e.code === "output_limit") {
+      const spec = PROVIDERS[cfg.provider];
+      const maxCap = spec ? effectiveMaxOutput(spec, cfg.model) : 32000;
+      const baseTokens = o.maxTokens ?? 16000;
+      const nextTokens = Math.min(maxCap, Math.max(baseTokens * 2, 24000));
+      if (nextTokens > baseTokens && !o.signal?.aborted) {
+        const raw2 = await callModel(cfg, {
+          ...o,
+          json: true,
+          maxTokens: nextTokens,
+          thinkingBudget: o.thinkingBudget != null ? Math.max(512, Math.floor(o.thinkingBudget / 2)) : undefined,
+        });
+        return parseJsonLoose<T>(raw2);
+      }
+    }
+    throw e;
+  }
 }
 
 /** Strips reasoning-model <think> blocks from plain-text replies. */

@@ -117,9 +117,9 @@ export default function ImportPage() {
           if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model in Settings, or turn off “Vision mode”.");
           const imgs: SourceImage[] = [];
           const all: (ParsedQuestion & { partial?: boolean })[] = [];
-          for (let i = 0; i < pick.pages.length; i += 3) {
-            const pages = pick.pages.slice(i, i + 3);
-            setBusy(`Reading pages ${pages[0]}–${pages[pages.length - 1]} with AI (${Math.min(i + 3, pick.pages.length)}/${pick.pages.length})…`);
+          for (let i = 0; i < pick.pages.length; i += 2) {
+            const pages = pick.pages.slice(i, i + 2);
+            setBusy(`Reading pages ${pages[0]}–${pages[pages.length - 1]} with AI (${Math.min(i + 2, pick.pages.length)}/${pick.pages.length})…`);
             const offset = imgs.length;
             for (const p of pages) imgs.push({ dataUrl: `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, label: `Page ${p}` });
             all.push(...(await transcribeImages(imgs.slice(offset).map((x) => toPart(x.dataUrl)), offset, pages[0])));
@@ -145,9 +145,9 @@ export default function ImportPage() {
         if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model (Gemini, OpenAI, Anthropic…) in Settings.");
         const imgs = shots.map((s, i) => ({ dataUrl: s.dataUrl, label: s.name || `Screenshot ${i + 1}` }));
         const all: (ParsedQuestion & { partial?: boolean })[] = [];
-        for (let i = 0; i < imgs.length; i += 4) {
-          setBusy(`Transcribing screenshots ${i + 1}–${Math.min(i + 4, imgs.length)} of ${imgs.length}…`);
-          all.push(...(await transcribeImages(imgs.slice(i, i + 4).map((x) => toPart(x.dataUrl)), i)));
+        for (let i = 0; i < imgs.length; i += 2) {
+          setBusy(`Transcribing screenshots ${i + 1}–${Math.min(i + 2, imgs.length)} of ${imgs.length}…`);
+          all.push(...(await transcribeImages(imgs.slice(i, i + 2).map((x) => toPart(x.dataUrl)), i)));
         }
         await finishParse(mergeAcrossBoundary(all), imgs);
       }

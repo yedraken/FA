@@ -42,7 +42,7 @@ import { chunkText, mapLimit } from "@/lib/util/async";
 import { uid } from "@/lib/util/id";
 
 type Tab = "text" | "pdf" | "images" | "topic";
-const VISION_PAGES_PER_CALL = 3;
+const VISION_PAGES_PER_CALL = 2;
 
 const FORMAT_OPTIONS: Record<Exam, { id: ItemFormat; label: string; hint: string }[]> = {
   step1: [
@@ -137,6 +137,7 @@ export default function CreatePage() {
   const [slots, setSlots] = useState<SlotStatus[]>([]);
   const blockRef = useRef<Block | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const extractAbortRef = useRef<AbortController | null>(null);
   const slotMediaRef = useRef<Map<number, MediaItem>>(new Map());
 
   // Hand-off from PDF library, Stats ("Drill weak topics"), or Media Reservoir ("Create Q").
@@ -216,10 +217,14 @@ export default function CreatePage() {
   // ---------- Topic / blueprint-only mode ----------
   const planTopic = async () => {
     if (!topic.trim()) return;
+    extractAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    extractAbortRef.current = ctrl;
     setExtractErrors([]);
     setExtracting({ done: 0, total: 1 });
     try {
-      const r = await topicPlan(topic, exam, topicDiscipline || undefined);
+      const r = await topicPlan(topic, exam, topicDiscipline || undefined, ctrl.signal);
+      if (ctrl.signal.aborted) return;
       const merged = mergeFacts([facts, r.facts]);
       setFacts(merged);
       const title = sourceTitle || r.sourceTitle || topic.slice(0, 80);
@@ -227,14 +232,20 @@ export default function CreatePage() {
       if (!blockTitle) setBlockTitle(title);
       if (step2 && topicDiscipline) setSettings((s) => ({ ...s, step2: { ...s.step2!, discipline: topicDiscipline } }));
     } catch (e) {
-      setExtractErrors([(e as Error).message]);
+      if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
+        setExtractErrors([(e as Error).message]);
+      }
     } finally {
+      if (extractAbortRef.current === ctrl) extractAbortRef.current = null;
       setExtracting(null);
     }
   };
 
   // ---------- Stage 1 ----------
   const extract = async () => {
+    extractAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    extractAbortRef.current = ctrl;
     setExtractErrors([]);
     const jobs: { text: string; images: ImagePart[]; label: string }[] = [];
     let combinedText = text.trim();
@@ -267,25 +278,30 @@ export default function CreatePage() {
     }
     const chunks = chunkText(combinedText, extractionChunkSize());
     chunks.forEach((c, i) => jobs.push({ text: c, images: [], label: chunks.length > 1 ? `part ${i + 1} of ${chunks.length}` : "" }));
-    for (let i = 0; i < images.length; i += 4) {
-      jobs.push({ text: "", images: images.slice(i, i + 4).map((im) => dataUrlToPart(im.dataUrl)), label: `screenshots ${i + 1}–${Math.min(images.length, i + 4)}` });
+    for (let i = 0; i < images.length; i += 2) {
+      jobs.push({ text: "", images: images.slice(i, i + 2).map((im) => dataUrlToPart(im.dataUrl)), label: `screenshots ${i + 1}–${Math.min(images.length, i + 2)}` });
     }
     if (!jobs.length) return;
 
     setExtracting({ done: 0, total: jobs.length });
     const errors: string[] = [];
-    const results = await mapLimit(jobs, 3, async (job) => {
+    const results = await mapLimit(jobs, 2, async (job) => {
+      if (ctrl.signal.aborted) return null;
       try {
-        return await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam);
+        return await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam, ctrl.signal);
       } catch (e) {
-        errors.push(`${job.label || "Extraction"}: ${(e as Error).message}`);
+        if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
+          errors.push(`${job.label || "Extraction"}: ${(e as Error).message}`);
+        }
         return null;
       } finally {
         setExtracting((p) => (p ? { ...p, done: p.done + 1 } : p));
       }
     });
+    if (extractAbortRef.current === ctrl) extractAbortRef.current = null;
     setExtracting(null);
     setExtractErrors(errors);
+    if (ctrl.signal.aborted) return;
     const ok = results.filter((r): r is NonNullable<typeof r> => !!r);
     if (!ok.length) return;
     const merged = mergeFacts([facts.filter((f) => f.custom || f.sourceLabel === "Topic mode"), ...ok.map((r) => r.facts)]);
@@ -311,6 +327,7 @@ export default function CreatePage() {
       const r = await writeOne(s.plan, fact, settings.llmReview, {
         attachedMedia,
         allowGraphs: settings.generateGraphs !== false,
+        signal,
       });
       if (signal.aborted) return;
       const block = blockRef.current!;
@@ -319,7 +336,7 @@ export default function CreatePage() {
       await saveBlockWithQuestions({ ...block }, qs);
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "done", questionIds: qs.map((q) => q.id), repaired: r.repaired } : x)));
     } catch (e) {
-      if (signal.aborted) return;
+      if (signal.aborted || (e as Error).name === "AbortError") return;
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "error", error: (e as Error).message } : x)));
     }
   };
@@ -330,7 +347,7 @@ export default function CreatePage() {
     abortRef.current = ctrl;
     setPhase("blueprint");
     try {
-      const plans = await runBlueprintStage(facts.filter((f) => f.selected), { ...settings, exam });
+      const plans = await runBlueprintStage(facts.filter((f) => f.selected), { ...settings, exam }, ctrl.signal);
       if (ctrl.signal.aborted) return;
 
       // Pair pinned and matched Reservoir images across slots (zero API tokens).
@@ -380,10 +397,10 @@ export default function CreatePage() {
       const initial: SlotStatus[] = plans.map((plan) => ({ plan, state: "queued" }));
       setSlots(initial);
       setPhase("writing");
-      await mapLimit(initial, 3, (s, i) => writeSlot(s, i, ctrl.signal));
+      await mapLimit(initial, 2, (s, i) => writeSlot(s, i, ctrl.signal));
       setPhase("done");
     } catch (e) {
-      if (!ctrl.signal.aborted) setGenError((e as Error).message);
+      if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") setGenError((e as Error).message);
       setPhase(blockRef.current ? "done" : "idle");
     }
   };
@@ -392,6 +409,16 @@ export default function CreatePage() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     await writeSlot(slots[i], i, ctrl.signal);
+  };
+
+  const retryFailed = async () => {
+    const failedIdx = slots.map((s, i) => (s.state === "error" ? i : -1)).filter((i) => i >= 0);
+    if (!failedIdx.length) return;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setPhase("writing");
+    await mapLimit(failedIdx, 2, (idx) => writeSlot(slots[idx], idx, ctrl.signal));
+    setPhase("done");
   };
 
   const start = async () => {
@@ -517,6 +544,18 @@ export default function CreatePage() {
           <button type="button" className={btn.primary} onClick={extract} disabled={!canExtract}>
             {extracting ? `Extracting… ${extracting.done}/${extracting.total}` : step2 ? "Extract decision points" : "Extract testable facts"}
           </button>
+          {extracting && (
+            <button
+              type="button"
+              className={btn.secondary}
+              onClick={() => {
+                extractAbortRef.current?.abort();
+                setExtracting(null);
+              }}
+            >
+              Stop
+            </button>
+          )}
           <span className="text-sm text-app-muted">{inputSummary || extractDisabledHint || "Add content from any tab — they are combined."}</span>
         </div>
         {extractErrors.length > 0 && (
@@ -771,7 +810,12 @@ export default function CreatePage() {
             <span className="text-sm text-app-muted">
               {doneCount} ready{failed ? ` · ${failed} failed` : ""} · Blueprint → Item writer → NBME critic → option sorter
             </span>
-            <span className="ml-auto flex gap-2">
+            <span className="ml-auto flex flex-wrap gap-2">
+              {failed > 0 && !busy && (
+                <button type="button" className={btn.secondary} onClick={() => void retryFailed()}>
+                  Retry failed ({failed})
+                </button>
+              )}
               {doneCount > 0 && (
                 <button className={btn.primary} onClick={start} disabled={busy && doneCount < 1}>
                   {busy ? `Start with ${doneCount} ready` : `Start block (${doneCount})`}

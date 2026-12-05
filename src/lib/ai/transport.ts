@@ -9,7 +9,7 @@ export interface HttpResult {
 }
 
 interface FaNative {
-  post(url: string, headers: Record<string, string>, body: string): Promise<HttpResult>;
+  post(url: string, headers: Record<string, string>, body: string, timeoutMs?: number): Promise<HttpResult>;
   get?(url: string, headers?: Record<string, string>): Promise<HttpResult>;
   getDataUrl?(url: string, headers?: Record<string, string>): Promise<{ status: number; dataUrl: string; mimeType: string }>;
 }
@@ -47,35 +47,87 @@ export function runtimeName(): "windows-app" | "android-app" | "browser" {
   return "browser";
 }
 
-export async function postJson(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<HttpResult> {
+function abortError(): Error {
+  const e = new Error("Aborted");
+  e.name = "AbortError";
+  return e;
+}
+
+function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+export async function postJson(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  signal?: AbortSignal,
+  timeoutMs = 120_000,
+): Promise<HttpResult> {
+  if (signal?.aborted) throw abortError();
   const payload = JSON.stringify(body);
   const allHeaders = { "content-type": "application/json", ...headers };
 
   const native = nativeBridge();
-  if (native) return native.post(url, allHeaders, payload);
+  if (native) return raceSignal(native.post(url, allHeaders, payload, timeoutMs), signal);
 
   const cap = capacitorHttp();
   if (cap) {
-    const r = await cap.request({
-      url,
-      method: "POST",
-      headers: allHeaders,
-      data: body,
-      responseType: "text",
-      connectTimeout: 30_000,
-      readTimeout: 300_000,
-    });
+    const r = await raceSignal(
+      cap.request({
+        url,
+        method: "POST",
+        headers: allHeaders,
+        data: body,
+        responseType: "text",
+        connectTimeout: 30_000,
+        readTimeout: Math.max(timeoutMs, 120_000),
+      }),
+      signal,
+    );
     return { status: r.status, text: typeof r.data === "string" ? r.data : JSON.stringify(r.data) };
   }
 
+  const ac = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => ac.abort();
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, Math.max(1_000, timeoutMs));
+
   try {
-    const res = await fetch(url, { method: "POST", headers: allHeaders, body: payload, signal });
+    const res = await fetch(url, { method: "POST", headers: allHeaders, body: payload, signal: ac.signal });
     return { status: res.status, text: await res.text() };
   } catch (e) {
+    if (timedOut && !signal?.aborted) {
+      const te = new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s calling ${new URL(url).host}.`);
+      te.name = "TimeoutError";
+      throw te;
+    }
     if ((e as Error).name === "AbortError") throw e;
     throw new Error(
       `Network error calling ${new URL(url).host}. If you're using the app in a web browser, this provider may block browser requests (CORS); use the Windows or Android app, or pick another provider. (${(e as Error).message})`,
     );
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 }
 

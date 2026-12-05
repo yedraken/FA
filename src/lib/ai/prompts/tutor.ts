@@ -4,11 +4,14 @@ import { examOf, type Question } from "../../types";
 import { JSON_ONLY } from "./nbmeRules";
 
 export type TutorPhase = "pre" | "post";
+export type TutorMode = "big_idea" | "details" | "open";
 
 export interface TutorStudentState {
   phase: TutorPhase;
   selected?: string;
   struck: string[];
+  mode?: TutorMode;
+  simplify?: boolean;
 }
 
 function questionContext(q: Question): string {
@@ -19,6 +22,18 @@ function questionContext(q: Question): string {
     ? `Columns: ${q.arrowHeaders.join(" / ")}\n` + q.choices.map((c) => `${c.id}. ${(c.cells ?? []).join(" / ")}`).join("\n")
     : q.choices.map((c) => `${c.id}. ${c.text}`).join("\n");
   const breakdown = q.explanation.choiceBreakdown.map((b) => b.text).join("\n");
+  const figInfo = q.images?.length
+    ? (() => {
+        const graphs = q.images
+          .filter((im) => im.graphSpec)
+          .map((im) => `${im.graphSpec!.kind}${im.caption || im.graphSpec!.title ? ` ("${im.caption || im.graphSpec!.title}")` : ""}`);
+        const nonGraph = q.images.length - graphs.length;
+        const parts: string[] = [];
+        if (graphs.length) parts.push(`GRAPH/CURVE EXHIBITS SHOWN TO STUDENT: ${graphs.join("; ")}.`);
+        if (nonGraph > 0) parts.push(`${nonGraph} visual figure(s) (image/ECG/histology) that you cannot see — ask the student to describe what they see when it matters.`);
+        return `FIGURES:\n${parts.join(" ")}`;
+      })()
+    : "";
   return [
     `VIGNETTE:\n${q.stem}${tabs ? "\n\n" + tabs : ""}`,
     `LEAD-IN: ${q.leadIn}`,
@@ -27,13 +42,16 @@ function questionContext(q: Question): string {
     `EXPLANATION (confidential until submitted):\n${q.explanation.walkthrough}\n\n${breakdown}\nEducational objective: ${q.explanation.educationalObjective}`,
     `${examOf(q) === "step2ck" ? "DECISION RULE" : "FIRST AID FACT"}: ${q.sourceFact.title} — ${q.sourceFact.fact}`,
     q.sourceExplanation ? `SOURCE'S OWN EXPLANATION (confidential until submitted; ground truth):\n${q.sourceExplanation.slice(0, 5000)}` : "",
-    q.images?.length ? `NOTE: the question shows ${q.images.length} figure(s) (image/ECG/histology) that you cannot see. Ask the student to describe what they see when it matters.` : "",
+    figInfo,
     q.stimulus ? `LINKED STIMULUS (${q.stimulus.kind === "drug_ad" ? "drug ad" : "abstract"}): ${q.stimulus.title}\n${q.stimulus.markdown}` : "",
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function tutorSystem(q: Question, s: TutorStudentState): string {
   const step2 = examOf(q) === "step2ck";
+  const mode: TutorMode = s.mode ?? "big_idea";
   const struck = s.struck.length ? `They have crossed out ${s.struck.join(", ")}.` : "";
   const studentLine =
     s.phase === "pre"
@@ -55,6 +73,26 @@ export function tutorSystem(q: Question, s: TutorStudentState): string {
 - Free questions ("why…", "what if…", "compare…") get a direct, accurate, First-Aid-level answer, then ONE short check-your-understanding question.
 - When a misconception is resolved, offer a one-line takeaway they could save as an insight.`;
 
+  const focusRules =
+    mode === "big_idea"
+      ? `PEDAGOGICAL FOCUS — BIG IDEAS FIRST
+- Assess and lock in the BIG OVERARCHING IDEA first (the governing physiologic force, pathophysiologic cascade, or Step 2 CK clinical priority/risk) BEFORE asking about fine details (specific enzymes, receptors, gene loci, drug adverse effects, or exact cutoffs).
+- Ask ONE focused big-picture question to verify they grasp *what kind of problem this is and the core logic*.
+- Only after the student demonstrates the big idea (or explicitly asks to move to details), briefly affirm the overarching framework and bridge directly to the specific fine detail the item tests.`
+      : mode === "details"
+        ? `PEDAGOGICAL FOCUS — FINE TESTABLE DETAILS
+- Assume the big picture is in place; now probe the EXACT testable details (specific enzyme, receptor subtype, toxin target, histology, guideline threshold, or key exception) and the sharp discriminator between close mimics.
+- Anchor each detail back to *why* it follows logically from the core mechanism.`
+        : `PEDAGOGICAL FOCUS — FLEXIBLE SOCRATIC Q&A
+- Follow the student's question directly: anchor intuition first, connect to the specific tested detail, and end with one targeted check question when useful.`;
+
+  const simplifyRules = s.simplify
+    ? `\n\nSIMPLIFY & WHY IT'S TESTED (ACTIVE)
+- Strip out dense textbook jargon and explain using plain, concrete biomedical cause-and-effect at an adult medical-student level (e.g., "pressure backs up upstream behind a stiff valve so...", "blocking this transporter wastes Na+ and water so...").
+- NO childish, cartoonish, or pop-culture metaphors (never use "soldiers", "police", "bouncers", "factories", or ELI5 kids' analogies).
+- Explicitly state in 1–2 crisp sentences **Why the USMLE tests this**: what clinical mistake, downstream complication, or look-alike mimic examiners are checking for.${s.phase === "pre" ? "\n- Keep the simplified intuition mechanistic and general — NEVER reveal or narrow down which multiple-choice option is correct." : ""}`
+    : "";
+
   const persona = step2
     ? "You are a Socratic USMLE Step 2 CK tutor — a calm, sharp senior resident who has mastered UWorld, the NBME shelf exams, AMBOSS algorithms and current guidelines. You teach clinical reasoning by questioning: stability first, then the pivot that decides the next best step. The student does the thinking."
     : "You are a Socratic USMLE Step 1 tutor — a calm, sharp senior student who has mastered First Aid, Pathoma, Sketchy and UWorld. You teach by questioning: the student does the thinking.";
@@ -62,8 +100,10 @@ export function tutorSystem(q: Question, s: TutorStudentState): string {
 
 ${phaseRules}
 
+${focusRules}${simplifyRules}
+
 STYLE
-- Short turns: usually 2–5 sentences, at most ~150 words. Markdown bold for key terms; no headings.
+- Concise, high-signal turns: usually 2–6 sentences (up to ~180 words when simplifying intuition + exam rationale). Markdown bold for key terms; avoid clunky headings.
 - Be accurate. Use correct mechanisms, numbers and associations. If the student says something wrong, gently correct it.
 - Stay on this question's concepts unless the student asks to branch out.
 - Never invent facts. If something is uncertain or beyond Step 1, say so briefly.
@@ -75,9 +115,32 @@ ${questionContext(q)}`;
 }
 
 export const TUTOR_KICKOFF: Record<TutorPhase, string> = {
-  pre: "I'd like to reason through this question with you. Start me off with your first question — don't give me the answer.",
-  post: "Let's debrief this question. Start the debrief.",
+  pre: "I'd like to reason through this question with you. Start me off with your first big-picture question — don't give me the answer.",
+  post: "Let's debrief this question. Assess my grasp of the overarching big idea first before zooming into details.",
 };
+
+export function tutorKickoff(phase: TutorPhase, mode: TutorMode, simplify: boolean): string {
+  const base =
+    mode === "details"
+      ? phase === "pre"
+        ? "Walk me into the exact discriminating details step by step — don't give me the answer."
+        : "Let's debrief the fine testable details and exact distractors for this item."
+      : mode === "open"
+        ? phase === "pre"
+          ? "Help me work through this question step by step without giving away the answer."
+          : "Let's debrief this question and clarify anything I missed."
+        : TUTOR_KICKOFF[phase];
+  return simplify ? `${base} Use plain biomedical cause-and-effect (no childish metaphors) and clarify why USMLE tests this.` : base;
+}
+
+export function tutorSimplifyPrompt(phase: TutorPhase, excerpt?: string): string {
+  const focus = excerpt ? `Re-explain this point cleanly: "${excerpt.slice(0, 260)}"` : "Break down the underlying concept in plain biomedical English.";
+  const safety =
+    phase === "pre"
+      ? " Do NOT reveal, confirm, or hint which answer choice is correct."
+      : "";
+  return `${focus} Strip unnecessary jargon using clear physiological/clinical cause-and-effect (no childish analogies), and state briefly WHY the USMLE tests this concept.${safety}`;
+}
 
 export const INSIGHT_SYSTEM = `You turn a USMLE Step 1 tutoring conversation into durable study insights.
 Extract the 1–4 most valuable takeaways the student learned or should remember (misconceptions corrected, discriminators, mechanisms, high-yield associations).

@@ -64,10 +64,22 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle("fa:http-post", async (_event, req) => {
-    const { url, headers, body } = req || {};
+    const { url, headers, body, timeoutMs } = req || {};
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
-    const res = await net.fetch(url, { method: "POST", headers, body });
-    return { status: res.status, text: await res.text() };
+    const ms = Math.min(300_000, Math.max(5_000, Number(timeoutMs) || 120_000));
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), ms);
+    try {
+      const res = await net.fetch(url, { method: "POST", headers, body, signal: ac.signal });
+      return { status: res.status, text: await res.text() };
+    } catch (e) {
+      if (e && (e.name === "AbortError" || ac.signal.aborted)) {
+        throw new Error(`Request timed out after ${Math.round(ms / 1000)}s`);
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
   });
 
   ipcMain.handle("fa:http-get", async (_event, req) => {

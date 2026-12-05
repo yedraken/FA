@@ -435,6 +435,8 @@ export interface TutorThread {
   questionId: string;
   messages: TutorMessage[];
   updatedAt: number;
+  mode?: "big_idea" | "details" | "open";
+  simplify?: boolean;
 }
 
 export interface Note {
