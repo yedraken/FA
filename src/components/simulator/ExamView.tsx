@@ -15,7 +15,9 @@ import { TutorPanel } from "@/components/simulator/TutorPanel";
 import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
 import { similar } from "@/lib/ai/service";
-import { DEMO_BLOCK, DEMO_BLOCK_ID, DEMO_QUESTIONS } from "@/lib/data/demoBlock";
+import { DEMO_BLOCK } from "@/lib/data/demoBlock";
+import { DEMO_BLOCKS } from "@/lib/data/demoBlocks";
+import { Markdown } from "@/components/ui/Markdown";
 import { getAll, getOne, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { addCard, syncMistakeCards } from "@/lib/srs/deck";
 import { emptyItemState, type Block, type Highlight, type ItemState, type Question, type Session } from "@/lib/types";
@@ -66,9 +68,10 @@ export function ExamView() {
     (async () => {
       try {
         let b = await getOne("blocks", blockId);
-        if (!b && blockId === DEMO_BLOCK_ID) {
-          await saveBlockWithQuestions(DEMO_BLOCK, DEMO_QUESTIONS);
-          b = DEMO_BLOCK;
+        const demo = DEMO_BLOCKS[blockId];
+        if (!b && demo) {
+          await saveBlockWithQuestions(demo.block, demo.questions);
+          b = demo.block;
         }
         if (!blockId) throw new Error("No block selected.");
         if (!b) throw new Error("Block not found. It may have been deleted.");
@@ -219,7 +222,7 @@ export function ExamView() {
     window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
   };
 
-  const runSimilar = async (count: number) => {
+  const runSimilar = async (count: number, pivot?: string) => {
     if (!q) return;
     if (!hasKey()) {
       openSettings();
@@ -227,12 +230,13 @@ export function ExamView() {
     }
     setDrill({ busy: true, count });
     try {
-      const { items, errors } = await similar(q, { missedChoiceId: item.selected, llmReview: block?.settings.llmReview ?? true, count });
+      const { items, errors } = await similar(q, { missedChoiceId: item.selected, llmReview: block?.settings.llmReview ?? true, count, pivot });
       const id = uid("blk");
-      const qs: Question[] = items.map((w) => ({ ...w.question, blockId: id }));
+      const qs: Question[] = items.flatMap((w) => w.questions.map((x) => ({ ...x, blockId: id })));
       const b: Block = {
         id,
-        title: `${count > 1 ? "Similar" : "Drill"}: ${q.sourceFact.title}`,
+        exam: q.exam ?? "step1",
+        title: `${pivot ? "Pivot flip" : count > 1 ? "Similar" : "Drill"}: ${q.sourceFact.title}`,
         createdAt: Date.now(),
         questionIds: qs.map((x) => x.id),
         settings: { ...(block?.settings ?? DEMO_BLOCK.settings), count: qs.length, mode: "tutor" },
@@ -377,7 +381,18 @@ export function ExamView() {
               <strong>Block complete.</strong> Score {score.correct}/{questions.length} ({Math.round((score.correct / questions.length) * 100)}%) · {questions.length - score.answered} omitted · total time {fmtClock(totalTimeSec)}. Missed questions were added to your review deck.
             </div>
           )}
-          <div className="exam-stem mx-auto max-w-4xl px-3 py-4 sm:px-6 sm:py-6">
+          <div className={q.stimulus ? "lg:grid lg:grid-cols-2" : ""}>
+          {q.stimulus && (
+            <section className="thin-scroll border-b border-ex-border bg-ex-panel px-4 py-4 sm:px-6 lg:sticky lg:top-0 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:border-b-0 lg:border-r" aria-label="Linked item set stimulus">
+              <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-ex-muted">
+                <span className="rounded bg-ex-bar px-1.5 py-0.5 text-ex-bar-text">{q.stimulus.kind === "drug_ad" ? "Drug advertisement" : "Research abstract"}</span>
+                {q.setIndex && q.setSize ? <span>Item {q.setIndex} of {q.setSize} in this set</span> : null}
+              </div>
+              <h2 className="mb-3 text-lg font-bold">{q.stimulus.title}</h2>
+              <Markdown text={q.stimulus.markdown} className="text-[14px]" />
+            </section>
+          )}
+          <div className={`exam-stem mx-auto px-3 py-4 sm:px-6 sm:py-6 ${q.stimulus ? "max-w-3xl" : "max-w-4xl"}`}>
             <HighlightArea highlights={item.highlights} onChange={setHighlights} enabled={highlighter}>
               {q.stem &&
                 q.stem.split(/\n\s*\n/).map((p, i) => (
@@ -402,11 +417,12 @@ export function ExamView() {
                 selected={item.selected}
                 inDeck={deckIds.has(q.id)}
                 onAddToDeck={addToDeck}
-                onSimilar={(n) => void runSimilar(n)}
+                onSimilar={(n, pivot) => void runSimilar(n, pivot)}
                 similarState={drill}
                 onOpenTutor={() => setPanel("tutor")}
               />
             )}
+          </div>
           </div>
         </main>
 

@@ -6,6 +6,10 @@ import { openSettings } from "@/components/AppShell";
 import { btn, card } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { DEMO_BLOCK_ID } from "@/lib/data/demoBlock";
+import { STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
+import { useExam } from "@/lib/exam";
+import { examOf } from "@/lib/types";
+import type { Attempt } from "@/lib/stats";
 import { getAll, listPdfDocs } from "@/lib/db/qbankDb";
 import { blockScore, buildAttempts, summarize, type StatsSummary } from "@/lib/stats";
 import type { Block, Question, Session } from "@/lib/types";
@@ -15,7 +19,11 @@ export default function Dashboard() {
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [sessions, setSessions] = useState<Map<string, Session>>(new Map());
   const [qmap, setQmap] = useState<Map<string, Question>>(new Map());
-  const [stats, setStats] = useState<StatsSummary | null>(null);
+  const exam = useExam();
+  const [attempts, setAttempts] = useState<Attempt[] | null>(null);
+  const [allSessions, setAllSessions] = useState<Session[]>([]);
+  const stats: StatsSummary | null = attempts ? summarize(attempts.filter((a) => examOf(a.q) === exam), allSessions) : null;
+  const demoId = exam === "step2ck" ? STEP2_DEMO_BLOCK_ID : DEMO_BLOCK_ID;
   const [due, setDue] = useState(0);
   const [pdfCount, setPdfCount] = useState(0);
 
@@ -26,32 +34,36 @@ export default function Dashboard() {
       setBlocks(b.sort((x, y) => y.createdAt - x.createdAt));
       setSessions(new Map(s.map((x) => [x.blockId, x])));
       setQmap(qm);
-      setStats(summarize(buildAttempts(s, qm), s));
+      setAttempts(buildAttempts(s, qm));
+      setAllSessions(s);
       setDue(cards.filter((c) => !c.suspended && c.due <= Date.now()).length);
       setPdfCount(pdfs.length);
     })();
   }, []);
 
   const keyed = hasKey(ai);
-  const inProgress = blocks.filter((b) => sessions.get(b.id)?.status === "in_progress");
+  const examBlocks = blocks.filter((b) => examOf(b) === exam);
+  const inProgress = examBlocks.filter((b) => sessions.get(b.id)?.status === "in_progress");
 
   return (
     <div className="space-y-6">
       <section className={`${card} overflow-hidden`}>
         <div className="grid gap-6 p-6 md:grid-cols-[1.4fr_1fr] md:p-8">
           <div>
-            <h1 className="text-3xl font-semibold tracking-tight">First Aid → Step 1 questions</h1>
+            <h1 className="text-3xl font-semibold tracking-tight">{exam === "step2ck" ? "Your notes → Step 2 CK questions" : "First Aid → Step 1 questions"}</h1>
             <p className="mt-2 max-w-xl text-app-muted">
-              Turn First Aid pages into NBME-style blocks — Free 120 realism with UWorld-depth explanations — then drill your mistakes with spaced repetition. Everything stays on this device.
+              {exam === "step2ck"
+                ? "Turn Inner Circle, AMBOSS, Mehlman, UWorld notes — or just a shelf topic — into blueprint-weighted Step 2 CK blocks: next-best-step, close mimics, screening, ethics, QI and drug-ad sets. Then drill your mistakes with spaced repetition. Everything stays on this device."
+                : "Turn First Aid pages into NBME-style blocks — Free 120 realism with UWorld-depth explanations — then drill your mistakes with spaced repetition. Everything stays on this device."}
             </p>
             <div className="mt-5 flex flex-wrap gap-2">
               <Link href="/create" className={btn.primary}>
                 Create a block
               </Link>
-              <Link href={`/exam?id=${DEMO_BLOCK_ID}`} className={btn.secondary}>
+              <Link href={`/exam?id=${demoId}`} className={btn.secondary}>
                 Try the demo block (tutor)
               </Link>
-              <Link href={`/exam?id=${DEMO_BLOCK_ID}&mode=timed`} className={btn.secondary}>
+              <Link href={`/exam?id=${demoId}&mode=timed`} className={btn.secondary}>
                 Demo (timed)
               </Link>
             </div>
@@ -122,11 +134,11 @@ export default function Dashboard() {
             All blocks →
           </Link>
         </div>
-        {blocks.length === 0 ? (
+        {examBlocks.length === 0 ? (
           <p className="px-5 py-8 text-center text-sm text-app-muted">No blocks yet.</p>
         ) : (
           <ul className="divide-y divide-app-border">
-            {blocks.slice(0, 6).map((b) => {
+            {examBlocks.slice(0, 6).map((b) => {
               const s = sessions.get(b.id);
               const sc = blockScore(b, s, qmap);
               return (

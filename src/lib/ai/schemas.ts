@@ -3,9 +3,15 @@
 
 import { LETTERS, uid } from "../util/id";
 import {
+  DISCIPLINES,
   ORGAN_SYSTEMS,
+  STEP2_SYSTEMS,
   YIELD_TAGS,
   type Choice,
+  type Discipline,
+  type Exam,
+  type PhysicianTask,
+  type Stimulus,
   type EhrTab,
   type ExtractedFact,
   type FactKind,
@@ -39,8 +45,7 @@ export function coerceYieldTag(x: unknown): YieldTag {
   return "Pathophys";
 }
 
-export function coerceSystem(x: unknown): OrganSystem {
-  const s = str(x).toLowerCase();
+function coerceStep1System(s: string): OrganSystem {
   const hit = ORGAN_SYSTEMS.find((t) => t.toLowerCase() === s);
   if (hit) return hit;
   const rules: [RegExp, OrganSystem][] = [
@@ -49,20 +54,59 @@ export function coerceSystem(x: unknown): OrganSystem {
     [/resp|pulm|lung/, "Respiratory"],
     [/gastro|\bgi\b|hepat|liver|pancrea|bowel/, "Gastrointestinal"],
     [/endo|thyro|adrenal|diabet|pituit/, "Endocrine"],
-    [/repro|obstet|gyn|breast|testi|ovar/, "Reproductive"],
+    [/repro|obstet|gyn|breast|testi|ovar|pregnan/, "Reproductive"],
     [/musc|skelet|bone|joint|rheum|connective/, "Musculoskeletal"],
     [/neuro|brain|nerv|ophth|ear/, "Neurology"],
-    [/psych/, "Psychiatry"],
+    [/psych|behav/, "Psychiatry"],
     [/hem|onc|blood|lymph/, "Hematology/Oncology"],
     [/derm|skin/, "Dermatology"],
     [/immun/, "Immunology"],
     [/micro|infect/, "Microbiology"],
     [/bioch|genet/, "Biochemistry"],
     [/pharm/, "Pharmacology"],
-    [/ethic|stat|epidem|public/, "Public Health/Ethics"],
+    [/ethic|stat|epidem|public|safety/, "Public Health/Ethics"],
   ];
   for (const [re, sys] of rules) if (re.test(s)) return sys;
   return "Multisystem";
+}
+
+function coerceStep2System(s: string): OrganSystem {
+  const hit = STEP2_SYSTEMS.find((t) => t.toLowerCase() === s);
+  if (hit) return hit;
+  const rules: [RegExp, OrganSystem][] = [
+    [/pregnan|obstet|puerper|childbirth|prenatal|labor/, "Pregnancy/Childbirth/Puerperium"],
+    [/cardi|heart|vascul/, "Cardiovascular"],
+    [/gastro|\bgi\b|hepat|liver|pancrea|bowel|biliar/, "Gastrointestinal"],
+    [/resp|pulm|lung/, "Respiratory"],
+    [/musc|skelet|bone|joint|rheum|derm|skin|connective/, "Musculoskeletal/Skin"],
+    [/psych|behav|substance/, "Behavioral Health"],
+    [/neuro|brain|nerv|ophth|eye|\bear\b|ent\b|special sense/, "Nervous System/Special Senses"],
+    [/hem|blood|lymph|onc/, "Blood/Lymphoreticular"],
+    [/endo|thyro|adrenal|diabet|pituit/, "Endocrine"],
+    [/female|gyn|breast|ovar|uter|cervi/, "Female Reproductive/Breast"],
+    [/renal|kidney|nephr|urin|male|prostat|testi/, "Renal/Urinary/Male Reproductive"],
+    [/immun|allerg/, "Immune"],
+  ];
+  for (const [re, sys] of rules) if (re.test(s)) return sys;
+  return "Multisystem";
+}
+
+export function coerceSystem(x: unknown, exam: Exam = "step1"): OrganSystem {
+  const s = str(x).toLowerCase().trim();
+  return exam === "step2ck" ? coerceStep2System(s) : coerceStep1System(s);
+}
+
+export function coerceDiscipline(x: unknown): Discipline | undefined {
+  const s = str(x).toLowerCase();
+  if (!s) return undefined;
+  const hit = DISCIPLINES.find((d) => d.toLowerCase() === s);
+  if (hit) return hit;
+  if (/ob|gyn|obstet/.test(s)) return "Obstetrics & Gynecology";
+  if (/ped|child|neonat/.test(s)) return "Pediatrics";
+  if (/surg/.test(s)) return "Surgery";
+  if (/psych/.test(s)) return "Psychiatry";
+  if (/med|internal|im\b/.test(s)) return "Medicine";
+  return undefined;
 }
 
 export interface ExtractionResult {
@@ -71,9 +115,9 @@ export interface ExtractionResult {
   facts: ExtractedFact[];
 }
 
-export function normalizeExtraction(raw: unknown): ExtractionResult {
+export function normalizeExtraction(raw: unknown, exam: Exam = "step1"): ExtractionResult {
   if (!isObj(raw)) throw new SchemaError("Extraction response is not an object.");
-  const system = coerceSystem(raw.system);
+  const system = coerceSystem(raw.system, exam);
   const toFacts = (list: unknown, kind: FactKind): ExtractedFact[] =>
     arr(list)
       .filter(isObj)
@@ -83,17 +127,23 @@ export function normalizeExtraction(raw: unknown): ExtractionResult {
         title: str(f.title).trim().slice(0, 140),
         fact: str(f.fact ?? f.detail ?? f.text).trim(),
         yieldTag: coerceYieldTag(f.yieldTag ?? f.yield_tag ?? f.tag),
-        system: f.system ? coerceSystem(f.system) : system,
+        system: f.system ? coerceSystem(f.system, exam) : system,
         selected: true,
         starred: false,
+        ...(coerceDiscipline(f.discipline) ? { discipline: coerceDiscipline(f.discipline) } : {}),
       }))
       .filter((f) => f.title && f.fact);
-  const facts = [
-    ...toFacts(raw.big_concepts ?? raw.bigConcepts, "big_concept"),
-    ...toFacts(raw.niche_pearls ?? raw.nichePearls, "niche_pearl"),
-  ];
-  if (!facts.length) throw new SchemaError("No testable facts were extracted. Is the input First Aid content?");
-  return { sourceTitle: str(raw.sourceTitle ?? raw.source_title, "First Aid excerpt").slice(0, 120), system, facts };
+  const facts =
+    exam === "step2ck"
+      ? [
+          ...toFacts(raw.management ?? raw.management_branches ?? raw.algorithms, "management"),
+          ...toFacts(raw.mimics ?? raw.differentials ?? raw.close_mimics, "mimic"),
+          ...toFacts(raw.contraindications ?? raw.overrides, "contraindication"),
+          ...toFacts(raw.thresholds ?? raw.risk_factors ?? raw.screening, "threshold"),
+        ]
+      : [...toFacts(raw.big_concepts ?? raw.bigConcepts, "big_concept"), ...toFacts(raw.niche_pearls ?? raw.nichePearls, "niche_pearl")];
+  if (!facts.length) throw new SchemaError(exam === "step2ck" ? "No clinical decision points were extracted from this input." : "No testable facts were extracted. Is the input First Aid content?");
+  return { sourceTitle: str(raw.sourceTitle ?? raw.source_title, exam === "step2ck" ? "Step 2 CK notes" : "First Aid excerpt").slice(0, 120), system, facts };
 }
 
 /** Merge chunked extraction results, dropping near-duplicate titles. */
@@ -117,6 +167,14 @@ export interface BlueprintSlot {
   style: ItemStyle;
   format: ItemFormat;
   granularity: FactKind;
+  exam?: Exam;
+  /** Step 2 CK physician task this slot must test */
+  task?: PhysicianTask;
+  discipline?: Discipline;
+  /** Blueprint gap-fill / topic slots carry their own fact (not from the user's notes) */
+  syntheticFact?: ExtractedFact;
+  /** Flip-the-pivot drills: the one variable that changes */
+  pivot?: string;
 }
 
 export interface BlueprintPlan extends BlueprintSlot {
@@ -129,6 +187,11 @@ export interface BlueprintPlan extends BlueprintSlot {
   answerCategory: string;
   distractors: { option: string; trap: string }[];
   arrowHeaders?: string[];
+}
+
+export function slotFact(slot: BlueprintSlot, facts: ExtractedFact[] | Map<string, ExtractedFact>): ExtractedFact | undefined {
+  if (slot.syntheticFact) return slot.syntheticFact;
+  return facts instanceof Map ? facts.get(slot.factId) : facts.find((f) => f.id === slot.factId);
 }
 
 export function normalizeBlueprint(raw: unknown, slots: BlueprintSlot[]): BlueprintPlan[] {
@@ -150,6 +213,7 @@ export function normalizeBlueprint(raw: unknown, slots: BlueprintSlot[]): Bluepr
         .map((d) => (isObj(d) ? { option: str(d.option ?? d.text), trap: str(d.trap ?? d.rationale) } : { option: str(d), trap: "" }))
         .filter((d) => d.option),
       arrowHeaders: arr(p.arrowHeaders ?? p.arrow_headers).map((h) => str(h)).filter(Boolean),
+      discipline: slot.discipline ?? coerceDiscipline(p.discipline),
     };
   });
 }
@@ -198,6 +262,7 @@ export function normalizeDraftItem(raw: unknown, format: ItemFormat): DraftItem 
   if (!leadIn) throw new SchemaError("Item is missing a lead-in question.");
 
   return {
+    meta: { discipline: coerceDiscipline(r.discipline), system: str(r.system) || undefined },
     stem: str(r.stem).trim(),
     ehrTabs: normalizeTabs(r.ehrTabs ?? r.ehr_tabs),
     arrowHeaders: format === "arrow" ? arr(r.arrowHeaders ?? r.arrow_headers).map((h) => str(h)).filter(Boolean) : undefined,
@@ -212,5 +277,24 @@ export function normalizeDraftItem(raw: unknown, format: ItemFormat): DraftItem 
       educationalObjective: str(ex.educationalObjective ?? ex.educational_objective),
       faFactTag: str(ex.faFactTag ?? ex.fa_fact_tag),
     },
+  };
+}
+
+export interface DraftSet {
+  stimulus: Stimulus;
+  items: DraftItem[];
+}
+
+/** Drug-ad / trial-abstract set: one stimulus + 2 (or 3) linked items. */
+export function normalizeDraftSet(raw: unknown): DraftSet {
+  if (!isObj(raw)) throw new SchemaError("Set response is not an object.");
+  const st = isObj(raw.stimulus) ? raw.stimulus : {};
+  const markdown = str(st.markdown ?? st.text ?? st.content).trim();
+  if (!markdown) throw new SchemaError("The drug ad / abstract is missing.");
+  const items = arr(raw.items ?? raw.questions).map((it) => normalizeDraftItem(it, "abstract"));
+  if (items.length < 2) throw new SchemaError("A linked set needs at least 2 questions.");
+  return {
+    stimulus: { kind: str(st.kind) === "abstract" ? "abstract" : "drug_ad", title: str(st.title, "Clinical trial summary"), markdown },
+    items: items.slice(0, 3),
   };
 }

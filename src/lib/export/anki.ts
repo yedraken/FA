@@ -54,15 +54,26 @@ export function buildAnkiTsv(
   for (const { question: q, missedWith } of items) {
     const correct = q.choices.find((c) => c.id === q.correctChoiceId);
     const missed = missedWith && missedWith !== q.correctChoiceId ? q.choices.find((c) => c.id === missedWith) : undefined;
-    const tags = ["fa-qbank", tag(q.system), tag(q.yieldTag), q.granularity === "niche_pearl" ? "niche_pearl" : "big_concept", ...(missed ? ["missed"] : [])].join(" ");
+    const exam = q.exam === "step2ck" ? "step2ck" : "step1";
+    const tags = [
+      "usmle-qbank",
+      exam,
+      tag(q.system),
+      ...(exam === "step2ck" ? [q.physicianTask ?? "", q.discipline ? tag(q.discipline) : ""] : [tag(q.yieldTag)]),
+      q.granularity,
+      ...(missed ? ["missed"] : []),
+    ]
+      .filter(Boolean)
+      .join(" ");
     const why = missed ? q.explanation.choiceBreakdown.find((b) => b.choiceId === missed.id)?.text : undefined;
 
-    const front = `${stemHtml(q)}<br><br><b>${esc(q.leadIn)}</b><br><br>${choicesHtml(q)}`;
+    const stim = q.stimulus ? `<b>${esc(q.stimulus.title)}</b><br>${mdLite(q.stimulus.markdown)}<br><br>` : "";
+    const front = `${stim}${stemHtml(q)}<br><br><b>${esc(q.leadIn)}</b><br><br>${choicesHtml(q)}`;
     const back = [
       `<b>Answer: ${esc(q.correctChoiceId)}. ${esc(correct?.text ?? "")}</b>`,
       missed ? `You chose ${esc(missed.id)}. ${esc(missed.text)}${why ? ` — ${mdLite(why)}` : ""}` : "",
       `<b>Educational objective:</b> ${mdLite(q.explanation.educationalObjective)}`,
-      `<i>First Aid: ${esc(q.explanation.faFactTag || q.sourceFact.title)}</i>`,
+      `<i>${q.exam === "step2ck" ? "Rule" : "First Aid"}: ${esc(q.explanation.faFactTag || q.sourceFact.title)}</i>`,
     ]
       .filter(Boolean)
       .join("<br><br>");
@@ -81,7 +92,7 @@ export function buildAnkiTsv(
     }
   }
   for (const fc of flashcards) {
-    const tags = ["fa-qbank", "flashcard", ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : [])].join(" ");
+    const tags = ["usmle-qbank", "flashcard", ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : [])].join(" ");
     lines.push([mdLite(fc.front), mdLite(fc.back), tags].join("\t"));
   }
   return lines.join("\n") + "\n";

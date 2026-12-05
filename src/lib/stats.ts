@@ -1,6 +1,7 @@
 // Performance analytics from sessions (+ FSRS review logs). Pure functions over loaded data.
 
-import type { Block, Question, ReviewLog, Session, SrsCard } from "./types";
+import { FACT_KIND_META, type Block, type Question, type ReviewLog, type Session, type SrsCard } from "./types";
+import { TASK_SHORT } from "./data/step2Blueprint";
 
 export interface Attempt {
   questionId: string;
@@ -66,10 +67,20 @@ export interface StatsSummary {
   byGranularity: Bucket[];
   byStyle: Bucket[];
   byFormat: Bucket[];
+  byTask: Bucket[];
+  byDiscipline: Bucket[];
   weakestTopics: (Bucket & { system: string; yieldTag: string; lastMissed?: number })[];
   daily: { day: string; total: number; pct: number }[];
   blocksCompleted: number;
 }
+
+export const FORMAT_LABEL: Record<string, string> = {
+  vignette: "Standard vignette",
+  ehr: "EHR chart",
+  arrow: "Arrow table",
+  experimental: "Experimental",
+  abstract: "Drug ad / abstract set",
+};
 
 const dayKey = (t: number) => {
   const d = new Date(t);
@@ -106,9 +117,11 @@ export function summarize(attempts: Attempt[], sessions: Session[], days = 30): 
     avgTimeSec: attempts.length ? Math.round(attempts.reduce((s, a) => s + a.timeMs, 0) / attempts.length / 1000) : 0,
     bySystem: sortWeak(bucketize(attempts, (a) => a.q.system)),
     byYield: sortWeak(bucketize(attempts, (a) => a.q.yieldTag)),
-    byGranularity: bucketize(attempts, (a) => (a.q.granularity === "niche_pearl" ? "Niche FA pearls" : "Core mechanisms")),
+    byGranularity: bucketize(attempts, (a) => (a.q.granularity === "niche_pearl" ? "Niche FA pearls" : a.q.granularity === "big_concept" ? "Core mechanisms" : FACT_KIND_META[a.q.granularity]?.label ?? a.q.granularity)),
+    byTask: sortWeak(bucketize(attempts.filter((a) => a.q.physicianTask), (a) => TASK_SHORT[a.q.physicianTask!])),
+    byDiscipline: sortWeak(bucketize(attempts.filter((a) => a.q.discipline), (a) => a.q.discipline!)),
     byStyle: bucketize(attempts, (a) => (a.q.style === "uworld" ? "UWorld 3rd-order" : "Free 120")),
-    byFormat: bucketize(attempts, (a) => ({ vignette: "Standard vignette", ehr: "EHR chart", arrow: "Arrow table", experimental: "Experimental" })[a.q.format]),
+    byFormat: bucketize(attempts, (a) => FORMAT_LABEL[a.q.format] ?? a.q.format),
     weakestTopics,
     daily,
     blocksCompleted: sessions.filter((s) => s.status === "completed").length,

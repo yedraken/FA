@@ -2,11 +2,13 @@
 // Pure functions: used server-side in the pipeline and covered by unit tests.
 
 import { LETTERS } from "../util/id";
-import type { Choice, EhrTab, Explanation, ItemFormat, ItemStyle } from "../types";
+import type { Choice, Discipline, EhrTab, Explanation, Exam, ItemFormat, ItemStyle, PhysicianTask } from "../types";
 import { GLOBAL_BUZZWORDS } from "./prompts/nbmeRules";
 
 /** The item as written by the model, before ids/metadata are attached. */
 export interface DraftItem {
+  /** Model-reported metadata (Step 2 CK) */
+  meta?: { discipline?: Discipline; system?: string };
   stem: string;
   ehrTabs?: EhrTab[];
   arrowHeaders?: string[];
@@ -74,7 +76,7 @@ export function findBuzzwordLeaks(item: DraftItem, forbidden: string[]): string[
 
 export function checkItem(
   item: DraftItem,
-  opts: { format: ItemFormat; style: ItemStyle; forbidden: string[] },
+  opts: { format: ItemFormat; style: ItemStyle; forbidden: string[]; exam?: Exam; task?: PhysicianTask },
 ): QualityReport {
   const hard: string[] = [];
   const soft: string[] = [];
@@ -147,9 +149,23 @@ export function checkItem(
 
   // Style (soft)
   const words = wordCount(stemCorpus(item));
-  if (opts.style === "uworld" && words < 100) soft.push(`Stem is short for UWorld style (${words} words).`);
-  if (opts.style === "uworld" && words > 260) soft.push(`Stem is long for UWorld style (${words} words).`);
-  if (opts.style === "free120" && opts.format !== "ehr" && words > 160) soft.push(`Stem is long for Free 120 style (${words} words).`);
+  if (opts.format !== "abstract") {
+    const minU = opts.exam === "step2ck" ? 90 : 100;
+    if (opts.style === "uworld" && words < minU) soft.push(`Stem is short for UWorld style (${words} words).`);
+    if (opts.style === "uworld" && words > 260) soft.push(`Stem is long for UWorld style (${words} words).`);
+    if (opts.style === "free120" && opts.format !== "ehr" && words > 160) soft.push(`Stem is long for Free 120 / CMS style (${words} words).`);
+  }
+
+  // Step 2 CK: lead-in should match the physician task (soft)
+  if (opts.exam === "step2ck" && opts.task) {
+    const li = item.leadIn.toLowerCase();
+    if (opts.task === "management" && !/next|most appropriate|management|treatment|pharmacotherapy|therapy|intervention|step|initial/.test(li)) {
+      soft.push("Management slot, but the lead-in doesn't ask for an action (next best step / most appropriate management).");
+    }
+    if (opts.task === "diagnosis" && /next (best )?step(?! in (the )?(diagnosis|evaluation|workup))|most appropriate (management|treatment|pharmacotherapy)/.test(li)) {
+      soft.push("Diagnosis slot, but the lead-in asks for management.");
+    }
+  }
 
   return { hard, soft };
 }

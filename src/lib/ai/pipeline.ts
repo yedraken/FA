@@ -1,17 +1,22 @@
-// Server-side orchestration of the 4-stage pipeline. Route handlers call these; the browser drives
-// the per-item fan-out so one failed item never sinks a whole block.
+// The 4-stage pipeline (extract → blueprint → write → quality gate) for Step 1 and Step 2 CK.
+// Runs in the app; the UI drives the per-item fan-out so one failed item never sinks a whole block.
 
-import type { AiConfig, ExtractedFact, ItemFormat, ItemStyle, Question } from "../types";
+import type { AiConfig, Exam, ExtractedFact, ItemFormat, ItemStyle, Question } from "../types";
+import { examOf } from "../types";
 import { uid } from "../util/id";
 import { callJson, type ImagePart } from "./providers";
 import { EXTRACTOR_SYSTEM, extractorPrompt } from "./prompts/extractor";
-import { BLUEPRINT_SYSTEM, ITEM_WRITER_SYSTEM, blueprintPrompt, itemWriterPrompt } from "./prompts/itemWriter";
-import { CRITIC_SYSTEM, criticPrompt } from "./prompts/critic";
+import { blueprintPrompt, blueprintSystem, itemWriterPrompt, itemWriterSystem } from "./prompts/itemWriter";
+import { criticPrompt, criticSystem } from "./prompts/critic";
+import { STEP2_EXTRACTOR_SYSTEM, setWriterSystem, taskLine, topicPlannerPrompt, topicPlannerSystem } from "./prompts/step2Prompts";
 import { checkItem, sortAndRelabel, type DraftItem } from "./quality";
 import {
+  coerceSystem,
   normalizeBlueprint,
   normalizeDraftItem,
+  normalizeDraftSet,
   normalizeExtraction,
+  slotFact,
   type BlueprintPlan,
   type BlueprintSlot,
   type ExtractionResult,
@@ -20,31 +25,38 @@ import {
 export async function runExtraction(
   cfg: AiConfig,
   input: { text: string; images: ImagePart[]; chunkLabel?: string },
+  exam: Exam = "step1",
 ): Promise<ExtractionResult> {
   const raw = await callJson<unknown>(cfg, {
-    system: EXTRACTOR_SYSTEM,
-    prompt: extractorPrompt(input.text, input.images.length, input.chunkLabel),
+    system: exam === "step2ck" ? STEP2_EXTRACTOR_SYSTEM : EXTRACTOR_SYSTEM,
+    prompt: extractorPrompt(input.text, input.images.length, input.chunkLabel, exam),
     images: input.images,
     maxTokens: 16000,
   });
-  return normalizeExtraction(raw);
+  return normalizeExtraction(raw, exam);
+}
+
+/** Topic / blueprint-only mode: testable facts from the model's own knowledge (no notes needed). */
+export async function runTopicPlan(cfg: AiConfig, topic: string, exam: Exam, discipline?: string): Promise<ExtractionResult> {
+  const raw = await callJson<unknown>(cfg, {
+    system: topicPlannerSystem(exam),
+    prompt: topicPlannerPrompt(topic, discipline),
+    maxTokens: 12000,
+  });
+  const out = normalizeExtraction(raw, exam);
+  return { ...out, facts: out.facts.map((f) => ({ ...f, sourceLabel: "Topic mode" })) };
 }
 
 const BLUEPRINT_BATCH = 8;
 
-export async function runBlueprint(
-  cfg: AiConfig,
-  slots: BlueprintSlot[],
-  facts: ExtractedFact[],
-  notes?: string,
-): Promise<BlueprintPlan[]> {
+export async function runBlueprint(cfg: AiConfig, slots: BlueprintSlot[], facts: ExtractedFact[], notes?: string): Promise<BlueprintPlan[]> {
   const byId = new Map(facts.map((f) => [f.id, f]));
   const batches: BlueprintSlot[][] = [];
   for (let i = 0; i < slots.length; i += BLUEPRINT_BATCH) batches.push(slots.slice(i, i + BLUEPRINT_BATCH));
   const results = await Promise.all(
     batches.map(async (batch) => {
       const raw = await callJson<unknown>(cfg, {
-        system: BLUEPRINT_SYSTEM,
+        system: blueprintSystem(batch[0]?.exam),
         prompt: blueprintPrompt(batch, byId, notes),
         maxTokens: 12000,
       });
@@ -55,24 +67,25 @@ export async function runBlueprint(
 }
 
 export interface WrittenItem {
-  question: Omit<Question, "blockId">;
+  /** One question, or 2–3 for a linked drug-ad / abstract set */
+  questions: Omit<Question, "blockId">[];
   repaired: boolean;
 }
 
-function finalize(
-  draft: DraftItem,
-  plan: Pick<BlueprintPlan, "style" | "format" | "granularity">,
-  fact: ExtractedFact,
-  flags: string[],
-): Omit<Question, "blockId"> {
+function finalize(draft: DraftItem, plan: BlueprintPlan, fact: ExtractedFact, flags: string[]): Omit<Question, "blockId"> {
   const sorted = sortAndRelabel(draft, plan.format);
+  const exam: Exam = plan.exam ?? "step1";
+  const step2 = exam === "step2ck";
+  const synthetic = fact.id.startsWith("gap_");
+  const topicTitle = synthetic ? sorted.explanation.faFactTag || plan.testedConcept || fact.title : fact.title;
+  const discipline = draft.meta?.discipline ?? plan.discipline ?? fact.discipline;
   return {
     id: uid("q"),
     createdAt: Date.now(),
     style: plan.style as ItemStyle,
     format: plan.format as ItemFormat,
     granularity: plan.granularity,
-    system: fact.system,
+    system: step2 ? coerceSystem(draft.meta?.system || fact.system, "step2ck") : fact.system,
     yieldTag: fact.yieldTag,
     stem: sorted.stem,
     ...(sorted.ehrTabs ? { ehrTabs: sorted.ehrTabs } : {}),
@@ -81,60 +94,97 @@ function finalize(
     choices: sorted.choices,
     correctChoiceId: sorted.correctChoiceId,
     explanation: { ...sorted.explanation, faFactTag: sorted.explanation.faFactTag || fact.title },
-    sourceFact: { title: fact.title, fact: fact.fact },
+    sourceFact: { title: topicTitle.slice(0, 140), fact: synthetic ? sorted.explanation.educationalObjective : fact.fact },
     qualityFlags: flags,
+    exam,
+    ...(step2 && plan.task ? { physicianTask: plan.task } : {}),
+    ...(step2 && discipline ? { discipline } : {}),
   };
 }
 
-/** Stage 3 + 4: write, check, (review/repair), sort & relabel. */
-export async function writeItem(
-  cfg: AiConfig,
-  plan: BlueprintPlan,
-  fact: ExtractedFact,
-  opts: { llmReview: boolean },
-): Promise<WrittenItem> {
+async function critique(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, hard: string[]): Promise<{ item?: DraftItem; verdict?: string }> {
+  try {
+    const reviewed = await callJson<{ verdict?: string; item?: unknown }>(cfg, {
+      system: criticSystem(plan.exam),
+      prompt: criticPrompt(draft, hard, plan.format, plan.style, plan.task, plan.pivot),
+      maxTokens: 9000,
+    });
+    if (!reviewed.item) return {};
+    const item = normalizeDraftItem(reviewed.item, plan.format);
+    return { item: { ...item, meta: item.meta?.discipline || item.meta?.system ? item.meta : draft.meta }, verdict: reviewed.verdict };
+  } catch {
+    return {}; // Critic failure is non-fatal: keep the draft and surface its flags.
+  }
+}
+
+/** Automated checks → (critic review / repair) for a single draft. */
+async function gate(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, llmReview: boolean): Promise<{ draft: DraftItem; flags: string[]; repaired: boolean }> {
+  const checkOpts = { format: plan.format, style: plan.style, forbidden: plan.forbiddenBuzzwords, exam: plan.exam, task: plan.task };
+  let report = checkItem(draft, checkOpts);
+  let repaired = false;
+  if (report.hard.length || llmReview) {
+    const { item, verdict } = await critique(cfg, draft, plan, report.hard);
+    if (item) {
+      const candidateReport = checkItem(item, checkOpts);
+      // Keep the repair only if it did not make things worse.
+      if (candidateReport.hard.length <= report.hard.length) {
+        repaired = verdict !== "pass";
+        draft = item;
+        report = candidateReport;
+      }
+    }
+  }
+  return { draft, flags: [...report.hard.map((h) => `⚠ ${h}`), ...report.soft], repaired };
+}
+
+/** Stage 3 + 4 for one blueprint slot. Linked sets return 2–3 questions. */
+export async function writeItem(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact, opts: { llmReview: boolean }): Promise<WrittenItem> {
+  if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
   const raw = await callJson<unknown>(cfg, {
-    system: ITEM_WRITER_SYSTEM,
+    system: itemWriterSystem(plan.exam),
     prompt: itemWriterPrompt(plan, fact),
     maxTokens: 8000,
   });
-  let draft = normalizeDraftItem(raw, plan.format);
-  const checkOpts = { format: plan.format, style: plan.style, forbidden: plan.forbiddenBuzzwords };
-  let report = checkItem(draft, checkOpts);
-  let repaired = false;
-
-  if (report.hard.length || opts.llmReview) {
-    try {
-      const reviewed = await callJson<{ verdict?: string; problems?: unknown; item?: unknown }>(cfg, {
-        system: CRITIC_SYSTEM,
-        prompt: criticPrompt(draft, report.hard, plan.format, plan.style),
-        maxTokens: 9000,
-      });
-      if (reviewed.item) {
-        const candidate = normalizeDraftItem(reviewed.item, plan.format);
-        const candidateReport = checkItem(candidate, checkOpts);
-        // Keep the repair only if it did not make things worse.
-        if (candidateReport.hard.length <= report.hard.length) {
-          repaired = reviewed.verdict !== "pass";
-          draft = candidate;
-          report = candidateReport;
-        }
-      }
-    } catch {
-      // Critic failure is non-fatal: keep the draft and surface its flags.
-    }
-  }
-
-  const flags = [...report.hard.map((h) => `⚠ ${h}`), ...report.soft];
-  return { question: finalize(draft, plan, fact, flags), repaired };
+  const g = await gate(cfg, normalizeDraftItem(raw, plan.format), plan, opts.llmReview);
+  return { questions: [finalize(g.draft, plan, fact, g.flags)], repaired: g.repaired };
 }
 
-/** "Test me again" / "Generate similar": N fresh items on the same First Aid fact, each from a different angle. */
+async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact, opts: { llmReview: boolean }): Promise<WrittenItem> {
+  const raw = await callJson<unknown>(cfg, {
+    system: setWriterSystem(),
+    prompt: [
+      taskLine("ebm"),
+      plan.discipline ? `Discipline: ${plan.discipline}` : "",
+      `Brief: ${fact.title} — ${fact.fact}`,
+      plan.testedConcept ? `Planned focus: ${plan.testedConcept}` : "",
+      "Write the linked set as JSON.",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+    maxTokens: 12000,
+  });
+  const set = normalizeDraftSet(raw);
+  const setId = uid("set");
+  let repaired = false;
+  const questions: Omit<Question, "blockId">[] = [];
+  for (let i = 0; i < set.items.length; i++) {
+    const g = await gate(cfg, set.items[i], plan, opts.llmReview);
+    repaired ||= g.repaired;
+    questions.push({ ...finalize(g.draft, plan, fact, g.flags), stimulus: set.stimulus, setId, setIndex: i + 1, setSize: set.items.length });
+  }
+  return { questions, repaired };
+}
+
+/**
+ * "Test me again" / "Generate similar" / Step 2 CK "Flip the clinical pivot":
+ * N fresh items on the same fact from different angles (or with one variable changed).
+ */
 export async function runSimilar(
   cfg: AiConfig,
   q: Question,
-  opts: { missedChoiceId?: string; llmReview: boolean; count: number; onItem?: (w: WrittenItem) => void },
+  opts: { missedChoiceId?: string; llmReview: boolean; count: number; pivot?: string; onItem?: (w: WrittenItem) => void },
 ): Promise<{ items: WrittenItem[]; errors: string[] }> {
+  const exam = examOf(q);
   const count = Math.max(1, Math.min(10, Math.round(opts.count)));
   const fact: ExtractedFact = {
     id: uid("fact"),
@@ -145,23 +195,35 @@ export async function runSimilar(
     system: q.system,
     selected: true,
     starred: true,
+    ...(q.discipline ? { discipline: q.discipline } : {}),
   };
   const baseFormat: ItemFormat = q.format === "ehr" ? "vignette" : q.format;
-  const altFormats: ItemFormat[] = [baseFormat, "vignette", "experimental", baseFormat === "arrow" ? "arrow" : "vignette"];
+  const altFormats: ItemFormat[] =
+    exam === "step2ck"
+      ? baseFormat === "abstract"
+        ? ["abstract"]
+        : [baseFormat, "ehr", "vignette"]
+      : [baseFormat, "vignette", "experimental", baseFormat === "arrow" ? "arrow" : "vignette"];
   const slots: BlueprintSlot[] = Array.from({ length: count }, (_, i) => ({
     slot: i + 1,
     factId: fact.id,
     style: count > 1 && i % 2 === 1 ? (q.style === "uworld" ? "free120" : "uworld") : q.style,
     format: altFormats[i % altFormats.length],
     granularity: q.granularity,
+    exam,
+    ...(q.physicianTask ? { task: q.physicianTask } : {}),
+    ...(q.discipline ? { discipline: q.discipline } : {}),
+    ...(opts.pivot ? { pivot: opts.pivot } : {}),
   }));
   const missed = q.choices.find((c) => c.id === opts.missedChoiceId);
   const correct = q.choices.find((c) => c.id === q.correctChoiceId);
   const notes = [
-    "These are follow-up items on a concept the student just practised. Test the SAME First Aid fact from DIFFERENT clinical angles:",
-    "vary the patient (age/sex/setting), the presentation or stage of disease, and the lead-in target",
-    "(e.g. mechanism → adverse effect → treatment → embryologic origin → lab pattern). Every slot must differ from every other slot and from the original.",
-    `Original stem (do NOT reuse it): ${(q.stem || q.ehrTabs?.map((t) => t.text ?? "").join(" ") || "").slice(0, 600)}`,
+    opts.pivot
+      ? `FLIP THE CLINICAL PIVOT: write a sister vignette about the SAME condition in which exactly one critical variable changes — "${opts.pivot}". Keep the rest of the picture recognisable. The correct answer must follow the standard of care under the new pivot; include the original correct answer ("${correct?.text ?? ""}") as a distractor when it is now wrong.`
+      : exam === "step2ck"
+        ? "These are follow-up items on a decision rule the student just practised. Test the SAME rule from DIFFERENT angles: vary the patient, the setting, the stage of disease and the lead-in target (diagnosis → initial test → next step → contraindicated alternative → prevention). Every slot must differ from the others and from the original."
+        : "These are follow-up items on a concept the student just practised. Test the SAME First Aid fact from DIFFERENT clinical angles: vary the patient (age/sex/setting), the presentation or stage of disease, and the lead-in target (e.g. mechanism → adverse effect → treatment → embryologic origin → lab pattern). Every slot must differ from every other slot and from the original.",
+    `Original stem (do NOT reuse it): ${(q.stem || q.ehrTabs?.map((t) => t.text ?? "").join(" ") || q.stimulus?.title || "").slice(0, 600)}`,
     `Original lead-in: ${q.leadIn}`,
     correct ? `Original correct answer: ${correct.text}` : "",
     missed && missed.id !== q.correctChoiceId
@@ -176,7 +238,7 @@ export async function runSimilar(
   await Promise.all(
     plans.map(async (plan) => {
       try {
-        const w = await writeItem(cfg, plan, fact, { llmReview: opts.llmReview });
+        const w = await writeItem(cfg, plan, slotFact(plan, [fact]) ?? fact, { llmReview: opts.llmReview });
         items.push(w);
         opts.onItem?.(w);
       } catch (e) {

@@ -1,6 +1,6 @@
-# FA → Step 1 QBank
+# USMLE QBank Studio (Step 1 + Step 2 CK)
 
-A local-first USMLE Step 1 question creator, exam simulator and Socratic tutor. Feed it First Aid (pasted text, pages from the whole PDF, or screenshots). It mines **big concepts** and **niche pearls**, writes NBME-style items (from Free 120-concise to UWorld 3rd-order), and runs them in a Prometric/UWorld-style exam. A **Socratic tutor** walks you through each question. Missed questions, saved insights and your own notes become FSRS flashcards, which you can also export to Anki.
+A local-first USMLE **Step 1 and Step 2 CK** question creator, exam simulator and Socratic tutor. The **Step 1 | Step 2 CK** switch in the header changes how notes are read, which blueprint is used, how items are written and checked, and what the dashboard, library and stats show. Feed it First Aid (pasted text, pages from the whole PDF, or screenshots). It mines **big concepts** and **niche pearls**, writes NBME-style items (from Free 120-concise to UWorld 3rd-order), and runs them in a Prometric/UWorld-style exam. A **Socratic tutor** walks you through each question. Missed questions, saved insights and your own notes become FSRS flashcards, which you can also export to Anki.
 
 It runs as a **Windows app**, an **Android app**, or in a **browser**. Everything (API keys, PDFs, questions, notes, review history) stays on your device. AI requests go straight from the app to the provider you choose; there is no server.
 
@@ -38,6 +38,21 @@ npm run android:init # first time: create the Android project (needs Android Stu
 npm run android:sync # later: copy the latest build into it, then `npm run android:open`
 npm test             # unit tests
 ```
+
+## Step 1 vs Step 2 CK mode
+
+| | Step 1 | Step 2 CK |
+|---|---|---|
+| Question | What is broken (mechanism, enzyme, receptor, embryology)? | What is the single best thing to do for this patient now? |
+| Notes become | Big concepts + niche First Aid pearls | **Decision points**: management branches & stability pivots, close-mimic differentials, contraindication overrides, risk factors & screening thresholds |
+| Sources | First Aid (text, PDF pages, screenshots) | **Source tray**: several notes at once, each labelled (Inner Circle, White Coat Companion, AMBOSS flowcharts, Mehlman, UWorld incorrects, Divine, guidelines) + PDFs + screenshots |
+| No notes? | **Topic only**: the model lists the facts | **Topic / blueprint only**: decision points drafted from guidelines, or skip facts entirely for a pure blueprint block |
+| Blueprint | Style blend + niche/big slider | **Physician task mix** (official USMLE ranges, heavy NBSIM, diagnosis & mimics, screening + risk factors, QI/ethics drill), **shelf discipline** filter (Medicine, Surgery, Peds, OB/GYN, Psych), **auto-inject Ethics, Patient Safety/QI & screening** |
+| Formats | Vignette, EHR tabs, arrow tables, experimental | Vignette, multi-tab EHR (triage, vital-sign trend, labs, home meds), **split-screen drug-ad / abstract sets** (2 linked questions) |
+| Item rules | Buzzword ban, 3rd-order mechanisms | NBSIM traps (gold standard before initial test, CT in an unstable patient, contraindicated first-line, wrong timing), guideline thresholds, NBME ethics positions, Just Culture QI |
+| After answering | Test me again / similar | Plus **Flip the clinical pivot**: a sister vignette where one variable changes (unstable, pregnant, failed first line, CKD, child, elderly, allergy, no capacity, or your own) |
+
+Both exams have a ready-to-play demo block on the dashboard. The Step 2 CK demo includes an NBSIM item, an EHR chart, a QI item and a 2-question drug-ad set.
 
 ## AI providers
 

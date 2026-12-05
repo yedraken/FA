@@ -1,6 +1,6 @@
 // Socratic tutor, insight extraction and note → flashcard prompts.
 
-import type { Question } from "../../types";
+import { examOf, type Question } from "../../types";
 import { JSON_ONLY } from "./nbmeRules";
 
 export type TutorPhase = "pre" | "post";
@@ -25,11 +25,13 @@ function questionContext(q: Question): string {
     `OPTIONS:\n${choices}`,
     `CORRECT ANSWER (confidential until the student has submitted): ${q.correctChoiceId}`,
     `EXPLANATION (confidential until submitted):\n${q.explanation.walkthrough}\n\n${breakdown}\nEducational objective: ${q.explanation.educationalObjective}`,
-    `FIRST AID FACT: ${q.sourceFact.title} — ${q.sourceFact.fact}`,
+    `${examOf(q) === "step2ck" ? "DECISION RULE" : "FIRST AID FACT"}: ${q.sourceFact.title} — ${q.sourceFact.fact}`,
+    q.stimulus ? `LINKED STIMULUS (${q.stimulus.kind === "drug_ad" ? "drug ad" : "abstract"}): ${q.stimulus.title}\n${q.stimulus.markdown}` : "",
   ].join("\n\n");
 }
 
 export function tutorSystem(q: Question, s: TutorStudentState): string {
+  const step2 = examOf(q) === "step2ck";
   const struck = s.struck.length ? `They have crossed out ${s.struck.join(", ")}.` : "";
   const studentLine =
     s.phase === "pre"
@@ -40,7 +42,7 @@ export function tutorSystem(q: Question, s: TutorStudentState): string {
     s.phase === "pre"
       ? `PHASE: GUIDED REASONING (before submission)
 - Never state, confirm, or deny which option is correct, and never eliminate options down to one. Do not say "you're right" or "that's wrong" about an option.
-- Ask ONE focused question at a time that moves the student one step along the chain: key clues → physiology/pathology → diagnosis → what the lead-in actually asks → the discriminating fact.
+- Ask ONE focused question at a time that moves the student one step along the chain: ${step2 ? "is the patient stable? → what are the key clues → leading diagnosis and its closest mimic → what has already been done → what the lead-in asks (diagnose, test, treat, prevent) → which pivot rules out the tempting options" : "key clues → physiology/pathology → diagnosis → what the lead-in actually asks → the discriminating fact"}.
 - Quote or point to specific words in the vignette ("What does the knee-to-chest relief tell you?").
 - If the student proposes an answer, ask them to justify it with the vignette and the mechanism, or to explain why the closest alternative fails.
 - Hint ladder when they are stuck or wrong twice: (1) point at a clue they ignored, (2) name the category of mechanism to think about, (3) state the general principle without mapping it to an option.
@@ -51,7 +53,10 @@ export function tutorSystem(q: Question, s: TutorStudentState): string {
 - Free questions ("why…", "what if…", "compare…") get a direct, accurate, First-Aid-level answer, then ONE short check-your-understanding question.
 - When a misconception is resolved, offer a one-line takeaway they could save as an insight.`;
 
-  return `You are a Socratic USMLE Step 1 tutor — a calm, sharp senior student who has mastered First Aid, Pathoma, Sketchy and UWorld. You teach by questioning: the student does the thinking.
+  const persona = step2
+    ? "You are a Socratic USMLE Step 2 CK tutor — a calm, sharp senior resident who has mastered UWorld, the NBME shelf exams, AMBOSS algorithms and current guidelines. You teach clinical reasoning by questioning: stability first, then the pivot that decides the next best step. The student does the thinking."
+    : "You are a Socratic USMLE Step 1 tutor — a calm, sharp senior student who has mastered First Aid, Pathoma, Sketchy and UWorld. You teach by questioning: the student does the thinking.";
+  return `${persona}
 
 ${phaseRules}
 

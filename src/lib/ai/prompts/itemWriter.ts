@@ -1,14 +1,22 @@
 // Stages 2–3 — blueprint planner and item writer prompts.
 
-import type { ExtractedFact, ItemFormat, ItemStyle } from "../../types";
-import type { BlueprintPlan, BlueprintSlot } from "../schemas";
-import { JSON_ONLY, NBME_RULES } from "./nbmeRules";
+import { FACT_KIND_META, type Exam, type ExtractedFact, type ItemFormat, type ItemStyle } from "../../types";
+import { slotFact, type BlueprintPlan, type BlueprintSlot } from "../schemas";
+import { JSON_ONLY } from "./nbmeRules";
+import { examRules, taskLine } from "./step2Prompts";
 
 export const STYLE_SPECS: Record<ItemStyle, string> = {
   uworld:
     "UWorld 3rd-order: 130–200 word stem rich in pathophysiology clues and timeline discriminators. Reasoning chain: findings → diagnosis → drug/mechanism/complication → molecular or cellular detail. The student must make at least two inferential jumps.",
   free120:
     "NBME Free 120: 60–120 word lean stem, high signal, no narrative fluff. Reasoning chain: findings → single most likely mechanism, organism, structure or physiological explanation.",
+};
+
+export const STEP2_STYLE_SPECS: Record<ItemStyle, string> = {
+  uworld:
+    "UWorld Step 2 CK: 120–200 word stem with a realistic timeline, several pivots (stability, pregnancy, comorbidity, prior therapy) and plausible competing actions. The explanation teaches the whole algorithm.",
+  free120:
+    "NBME Step 2 CK Free 120 / CMS shelf: 70–130 word lean stem with one decisive pivot clue, guideline threshold or stability cutoff. No narrative fluff.",
 };
 
 export const FORMAT_SPECS: Record<ItemFormat, string> = {
@@ -19,13 +27,48 @@ export const FORMAT_SPECS: Record<ItemFormat, string> = {
     'Arrow-table item: a clinical or experimental perturbation followed by a lead-in such as "Which of the following sets of changes is most likely in this patient?". Provide "arrowHeaders" (2–4 physiological variables) and each option as "cells" using only ↑, ↓ or ↔ (one per header). Each wrong row must match a real alternative scenario (another drug, the opposite lesion, the compensated state).',
   experimental:
     "Experimental/bench vignette: a researcher manipulates a system (knockout mouse, cell culture, isolated organ, drug infusion, receptor blockade) and measures an outcome; the lead-in asks for the mechanism or the expected finding.",
+  abstract: "Linked set: a pharmaceutical ad or trial abstract with 2 questions (written by the set writer).",
 };
 
-function factLine(f: ExtractedFact): string {
-  return `[${f.kind === "niche_pearl" ? "NICHE PEARL" : "BIG CONCEPT"}${f.starred ? ", MUST-TEST" : ""}] ${f.title} — ${f.fact} (yield: ${f.yieldTag}; system: ${f.system})`;
+const STEP2_EHR =
+  'Modern Step 2 CK tabbed chart: leave "stem" as one short orienting sentence and put the case in "ehrTabs" — e.g. "ED Triage / H&P" (text), "Vital Sign Trend" (table with 2–4 timed rows that shows the trajectory), "Labs & Imaging" (table with units, no flags; imaging as text), "Home Medications" (text). 3–4 tabs.';
+
+function styleSpec(exam: Exam | undefined, style: ItemStyle): string {
+  return exam === "step2ck" ? STEP2_STYLE_SPECS[style] : STYLE_SPECS[style];
+}
+function formatSpec(exam: Exam | undefined, format: ItemFormat): string {
+  return exam === "step2ck" && format === "ehr" ? STEP2_EHR : FORMAT_SPECS[format];
 }
 
-export const BLUEPRINT_SYSTEM = `${NBME_RULES}
+function factLine(f: ExtractedFact): string {
+  const tag = FACT_KIND_META[f.kind].label.toUpperCase();
+  const meta = f.kind === "big_concept" || f.kind === "niche_pearl" ? `yield: ${f.yieldTag}; system: ${f.system}` : `system: ${f.system}${f.discipline ? `; discipline: ${f.discipline}` : ""}`;
+  return `[${tag}${f.starred ? ", MUST-TEST" : ""}] ${f.title} — ${f.fact} (${meta})`;
+}
+
+export function blueprintSystem(exam: Exam | undefined): string {
+  return exam === "step2ck" ? BLUEPRINT_SYSTEM_STEP2 : BLUEPRINT_SYSTEM;
+}
+
+const BLUEPRINT_SYSTEM_STEP2 = `${examRules("step2ck")}
+
+You are now the BLUEPRINT PLANNER for Step 2 CK. For each slot you get a fact (from the student's notes, or a blueprint gap-fill brief), a physician task, a style, a format, and sometimes a discipline or a clinical pivot.
+Plan the item before anyone writes it:
+- testedConcept: the decision rule the correct answer tests.
+- hiddenDiagnosis: the condition (never named in the stem when deducing it is the point). For ethics/QI items: the ethical principle or QI concept.
+- clinicalDisguise: patient, setting and the 3–5 findings — including the PIVOT (stability, pregnancy, contraindication, prior failed therapy, age) that makes one action right and the others wrong.
+- forbiddenBuzzwords: diagnosis names and eponymous signs that must not appear in the stem.
+- leadIn: matching the physician task.
+- correctAnswer and answerCategory (the single class all options share — e.g. "next actions", "diagnoses", "initial tests", "physician responses", "system interventions").
+- distractors: 4 options from the same class, each with the trap it represents (gold standard first, unstable to CT, contraindicated first-line, wrong timing, too aggressive/conservative, different mimic).
+- discipline: one of Medicine, Surgery, Pediatrics, Obstetrics & Gynecology, Psychiatry (keep the slot's discipline if given).
+Vary ages, sexes and settings across slots. Gap-fill slots must each pick a DIFFERENT scenario.
+
+Output JSON shape:
+{ "items": [ { "slot": 1, "testedConcept": "", "hiddenDiagnosis": "", "clinicalDisguise": "", "forbiddenBuzzwords": [""], "leadIn": "", "correctAnswer": "", "answerCategory": "", "distractors": [{ "option": "", "trap": "" }], "discipline": "" } ] }
+${JSON_ONLY}`;
+
+export const BLUEPRINT_SYSTEM = `${examRules("step1")}
 
 You are now the BLUEPRINT PLANNER. For each slot you are given a First Aid fact, a style, a format and a granularity.
 Plan the item before anyone writes it:
@@ -45,8 +88,9 @@ ${JSON_ONLY}`;
 
 export function blueprintPrompt(slots: BlueprintSlot[], facts: Map<string, ExtractedFact>, notes?: string): string {
   const lines = slots.map((s) => {
-    const f = facts.get(s.factId);
-    return `Slot ${s.slot}: style=${s.style}; format=${s.format}; granularity=${s.granularity}\n  Fact: ${f ? factLine(f) : "(missing)"}`;
+    const f = slotFact(s, facts);
+    const extra = [s.task ? `task=${s.task}` : "", s.discipline ? `discipline=${s.discipline}` : "", s.pivot ? `PIVOT=${s.pivot}` : ""].filter(Boolean).join("; ");
+    return `Slot ${s.slot}: style=${s.style}; format=${s.format}; granularity=${s.granularity}${extra ? `; ${extra}` : ""}\n  Fact: ${f ? factLine(f) : "(missing)"}`;
   });
   return `Plan these ${slots.length} item(s):\n\n${lines.join("\n\n")}${notes ? `\n\nAdditional instructions:\n${notes}` : ""}\n\nReturn the blueprint JSON.`;
 }
@@ -68,7 +112,12 @@ const ITEM_SHAPE = `{
   }
 }`;
 
-export const ITEM_WRITER_SYSTEM = `${NBME_RULES}
+export function itemWriterSystem(exam: Exam | undefined): string {
+  return exam === "step2ck" ? ITEM_WRITER_SYSTEM_STEP2 : ITEM_WRITER_SYSTEM;
+}
+
+
+export const ITEM_WRITER_SYSTEM = `${examRules("step1")}
 
 You are now the ITEM WRITER. Write one complete item from the blueprint you are given.
 - Follow the blueprint's diagnosis, disguise, lead-in, correct answer and distractors unless one would break an NBME rule or be medically wrong — then fix it.
@@ -82,12 +131,49 @@ Output JSON shape:
 ${ITEM_SHAPE}
 ${JSON_ONLY}`;
 
+const ITEM_SHAPE_STEP2 = `{
+  "discipline": "Medicine | Surgery | Pediatrics | Obstetrics & Gynecology | Psychiatry",
+  "system": "one of the 13 USMLE systems, e.g. Gastrointestinal, Pregnancy/Childbirth/Puerperium",
+  "stem": "Paragraphs separated by a blank line. Age/sex/setting → complaint → HPI/PMH/meds → vitals first, then exam → studies already done.",
+  "ehrTabs": [ { "label": "ED Triage / H&P", "text": "..." }, { "label": "Vital Sign Trend", "table": [["Time","Temperature","Pulse","Respirations","Blood pressure","O2 saturation"],["08:00","37.0°C (98.6°F)","96/min","18/min","118/76 mm Hg","97% RA"],["08:45","37.1°C (98.8°F)","124/min","24/min","84/50 mm Hg","95% RA"]] } ],
+  "leadIn": "Which of the following is the most appropriate next step in management?",
+  "choices": [ { "id": "A", "text": "..." } ],
+  "correctChoiceId": "C",
+  "preserveOrder": false,
+  "explanation": {
+    "walkthrough": "Markdown. The clinical reasoning: what the pivots mean and why this is the best action now; what would change the answer. **Bold** the pivots. 150–300 words.",
+    "comparisonTable": "Markdown table of the algorithm (branches) or the mimics (discriminators).",
+    "choiceBreakdown": [ { "choiceId": "A", "text": "(Choice A) Why it is wrong here, and the scenario in which it WOULD be correct." } ],
+    "educationalObjective": "2–3 sentences stating the decision rule.",
+    "faFactTag": "One line naming the guideline / management rule tested."
+  }
+}`;
+
+const ITEM_WRITER_SYSTEM_STEP2 = `${examRules("step2ck")}
+
+You are now the ITEM WRITER for Step 2 CK. Write one complete item from the blueprint you are given.
+- Follow the blueprint unless something would break an NBME rule or the standard of care — then fix it.
+- If a CLINICAL PIVOT is given, it must be explicit in the vignette and must be what makes the correct answer correct.
+- Never name the diagnosis or use a forbidden buzzword in the stem/chart when deducing it is part of the task.
+- Omit "ehrTabs" unless the format is EHR.
+- Write options in any order; they are sorted afterwards and every "(Choice X)" reference remapped. Set "preserveOrder": true only for ordered numeric scales.
+- The breakdown covers EVERY option, including the correct one.
+
+Output JSON shape:
+${ITEM_SHAPE_STEP2}
+${JSON_ONLY}`;
+
 export function itemWriterPrompt(plan: BlueprintPlan, fact: ExtractedFact | undefined): string {
+  const step2 = plan.exam === "step2ck";
   return [
-    `Style: ${STYLE_SPECS[plan.style]}`,
-    `Format: ${FORMAT_SPECS[plan.format]}`,
-    `Granularity: ${plan.granularity === "niche_pearl" ? "Niche FA pearl — recognisable vignette, lead-in zooms in on the niche detail." : "Core mechanism — test cause-and-effect / perturbation reasoning."}`,
-    fact ? `First Aid source fact: ${factLine(fact)}` : "",
+    `Style: ${styleSpec(plan.exam, plan.style)}`,
+    `Format: ${formatSpec(plan.exam, plan.format)}`,
+    step2
+      ? taskLine(plan.task)
+      : `Granularity: ${plan.granularity === "niche_pearl" ? "Niche FA pearl — recognisable vignette, lead-in zooms in on the niche detail." : "Core mechanism — test cause-and-effect / perturbation reasoning."}`,
+    step2 && plan.discipline ? `Discipline: ${plan.discipline}` : "",
+    plan.pivot ? `CLINICAL PIVOT (must drive the answer): ${plan.pivot}` : "",
+    fact ? `${step2 ? (fact.id.startsWith("gap_") ? "Blueprint brief" : "Source note") : "First Aid source fact"}: ${factLine(fact)}` : "",
     `Blueprint:\n${JSON.stringify(
       {
         testedConcept: plan.testedConcept,

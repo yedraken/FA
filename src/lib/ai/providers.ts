@@ -270,8 +270,8 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
   const headers: Record<string, string> = {};
   if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`;
   if (spec.id === "openrouter") {
-    headers["HTTP-Referer"] = "https://github.com/fa-step1-qbank";
-    headers["X-Title"] = "FA Step 1 QBank";
+    headers["HTTP-Referer"] = "https://github.com/yedraken/FA";
+    headers["X-Title"] = "USMLE QBank Studio";
   }
   const data = (await send(
     `${base}/chat/completions`,

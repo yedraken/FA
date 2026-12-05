@@ -179,6 +179,12 @@ export default function ReviewPage() {
               {current.missedWith && current.missedWith !== q.correctChoiceId && <span>· you originally chose {current.missedWith}</span>}
             </div>
             <div className="px-6 py-5">
+              {q.stimulus && (
+                <details className="mb-4 rounded-md border border-ex-border bg-ex-panel px-4 py-2" open>
+                  <summary className="cursor-pointer text-sm font-semibold">{q.stimulus.title}</summary>
+                  <Markdown text={q.stimulus.markdown} className="mt-2 text-[14px]" />
+                </details>
+              )}
               {q.stem &&
                 q.stem.split(/\n\s*\n/).map((p, i) => (
                   <p key={i} className="mb-4">

@@ -1,7 +1,8 @@
 // Stage 2 (deterministic half): allocate question slots across facts, styles and formats
 // from the sliders and checkboxes. The model then plans each slot (prompts/itemWriter.ts).
 
-import type { BlockSettings, ExtractedFact, FactKind, ItemFormat, ItemStyle } from "../types";
+import { TASK_MIX_PRESETS, TASK_SHORT, apportion } from "../data/step2Blueprint";
+import type { BlockSettings, Discipline, ExtractedFact, FactKind, ItemFormat, ItemStyle, PhysicianTask } from "../types";
 import type { BlueprintSlot } from "./schemas";
 
 /** Small seeded PRNG so allocation is reproducible in tests. */
@@ -33,46 +34,190 @@ function spread<T>(n: number, aCount: number, a: T, b: T, rnd: () => number): T[
 
 export function allocateSlots(
   facts: ExtractedFact[],
-  settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "formats">,
+  settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "formats" | "exam" | "step2">,
   seed = Date.now(),
+): BlueprintSlot[] {
+  return settings.exam === "step2ck" ? allocateStep2(facts, settings, seed) : allocateStep1(facts, settings, seed);
+}
+
+function allocateStep1(
+  facts: ExtractedFact[],
+  settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "formats">,
+  seed: number,
 ): BlueprintSlot[] {
   const rnd = mulberry32(seed);
   const selected = facts.filter((f) => f.selected);
   if (!selected.length) throw new Error("Select at least one fact to test.");
   const n = Math.max(1, Math.min(40, Math.round(settings.count)));
 
-  const pools: Record<FactKind, ExtractedFact[]> = {
+  const pools: Partial<Record<FactKind, ExtractedFact[]>> = {
     big_concept: selected.filter((f) => f.kind === "big_concept"),
     niche_pearl: selected.filter((f) => f.kind === "niche_pearl"),
   };
   let nicheCount = Math.round((n * settings.nichePercent) / 100);
-  if (!pools.niche_pearl.length) nicheCount = 0;
-  if (!pools.big_concept.length) nicheCount = n;
+  if (!pools.niche_pearl!.length) nicheCount = 0;
+  if (!pools.big_concept!.length) nicheCount = n;
   const granularities = spread<FactKind>(n, nicheCount, "niche_pearl", "big_concept", rnd);
 
   const uworldCount = Math.round((n * settings.uworldPercent) / 100);
   const styles = spread<ItemStyle>(n, uworldCount, "uworld", "free120", rnd);
 
-  const formats: ItemFormat[] = settings.formats.length ? settings.formats : ["vignette"];
+  const formats: ItemFormat[] = settings.formats.filter((f) => f !== "abstract");
+  if (!formats.length) formats.push("vignette");
 
   // Fact queues: starred first, then the rest shuffled; recycle when exhausted.
-  const queues: Record<FactKind, ExtractedFact[]> = { big_concept: [], niche_pearl: [] };
-  const refill = (k: FactKind) => {
-    const pool = pools[k];
-    queues[k] = [...pool.filter((f) => f.starred), ...shuffle(pool.filter((f) => !f.starred), rnd)];
+  const queues: Partial<Record<FactKind, ExtractedFact[]>> = {};
+  const take = (k: FactKind) => {
+    if (!queues[k]?.length) {
+      const pool = pools[k] ?? [];
+      queues[k] = [...pool.filter((f) => f.starred), ...shuffle(pool.filter((f) => !f.starred), rnd)];
+    }
+    return queues[k]!.shift()!;
   };
 
   const formatCycle = shuffle(formats, rnd);
   const slots: BlueprintSlot[] = [];
   for (let i = 0; i < n; i++) {
     const g = granularities[i];
-    if (!queues[g].length) refill(g);
-    const fact = queues[g].shift()!;
+    const fact = take(g);
     const style = styles[i];
     let format = formatCycle[i % formatCycle.length];
     // EHR charts are a Free 120 convention; UWorld-style slots render the same case as a full vignette.
     if (format === "ehr" && style === "uworld") format = formats.includes("vignette") ? "vignette" : formats.find((f) => f !== "ehr") ?? "vignette";
-    slots.push({ slot: i + 1, factId: fact.id, style, format, granularity: g });
+    slots.push({ slot: i + 1, factId: fact.id, style, format, granularity: g, exam: "step1" });
   }
   return slots;
+}
+
+// ---------- Step 2 CK ----------
+
+const TASK_FACT_PREFERENCE: Record<PhysicianTask, FactKind[]> = {
+  diagnosis: ["mimic", "management", "threshold", "contraindication"],
+  management: ["management", "contraindication", "mimic"],
+  prevention: ["threshold"],
+  ethics: [],
+  safety: [],
+  ebm: ["management", "contraindication"],
+};
+
+const GAP_FILL_BRIEF: Record<PhysicianTask, string> = {
+  diagnosis: "A high-yield Step 2 CK diagnosis item (close clinical mimics; best initial vs most accurate test).",
+  management: "A high-yield Step 2 CK next-best-step item with stability and contraindication pivots.",
+  prevention:
+    "A health-maintenance item: a current USPSTF grade A/B screening recommendation, an ACIP immunization, a surveillance interval, or the most significant modifiable risk factor. State the guideline basis in the explanation.",
+  ethics:
+    "A clinical ethics/professionalism scenario: decision-making capacity, surrogate hierarchy, adolescent confidentiality, informed consent/refusal, advance directives, or breaking bad news. Options are things the physician says or does.",
+  safety:
+    "A patient-safety / quality-improvement scenario: root cause analysis, FMEA, PDSA, Swiss cheese model, human-factors forcing functions vs education, near miss vs adverse event, or error disclosure. Options are system actions.",
+  ebm: "A pharmaceutical advertisement or trial abstract for a FICTIONAL drug, with numbers that support 2 linked biostatistics/EBM questions.",
+};
+
+let synthCounter = 0;
+function gapFillFact(task: PhysicianTask, discipline: Discipline | undefined, hint?: ExtractedFact): ExtractedFact {
+  synthCounter++;
+  const kind: FactKind = task === "prevention" ? "threshold" : task === "diagnosis" ? "mimic" : "management";
+  return {
+    id: `gap_${task}_${synthCounter}_${Date.now().toString(36)}`,
+    kind,
+    title: hint && task === "ebm" ? `Drug ad / abstract — ${hint.title}` : `Blueprint gap-fill: ${TASK_SHORT[task]}${discipline ? ` (${discipline})` : ""}`,
+    fact: `${GAP_FILL_BRIEF[task]}${hint && task === "ebm" ? ` Clinical context: ${hint.fact}` : ""}${discipline ? ` Discipline: ${discipline}.` : ""} Choose a scenario that is not already covered in this block.`,
+    yieldTag: task === "ethics" || task === "safety" || task === "ebm" ? "Behavioral/Ethics" : "Pathophys",
+    system: hint?.system ?? "Multisystem",
+    selected: true,
+    starred: false,
+    discipline,
+  };
+}
+
+function allocateStep2(
+  facts: ExtractedFact[],
+  settings: Pick<BlockSettings, "count" | "uworldPercent" | "formats" | "step2">,
+  seed: number,
+): BlueprintSlot[] {
+  const rnd = mulberry32(seed);
+  const cfg = settings.step2 ?? { taskMix: "official", discipline: "all", injectEthicsQI: true };
+  const selected = facts.filter((f) => f.selected);
+  const n = Math.max(1, Math.min(40, Math.round(settings.count)));
+  const fixedDiscipline = cfg.discipline === "all" ? undefined : cfg.discipline;
+
+  // Linked drug-ad / abstract sets take 2 questions each.
+  // Drug-ad sets belong to the full-exam mix, not to targeted drills (diagnosis-only, QI/ethics…).
+  const wantSets = settings.formats.includes("abstract") && n >= 3 && (cfg.taskMix === "official" || cfg.taskMix === "nbsim");
+  const sets = wantSets ? Math.max(1, Math.round(n / 10)) : 0;
+  const m = n - sets * 2;
+
+  // Task weights
+  const preset = TASK_MIX_PRESETS[cfg.taskMix] ?? TASK_MIX_PRESETS.official;
+  const weights: Partial<Record<PhysicianTask, number>> = { ...preset.weights };
+  const hasThreshold = selected.some((f) => f.kind === "threshold");
+  if (cfg.taskMix === "official" && !cfg.injectEthicsQI && selected.length) {
+    delete weights.ethics;
+    delete weights.safety;
+    if (!hasThreshold) delete weights.prevention;
+  }
+  if (!selected.length && cfg.taskMix !== "qi_ethics" && !Object.keys(weights).length) weights.diagnosis = 1;
+  const tasks = shuffle(apportion<PhysicianTask>(m, weights), rnd);
+
+  const pools = new Map<FactKind, ExtractedFact[]>();
+  const take = (kinds: FactKind[]): ExtractedFact | undefined => {
+    for (const k of kinds) {
+      const all = selected.filter((f) => f.kind === k);
+      if (!all.length) continue;
+      if (!pools.get(k)?.length) pools.set(k, [...all.filter((f) => f.starred), ...shuffle(all.filter((f) => !f.starred), rnd)]);
+      return pools.get(k)!.shift();
+    }
+    return undefined;
+  };
+  const anyFact = () => take(["management", "mimic", "contraindication", "threshold"]);
+
+  const uworldCount = Math.round((n * settings.uworldPercent) / 100);
+  const styles = spread<ItemStyle>(m + sets, Math.round((uworldCount * (m + sets)) / n), "uworld", "free120", rnd);
+  const formats = settings.formats.filter((f) => f === "vignette" || f === "ehr");
+  if (!formats.length) formats.push("vignette");
+  const formatCycle = shuffle(formats, rnd);
+
+  const slots: BlueprintSlot[] = [];
+  tasks.forEach((task, i) => {
+    const prefs = TASK_FACT_PREFERENCE[task];
+    let fact = prefs.length ? take(prefs) : undefined;
+    // Diagnosis/management slots fall back to any note before inventing content.
+    if (!fact && (task === "diagnosis" || task === "management")) fact = anyFact();
+    const style = styles[i];
+    let format = formatCycle[i % formatCycle.length];
+    if (format === "ehr" && style === "uworld" && formats.includes("vignette")) format = "vignette";
+    const synthetic = fact ? undefined : gapFillFact(task, fixedDiscipline);
+    const f = fact ?? synthetic!;
+    slots.push({
+      slot: 0,
+      factId: f.id,
+      style,
+      format,
+      granularity: f.kind,
+      exam: "step2ck",
+      task,
+      discipline: fixedDiscipline ?? fact?.discipline,
+      ...(synthetic ? { syntheticFact: synthetic } : {}),
+    });
+  });
+  for (let k = 0; k < sets; k++) {
+    const hint = selected.find((f) => f.kind === "management" || f.kind === "contraindication");
+    const synthetic = gapFillFact("ebm", fixedDiscipline, hint);
+    slots.push({
+      slot: 0,
+      factId: synthetic.id,
+      style: styles[m + k] ?? "free120",
+      format: "abstract",
+      granularity: synthetic.kind,
+      exam: "step2ck",
+      task: "ebm",
+      discipline: fixedDiscipline,
+      syntheticFact: synthetic,
+    });
+  }
+  return shuffle(slots, rnd).map((s, i) => ({ ...s, slot: i + 1 }));
+}
+
+/** How many questions a slot produces (linked sets produce 2). */
+export function slotQuestionCount(s: BlueprintSlot): number {
+  return s.format === "abstract" ? 2 : 1;
 }

@@ -4,8 +4,8 @@ import "./globals.css";
 import { AppShell } from "@/components/AppShell";
 
 export const metadata: Metadata = {
-  title: "FA → Step 1 QBank",
-  description: "Local-first USMLE Step 1 question creator and exam simulator built from First Aid.",
+  title: "USMLE QBank Studio",
+  description: "Local-first USMLE Step 1 & Step 2 CK question creator, exam simulator and Socratic tutor.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

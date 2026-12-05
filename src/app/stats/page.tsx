@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { btn, card } from "@/components/ui/buttons";
 import { getAll } from "@/lib/db/qbankDb";
-import { buildAttempts, summarize, summarizeSrs, weakness, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
+import { buildAttempts, summarize, summarizeSrs, weakness, type Attempt, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
+import { useExam } from "@/lib/exam";
+import { EXAM_LABELS, examOf, type Exam, type Session } from "@/lib/types";
 
 function pctColor(p: number) {
   if (p >= 75) return "bg-app-good";
@@ -78,28 +80,44 @@ function Trend({ daily }: { daily: StatsSummary["daily"] }) {
 }
 
 export default function StatsPage() {
-  const [stats, setStats] = useState<StatsSummary | null>(null);
+  const globalExam = useExam();
+  const [exam, setExam] = useState<Exam | "all">(globalExam);
+  const [data, setData] = useState<{ attempts: Attempt[]; sessions: Session[] } | null>(null);
   const [srs, setSrs] = useState<SrsSummary | null>(null);
+  useEffect(() => setExam(globalExam), [globalExam]);
 
   useEffect(() => {
     void (async () => {
       const [sessions, questions, cards, logs] = await Promise.all([getAll("sessions"), getAll("questions"), getAll("cards"), getAll("reviewLogs")]);
       const map = new Map(questions.map((q) => [q.id, q]));
-      setStats(summarize(buildAttempts(sessions, map), sessions));
+      setData({ attempts: buildAttempts(sessions, map), sessions });
       setSrs(summarizeSrs(cards, logs));
     })();
   }, []);
 
+  const stats: StatsSummary | null = useMemo(() => {
+    if (!data) return null;
+    return summarize(exam === "all" ? data.attempts : data.attempts.filter((a) => examOf(a.q) === exam), data.sessions);
+  }, [data, exam]);
+
   const weakSystems = useMemo(() => (stats ? stats.bySystem.filter((b) => b.total >= 2).slice(0, 3) : []), [stats]);
+  const examPicker = (
+    <select className="rounded-lg border border-app-border bg-app-surface px-2 py-1.5 text-sm" value={exam} onChange={(e) => setExam(e.target.value as Exam | "all")} aria-label="Exam">
+      <option value="step1">{EXAM_LABELS.step1}</option>
+      <option value="step2ck">{EXAM_LABELS.step2ck}</option>
+      <option value="all">Both exams</option>
+    </select>
+  );
 
   if (!stats || !srs) return <p className="text-app-muted">Loading…</p>;
 
   if (!stats.totalAnswered) {
     return (
       <div className={`${card} p-10 text-center`}>
-        <h1 className="text-xl font-semibold">No statistics yet</h1>
+        <div className="mb-3 flex justify-center">{examPicker}</div>
+        <h1 className="text-xl font-semibold">No {exam === "all" ? "" : EXAM_LABELS[exam] + " "}statistics yet</h1>
         <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, yield type and First Aid topic shows up here.</p>
-        <Link href="/exam?id=demo_cardio_renal" className={`${btn.primary} mt-4`}>
+        <Link href={exam === "step2ck" ? "/exam?id=demo_step2ck" : "/exam?id=demo_cardio_renal"} className={`${btn.primary} mt-4`}>
           Try the demo block
         </Link>
       </div>
@@ -116,9 +134,12 @@ export default function StatsPage() {
             Weakest areas first (ranked by accuracy, adjusted for how many questions you have seen).
           </p>
         </div>
-        <Link href="/create?weak=1" className={btn.primary}>
-          Generate a block on my weak topics
-        </Link>
+        <div className="flex items-center gap-2">
+          {examPicker}
+          <Link href={`/create?weak=1${exam !== "all" ? `&exam=${exam}` : ""}`} className={btn.primary}>
+            Generate a block on my weak topics
+          </Link>
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -188,9 +209,11 @@ export default function StatsPage() {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
+        {stats.byTask.length > 0 && <BucketBars title="Step 2 CK physician tasks" rows={stats.byTask} />}
+        {stats.byDiscipline.length > 0 && <BucketBars title="Step 2 CK disciplines (shelves)" rows={stats.byDiscipline} />}
         <BucketBars title="By organ system" rows={stats.bySystem} />
-        <BucketBars title="By discipline (yield tag)" rows={stats.byYield} />
-        <BucketBars title="Niche pearls vs core mechanisms" rows={stats.byGranularity} />
+        {exam !== "step2ck" && <BucketBars title="By discipline (yield tag)" rows={stats.byYield} />}
+        <BucketBars title={exam === "step2ck" ? "By decision-point type" : "Niche pearls vs core mechanisms"} rows={stats.byGranularity} />
         <BucketBars title="By question style & format" rows={[...stats.byStyle, ...stats.byFormat]} />
       </div>
 

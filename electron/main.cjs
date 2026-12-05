@@ -12,6 +12,10 @@ protocol.registerSchemesAsPrivileged([
 
 const OUT = path.join(__dirname, "..", "out");
 
+// Keep using the original data folder so questions, notes and review history survive the rename
+// from "FA Step 1 QBank" to "USMLE QBank Studio".
+app.setPath("userData", path.join(app.getPath("appData"), "FA Step 1 QBank"));
+
 function resolveFile(urlPath) {
   const clean = decodeURIComponent(urlPath.split("?")[0]);
   let file = path.normalize(path.join(OUT, clean));
@@ -29,7 +33,7 @@ function createWindow() {
     height: 920,
     minWidth: 960,
     minHeight: 640,
-    title: "FA Step 1 QBank",
+    title: "USMLE QBank Studio",
     backgroundColor: "#f4f6f9",
     autoHideMenuBar: true,
     webPreferences: {

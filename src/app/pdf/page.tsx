@@ -119,8 +119,8 @@ export default function PdfLibraryPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">First Aid PDF</h1>
-          <p className="mt-1 text-sm text-app-muted">Add the whole book once. Every page is indexed locally so you can search it, read it, and send pages to the question generator.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">PDF library</h1>
+          <p className="mt-1 text-sm text-app-muted">Add whole books once (First Aid, White Coat Companion, Mehlman PDFs…). Every page is indexed locally so you can search it, read it, and send pages to the question generator.</p>
         </div>
         {docs.length > 1 && (
           <select className={`${inputBase} w-auto`} value={docId ?? ""} onChange={(e) => setDocId(e.target.value)}>

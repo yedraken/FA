@@ -1,6 +1,6 @@
 // Stage 1 — First Aid fact & concept miner (text and/or page images).
 
-import { ORGAN_SYSTEMS, YIELD_TAGS } from "../../types";
+import { ORGAN_SYSTEMS, YIELD_TAGS, type Exam } from "../../types";
 import { JSON_ONLY } from "./nbmeRules";
 
 export const EXTRACTOR_SYSTEM = `
@@ -36,11 +36,12 @@ Output JSON shape:
 ${JSON_ONLY}
 `.trim();
 
-export function extractorPrompt(text: string, imageCount: number, chunkLabel?: string): string {
+export function extractorPrompt(text: string, imageCount: number, chunkLabel?: string, exam: Exam = "step1"): string {
+  const step2 = exam === "step2ck";
   const parts: string[] = [];
-  if (chunkLabel) parts.push(`This is ${chunkLabel} of a longer First Aid excerpt. Extract only from this part.`);
-  if (imageCount) parts.push(`${imageCount} First Aid page image(s) are attached. Read every table, figure and margin note.`);
-  if (text.trim()) parts.push(`First Aid text:\n"""\n${text.trim()}\n"""`);
-  parts.push("Extract every testable big concept and niche pearl as JSON.");
+  if (chunkLabel) parts.push(`This is ${chunkLabel} of a longer ${step2 ? "set of notes" : "First Aid excerpt"}. Extract only from this part.`);
+  if (imageCount) parts.push(`${imageCount} ${step2 ? "image(s) (algorithms, flowcharts, tables, notes)" : "First Aid page image(s)"} are attached. Read every table, figure, arrow and margin note.`);
+  if (text.trim()) parts.push(`${step2 ? "Source notes (each source is labelled)" : "First Aid text"}:\n"""\n${text.trim()}\n"""`);
+  parts.push(step2 ? "Extract every management branch, close mimic, contraindication override and threshold as JSON." : "Extract every testable big concept and niche pearl as JSON.");
   return parts.join("\n\n");
 }

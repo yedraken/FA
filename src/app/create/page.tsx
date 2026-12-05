@@ -6,10 +6,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { FactSelector } from "@/components/ingestion/FactSelector";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
+import { SourceTray, combineSnippets, newSnippet, type SourceSnippet } from "@/components/ingestion/SourceTray";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
-import { btn, card, input } from "@/components/ui/buttons";
+import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
-import { blueprint as runBlueprintStage, extract as runExtract, extractionChunkSize, write as writeOne } from "@/lib/ai/service";
+import { blueprint as runBlueprintStage, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
+import { slotFact } from "@/lib/ai/schemas";
+import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
+import { useExam } from "@/lib/exam";
 import type { ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
@@ -17,25 +21,34 @@ import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/q
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { buildAttempts, summarize } from "@/lib/stats";
-import type { Block, BlockSettings, ExtractedFact, ItemFormat, Question, Source } from "@/lib/types";
+import { EXAM_LABELS, examOf, examOfKind, type Block, type BlockSettings, type Discipline, type Exam, type ExtractedFact, type ItemFormat, type Question, type Source, type TaskMixPreset } from "@/lib/types";
 import { chunkText, mapLimit } from "@/lib/util/async";
 import { uid } from "@/lib/util/id";
 
-type Tab = "text" | "pdf" | "images";
+type Tab = "text" | "pdf" | "images" | "topic";
 const VISION_PAGES_PER_CALL = 3;
 
-const FORMAT_OPTIONS: { id: ItemFormat; label: string; hint: string }[] = [
-  { id: "vignette", label: "Standard vignette", hint: "Classic NBME clinical stem" },
-  { id: "ehr", label: "Free 120 EHR chart tabs", hint: "H&P / Vitals / Labs tabs (Free 120 style items)" },
-  { id: "arrow", label: "Arrow physiology tables", hint: "↑ / ↓ / ↔ rows" },
-  { id: "experimental", label: "Experimental bench stems", hint: "Knockouts, infusions, cell culture" },
-];
+const FORMAT_OPTIONS: Record<Exam, { id: ItemFormat; label: string; hint: string }[]> = {
+  step1: [
+    { id: "vignette", label: "Standard vignette", hint: "Classic NBME clinical stem" },
+    { id: "ehr", label: "Free 120 EHR chart tabs", hint: "H&P / Vitals / Labs tabs (Free 120 style items)" },
+    { id: "arrow", label: "Arrow physiology tables", hint: "↑ / ↓ / ↔ rows" },
+    { id: "experimental", label: "Experimental bench stems", hint: "Knockouts, infusions, cell culture" },
+  ],
+  step2ck: [
+    { id: "vignette", label: "Standard vignette", hint: "Lean CMS / shelf-style clinical stem" },
+    { id: "ehr", label: "Multi-tab EHR chart", hint: "ED triage / vital-sign trend / labs & imaging / home meds" },
+    { id: "abstract", label: "Drug ad / abstract sets", hint: "Split-screen stimulus + 2 linked biostats/EBM questions" },
+  ],
+};
+
+const DEFAULT_FORMATS: Record<Exam, ItemFormat[]> = { step1: ["vignette", "ehr", "arrow"], step2ck: ["vignette", "ehr", "abstract"] };
 
 interface SlotStatus {
   plan: BlueprintPlan;
   state: "queued" | "writing" | "done" | "error";
   error?: string;
-  questionId?: string;
+  questionIds?: string[];
   repaired?: boolean;
 }
 
@@ -44,7 +57,11 @@ function dataUrlToPart(dataUrl: string): ImagePart {
   return { mimeType: m?.[1] ?? "image/png", base64: m?.[2] ?? "" };
 }
 
-function blendLabel(v: number) {
+function blendLabel(v: number, step2 = false) {
+  if (step2) {
+    if (v <= 10) return "100% NBME Free 120 / CMS";
+    if (v >= 90) return "100% UWorld learning style";
+  }
   if (v <= 10) return "100% Free 120 concise";
   if (v >= 90) return "100% UWorld 3rd-order";
   if (v >= 40 && v <= 60) return "Balanced hybrid";
@@ -60,8 +77,12 @@ function granLabel(v: number) {
 export default function CreatePage() {
   const router = useRouter();
   const ai = useAiSettings();
+  const exam = useExam();
   const [tab, setTab] = useState<Tab>("text");
-  const [text, setText] = useState("");
+  const [snippets, setSnippets] = useState<SourceSnippet[]>(() => [newSnippet("step1")]);
+  const text = useMemo(() => combineSnippets(snippets), [snippets]);
+  const [topic, setTopic] = useState("");
+  const [topicDiscipline, setTopicDiscipline] = useState<Discipline | "">("");
   const [pdfPick, setPdfPick] = useState<PdfPick>({ docId: null, pages: [], vision: false });
   const [images, setImages] = useState<PastedImage[]>([]);
 
@@ -75,10 +96,19 @@ export default function CreatePage() {
     count: 10,
     uworldPercent: 50,
     nichePercent: 50,
-    formats: ["vignette", "ehr", "arrow"],
+    formats: DEFAULT_FORMATS.step1,
     mode: "tutor",
     llmReview: true,
+    exam: "step1",
+    step2: { taskMix: "official", discipline: "all", injectEthicsQI: true },
   });
+
+  // Switching exam swaps the extraction schema, categories and formats.
+  useEffect(() => {
+    setSettings((s) => (s.exam === exam ? s : { ...s, exam, formats: DEFAULT_FORMATS[exam] }));
+    setFacts((fs) => fs.filter((f) => examOfKind(f.kind) === exam));
+    setSnippets((sn) => sn.map((x) => (x.text.trim() ? x : { ...x, kind: newSnippet(exam).kind })));
+  }, [exam]);
   const [blockTitle, setBlockTitle] = useState("");
   const [phase, setPhase] = useState<"idle" | "blueprint" | "writing" | "done">("idle");
   const [genError, setGenError] = useState<string | null>(null);
@@ -96,14 +126,28 @@ export default function CreatePage() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("weak") === "1") {
       void (async () => {
-        const [sessions, qs] = await Promise.all([getAll("sessions"), getAll("questions")]);
+        const [sessions, all] = await Promise.all([getAll("sessions"), getAll("questions")]);
+        const want = (params.get("exam") as Exam | null) ?? null;
+        const qs = want ? all.filter((q) => examOf(q) === want) : all;
         const map = new Map(qs.map((q) => [q.id, q]));
         const sum = summarize(buildAttempts(sessions, map), sessions);
         const byTitle = new Map(qs.map((q) => [q.sourceFact.title, q]));
         const weak: ExtractedFact[] = sum.weakestTopics.slice(0, 15).flatMap((t) => {
           const q = byTitle.get(t.key);
           return q
-            ? [{ id: uid("fact"), kind: q.granularity, title: q.sourceFact.title, fact: q.sourceFact.fact, yieldTag: q.yieldTag, system: q.system, selected: true, starred: true }]
+            ? [
+                {
+                  id: uid("fact"),
+                  kind: q.granularity,
+                  title: q.sourceFact.title,
+                  fact: q.sourceFact.fact,
+                  yieldTag: q.yieldTag,
+                  system: q.system,
+                  selected: true,
+                  starred: true,
+                  ...(q.discipline ? { discipline: q.discipline } : {}),
+                },
+              ]
             : [];
         });
         if (weak.length) {
@@ -118,6 +162,29 @@ export default function CreatePage() {
   const keyed = hasKey(ai);
   const selectedCount = facts.filter((f) => f.selected).length;
   const canExtract = keyed && !extracting && (text.trim().length > 40 || pdfPick.pages.length > 0 || images.length > 0);
+  const step2 = exam === "step2ck";
+  // Step 2 CK can build a block purely from the blueprint (no notes): every slot is gap-filled.
+  const canGenerate = keyed && settings.formats.length > 0 && (selectedCount > 0 || step2);
+
+  // ---------- Topic / blueprint-only mode ----------
+  const planTopic = async () => {
+    if (!topic.trim()) return;
+    setExtractErrors([]);
+    setExtracting({ done: 0, total: 1 });
+    try {
+      const r = await topicPlan(topic, exam, topicDiscipline || undefined);
+      const merged = mergeFacts([facts, r.facts]);
+      setFacts(merged);
+      const title = sourceTitle || r.sourceTitle || topic.slice(0, 80);
+      setSourceTitle(title);
+      if (!blockTitle) setBlockTitle(title);
+      if (step2 && topicDiscipline) setSettings((s) => ({ ...s, step2: { ...s.step2!, discipline: topicDiscipline } }));
+    } catch (e) {
+      setExtractErrors([(e as Error).message]);
+    } finally {
+      setExtracting(null);
+    }
+  };
 
   // ---------- Stage 1 ----------
   const extract = async () => {
@@ -162,7 +229,7 @@ export default function CreatePage() {
     const errors: string[] = [];
     const results = await mapLimit(jobs, 3, async (job) => {
       try {
-        return await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined });
+        return await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam);
       } catch (e) {
         errors.push(`${job.label || "Extraction"}: ${(e as Error).message}`);
         return null;
@@ -174,7 +241,7 @@ export default function CreatePage() {
     setExtractErrors(errors);
     const ok = results.filter((r): r is NonNullable<typeof r> => !!r);
     if (!ok.length) return;
-    const merged = mergeFacts([facts.filter((f) => f.custom), ...ok.map((r) => r.facts)]);
+    const merged = mergeFacts([facts.filter((f) => f.custom || f.sourceLabel === "Topic mode"), ...ok.map((r) => r.facts)]);
     setFacts(merged);
     const title = sourceTitle || ok[0].sourceTitle;
     setSourceTitle(title);
@@ -186,7 +253,7 @@ export default function CreatePage() {
 
   // ---------- Stages 2–4 ----------
   const writeSlot = async (s: SlotStatus, index: number, signal: AbortSignal) => {
-    const fact = facts.find((f) => f.id === s.plan.factId);
+    const fact = slotFact(s.plan, facts);
     if (!fact) {
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "error", error: "Fact no longer exists" } : x)));
       return;
@@ -196,10 +263,10 @@ export default function CreatePage() {
       const r = await writeOne(s.plan, fact, settings.llmReview);
       if (signal.aborted) return;
       const block = blockRef.current!;
-      const q: Question = { ...r.question, blockId: block.id };
-      block.questionIds = [...block.questionIds, q.id];
-      await saveBlockWithQuestions({ ...block }, [q]);
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "done", questionId: q.id, repaired: r.repaired } : x)));
+      const qs: Question[] = r.questions.map((x) => ({ ...x, blockId: block.id }));
+      block.questionIds = [...block.questionIds, ...qs.map((q) => q.id)];
+      await saveBlockWithQuestions({ ...block }, qs);
+      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "done", questionIds: qs.map((q) => q.id), repaired: r.repaired } : x)));
     } catch (e) {
       if (signal.aborted) return;
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "error", error: (e as Error).message } : x)));
@@ -212,16 +279,17 @@ export default function CreatePage() {
     abortRef.current = ctrl;
     setPhase("blueprint");
     try {
-      const plans = await runBlueprintStage(facts.filter((f) => f.selected), settings);
+      const plans = await runBlueprintStage(facts.filter((f) => f.selected), { ...settings, exam });
       if (ctrl.signal.aborted) return;
       const block: Block = {
         id: uid("blk"),
         title: blockTitle.trim() || sourceTitle || "Untitled block",
         createdAt: Date.now(),
         questionIds: [],
-        settings,
+        settings: { ...settings, exam },
         sourceId: sourceId ?? undefined,
         kind: "generated",
+        exam,
       };
       blockRef.current = block;
       await saveBlockWithQuestions(block, []);
@@ -246,30 +314,35 @@ export default function CreatePage() {
     const block = blockRef.current;
     if (!block) return;
     // Re-read questions so the saved block order matches slot order.
-    const done = slots.filter((s) => s.questionId).map((s) => s.questionId!);
+    const done = slots.flatMap((s) => s.questionIds ?? []);
     const qs = await getQuestions(done);
     await saveBlockWithQuestions({ ...block, questionIds: qs.map((q) => q.id) }, []);
     router.push(`/exam?id=${block.id}`);
   };
 
-  const doneCount = slots.filter((s) => s.state === "done").length;
+  const doneCount = slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
   const failed = slots.filter((s) => s.state === "error").length;
   const busy = phase === "blueprint" || phase === "writing";
 
   const inputSummary = useMemo(() => {
     const parts: string[] = [];
-    if (text.trim()) parts.push(`${text.trim().split(/\s+/).length.toLocaleString()} words of text`);
+    const filled = snippets.filter((x) => x.text.trim()).length;
+    if (text.trim()) parts.push(`${filled > 1 ? `${filled} sources · ` : ""}${text.trim().split(/\s+/).length.toLocaleString()} words of text`);
     if (pdfPick.pages.length) parts.push(`${pdfPick.pages.length} PDF page(s)${pdfPick.vision ? " (vision)" : ""}`);
     if (images.length) parts.push(`${images.length} screenshot(s)`);
     return parts.join(" · ");
-  }, [text, pdfPick, images]);
+  }, [text, snippets, pdfPick, images]);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Create a block from First Aid</h1>
-          <p className="mt-1 text-sm text-app-muted">1 · Add First Aid content → 2 · Extract testable facts → 3 · Configure → 4 · Generate</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Create a {EXAM_LABELS[exam]} block</h1>
+          <p className="mt-1 text-sm text-app-muted">
+            {step2
+              ? "1 · Add notes from any resource (or just a topic) → 2 · Extract decision points → 3 · Blueprint → 4 · Generate"
+              : "1 · Add First Aid content → 2 · Extract testable facts → 3 · Configure → 4 · Generate"}
+          </p>
         </div>
         {!keyed && (
           <button className={btn.primary} onClick={openSettings}>
@@ -281,12 +354,13 @@ export default function CreatePage() {
       {/* Step 1 */}
       <section className={`${card} p-5`}>
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <h2 className="mr-3 text-base font-semibold">1 · First Aid content</h2>
+          <h2 className="mr-3 text-base font-semibold">1 · {step2 ? "Sources" : "First Aid content"}</h2>
           {(
             [
-              ["text", "Paste text"],
+              ["text", step2 ? "Paste notes" : "Paste text"],
               ["pdf", "PDF pages"],
-              ["images", "Screenshots"],
+              ["images", step2 ? "Screenshots / flowcharts" : "Screenshots"],
+              ["topic", step2 ? "Topic / blueprint only" : "Topic only"],
             ] as [Tab, string][]
           ).map(([id, label]) => (
             <button
@@ -300,20 +374,43 @@ export default function CreatePage() {
             </button>
           ))}
         </div>
-        {tab === "text" && (
-          <textarea
-            className={`${input} min-h-56 font-mono text-[13px] leading-relaxed`}
-            placeholder={"Paste First Aid sections, bullet lists or your weak-area notes…\n\ne.g. RENAL — Diuretics: site of action…"}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-          />
+        {tab === "text" && <SourceTray exam={exam} snippets={snippets} onChange={setSnippets} />}
+        {tab === "topic" && (
+          <div className="space-y-3">
+            <p className="text-sm text-app-muted">
+              {step2
+                ? "No notes handy? Name a topic or shelf area and the model drafts the decision points from current guidelines. Or skip this entirely: with no facts, Generate builds a pure blueprint block (gap-filled across the physician tasks) for the shelf you pick below."
+                : "Name a topic and the model lists the First Aid facts to test from its own knowledge."}
+            </p>
+            <textarea
+              className={`${input} min-h-24`}
+              placeholder={step2 ? "e.g. OB/GYN shelf — third-trimester bleeding + prenatal screening" : "e.g. Lysosomal storage diseases"}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              {step2 && (
+                <select className={`${inputBase} w-auto`} value={topicDiscipline} onChange={(e) => setTopicDiscipline(e.target.value as Discipline | "")} aria-label="Discipline">
+                  <option value="">Any discipline</option>
+                  {STEP2_DISCIPLINES.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button className={btn.primary} onClick={() => void planTopic()} disabled={!keyed || !topic.trim() || !!extracting}>
+                {extracting ? "Planning…" : step2 ? "Draft decision points" : "Draft testable facts"}
+              </button>
+            </div>
+          </div>
         )}
         {tab === "pdf" && <PdfRangePicker value={pdfPick} onChange={setPdfPick} />}
         {tab === "images" && <ImageDropzone images={images} onChange={setImages} active={tab === "images"} />}
 
-        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-app-border pt-4">
+        <div className={`mt-4 flex flex-wrap items-center gap-3 border-t border-app-border pt-4 ${tab === "topic" ? "hidden" : ""}`}>
           <button className={btn.primary} onClick={extract} disabled={!canExtract}>
-            {extracting ? `Extracting… ${extracting.done}/${extracting.total}` : "Extract testable facts"}
+            {extracting ? `Extracting… ${extracting.done}/${extracting.total}` : step2 ? "Extract decision points" : "Extract testable facts"}
           </button>
           <span className="text-sm text-app-muted">{inputSummary || "Add content from any tab — they are combined."}</span>
         </div>
@@ -330,19 +427,25 @@ export default function CreatePage() {
       {facts.length > 0 && (
         <section className={`${card} p-5`}>
           <div className="mb-4 flex flex-wrap items-baseline gap-3">
-            <h2 className="text-base font-semibold">2 · Testable facts</h2>
+            <h2 className="text-base font-semibold">2 · {step2 ? "Decision points" : "Testable facts"}</h2>
             <span className="text-sm text-app-muted">
               Click a chip to include/exclude, ★ to force it into the block, ⓘ to edit. {selectedCount} selected.
             </span>
           </div>
-          <FactSelector facts={facts} onChange={setFacts} />
+          <FactSelector facts={facts} onChange={setFacts} exam={exam} />
         </section>
       )}
 
       {/* Step 3 */}
-      {facts.length > 0 && (
+      {(facts.length > 0 || step2) && (
         <section className={`${card} p-5`}>
-          <h2 className="mb-4 text-base font-semibold">3 · Block configuration</h2>
+          <h2 className="mb-1 text-base font-semibold">3 · {step2 ? "Blueprint & block configuration" : "Block configuration"}</h2>
+          {step2 && facts.length === 0 && (
+            <p className="mb-4 text-sm text-app-muted">
+              No notes yet — this block will be built purely from the Step 2 CK blueprint for the task mix and discipline you choose (great for shelf practice). Add notes or a topic above to anchor it.
+            </p>
+          )}
+          {!(step2 && facts.length === 0) && <div className="mb-3" />}
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="space-y-5">
               <label className="block text-sm">
@@ -357,15 +460,62 @@ export default function CreatePage() {
               </label>
               <label className="block text-sm">
                 <span className="mb-1 flex justify-between font-medium">
-                  Style blend <span className="text-app-muted">{blendLabel(settings.uworldPercent)}</span>
+                  Style blend <span className="text-app-muted">{blendLabel(settings.uworldPercent, step2)}</span>
                 </span>
                 <input type="range" min={0} max={100} step={10} value={settings.uworldPercent} onChange={(e) => setSettings({ ...settings, uworldPercent: Number(e.target.value) })} className="w-full" />
                 <span className="flex justify-between text-xs text-app-muted">
-                  <span>Free 120 concise</span>
-                  <span>UWorld 3rd-order</span>
+                  <span>{step2 ? "NBME Free 120 / CMS exam sim" : "Free 120 concise"}</span>
+                  <span>{step2 ? "UWorld learning style" : "UWorld 3rd-order"}</span>
                 </span>
               </label>
-              <label className="block text-sm">
+              {step2 && (
+                <>
+                  <label className="block text-sm">
+                    <span className="mb-1 block font-medium">Physician task mix</span>
+                    <select
+                      className={input}
+                      value={settings.step2!.taskMix}
+                      onChange={(e) => setSettings({ ...settings, step2: { ...settings.step2!, taskMix: e.target.value as TaskMixPreset } })}
+                    >
+                      {(Object.keys(TASK_MIX_PRESETS) as TaskMixPreset[]).map((k) => (
+                        <option key={k} value={k}>
+                          {TASK_MIX_PRESETS[k].label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="mt-1 block text-xs text-app-muted">{TASK_MIX_PRESETS[settings.step2!.taskMix].hint}</span>
+                  </label>
+                  <label className="block text-sm">
+                    <span className="mb-1 block font-medium">Shelf discipline</span>
+                    <select
+                      className={input}
+                      value={settings.step2!.discipline}
+                      onChange={(e) => setSettings({ ...settings, step2: { ...settings.step2!, discipline: e.target.value as Discipline | "all" } })}
+                    >
+                      <option value="all">All — full Step 2 CK mixed mode</option>
+                      {STEP2_DISCIPLINES.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label} shelf (CMS style) · {d.range[0]}–{d.range[1]}% of Step 2 CK
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className={`flex items-start gap-2 text-sm ${settings.step2!.taskMix !== "official" ? "opacity-50" : ""}`}>
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      disabled={settings.step2!.taskMix !== "official"}
+                      checked={settings.step2!.injectEthicsQI}
+                      onChange={(e) => setSettings({ ...settings, step2: { ...settings.step2!, injectEthicsQI: e.target.checked } })}
+                    />
+                    <span>
+                      <span className="font-medium">Auto-inject blueprint Ethics, Patient Safety/QI & screening (≈20%)</span>
+                      <span className="block text-xs text-app-muted">Adds items your notes don&apos;t cover so the block matches real Step 2 CK proportions.</span>
+                    </span>
+                  </label>
+                </>
+              )}
+              <label className={`block text-sm ${step2 ? "hidden" : ""}`}>
                 <span className="mb-1 flex justify-between font-medium">
                   Fact granularity <span className="text-app-muted">{granLabel(settings.nichePercent)}</span>
                 </span>
@@ -380,7 +530,7 @@ export default function CreatePage() {
               <fieldset className="text-sm">
                 <legend className="mb-2 font-medium">Format mix</legend>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {FORMAT_OPTIONS.map((f) => (
+                  {FORMAT_OPTIONS[exam].map((f) => (
                     <label key={f.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-app-border p-2.5 hover:bg-app-bg">
                       <input
                         type="checkbox"
@@ -431,8 +581,8 @@ export default function CreatePage() {
           </div>
 
           <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-app-border pt-4">
-            <button className={btn.primary} onClick={generate} disabled={!keyed || busy || selectedCount === 0 || settings.formats.length === 0}>
-              {phase === "blueprint" ? "Planning blueprint…" : phase === "writing" ? `Writing items… ${doneCount}/${slots.length}` : `Generate ${settings.count} questions`}
+            <button className={btn.primary} onClick={generate} disabled={!canGenerate || busy}>
+              {phase === "blueprint" ? "Planning blueprint…" : phase === "writing" ? `Writing items… ${doneCount}/${settings.count}` : `Generate ${settings.count} questions`}
             </button>
             {busy && (
               <button
@@ -473,17 +623,18 @@ export default function CreatePage() {
           </div>
           <ol className="divide-y divide-app-border rounded-lg border border-app-border">
             {slots.map((s, i) => {
-              const fact = facts.find((f) => f.id === s.plan.factId);
+              const fact = slotFact(s.plan, facts);
               return (
                 <li key={i} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
                   <span className="w-6 text-right tabular-nums text-app-muted">{i + 1}</span>
-                  <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${s.plan.granularity === "niche_pearl" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
-                    {s.plan.granularity === "niche_pearl" ? "Niche" : "Core"}
+                  <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${s.plan.granularity === "niche_pearl" || s.plan.task === "ethics" || s.plan.task === "safety" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
+                    {s.plan.task ? TASK_SHORT[s.plan.task] : s.plan.granularity === "niche_pearl" ? "Niche" : "Core"}
                   </span>
                   <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted">
-                    {s.plan.style === "uworld" ? "UWorld" : "Free 120"} · {s.plan.format}
+                    {s.plan.style === "uworld" ? "UWorld" : step2 ? "Free 120/CMS" : "Free 120"} · {s.plan.format === "abstract" ? "drug ad set (2 Qs)" : s.plan.format}
+                    {s.plan.discipline ? ` · ${s.plan.discipline}` : ""}
                   </span>
-                  <span className="min-w-0 flex-1 truncate">{fact?.title ?? s.plan.testedConcept}</span>
+                  <span className="min-w-0 flex-1 truncate">{fact?.id.startsWith("gap_") ? s.plan.testedConcept || fact.title : fact?.title ?? s.plan.testedConcept}</span>
                   {s.state === "queued" && <span className="text-app-muted">Queued</span>}
                   {s.state === "writing" && <span className="animate-pulse text-app-accent">Writing…</span>}
                   {s.state === "done" && <span className="text-app-good">✓ Ready{s.repaired ? " (critic-repaired)" : ""}</span>}

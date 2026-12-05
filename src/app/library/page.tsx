@@ -8,11 +8,13 @@ import { Modal } from "@/components/ui/Modal";
 import { deleteBlock, deleteOne, getAll, putMany, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
-import { ORGAN_SYSTEMS, type Block, type ExamMode, type Question, type Session } from "@/lib/types";
+import { DISCIPLINES, EXAM_LABELS, ORGAN_SYSTEMS, STEP2_SYSTEMS, examOf, type Block, type Exam, type ExamMode, type PhysicianTask, type Question, type Session } from "@/lib/types";
+import { TASK_SHORT } from "@/lib/data/step2Blueprint";
+import { useExam } from "@/lib/exam";
 import { uid } from "@/lib/util/id";
 
 type StatusFilter = "all" | "missed" | "flagged" | "missed_flagged" | "correct" | "unseen";
-type GranFilter = "all" | "niche_pearl" | "big_concept";
+type GranFilter = "all" | "niche_pearl" | "big_concept" | PhysicianTask;
 
 interface QView {
   q: Question;
@@ -33,6 +35,14 @@ export default function LibraryPage() {
   const [status, setStatus] = useState<StatusFilter>("all");
   const [gran, setGran] = useState<GranFilter>("all");
   const [system, setSystem] = useState("all");
+  const globalExam = useExam();
+  const [examFilter, setExamFilter] = useState<Exam | "all">(globalExam);
+  const [discipline, setDiscipline] = useState("all");
+  useEffect(() => {
+    setExamFilter(globalExam);
+    setGran("all");
+    setSystem("all");
+  }, [globalExam]);
   const [query, setQuery] = useState("");
   const [openQ, setOpenQ] = useState<string | null>(null);
   const [builder, setBuilder] = useState<{ open: boolean; mode: ExamMode; title: string }>({ open: false, mode: "tutor", title: "" });
@@ -83,15 +93,17 @@ export default function LibraryPage() {
       if (status === "missed_flagged" && !(v.everMissed || v.flagged)) return false;
       if (status === "correct" && !v.lastCorrect) return false;
       if (status === "unseen" && v.seen) return false;
-      if (gran !== "all" && v.q.granularity !== gran) return false;
+      if (examFilter !== "all" && examOf(v.q) !== examFilter) return false;
+      if (gran !== "all" && v.q.granularity !== gran && v.q.physicianTask !== gran) return false;
       if (system !== "all" && v.q.system !== system) return false;
+      if (discipline !== "all" && v.q.discipline !== discipline) return false;
       if (needle) {
         const hay = `${v.q.sourceFact.title} ${v.q.leadIn} ${v.q.stem} ${v.q.explanation.educationalObjective}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
     });
-  }, [views, status, gran, system, query]);
+  }, [views, status, gran, system, query, examFilter, discipline]);
 
   const buildBlock = async () => {
     const ids = filtered.map((v) => v.q.id);
@@ -103,6 +115,7 @@ export default function LibraryPage() {
       questionIds: ids.slice(0, 40),
       settings: { count: Math.min(40, ids.length), uworldPercent: 50, nichePercent: 50, formats: ["vignette", "ehr", "arrow"], mode: builder.mode, llmReview: true },
       kind: "review",
+      exam: examFilter !== "all" ? examFilter : examOf(filtered[0]?.q),
     };
     await saveBlockWithQuestions(b, []);
     router.push(`/exam?id=${b.id}`);
@@ -180,11 +193,11 @@ export default function LibraryPage() {
         {loaded && blocks.length === 0 ? (
           <div className="px-5 py-8 text-center text-sm text-app-muted">
             No blocks yet. <Link href="/create" className="text-app-accent underline">Create one</Link> or try the{" "}
-            <Link href="/exam?id=demo_cardio_renal" className="text-app-accent underline">demo block</Link>.
+            <Link href={globalExam === "step2ck" ? "/exam?id=demo_step2ck" : "/exam?id=demo_cardio_renal"} className="text-app-accent underline">demo block</Link>.
           </div>
         ) : (
           <ul className="divide-y divide-app-border">
-            {blocks.map((b) => {
+            {blocks.filter((b) => examFilter === "all" || examOf(b) === examFilter).map((b) => {
               const s = smap.get(b.id);
               const sc = blockScore(b, s, qmap);
               const stateLabel = !s ? "Not started" : s.status === "completed" ? `Completed · ${sc.correct}/${b.questionIds.length} (${Math.round((sc.correct / Math.max(1, b.questionIds.length)) * 100)}%)` : `In progress · ${Object.values(s.items).filter((i) => i.selected).length}/${b.questionIds.length} answered`;
@@ -194,6 +207,7 @@ export default function LibraryPage() {
                     <div className="flex items-center gap-2">
                       <span className="truncate font-medium">{b.title}</span>
                       <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-app-muted">{b.kind}</span>
+                      <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">{EXAM_LABELS[examOf(b)]}</span>
                     </div>
                     <div className="text-xs text-app-muted">
                       {new Date(b.createdAt).toLocaleDateString()} · {b.questionIds.length} questions · {(s?.mode ?? b.settings.mode) === "timed" ? "Timed" : "Tutor"} · {stateLabel}
@@ -237,23 +251,37 @@ export default function LibraryPage() {
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                ["all", "All yields"],
-                ["niche_pearl", "Niche pearls"],
-                ["big_concept", "Big concepts"],
-              ] as [GranFilter, string][]
+            <select className={`${inputBase} w-auto`} value={examFilter} onChange={(e) => setExamFilter(e.target.value as Exam | "all")} aria-label="Exam">
+              <option value="all">Both exams</option>
+              <option value="step1">{EXAM_LABELS.step1}</option>
+              <option value="step2ck">{EXAM_LABELS.step2ck}</option>
+            </select>
+            {(examFilter === "step2ck"
+              ? ([["all", "All tasks"], ...(Object.keys(TASK_SHORT) as PhysicianTask[]).map((t) => [t, TASK_SHORT[t]])] as [GranFilter, string][])
+              : ([
+                  ["all", "All yields"],
+                  ["niche_pearl", "Niche pearls"],
+                  ["big_concept", "Big concepts"],
+                ] as [GranFilter, string][])
             ).map(([id, label]) => (
               <button key={id} className={chip(gran === id)} onClick={() => setGran(id)}>
                 {label}
               </button>
             ))}
-            <select className={`${inputBase} w-auto`} value={system} onChange={(e) => setSystem(e.target.value)}>
+            <select className={`${inputBase} w-auto`} value={system} onChange={(e) => setSystem(e.target.value)} aria-label="System">
               <option value="all">All systems</option>
-              {ORGAN_SYSTEMS.map((s) => (
+              {(examFilter === "step2ck" ? STEP2_SYSTEMS : examFilter === "step1" ? ORGAN_SYSTEMS : [...new Set<string>([...ORGAN_SYSTEMS, ...STEP2_SYSTEMS])]).map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </select>
+            {examFilter === "step2ck" && (
+              <select className={`${inputBase} w-auto`} value={discipline} onChange={(e) => setDiscipline(e.target.value)} aria-label="Discipline">
+                <option value="all">All disciplines</option>
+                {DISCIPLINES.map((d) => (
+                  <option key={d}>{d}</option>
+                ))}
+              </select>
+            )}
             <input className={`${inputBase} w-64`} placeholder="Search questions…" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -279,7 +307,7 @@ export default function LibraryPage() {
                 </span>
                 {v.flagged && <span className="text-app-bad">⚑</span>}
                 <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${v.q.granularity === "niche_pearl" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
-                  {v.q.granularity === "niche_pearl" ? "Niche" : "Core"}
+                  {v.q.physicianTask ? TASK_SHORT[v.q.physicianTask] : v.q.granularity === "niche_pearl" ? "Niche" : "Core"}
                 </span>
                 <span className="min-w-0 flex-1 truncate font-medium">{v.q.sourceFact.title}</span>
                 <span className="text-xs text-app-muted">

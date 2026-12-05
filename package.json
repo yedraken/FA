@@ -1,8 +1,8 @@
 {
-  "name": "fa-step1-qbank",
-  "version": "0.1.0",
+  "name": "usmle-qbank-studio",
+  "version": "0.2.0",
   "private": true,
-  "description": "Local-first USMLE Step 1 question creator and exam simulator built from First Aid content.",
+  "description": "Local-first USMLE Step 1 & Step 2 CK question creator, exam simulator and Socratic tutor.",
   "scripts": {
     "postinstall": "node scripts/copy-pdf-worker.mjs",
     "dev": "next dev",
@@ -42,10 +42,10 @@
   },
   "dependencies": {},
   "main": "electron/main.cjs",
-  "author": "FA Step 1 QBank",
+  "author": "USMLE QBank Studio",
   "build": {
     "appId": "com.fastep1.qbank",
-    "productName": "FA Step 1 QBank",
+    "productName": "USMLE QBank Studio",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -65,7 +65,7 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "artifactName": "FA-Step1-QBank-Setup-${version}.${ext}"
+      "artifactName": "USMLE-QBank-Studio-Setup-${version}.${ext}"
     }
   }
 }

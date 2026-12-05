@@ -4,6 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { QuestionNotes } from "@/components/notes/QuestionNotes";
 import { Markdown } from "@/components/ui/Markdown";
+import { CLINICAL_PIVOTS, TASK_SHORT } from "@/lib/data/step2Blueprint";
+import { FACT_KIND_META, examOf } from "@/lib/types";
 import type { Question } from "@/lib/types";
 
 export function ExplanationPanel({
@@ -19,12 +21,15 @@ export function ExplanationPanel({
   selected?: string;
   inDeck: boolean;
   onAddToDeck: () => void;
-  onSimilar: (count: number) => void;
+  onSimilar: (count: number, pivot?: string) => void;
   similarState: { busy: boolean; error?: string; blockId?: string; made?: number; count?: number };
   onOpenTutor: () => void;
 }) {
   const [showSource, setShowSource] = useState(false);
   const [count, setCount] = useState(3);
+  const step2 = examOf(q) === "step2ck";
+  const [pivot, setPivot] = useState<string>(CLINICAL_PIVOTS[0]);
+  const [customPivot, setCustomPivot] = useState("");
   const correct = !!selected && selected === q.correctChoiceId;
   const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId);
   const ex = q.explanation;
@@ -41,12 +46,23 @@ export function ExplanationPanel({
           {q.format !== "arrow" && correctChoice ? ` — ${correctChoice.text}` : ""}
         </span>
         <span className="ml-auto flex flex-wrap gap-1.5 text-[11px] font-semibold">
-          <span className="rounded bg-ex-bar px-2 py-0.5 text-ex-bar-text">{q.style === "uworld" ? "UWorld 3rd-Order" : q.format === "ehr" ? "Free 120 EHR" : "Free 120"}</span>
-          <span className={`rounded px-2 py-0.5 ${q.granularity === "niche_pearl" ? "bg-amber-200 text-amber-900" : "bg-sky-200 text-sky-900"}`}>
-            {q.granularity === "niche_pearl" ? "Niche FA Pearl" : "Core Mechanism"}
+          <span className="rounded bg-ex-bar px-2 py-0.5 text-ex-bar-text">
+            {step2 ? "Step 2 CK · " : ""}
+            {q.style === "uworld" ? (step2 ? "UWorld" : "UWorld 3rd-Order") : q.format === "ehr" ? "Free 120 EHR" : step2 ? "Free 120 / CMS" : "Free 120"}
           </span>
+          {step2 ? (
+            <>
+              {q.physicianTask && <span className="rounded bg-sky-200 px-2 py-0.5 text-sky-900">{TASK_SHORT[q.physicianTask]}</span>}
+              {q.discipline && <span className="rounded bg-violet-200 px-2 py-0.5 text-violet-900">{q.discipline}</span>}
+            </>
+          ) : (
+            <span className={`rounded px-2 py-0.5 ${q.granularity === "niche_pearl" ? "bg-amber-200 text-amber-900" : "bg-sky-200 text-sky-900"}`}>
+              {q.granularity === "niche_pearl" ? "Niche FA Pearl" : "Core Mechanism"}
+            </span>
+          )}
           <span className="rounded bg-ex-panel px-2 py-0.5 text-ex-muted">
-            {q.system} · {q.yieldTag}
+            {q.system}
+            {step2 ? ` · ${FACT_KIND_META[q.granularity]?.short ?? ""}` : ` · ${q.yieldTag}`}
           </span>
         </span>
       </div>
@@ -71,7 +87,7 @@ export function ExplanationPanel({
         </div>
         <div className="rounded-md border border-ex-border">
           <button className="flex w-full items-center justify-between px-4 py-2 text-left text-sm font-semibold" onClick={() => setShowSource((v) => !v)}>
-            <span>First Aid source anchor · {ex.faFactTag || q.sourceFact.title}</span>
+            <span>{step2 ? "Decision rule / source" : "First Aid source anchor"} · {ex.faFactTag || q.sourceFact.title}</span>
             <span>{showSource ? "▴" : "▾"}</span>
           </button>
           {showSource && (
@@ -90,6 +106,39 @@ export function ExplanationPanel({
               ))}
             </ul>
           </details>
+        )}
+        {step2 && q.format !== "abstract" && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-sky-400/50 bg-sky-500/10 px-4 py-3 text-sm">
+            <span className="font-semibold">Flip the clinical pivot:</span>
+            <select
+              value={pivot}
+              onChange={(e) => setPivot(e.target.value)}
+              className="max-w-full rounded border border-ex-border bg-ex-bg px-1.5 py-1.5 text-sm text-ex-text"
+              aria-label="Clinical pivot"
+            >
+              {CLINICAL_PIVOTS.map((p) => (
+                <option key={p}>{p}</option>
+              ))}
+              <option value="custom">Something else…</option>
+            </select>
+            {pivot === "custom" && (
+              <input
+                value={customPivot}
+                onChange={(e) => setCustomPivot(e.target.value)}
+                onKeyDown={(e) => e.stopPropagation()}
+                placeholder="e.g. The patient is on warfarin"
+                className="min-w-56 flex-1 rounded border border-ex-border bg-ex-bg px-2 py-1.5 text-sm text-ex-text"
+              />
+            )}
+            <button
+              onClick={() => onSimilar(1, pivot === "custom" ? customPivot.trim() : pivot)}
+              disabled={similarState.busy || (pivot === "custom" && !customPivot.trim())}
+              className="rounded-md bg-sky-700 px-3 py-1.5 font-semibold text-white hover:brightness-110 disabled:opacity-60"
+            >
+              Write the sister vignette
+            </button>
+            <span className="basis-full text-xs text-ex-muted">Same condition, one variable changed — trains the algorithm branch, not just the fact.</span>
+          </div>
         )}
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-ex-border bg-ex-panel px-4 py-3">
           <button

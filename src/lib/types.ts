@@ -1,4 +1,4 @@
-// Core domain types shared by the client UI, the IndexedDB layer and the API routes.
+// Core domain types shared by the UI, the AI pipeline and the IndexedDB layer.
 
 export type Provider = "gemini" | "openai" | "anthropic" | "deepseek" | "openrouter" | "groq" | "mistral" | "xai" | "ollama" | "custom";
 
@@ -10,7 +10,31 @@ export interface AiConfig {
   baseUrl?: string;
 }
 
-export type FactKind = "big_concept" | "niche_pearl";
+export type Exam = "step1" | "step2ck";
+export const EXAM_LABELS: Record<Exam, string> = { step1: "Step 1", step2ck: "Step 2 CK" };
+
+/** Step 1 facts: big concepts / niche pearls. Step 2 CK facts: the four clinical decision primitives. */
+export type FactKind = "big_concept" | "niche_pearl" | "management" | "mimic" | "contraindication" | "threshold";
+export const STEP1_KINDS: FactKind[] = ["big_concept", "niche_pearl"];
+export const STEP2_KINDS: FactKind[] = ["management", "mimic", "contraindication", "threshold"];
+
+export const FACT_KIND_META: Record<FactKind, { label: string; short: string; hint: string; tone: "blue" | "amber" | "green" | "violet" }> = {
+  big_concept: { label: "Big Concepts", short: "Core", hint: "Mechanisms tested through perturbations, compensation and arrow tables", tone: "blue" },
+  niche_pearl: { label: "Niche Step 1 Pearls", short: "Niche", hint: "Small First Aid details wrapped in a vignette; the lead-in zooms in on them", tone: "amber" },
+  management: { label: "Management Algorithms", short: "Algorithm", hint: "Stable vs unstable branches, initial → confirmatory test, next best step", tone: "blue" },
+  mimic: { label: "Differential Mimics", short: "Mimic", hint: "Look-alike presentations and the exact discriminator", tone: "amber" },
+  contraindication: { label: "Contraindication Overrides", short: "Override", hint: "When first-line is blocked: pregnancy, CKD, age, allergy, failed therapy", tone: "violet" },
+  threshold: { label: "Risk Factors & Screening", short: "Screening", hint: "Risk factors, USPSTF cutoffs, vaccines, prophylaxis windows", tone: "green" },
+};
+
+export function examOfKind(kind: FactKind): Exam {
+  return STEP2_KINDS.includes(kind) ? "step2ck" : "step1";
+}
+
+/** Step 2 CK physician tasks (official USMLE content outline). "ebm" tags drug-ad/abstract sets. */
+export type PhysicianTask = "diagnosis" | "management" | "prevention" | "ethics" | "safety" | "ebm";
+export const DISCIPLINES = ["Medicine", "Surgery", "Pediatrics", "Obstetrics & Gynecology", "Psychiatry"] as const;
+export type Discipline = (typeof DISCIPLINES)[number];
 
 export const YIELD_TAGS = [
   "Embryology",
@@ -44,7 +68,25 @@ export const ORGAN_SYSTEMS = [
   "Public Health/Ethics",
   "Multisystem",
 ] as const;
-export type OrganSystem = (typeof ORGAN_SYSTEMS)[number];
+
+/** The 13 USMLE Step 2 CK organ systems. */
+export const STEP2_SYSTEMS = [
+  "Cardiovascular",
+  "Gastrointestinal",
+  "Respiratory",
+  "Musculoskeletal/Skin",
+  "Behavioral Health",
+  "Nervous System/Special Senses",
+  "Blood/Lymphoreticular",
+  "Endocrine",
+  "Female Reproductive/Breast",
+  "Multisystem",
+  "Pregnancy/Childbirth/Puerperium",
+  "Renal/Urinary/Male Reproductive",
+  "Immune",
+] as const;
+
+export type OrganSystem = (typeof ORGAN_SYSTEMS)[number] | (typeof STEP2_SYSTEMS)[number];
 
 /** One testable item mined from First Aid in Stage 1. */
 export interface ExtractedFact {
@@ -57,10 +99,21 @@ export interface ExtractedFact {
   selected: boolean;
   starred: boolean;
   custom?: boolean;
+  /** Step 2 CK: clerkship discipline, when known */
+  discipline?: Discipline;
+  /** Where it came from (source tray label) */
+  sourceLabel?: string;
 }
 
 export type ItemStyle = "uworld" | "free120";
-export type ItemFormat = "vignette" | "ehr" | "arrow" | "experimental";
+/** abstract = Step 2 CK drug-ad / trial-abstract linked set (2 items sharing one stimulus) */
+export type ItemFormat = "vignette" | "ehr" | "arrow" | "experimental" | "abstract";
+
+export interface Stimulus {
+  kind: "drug_ad" | "abstract";
+  title: string;
+  markdown: string;
+}
 export type ExamMode = "tutor" | "timed";
 
 export interface Choice {
@@ -109,6 +162,19 @@ export interface Question {
   explanation: Explanation;
   sourceFact: { title: string; fact: string };
   qualityFlags: string[];
+  /** Missing on items created before Step 2 CK support → treat as Step 1 */
+  exam?: Exam;
+  physicianTask?: PhysicianTask;
+  discipline?: Discipline;
+  /** Linked sets (drug ad / abstract): shared stimulus shown split-screen */
+  stimulus?: Stimulus;
+  setId?: string;
+  setIndex?: number;
+  setSize?: number;
+}
+
+export function examOf(x: { exam?: Exam } | undefined): Exam {
+  return x?.exam ?? "step1";
 }
 
 export interface BlockSettings {
@@ -118,6 +184,17 @@ export interface BlockSettings {
   formats: ItemFormat[];
   mode: ExamMode;
   llmReview: boolean;
+  exam?: Exam;
+  step2?: Step2Settings;
+}
+
+export type TaskMixPreset = "official" | "nbsim" | "diagnosis" | "screening" | "qi_ethics";
+
+export interface Step2Settings {
+  taskMix: TaskMixPreset;
+  discipline: Discipline | "all";
+  /** Add blueprint-realistic Ethics, Patient Safety/QI and screening items not tied to the notes */
+  injectEthicsQI: boolean;
 }
 
 export interface Block {
@@ -128,6 +205,7 @@ export interface Block {
   settings: BlockSettings;
   sourceId?: string;
   kind: "generated" | "demo" | "review" | "drill";
+  exam?: Exam;
 }
 
 export interface Highlight {

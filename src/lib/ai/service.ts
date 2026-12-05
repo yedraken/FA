@@ -1,9 +1,9 @@
 // Client-side facade over the AI pipeline. Every call uses the provider/key from Settings.
 
-import type { BlockSettings, ExtractedFact, Question } from "../types";
+import type { BlockSettings, Exam, ExtractedFact, Question } from "../types";
 import { allocateSlots } from "./blueprint";
 import { activeAiConfig, tutorAiConfig } from "./client";
-import { runBlueprint, runExtraction, runSimilar, writeItem, type WrittenItem } from "./pipeline";
+import { runBlueprint, runExtraction, runSimilar, runTopicPlan, writeItem, type WrittenItem } from "./pipeline";
 import { callJson, callText, PROVIDERS, type ChatMessage, type ImagePart } from "./providers";
 import { FLASHCARD_SYSTEM, INSIGHT_SYSTEM, flashcardPrompt, tutorSystem, type TutorStudentState } from "./prompts/tutor";
 import type { BlueprintPlan, ExtractionResult } from "./schemas";
@@ -25,8 +25,12 @@ export function extractionChunkSize(): number {
   return PROVIDERS[activeAiConfig().provider].maxOutput < 12000 ? 7000 : 14000;
 }
 
-export function extract(input: { text: string; images: ImagePart[]; chunkLabel?: string }): Promise<ExtractionResult> {
-  return runExtraction(activeAiConfig(), input);
+export function extract(input: { text: string; images: ImagePart[]; chunkLabel?: string }, exam: Exam = "step1"): Promise<ExtractionResult> {
+  return runExtraction(activeAiConfig(), input, exam);
+}
+
+export function topicPlan(topic: string, exam: Exam, discipline?: string): Promise<ExtractionResult> {
+  return runTopicPlan(activeAiConfig(), topic, exam, discipline);
 }
 
 export function blueprint(facts: ExtractedFact[], settings: BlockSettings): Promise<BlueprintPlan[]> {
@@ -38,7 +42,7 @@ export function write(plan: BlueprintPlan, fact: ExtractedFact, llmReview: boole
   return writeItem(activeAiConfig(), plan, fact, { llmReview });
 }
 
-export function similar(q: Question, opts: { missedChoiceId?: string; llmReview: boolean; count: number }) {
+export function similar(q: Question, opts: { missedChoiceId?: string; llmReview: boolean; count: number; pivot?: string }) {
   return runSimilar(activeAiConfig(), q, opts);
 }
 
