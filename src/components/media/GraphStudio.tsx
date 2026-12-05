@@ -6,15 +6,27 @@ import { btn, input, inputBase } from "@/components/ui/buttons";
 import { normalizeGraphSpec, renderGraphSvg, svgToDataUrl, svgToPngDataUrl } from "@/lib/media/graphEngine";
 import { GRAPH_PRESETS } from "@/lib/media/graphPresets";
 import type {
+  ActionPotentialOverlayId,
+  ActionPotentialSpec,
+  AutonomicDrugPresetId,
+  AutonomicTracingSpec,
   EcgPresetId,
   EcgSpec,
   FlowVolumePresetId,
   FlowVolumeSpec,
   GraphSpec,
+  JvpPatternId,
+  JvpWaveformSpec,
+  LungComplianceSpec,
+  NephronTfpSpec,
   PedigreePresetId,
   PedigreeSpec,
+  PkCurveSpec,
+  PkPatternId,
   PvLoopSpec,
   PvPresetId,
+  SpirogramPatternId,
+  SpirogramSpec,
 } from "@/lib/media/graphTypes";
 import { newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
@@ -410,6 +422,205 @@ export function GraphStudio({
                     {o.label}
                   </option>
                 ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {spec.kind === "action_potential" && (
+          <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label>
+                <span className="mb-1 block text-xs font-medium text-app-muted">Cell Type</span>
+                <select
+                  className={input}
+                  value={(spec as ActionPotentialSpec).cellType}
+                  onChange={(e) => applySpec({ ...(spec as ActionPotentialSpec), cellType: e.target.value as "ventricular" | "pacemaker" })}
+                >
+                  <option value="ventricular">Ventricular Myocyte (Phases 0–4)</option>
+                  <option value="pacemaker">SA/AV Node Pacemaker</option>
+                </select>
+              </label>
+              <label>
+                <span className="mb-1 block text-xs font-medium text-app-muted">Drug / Electrolyte Overlay</span>
+                <select
+                  className={input}
+                  value={(spec as ActionPotentialSpec).overlay ?? "none"}
+                  onChange={(e) => applySpec({ ...(spec as ActionPotentialSpec), overlay: e.target.value as ActionPotentialOverlayId })}
+                >
+                  <option value="none">Baseline only</option>
+                  <option value="class_ia">Class IA (Quinidine / Procainamide)</option>
+                  <option value="class_ib">Class IB (Lidocaine)</option>
+                  <option value="class_ic">Class IC (Flecainide)</option>
+                  <option value="class_ii">Class II (β-Blocker — Pacemaker)</option>
+                  <option value="class_iii">Class III (Amiodarone / Sotalol)</option>
+                  <option value="class_iv">Class IV (Verapamil — Pacemaker)</option>
+                  <option value="hyperkalemia">Hyperkalemia</option>
+                  <option value="hypocalcemia">Hypocalcemia</option>
+                </select>
+              </label>
+            </div>
+            <label className="flex items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={(spec as ActionPotentialSpec).labelPhases !== false}
+                onChange={(e) => applySpec({ ...(spec as ActionPotentialSpec), labelPhases: e.target.checked })}
+              />
+              Label action potential phases
+            </label>
+          </div>
+        )}
+
+        {spec.kind === "nephron_tfp" && (
+          <div className="space-y-2 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+            <label className="flex items-center gap-2 text-xs font-medium">
+              <input
+                type="checkbox"
+                checked={!!(spec as NephronTfpSpec).blinded}
+                onChange={(e) => applySpec({ ...(spec as NephronTfpSpec), blinded: e.target.checked })}
+              />
+              Blinded curve labels (Curve A, B, C… for exam questions)
+            </label>
+          </div>
+        )}
+
+        {spec.kind === "autonomic_tracing" && (
+          <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label>
+                <span className="mb-1 block text-xs font-medium text-app-muted">Autonomic Drug Profile</span>
+                <select
+                  className={input}
+                  value={(spec as AutonomicTracingSpec).drug}
+                  onChange={(e) => applySpec({ ...(spec as AutonomicTracingSpec), drug: e.target.value as AutonomicDrugPresetId })}
+                >
+                  <option value="norepinephrine">Norepinephrine (↑SBP, ↑DBP, ↓HR)</option>
+                  <option value="epinephrine">Epinephrine (↑SBP, ↓DBP, ↑HR)</option>
+                  <option value="epinephrine_alpha_block">Epinephrine + α-Blocker (Reversal)</option>
+                  <option value="isoproterenol">Isoproterenol (↓DBP, ↑↑HR)</option>
+                  <option value="phenylephrine">Phenylephrine (Pure α₁, ↓↓HR)</option>
+                  <option value="acetylcholine">Acetylcholine (↓BP, reflex ↑HR)</option>
+                </select>
+              </label>
+              <label>
+                <span className="mb-1 block text-xs font-medium text-app-muted">Blinded Drug Label</span>
+                <input
+                  className={input}
+                  value={(spec as AutonomicTracingSpec).drugLabel ?? "Drug X"}
+                  onChange={(e) => applySpec({ ...(spec as AutonomicTracingSpec), drugLabel: e.target.value })}
+                />
+              </label>
+            </div>
+            <label className="flex items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={(spec as AutonomicTracingSpec).showHr !== false}
+                onChange={(e) => applySpec({ ...(spec as AutonomicTracingSpec), showHr: e.target.checked })}
+              />
+              Include Heart Rate panel below BP tracing
+            </label>
+          </div>
+        )}
+
+        {spec.kind === "lung_compliance" && (
+          <div className="space-y-2 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+            <label className="flex items-center gap-2 text-xs font-medium">
+              <input
+                type="checkbox"
+                checked={!!(spec as LungComplianceSpec).showHysteresis}
+                onChange={(e) => applySpec({ ...(spec as LungComplianceSpec), showHysteresis: e.target.checked })}
+              />
+              Show inspiration/expiration hysteresis loop on normal curve
+            </label>
+          </div>
+        )}
+
+        {spec.kind === "spirogram" && (
+          <div className="space-y-2 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-app-muted">Ventilatory Pattern</span>
+              <select
+                className={input}
+                value={(spec as SpirogramSpec).pattern}
+                onChange={(e) => applySpec({ ...(spec as SpirogramSpec), pattern: e.target.value as SpirogramPatternId })}
+              >
+                <option value="normal">Normal Lung Volumes</option>
+                <option value="obstructive">Obstructive (↑ RV/FRC/TLC, ↓ FEV₁/FVC)</option>
+                <option value="restrictive">Restrictive (↓ All Volumes, ↑ FEV₁/FVC)</option>
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-3 text-xs">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={(spec as SpirogramSpec).showVolumeBrackets !== false}
+                  onChange={(e) => applySpec({ ...(spec as SpirogramSpec), showVolumeBrackets: e.target.checked })}
+                />
+                Show IRV/TV/ERV/RV/VC brackets
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={(spec as SpirogramSpec).showForcedCurve !== false}
+                  onChange={(e) => applySpec({ ...(spec as SpirogramSpec), showForcedCurve: e.target.checked })}
+                />
+                Annotate FEV₁/FVC
+              </label>
+            </div>
+          </div>
+        )}
+
+        {spec.kind === "jvp_waveform" && (
+          <div className="space-y-2 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-app-muted">JVP Pathology Pattern</span>
+              <select
+                className={input}
+                value={(spec as JvpWaveformSpec).pattern}
+                onChange={(e) => applySpec({ ...(spec as JvpWaveformSpec), pattern: e.target.value as JvpPatternId })}
+              >
+                <option value="normal">Normal (a, c, x, v, y)</option>
+                <option value="tricuspid_regurg">Tricuspid Regurgitation (Giant c–v wave)</option>
+                <option value="cannon_a">Cannon a Waves (3° AV Block / VT)</option>
+                <option value="constrictive_pericarditis">Constrictive Pericarditis (Steep y descent)</option>
+                <option value="cardiac_tamponade">Cardiac Tamponade (Blunted y descent)</option>
+                <option value="afib">Atrial Fibrillation (Absent a wave)</option>
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-3 text-xs">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={(spec as JvpWaveformSpec).labelWaves !== false}
+                  onChange={(e) => applySpec({ ...(spec as JvpWaveformSpec), labelWaves: e.target.checked })}
+                />
+                Label a/c/x/v/y waves
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={!!(spec as JvpWaveformSpec).showNormalRef}
+                  onChange={(e) => applySpec({ ...(spec as JvpWaveformSpec), showNormalRef: e.target.checked })}
+                />
+                Overlay normal reference
+              </label>
+            </div>
+          </div>
+        )}
+
+        {spec.kind === "pk_curve" && (
+          <div className="space-y-2 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-app-muted">Pharmacokinetics Curve</span>
+              <select
+                className={input}
+                value={(spec as PkCurveSpec).pattern}
+                onChange={(e) => applySpec({ ...(spec as PkCurveSpec), pattern: e.target.value as PkPatternId })}
+              >
+                <option value="loading_vs_maintenance">Loading Dose vs Constant Infusion (Css)</option>
+                <option value="first_vs_zero_order">First-Order vs Zero-Order Elimination</option>
+                <option value="iv_vs_oral">IV Bolus vs Oral (Bioavailability / Tmax)</option>
+                <option value="therapeutic_window">Repeated Dosing in Therapeutic Window</option>
               </select>
             </label>
           </div>

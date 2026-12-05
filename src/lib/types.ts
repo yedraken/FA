@@ -206,6 +206,8 @@ export interface Question {
   explanationStatus?: "generated" | "official" | "none";
   /** Set when the AI explanation writer thinks the imported key may be wrong (key is never changed) */
   keyNote?: string;
+  /** User-defined and auto-imported tags for topic filtering and custom block building */
+  tags?: string[];
 }
 
 export type ImportSourceKind = "nbme_sa" | "nbme_cms" | "free120" | "uworld" | "amboss" | "other";
@@ -292,9 +294,13 @@ export interface BlockSettings {
   formats: ItemFormat[];
   mode: ExamMode;
   llmReview: boolean;
+  /** Skip the separate LLM blueprint call and generate items directly from extracted facts (~2x faster) */
+  fastMode?: boolean;
   exam?: Exam;
   step2?: Step2Settings;
   useReservoirImages?: boolean;
+  /** Auto-search Wikimedia Commons / NIH Open-i for visual questions and cache matches to Reservoir */
+  autoSearchOnlineImages?: boolean;
   generateGraphs?: boolean;
 }
 

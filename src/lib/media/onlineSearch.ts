@@ -250,3 +250,145 @@ export async function cacheOnlineImageToReservoir(
   };
   return saveMedia(item);
 }
+
+// ---------- Automated Online Visual Search for Question Generation ----------
+
+const VISUAL_CUES: { re: RegExp; category: OnlineSearchCategory; suffix: string }[] = [
+  { re: /\b(histolog|biopsy|h&e|pas stain|silver stain|congo red|granuloma|inclusion bod|reed-sternberg|auer rod|schistocyte|smudge cell|koilocyte|psammoma|negri|mallory|aschoff|crescent|wire loop|glomerul|neoplasm|carcinoma|sarcoma|lymphoma|adenoma|melanoma)\b/i, category: "histology", suffix: "histopathology" },
+  { re: /\b(x-ray|radiograph|ct scan|mri|chest film|pneumothorax|consolidation|effusion|fracture|subdural|epidural|subarachnoid|intussusception|volvulus|osteophyte|erosion|cardiomegaly|hilar|cavitary|calcification)\b/i, category: "radiology", suffix: "radiograph" },
+  { re: /\b(rash|erythema|plaque|vesicle|bullae|papule|macule|purpura|petechiae|ulcer|chancre|eschar|melanoma|psoriasis|pemphigus|herpes|impetigo|tinea|cellulitis|kaposi|xanthoma|acanthosis|erythema nodosum|target lesion|fundoscop|papilledema|cherry-red)\b/i, category: "dermatology", suffix: "clinical" },
+  { re: /\b(gram stain|acid-fast|ziehl|india ink|giemsa|koh|hyphae|pseudohyphae|sporozoite|trophozoite|egg|ova|oocyst|spirochete|diplococci|streptococc|staphylococc|aspergillus|mucor|candida|cryptococc|plasmodium|trypanosoma|babesia|malaria|blood smear)\b/i, category: "microbiology", suffix: "microscopy" },
+  { re: /\b(gross|autopsy|infarct|vegetation|aneurysm|cirrhosis|nutmeg liver|polycystic|teratoma|embolus|atherosclerosis|endocarditis|amyloid)\b/i, category: "pathology", suffix: "gross pathology" },
+];
+
+const DIAGRAM_SPOILER_RE = /\b(diagram|schematic|flowchart|pathway|chart|graph|table|infographic|algorithm|cycle|map|textbook|summary|mnemonic|labeled|labelled)\b/i;
+
+/**
+ * Decides whether a blueprint slot benefits from an external clinical/histology/radiology photo
+ * and returns a clean search query + category (or null for verbal/ethics/pure mechanism items).
+ */
+export function suggestOnlineImageQuery(input: {
+  imageQuery?: string;
+  title: string;
+  fact: string;
+  hiddenDiagnosis?: string;
+  testedConcept?: string;
+  system?: OrganSystem;
+}): { query: string; category: OnlineSearchCategory } | null {
+  const explicit = input.imageQuery?.trim();
+  if (explicit && explicit.length >= 3) {
+    const cue = VISUAL_CUES.find((c) => c.re.test(explicit));
+    return { query: explicit.slice(0, 80), category: cue?.category ?? "all" };
+  }
+  const combined = [input.hiddenDiagnosis, input.title, input.testedConcept, input.fact].filter(Boolean).join(" ");
+  if (!combined.trim()) return null;
+  if (/\b(ethics|informed consent|capacity|surrogate|quality improvement|biostat|sensitivity|specificity|odds ratio|hazard ratio)\b/i.test(combined)) {
+    return null;
+  }
+  const matched = VISUAL_CUES.find((c) => c.re.test(combined));
+  if (!matched && input.system !== "Dermatology" && input.system !== "Microbiology" && input.system !== "Hematology/Oncology") {
+    return null;
+  }
+  const anchor = (input.hiddenDiagnosis || input.title || "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^a-zA-Z0-9\s-]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 5)
+    .join(" ");
+  if (anchor.length < 3) return null;
+  return {
+    query: anchor,
+    category: matched?.category ?? (input.system === "Dermatology" ? "dermatology" : input.system === "Microbiology" ? "microbiology" : "histology"),
+  };
+}
+
+/** Deterministically ranks Wikimedia / Open-i hits for exam suitability (penalizing labeled diagrams). */
+export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: Set<string>): OnlineImageHit[] {
+  const tokens = Array.from(
+    new Set(
+      query
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length >= 3),
+    ),
+  );
+  return hits
+    .filter((h) => !usedRefs.has(h.pageUrl) && !usedRefs.has(h.fullUrl))
+    .map((h) => {
+      const hay = `${h.title} ${h.description}`.toLowerCase();
+      let score = 0;
+      for (const t of tokens) {
+        if (h.title.toLowerCase().includes(t)) score += 4;
+        else if (hay.includes(t)) score += 2;
+      }
+      if (DIAGRAM_SPOILER_RE.test(h.title)) score -= 5;
+      if (DIAGRAM_SPOILER_RE.test(h.description)) score -= 2;
+      if (h.suggestedKind === "histology" || h.suggestedKind === "radiology" || h.suggestedKind === "dermatology" || h.suggestedKind === "microbiology" || h.suggestedKind === "pathology") {
+        score += 1.5;
+      }
+      if (h.width && h.height && h.width >= 320 && h.height >= 240) score += 1;
+      return { hit: h, score };
+    })
+    .filter((x) => x.score >= 3)
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.hit);
+}
+
+/**
+ * Searches free open-access medical repositories (Wikimedia Commons + NIH Open-i),
+ * picks the best exam-safe image, caches it locally into the Reservoir with a blinded caption,
+ * and returns the saved MediaItem (or null gracefully if none match or offline).
+ */
+export async function findAndCacheBestOnlineMedia(
+  input: {
+    imageQuery?: string;
+    title: string;
+    fact: string;
+    hiddenDiagnosis?: string;
+    testedConcept?: string;
+    system?: OrganSystem;
+  },
+  existingPool: MediaItem[],
+  usedMediaIds: Set<string>,
+  usedRefs: Set<string>,
+  signal?: AbortSignal,
+): Promise<MediaItem | null> {
+  if (signal?.aborted) return null;
+  const suggestion = suggestOnlineImageQuery(input);
+  if (!suggestion) return null;
+
+  const [wm, oi] = await Promise.all([
+    searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
+    searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
+  ]);
+  if (signal?.aborted) return null;
+
+  const ranked = rankOnlineHits([...wm, ...oi], suggestion.query, usedRefs);
+  for (const hit of ranked.slice(0, 3)) {
+    if (signal?.aborted) return null;
+    // Reuse already-cached Reservoir item if same pageUrl exists
+    const existing = existingPool.find((m) => m.sourceRef === hit.pageUrl && !usedMediaIds.has(m.id));
+    if (existing) {
+      usedRefs.add(hit.pageUrl);
+      return existing;
+    }
+    try {
+      const saved = await cacheOnlineImageToReservoir(hit, {
+        system: input.system ?? "Multisystem",
+        caption: defaultBlindedCaption(hit.suggestedKind),
+        tags: normalizeTags([
+          ...suggestion.query.split(/\s+/),
+          ...hit.title.split(/\s+/),
+          ...(input.hiddenDiagnosis ? input.hiddenDiagnosis.split(/\s+/) : []),
+        ]),
+      });
+      usedRefs.add(hit.pageUrl);
+      return saved;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}

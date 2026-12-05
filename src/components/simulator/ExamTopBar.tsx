@@ -26,6 +26,8 @@ export function ExamTopBar({
   labsOpen,
   onTutor,
   tutorOpen,
+  onVisuals,
+  visualsOpen,
   onCalc,
   fontSize,
   onFont,
@@ -47,6 +49,8 @@ export function ExamTopBar({
   labsOpen: boolean;
   onTutor: () => void;
   tutorOpen: boolean;
+  onVisuals: () => void;
+  visualsOpen: boolean;
   onCalc: () => void;
   fontSize: number;
   onFont: (n: number) => void;
@@ -73,6 +77,10 @@ export function ExamTopBar({
         <button className={tool} onClick={onHighlighter} aria-pressed={highlighter} title="Select text in the question to highlight; click a highlight to remove it">
           <span className={`text-base leading-none ${highlighter ? "text-yellow-300" : "opacity-60"}`}>✎</span>
           Highlight
+        </button>
+        <button className={`${tool} ${visualsOpen ? "bg-white/15" : ""}`} onClick={onVisuals} title="Search your Media Reservoir or free online medical images">
+          <span className="text-base leading-none">🖼</span>
+          Visuals
         </button>
         <button className={`${tool} ${tutorOpen ? "bg-white/15" : ""}`} onClick={onTutor} title="Socratic tutor: guided reasoning before you answer, debrief after">
           <span className="text-base leading-none">🎓</span>

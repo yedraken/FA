@@ -12,7 +12,14 @@ export type GraphKind =
   | "bar_chart"
   | "pedigree"
   | "acid_base"
-  | "wiggers";
+  | "wiggers"
+  | "action_potential"
+  | "nephron_tfp"
+  | "autonomic_tracing"
+  | "lung_compliance"
+  | "spirogram"
+  | "jvp_waveform"
+  | "pk_curve";
 
 export interface GraphBase {
   kind: GraphKind;
@@ -267,6 +274,89 @@ export interface WiggersSpec extends GraphBase {
   highlightPhase?: string;
 }
 
+export type ActionPotentialOverlayId =
+  | "none"
+  | "class_ia"
+  | "class_ib"
+  | "class_ic"
+  | "class_ii"
+  | "class_iii"
+  | "class_iv"
+  | "hyperkalemia"
+  | "hypocalcemia";
+
+export interface ActionPotentialSpec extends GraphBase {
+  kind: "action_potential";
+  cellType: "ventricular" | "pacemaker";
+  overlay?: ActionPotentialOverlayId;
+  overlayLabel?: string;
+  labelPhases?: boolean;
+}
+
+export type NephronSoluteId = "pah" | "inulin" | "creatinine" | "cl" | "na" | "k" | "hco3" | "glucose";
+
+export interface NephronTfpSpec extends GraphBase {
+  kind: "nephron_tfp";
+  solutes?: NephronSoluteId[];
+  /** Blinded mode labels curves A, B, C... so examinees identify the solute */
+  blinded?: boolean;
+}
+
+export type AutonomicDrugPresetId =
+  | "norepinephrine"
+  | "epinephrine"
+  | "epinephrine_alpha_block"
+  | "isoproterenol"
+  | "phenylephrine"
+  | "acetylcholine";
+
+export interface AutonomicTracingSpec extends GraphBase {
+  kind: "autonomic_tracing";
+  drug: AutonomicDrugPresetId;
+  drugLabel?: string; // e.g. "Drug X" (blinded)
+  showHr?: boolean;
+}
+
+export type LungComplianceCurveId = "normal" | "emphysema" | "fibrosis" | "ards" | "aging";
+
+export interface LungComplianceSpec extends GraphBase {
+  kind: "lung_compliance";
+  curves: { id: LungComplianceCurveId; label?: string; dashed?: boolean }[];
+  showHysteresis?: boolean;
+}
+
+export type SpirogramPatternId = "normal" | "obstructive" | "restrictive";
+
+export interface SpirogramSpec extends GraphBase {
+  kind: "spirogram";
+  pattern: SpirogramPatternId;
+  showVolumeBrackets?: boolean;
+  showForcedCurve?: boolean;
+}
+
+export type JvpPatternId =
+  | "normal"
+  | "tricuspid_regurg"
+  | "cannon_a"
+  | "constrictive_pericarditis"
+  | "cardiac_tamponade"
+  | "afib";
+
+export interface JvpWaveformSpec extends GraphBase {
+  kind: "jvp_waveform";
+  pattern: JvpPatternId;
+  labelWaves?: boolean;
+  showNormalRef?: boolean;
+}
+
+export type PkPatternId = "loading_vs_maintenance" | "first_vs_zero_order" | "iv_vs_oral" | "therapeutic_window";
+
+export interface PkCurveSpec extends GraphBase {
+  kind: "pk_curve";
+  pattern: PkPatternId;
+  labelCurves?: string[];
+}
+
 export type GraphSpec =
   | XyCurvesSpec
   | PvLoopSpec
@@ -279,4 +369,11 @@ export type GraphSpec =
   | BarChartSpec
   | PedigreeSpec
   | AcidBaseSpec
-  | WiggersSpec;
+  | WiggersSpec
+  | ActionPotentialSpec
+  | NephronTfpSpec
+  | AutonomicTracingSpec
+  | LungComplianceSpec
+  | SpirogramSpec
+  | JvpWaveformSpec
+  | PkCurveSpec;

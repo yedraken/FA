@@ -1,8 +1,12 @@
 // Turns reviewed parsed questions into Question records + figure assets + blocks.
 
-import type { Asset, Block, BlockSection, Exam, GraphSpec, ImportSourceKind, Question, QuestionImage, SourceRef } from "../types";
+import { coerceSystem } from "../ai/schemas";
+import { defaultBlindedCaption, newMediaId, normalizeTags } from "../media/reservoir";
+import type { Asset, Block, BlockSection, Exam, GraphSpec, ImportSourceKind, MediaItem, Question, QuestionImage, SourceRef } from "../types";
 import { IMPORT_SOURCE_LABELS } from "../types";
 import { uid } from "../util/id";
+import { normalizeQuestionTags } from "../util/questionSearch";
+import { formatSourceRefLabel } from "../util/sourceRef";
 import type { ParsedQuestion } from "./parseText";
 
 export interface DraftFigure {
@@ -20,6 +24,8 @@ export interface DraftFigure {
   graphSpec?: GraphSpec;
   attribution?: string;
   sourceRef?: string;
+  /** PDF page this figure was extracted from */
+  pdfPage?: number;
 }
 
 export interface DraftQuestion extends Omit<ParsedQuestion, "figures"> {
@@ -57,12 +63,36 @@ export interface ImportMeta {
   form: string;
   exam: Exam;
   sourceRef?: SourceRef;
+  pageOffset?: number;
+  /** Also save extracted/cropped figures into the permanent Media Reservoir */
+  saveFiguresToReservoir?: boolean;
 }
 
-export function buildImported(drafts: DraftQuestion[], meta: ImportMeta, blockId: string): { questions: Question[]; assets: Asset[] } {
+export function buildImported(
+  drafts: DraftQuestion[],
+  meta: ImportMeta,
+  blockId: string,
+): { questions: Question[]; assets: Asset[]; mediaItems: MediaItem[] } {
   const now = Date.now();
   const assets: Asset[] = [];
+  const mediaItems: MediaItem[] = [];
   const questions: Question[] = drafts.map((d, i) => {
+    const system = d.systemHint ? coerceSystem(d.systemHint, meta.exam) : "Multisystem";
+    const topicTitle = `${IMPORT_SOURCE_LABELS[meta.source]}${meta.form ? ` · ${meta.form}` : ""}${d.number ? ` #${d.number}` : ""}`;
+    const qRef: SourceRef | undefined = meta.sourceRef
+      ? (() => {
+          const pdfPage = d.sourcePage ?? meta.sourceRef.pdfPage;
+          const printedPage = pdfPage != null && meta.pageOffset ? pdfPage + meta.pageOffset : meta.sourceRef.printedPage;
+          const r: SourceRef = {
+            ...meta.sourceRef,
+            ...(pdfPage != null ? { pdfPage } : {}),
+            ...(printedPage != null ? { printedPage } : {}),
+          };
+          r.label = formatSourceRefLabel(r) || meta.sourceRef.label;
+          return r;
+        })()
+      : undefined;
+
     const images: QuestionImage[] = [];
     for (const f of d.figures) {
       if (f.graphSpec) {
@@ -70,13 +100,64 @@ export function buildImported(drafts: DraftQuestion[], meta: ImportMeta, blockId
       } else if (f.mediaId) {
         images.push({ id: f.id, mediaId: f.mediaId, caption: f.caption, attribution: f.attribution, sourceRef: f.sourceRef });
       } else if (f.dataUrl) {
-        const asset: Asset = { id: uid("img_"), dataUrl: f.dataUrl, width: f.width ?? 0, height: f.height ?? 0, createdAt: now };
-        assets.push(asset);
-        images.push({ id: f.id, assetId: asset.id, caption: f.caption, attribution: f.attribution, sourceRef: f.sourceRef });
+        if (meta.saveFiguresToReservoir) {
+          const mediaId = newMediaId();
+          const figPage = f.pdfPage ?? qRef?.pdfPage;
+          const figPrinted = figPage != null && meta.pageOffset ? figPage + meta.pageOffset : qRef?.printedPage;
+          const figLabel =
+            f.sourceRef ||
+            (qRef?.docName && figPage != null ? `${qRef.docName} · PDF p. ${figPage}` : qRef?.label) ||
+            topicTitle;
+          const caption = f.caption?.trim() || defaultBlindedCaption("other");
+          const item: MediaItem = {
+            id: mediaId,
+            title: (d.topicHint || f.caption || topicTitle).slice(0, 120),
+            caption,
+            description: (d.educationalObjective || d.topicHint || d.leadIn || topicTitle).slice(0, 320),
+            kind: "other",
+            system,
+            tags: normalizeTags([
+              meta.source,
+              ...(meta.form ? [meta.form] : []),
+              ...(d.topicHint ? d.topicHint.split(/[\s,/-]+/) : []),
+              ...(d.systemHint ? [d.systemHint] : []),
+            ]),
+            origin: qRef?.docId ? "fa_pdf" : "upload",
+            sourceRef: figLabel,
+            ...(qRef?.docId
+              ? {
+                  pdfDocId: qRef.docId,
+                  pdfDocName: qRef.docName,
+                  pdfPage: figPage,
+                  ...(figPrinted != null ? { pdfPrintedPage: figPrinted } : {}),
+                }
+              : {}),
+            dataUrl: f.dataUrl,
+            width: f.width ?? 0,
+            height: f.height ?? 0,
+            createdAt: now + i,
+          };
+          mediaItems.push(item);
+          images.push({ id: f.id, mediaId, caption, attribution: f.attribution, sourceRef: figLabel });
+        } else {
+          const asset: Asset = { id: uid("img_"), dataUrl: f.dataUrl, width: f.width ?? 0, height: f.height ?? 0, createdAt: now };
+          assets.push(asset);
+          images.push({ id: f.id, assetId: asset.id, caption: f.caption, attribution: f.attribution, sourceRef: f.sourceRef });
+        }
       }
     }
+
     const exp = d.explanation?.trim();
-    const objective = exp?.match(/educational objective\s*:?\s*\n?([^\n]+(?:\n[^\n]+)?)/i)?.[1]?.trim() ?? "";
+    const objective =
+      d.educationalObjective?.trim() ||
+      exp?.match(/(?:educational|learning)\s+objective\s*:?\s*\n?([^\n]+(?:\n[^\n]+)?)/i)?.[1]?.trim() ||
+      "";
+    const initialTags = normalizeQuestionTags([
+      meta.source,
+      ...(meta.form ? [meta.form] : []),
+      ...(d.topicHint ? [d.topicHint] : []),
+    ]);
+
     return {
       id: uid("q_"),
       blockId,
@@ -84,7 +165,7 @@ export function buildImported(drafts: DraftQuestion[], meta: ImportMeta, blockId
       style: meta.source === "uworld" || meta.source === "amboss" ? "uworld" : "free120",
       format: "vignette",
       granularity: meta.exam === "step2ck" ? "management" : "big_concept",
-      system: "Multisystem",
+      system,
       yieldTag: "Pathophys",
       stem: d.stem.trim(),
       leadIn: d.leadIn.trim(),
@@ -95,12 +176,12 @@ export function buildImported(drafts: DraftQuestion[], meta: ImportMeta, blockId
         comparisonTable: "",
         choiceBreakdown: [],
         educationalObjective: objective,
-        faFactTag: "",
+        faFactTag: d.topicHint ?? "",
       },
       sourceFact: {
-        title: `${IMPORT_SOURCE_LABELS[meta.source]}${meta.form ? ` · ${meta.form}` : ""}${d.number ? ` #${d.number}` : ""}`,
-        fact: "",
-        ...(meta.sourceRef ? { ref: meta.sourceRef } : {}),
+        title: topicTitle,
+        fact: d.topicHint ?? "",
+        ...(qRef ? { ref: qRef } : {}),
       },
       qualityFlags: [],
       exam: meta.exam,
@@ -109,9 +190,10 @@ export function buildImported(drafts: DraftQuestion[], meta: ImportMeta, blockId
       images: images.length ? images : undefined,
       sourceExplanation: exp || undefined,
       explanationStatus: exp ? "official" : "none",
+      ...(initialTags.length ? { tags: initialTags } : {}),
     } as Question;
   });
-  return { questions, assets };
+  return { questions, assets, mediaItems };
 }
 
 export function importedBlock(meta: ImportMeta, title: string, questions: Question[], sections: BlockSection[] | undefined, blockId: string, breakMinutes?: number): Block {

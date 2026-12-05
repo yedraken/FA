@@ -154,3 +154,177 @@ export function formatPageList(pages: number[]): string {
   }
   return out.join(", ");
 }
+
+// ---------- Local Zero-AI Embedded Image Extraction from PDFs ----------
+
+export interface ExtractedPdfImage {
+  page: number;
+  dataUrl: string;
+  width: number;
+  height: number;
+  /** Lightweight fingerprint used to drop repeating logos/watermarks across pages */
+  signature?: string;
+}
+
+/**
+ * Filters out tiny UI icons, header/footer banners, and repeating watermarks/logos
+ * (any image signature appearing on >40% of pages when importing ≥3 pages).
+ */
+export function filterExtractedPdfImages(images: ExtractedPdfImage[], totalPages: number): ExtractedPdfImage[] {
+  const minW = 110;
+  const minH = 90;
+  const sized = images.filter((im) => {
+    if (im.width < minW || im.height < minH) return false;
+    const ratio = im.width / Math.max(1, im.height);
+    if (ratio > 6 || ratio < 0.16) return false;
+    return true;
+  });
+
+  if (totalPages < 3) return sized;
+
+  const pageCounts = new Map<string, Set<number>>();
+  for (const im of sized) {
+    const sig = im.signature || `${im.width}x${im.height}:${im.dataUrl.slice(0, 80)}:${im.dataUrl.slice(-40)}`;
+    const set = pageCounts.get(sig) ?? new Set<number>();
+    set.add(im.page);
+    pageCounts.set(sig, set);
+  }
+  const threshold = Math.max(2, Math.ceil(totalPages * 0.4));
+  return sized.filter((im) => {
+    const sig = im.signature || `${im.width}x${im.height}:${im.dataUrl.slice(0, 80)}:${im.dataUrl.slice(-40)}`;
+    return (pageCounts.get(sig)?.size ?? 0) < threshold;
+  });
+}
+
+interface PdfImageObjLike {
+  width?: number;
+  height?: number;
+  data?: Uint8ClampedArray | Uint8Array;
+  kind?: number; // 1=GRAYSCALE_1BPP, 2=RGB_24BPP, 3=RGBA_32BPP
+  bitmap?: ImageBitmap;
+}
+
+function pdfImageObjToDataUrl(obj: PdfImageObjLike, maxSide = 1200): { dataUrl: string; width: number; height: number } | null {
+  const w0 = obj.bitmap?.width ?? obj.width ?? 0;
+  const h0 = obj.bitmap?.height ?? obj.height ?? 0;
+  if (w0 < 110 || h0 < 90) return null;
+  const ratio = w0 / Math.max(1, h0);
+  if (ratio > 6 || ratio < 0.16) return null;
+
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = w0;
+  srcCanvas.height = h0;
+  const srcCtx = srcCanvas.getContext("2d");
+  if (!srcCtx) return null;
+
+  if (obj.bitmap) {
+    srcCtx.drawImage(obj.bitmap, 0, 0, w0, h0);
+  } else if (obj.data && obj.data.length > 0) {
+    const imgData = srcCtx.createImageData(w0, h0);
+    const dst = imgData.data;
+    const pixels = w0 * h0;
+    if (obj.data.length === pixels * 4) {
+      dst.set(obj.data);
+    } else if (obj.data.length === pixels * 3) {
+      for (let s = 0, d = 0; s < obj.data.length; s += 3, d += 4) {
+        dst[d] = obj.data[s];
+        dst[d + 1] = obj.data[s + 1];
+        dst[d + 2] = obj.data[s + 2];
+        dst[d + 3] = 255;
+      }
+    } else if (obj.data.length === pixels) {
+      for (let s = 0, d = 0; s < obj.data.length; s += 1, d += 4) {
+        const v = obj.data[s];
+        dst[d] = v;
+        dst[d + 1] = v;
+        dst[d + 2] = v;
+        dst[d + 3] = 255;
+      }
+    } else {
+      return null;
+    }
+    srcCtx.putImageData(imgData, 0, 0);
+  } else {
+    return null;
+  }
+
+  const scale = Math.min(1, maxSide / Math.max(w0, h0));
+  const w = Math.max(1, Math.round(w0 * scale));
+  const h = Math.max(1, Math.round(h0 * scale));
+  const outCanvas = scale < 1 ? document.createElement("canvas") : srcCanvas;
+  if (scale < 1) {
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const outCtx = outCanvas.getContext("2d");
+    if (!outCtx) return null;
+    outCtx.drawImage(srcCanvas, 0, 0, w, h);
+  }
+  const dataUrl = outCanvas.toDataURL("image/jpeg", 0.88);
+  return { dataUrl, width: w, height: h };
+}
+
+/**
+ * Extracts embedded raster images from a single PDF page locally with pdf.js (0 API tokens).
+ * Works directly on selectable-text UWorld, AMBOSS, NBME, and First Aid PDFs.
+ */
+export async function extractPdfPageImages(doc: PDFDocumentProxy, pageNumber: number): Promise<ExtractedPdfImage[]> {
+  const pdfjs = await loadPdfJs();
+  const page = await doc.getPage(pageNumber);
+  const out: ExtractedPdfImage[] = [];
+  const seenNames = new Set<string>();
+  try {
+    const opList = await page.getOperatorList();
+    const { OPS } = pdfjs;
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i];
+      if (fn === OPS.paintImageXObject || fn === OPS.paintImageXObjectRepeat) {
+        const name = String(opList.argsArray[i]?.[0] ?? "");
+        if (!name || seenNames.has(name)) continue;
+        seenNames.add(name);
+        try {
+          const obj = await new Promise<PdfImageObjLike | null>((resolve) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+              if (!settled) {
+                settled = true;
+                resolve(null);
+              }
+            }, 1500);
+            const pool = name.startsWith("g_") ? page.commonObjs : page.objs;
+            pool.get(name, (val: unknown) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve((val as PdfImageObjLike) ?? null);
+            });
+          });
+          if (!obj) continue;
+          const converted = pdfImageObjToDataUrl(obj);
+          if (converted) {
+            out.push({
+              page: pageNumber,
+              ...converted,
+              signature: `${converted.width}x${converted.height}:${converted.dataUrl.slice(0, 80)}:${converted.dataUrl.slice(-40)}`,
+            });
+          }
+        } catch {
+          /* ignore unreadable xobject */
+        }
+      } else if (fn === OPS.paintInlineImageXObject) {
+        const inlineObj = opList.argsArray[i]?.[0] as PdfImageObjLike | undefined;
+        if (!inlineObj) continue;
+        const converted = pdfImageObjToDataUrl(inlineObj);
+        if (converted) {
+          out.push({
+            page: pageNumber,
+            ...converted,
+            signature: `${converted.width}x${converted.height}:${converted.dataUrl.slice(0, 80)}:${converted.dataUrl.slice(-40)}`,
+          });
+        }
+      }
+    }
+  } finally {
+    page.cleanup();
+  }
+  return out;
+}

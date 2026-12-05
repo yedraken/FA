@@ -192,6 +192,8 @@ export interface BlueprintPlan extends BlueprintSlot {
   answerCategory: string;
   distractors: { option: string; trap: string }[];
   arrowHeaders?: string[];
+  /** Optional concise medical photo/histology/radiology search term when a real image enhances the item */
+  imageQuery?: string;
 }
 
 export function slotFact(slot: BlueprintSlot, facts: ExtractedFact[] | Map<string, ExtractedFact>): ExtractedFact | undefined {
@@ -205,6 +207,7 @@ export function normalizeBlueprint(raw: unknown, slots: BlueprintSlot[]): Bluepr
   list.filter(isObj).forEach((p, i) => bySlot.set(Number(p.slot ?? i + 1), p));
   return slots.map((slot) => {
     const p = bySlot.get(slot.slot) ?? {};
+    const iq = str(p.imageQuery ?? p.image_query).trim();
     return {
       ...slot,
       testedConcept: str(p.testedConcept ?? p.tested_concept),
@@ -219,6 +222,7 @@ export function normalizeBlueprint(raw: unknown, slots: BlueprintSlot[]): Bluepr
         .filter((d) => d.option),
       arrowHeaders: arr(p.arrowHeaders ?? p.arrow_headers).map((h) => str(h)).filter(Boolean),
       discipline: slot.discipline ?? coerceDiscipline(p.discipline),
+      ...(iq && iq.toLowerCase() !== "null" && iq.toLowerCase() !== "none" ? { imageQuery: iq.slice(0, 80) } : {}),
     };
   });
 }

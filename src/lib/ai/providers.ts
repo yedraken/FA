@@ -195,6 +195,7 @@ export interface CallOptions {
   thinkingBudget?: number;
   reasoningEffort?: "low" | "medium" | "high";
   retryDelayMs?: number;
+  onStatus?: (msg: string) => void;
 }
 
 export type ProviderErrorCode = "output_limit" | "timeout" | "rate_limit" | "network" | "parse" | "http";
@@ -454,12 +455,14 @@ export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> 
           reqMaxTokens = Math.min(maxCap, Math.max(reqMaxTokens * 2, 24000));
           if (reqThinkingBudget != null) reqThinkingBudget = Math.max(512, Math.floor(reqThinkingBudget / 2));
           if (reqReasoningEffort && reqReasoningEffort !== "low") reqReasoningEffort = "low";
+          o.onStatus?.(`Response hit output limit — retrying with higher token cap (${reqMaxTokens})…`);
           continue;
         }
         const isTransient = e.code === "timeout" || e.code === "rate_limit" || e.code === "network" || e.status === 502 || e.status === 503 || e.status === 504;
         if (isTransient && e.code !== "output_limit" && transientAttempt < 2) {
           const delay = (o.retryDelayMs ?? 1200) * (transientAttempt + 1);
           transientAttempt++;
+          o.onStatus?.(`${e.code === "rate_limit" ? "Rate limited" : e.code === "timeout" ? "Timed out" : "Temporary error"} — retrying in ${(delay / 1000).toFixed(1)}s (attempt ${transientAttempt}/2)…`);
           await sleepAbortable(delay, o.signal);
           continue;
         }

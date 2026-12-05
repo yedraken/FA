@@ -12,6 +12,7 @@ import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
 import type { ImagePart } from "@/lib/ai/providers";
+import { coerceSystem } from "@/lib/ai/schemas";
 import { putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { EXAM_PRESETS, makeSections } from "@/lib/examSections";
@@ -19,9 +20,10 @@ import { explainImported, mergeAcrossBoundary, tagQuestions, transcribeImages, v
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import { applyAnswerKey, parseAnswerKey, parseDocument, type ParsedQuestion } from "@/lib/import/parseText";
+import { defaultBlindedCaption, newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc } from "@/lib/pdf/pdfLibrary";
-import { getPageText, openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
-import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type Question, type SourceRef } from "@/lib/types";
+import { extractPdfPageImages, filterExtractedPdfImages, getPageText, openPdf, renderPagePng, type ExtractedPdfImage } from "@/lib/pdf/pdfProcessor";
+import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
 import { formatSourceRefLabel } from "@/lib/util/sourceRef";
 
@@ -58,6 +60,10 @@ export default function ImportPage() {
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [figPage, setFigPage] = useState(1);
   const [pdfSourceRef, setPdfSourceRef] = useState<SourceRef | undefined>();
+  const [pdfPageOffset, setPdfPageOffset] = useState(0);
+  const [extractPdfFigs, setExtractPdfFigs] = useState(true);
+  const [saveFigsToReservoir, setSaveFigsToReservoir] = useState(true);
+  const [extractedFigCount, setExtractedFigCount] = useState(0);
   const sourcesRef = useRef<SourceImage[]>([]);
   sourcesRef.current = sources;
 
@@ -67,18 +73,23 @@ export default function ImportPage() {
   const [minutes, setMinutes] = useState(preset.minutes);
   const [combine, setCombine] = useState(true);
   const [title, setTitle] = useState("");
-  const [doTag, setDoTag] = useState(true);
+  const [doTag, setDoTag] = useState(false);
   const [doExplain, setDoExplain] = useState(false);
-  const [saved, setSaved] = useState<{ blocks: { id: string; title: string }[] } | null>(null);
+  const [saved, setSaved] = useState<{ blocks: { id: string; title: string }[]; reservoirCount: number } | null>(null);
 
   const included = drafts.filter((d) => d.include);
   const withIssues = included.filter((d) => validateDraft(d).length > 0).length;
   const missingKey = included.filter((d) => !d.correct).length;
+  const totalDraftFigures = included.reduce((sum, d) => sum + d.figures.length, 0);
 
   const sourceLabel = IMPORT_SOURCE_LABELS[source];
 
   // ---------- Parsing ----------
-  const finishParse = async (parsed: (ParsedQuestion & { partial?: boolean })[], imgs: SourceImage[]) => {
+  const finishParse = async (
+    parsed: (ParsedQuestion & { partial?: boolean })[],
+    imgs: SourceImage[],
+    extractedPdfImages?: { docName: string; images: ExtractedPdfImage[] },
+  ) => {
     const keyed = keyText.trim() ? applyAnswerKey(parsed, parseAnswerKey(keyText)) : parsed;
     const ds = keyed.map((p) => toDraft(p as ParsedQuestion & { partial?: boolean }));
     // auto-crop AI-detected figures
@@ -93,6 +104,37 @@ export default function ImportPage() {
         }
       }
     }
+    // Map offline-extracted PDF images onto the questions spanning their page
+    let attachedCount = 0;
+    if (extractedPdfImages && extractedPdfImages.images.length > 0 && ds.length > 0) {
+      for (const img of extractedPdfImages.images) {
+        let target = ds.find(
+          (d) =>
+            d.sourcePage != null &&
+            img.page >= d.sourcePage &&
+            img.page <= (d.endPage ?? d.sourcePage),
+        );
+        if (!target) {
+          // Fallback: nearest question that started on or before this page
+          const before = ds.filter((d) => d.sourcePage != null && d.sourcePage <= img.page);
+          target = before[before.length - 1] ?? (ds.length === 1 ? ds[0] : undefined);
+        }
+        if (target) {
+          target.figures.push({
+            id: uid("f_"),
+            sourceIndex: -1,
+            dataUrl: img.dataUrl,
+            width: img.width,
+            height: img.height,
+            pdfPage: img.page,
+            caption: defaultBlindedCaption("other"),
+            sourceRef: `${extractedPdfImages.docName} · PDF p. ${img.page}`,
+          });
+          attachedCount++;
+        }
+      }
+    }
+    setExtractedFigCount(attachedCount);
     setSources(imgs);
     setDrafts(ds);
     setSaved(null);
@@ -101,10 +143,12 @@ export default function ImportPage() {
 
   const parse = async () => {
     setErr(null);
+    setExtractedFigCount(0);
     setBusy("Reading…");
     try {
       if (tab === "text") {
         setPdfSourceRef(undefined);
+        setPdfPageOffset(0);
         const { questions } = parseDocument(text, keyText);
         await finishParse(questions, []);
       } else if (tab === "pdf") {
@@ -112,7 +156,8 @@ export default function ImportPage() {
         const doc = await getPdfDoc(pick.docId);
         if (!doc) throw new Error("PDF not found.");
         const firstPg = pick.pages[0] ?? 1;
-        const printedPg = doc.pageOffset ? firstPg + doc.pageOffset : undefined;
+        const pageOffset = doc.pageOffset ?? 0;
+        const printedPg = pageOffset ? firstPg + pageOffset : undefined;
         const ref: SourceRef = {
           docId: doc.id,
           docName: doc.name,
@@ -121,6 +166,7 @@ export default function ImportPage() {
         };
         ref.label = formatSourceRefLabel(ref);
         setPdfSourceRef(ref);
+        setPdfPageOffset(pageOffset);
         const pdf = await openPdf(doc.id, doc.blob);
         if (pick.vision) {
           if (!hasKey()) {
@@ -142,15 +188,34 @@ export default function ImportPage() {
           const stored = await getPageTexts(doc.id, pick.pages);
           const byPage = new Map(stored.map((t) => [t.page, t.text]));
           const parts: string[] = [];
-          for (const p of pick.pages) parts.push(byPage.get(p) ?? (await getPageText(pdf, p)));
+          for (const p of pick.pages) {
+            const pageText = byPage.get(p) ?? (await getPageText(pdf, p));
+            parts.push(`[PDF page ${p}]\n${pageText}`);
+          }
           const raw = parts.join("\n");
-          if (raw.replace(/\s/g, "").length < 50 * pick.pages.length * 0.2)
+          if (raw.replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length < 50 * pick.pages.length * 0.2)
             throw new Error("These pages have almost no selectable text (scanned or image-only). Tick “Vision mode” to transcribe them.");
           const { questions } = parseDocument(raw, keyText);
-          await finishParse(questions, []);
+          let extractedImages: ExtractedPdfImage[] = [];
+          if (extractPdfFigs && questions.length > 0) {
+            const rawImgs: ExtractedPdfImage[] = [];
+            for (let i = 0; i < pick.pages.length; i++) {
+              const p = pick.pages[i];
+              setBusy(`Extracting embedded figures from PDF page ${p} (${i + 1}/${pick.pages.length})…`);
+              try {
+                const found = await extractPdfPageImages(pdf, p);
+                rawImgs.push(...found);
+              } catch {
+                /* skip unreadable image objects on this page */
+              }
+            }
+            extractedImages = filterExtractedPdfImages(rawImgs, pick.pages.length);
+          }
+          await finishParse(questions, [], { docName: doc.name, images: extractedImages });
         }
       } else {
         setPdfSourceRef(undefined);
+        setPdfPageOffset(0);
         if (!shots.length) throw new Error("Paste or drop screenshots first.");
         if (!hasKey()) {
           openSettings();
@@ -192,6 +257,48 @@ export default function ImportPage() {
       };
       return [...ds.slice(0, i - 1), merged, ...ds.slice(i + 1)];
     });
+
+  /** Save an individual extracted/cropped figure straight into the Media Reservoir during review. */
+  const saveFigureToReservoir = async (draft: DraftQuestion, fig: DraftFigure) => {
+    if (!fig.dataUrl || fig.mediaId) return;
+    const figPageNum = fig.pdfPage ?? draft.sourcePage ?? pdfSourceRef?.pdfPage;
+    const printedPg = figPageNum != null && pdfPageOffset ? figPageNum + pdfPageOffset : pdfSourceRef?.printedPage;
+    const system = draft.systemHint ? coerceSystem(draft.systemHint, exam) : "Multisystem";
+    const topicTitle = draft.topicHint || fig.caption || `${sourceLabel}${form.trim() ? ` · ${form.trim()}` : ""}${draft.number ? ` #${draft.number}` : ""}`;
+    const item: MediaItem = {
+      id: newMediaId(),
+      title: topicTitle.slice(0, 120),
+      caption: (fig.caption || defaultBlindedCaption("other")).trim().slice(0, 120),
+      description: (draft.educationalObjective || draft.topicHint || draft.leadIn || topicTitle).slice(0, 320),
+      kind: "other",
+      system,
+      tags: normalizeTags([
+        source,
+        ...(form.trim() ? [form.trim()] : []),
+        ...(draft.topicHint ? draft.topicHint.split(/[\s,/-]+/) : []),
+        ...(draft.systemHint ? [draft.systemHint] : []),
+      ]),
+      origin: pdfSourceRef?.docId ? "fa_pdf" : "upload",
+      sourceRef: fig.sourceRef || pdfSourceRef?.label || topicTitle,
+      ...(pdfSourceRef?.docId
+        ? {
+            pdfDocId: pdfSourceRef.docId,
+            pdfDocName: pdfSourceRef.docName,
+            pdfPage: figPageNum,
+            ...(printedPg != null ? { pdfPrintedPage: printedPg } : {}),
+          }
+        : {}),
+      dataUrl: fig.dataUrl,
+      width: fig.width ?? 0,
+      height: fig.height ?? 0,
+      createdAt: Date.now(),
+    };
+    await saveMedia(item);
+    patch(draft.key, (d) => ({
+      ...d,
+      figures: d.figures.map((x) => (x.id === fig.id ? { ...x, mediaId: item.id, sourceRef: item.sourceRef } : x)),
+    }));
+  };
 
   /** Renders a PDF page as a crop source (reuses it if already rendered). */
   const addPageAsSource = async (n: number): Promise<number | null> => {
@@ -239,10 +346,18 @@ export default function ImportPage() {
       setErr("Nothing to save — each question needs options and an answer key.");
       return;
     }
-    const meta = { source, form: form.trim(), exam, ...(pdfSourceRef ? { sourceRef: pdfSourceRef } : {}) };
+    const meta = {
+      source,
+      form: form.trim(),
+      exam,
+      ...(pdfSourceRef ? { sourceRef: pdfSourceRef } : {}),
+      pageOffset: pdfPageOffset,
+      saveFiguresToReservoir: saveFigsToReservoir,
+    };
     const baseTitle = title.trim() || `${sourceLabel}${form.trim() ? ` ${form.trim()}` : ""}`;
     const out: { id: string; title: string }[] = [];
     const allQs: Question[] = [];
+    let reservoirCount = 0;
     try {
       setBusy("Saving…");
       const groups: { title: string; drafts: DraftQuestion[]; multi: boolean }[] = [];
@@ -252,7 +367,7 @@ export default function ImportPage() {
           groups.push({ title: list.length > perSection ? `${baseTitle} · Block ${i / perSection + 1}` : baseTitle, drafts: list.slice(i, i + perSection), multi: false });
       for (const g of groups) {
         const blockId = uid("blk");
-        const { questions, assets } = buildImported(g.drafts, meta, blockId);
+        const { questions, assets, mediaItems } = buildImported(g.drafts, meta, blockId);
         const sections = makeSections(
           questions.map((q) => q.id),
           perSection,
@@ -262,11 +377,15 @@ export default function ImportPage() {
         const b = importedBlock(meta, g.title, questions, sections, blockId, g.multi ? preset.breakMinutes ?? 15 : undefined);
         b.settings.mode = g.multi || source.startsWith("nbme") || source === "free120" ? "timed" : "tutor";
         if (assets.length) await putMany("assets", assets as Asset[]);
+        if (mediaItems.length) {
+          await putMany("media", mediaItems);
+          reservoirCount += mediaItems.length;
+        }
         await saveBlockWithQuestions(b, questions);
         out.push({ id: blockId, title: g.title });
         allQs.push(...questions);
       }
-      setSaved({ blocks: out });
+      setSaved({ blocks: out, reservoirCount });
       if (doTag && hasKey()) {
         setBusy(`Tagging systems & topics with AI (0/${allQs.length})…`);
         const tagged = await tagQuestions(allQs, exam, (n) => setBusy(`Tagging systems & topics with AI (${n}/${allQs.length})…`));
@@ -353,10 +472,27 @@ export default function ImportPage() {
         </div>
 
         {tab === "pdf" && (
-          <div>
-            <PdfRangePicker value={pick} onChange={setPick} what="a question PDF (NBME form, UWorld export…)" />
-            <p className="mt-2 text-xs text-app-muted">
-              Leave “Vision mode” off for normal PDFs (fast, free, works offline). Turn it on for scanned PDFs or when you want figures (ECGs, images) cut out automatically.
+          <div className="space-y-2.5">
+            <PdfRangePicker value={pick} onChange={setPick} what="a question PDF (UWorld Q&A, AMBOSS, NBME form…)" />
+            {!pick.vision && (
+              <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={extractPdfFigs}
+                  onChange={(e) => setExtractPdfFigs(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="font-medium">Extract embedded PDF figures automatically</span>{" "}
+                  <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good">$0 · Offline</span>
+                  <span className="mt-0.5 block text-xs text-app-muted">
+                    Pulls clinical images, ECGs, pathology photos, and charts directly out of UWorld/AMBOSS/NBME PDFs, filters out watermarks &amp; logos, attaches them to matching questions, and can save them to your Media Reservoir.
+                  </span>
+                </span>
+              </label>
+            )}
+            <p className="text-xs text-app-muted">
+              Leave “Vision mode” off for digital PDFs (fast, $0, parses UWorld/AMBOSS systems, topics, objectives, answers &amp; images offline). Turn Vision mode on only for scanned/image-only PDFs.
             </p>
           </div>
         )}
@@ -376,7 +512,7 @@ export default function ImportPage() {
         <details className="text-sm" open={!!keyText}>
           <summary className="cursor-pointer font-medium">Answer key (optional)</summary>
           <textarea className={`${input} mt-2 h-20 font-mono text-xs`} value={keyText} onChange={(e) => setKeyText(e.target.value)} placeholder={"1:C 2:A 3:E …  or one per line: 1. C"} />
-          <p className="mt-1 text-xs text-app-muted">An “Answer Key” page at the end of a PDF is detected automatically. Keys here override it.</p>
+          <p className="mt-1 text-xs text-app-muted">An “Answer Key” page at the end of a PDF (or UWorld/AMBOSS ✓ markers) is detected automatically. Keys here override it.</p>
         </details>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -394,6 +530,7 @@ export default function ImportPage() {
             <h2 className="text-lg font-semibold">Review {drafts.length} question(s)</h2>
             <span className="text-sm text-app-muted">
               {included.length} included · {withIssues} need attention · {missingKey} without key
+              {extractedFigCount > 0 ? ` · ${extractedFigCount} PDF figure(s) extracted` : ""}
             </span>
             <label className="ml-auto flex items-center gap-1.5 text-sm">
               <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} /> Show only questions with issues
@@ -412,6 +549,9 @@ export default function ImportPage() {
                     {d.number ? `#${d.number}` : `Item ${pos + 1}`}
                   </label>
                   {d.externalId && <span className="text-xs text-app-muted">ID {d.externalId}</span>}
+                  {d.sourcePage != null && <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted">p. {d.sourcePage}</span>}
+                  {d.systemHint && <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-app-accent">{d.systemHint}</span>}
+                  {d.topicHint && <span className="max-w-[220px] truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={d.topicHint}>{d.topicHint}</span>}
                   {issues.map((w) => (
                     <span key={w} className="rounded bg-app-amber-soft px-1.5 py-0.5 text-[11px] text-app-amber">
                       {w}
@@ -476,7 +616,14 @@ export default function ImportPage() {
                         <div className="grid h-20 w-32 place-items-center text-app-muted">Not cropped</div>
                       )}
                       {f.caption && <div className="mt-1 max-w-[220px] truncate text-[11px] text-app-muted">{f.caption}</div>}
-                      <div className="mt-1 flex gap-1">
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {f.mediaId ? (
+                          <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[10px] font-semibold text-app-good">✓ In Reservoir</span>
+                        ) : f.dataUrl ? (
+                          <button type="button" className={btn.ghost} onClick={() => void saveFigureToReservoir(d, f)}>
+                            + Reservoir
+                          </button>
+                        ) : null}
                         {sources[f.sourceIndex] && (
                           <button
                             type="button"
@@ -556,15 +703,25 @@ export default function ImportPage() {
               {included.length} question(s) → {Math.max(1, Math.ceil(included.length / perSection))} block(s) of up to {perSection}, {minutes} min each
               {combine && included.length > perSection ? ", taken in one sitting with break screens and no answers until the end" : ""}.
             </p>
-            <div className="flex flex-wrap gap-4 text-sm">
-              <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={doTag} onChange={(e) => setDoTag(e.target.checked)} /> Tag organ system & topic with AI (for the score report)
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={doExplain} onChange={(e) => setDoExplain(e.target.checked)} /> Write UWorld-style explanations now (otherwise on demand in review)
-              </label>
+            <div className="flex flex-col gap-2 text-sm">
+              {totalDraftFigures > 0 && (
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={saveFigsToReservoir} onChange={(e) => setSaveFigsToReservoir(e.target.checked)} />
+                  <span>
+                    Save imported/extracted figures ({totalDraftFigures}) into the <strong>Media Reservoir</strong> so they&apos;re searchable across all questions &amp; future AI sets
+                  </span>
+                </label>
+              )}
+              <div className="flex flex-wrap gap-4">
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={doTag} onChange={(e) => setDoTag(e.target.checked)} /> Also refine organ system &amp; topic with AI (optional — UWorld/AMBOSS tags are already parsed offline)
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={doExplain} onChange={(e) => setDoExplain(e.target.checked)} /> Write UWorld-style explanations now (otherwise keep verbatim / generate on demand)
+                </label>
+              </div>
             </div>
-            {!hasKey() && (doTag || doExplain) && <p className="text-xs text-app-amber">No API key set — tagging/explanations will be skipped. You can still save and take the exam.</p>}
+            {!hasKey() && (doTag || doExplain) && <p className="text-xs text-app-amber">No API key set — optional AI tagging/explanations will be skipped. Offline import works completely without AI.</p>}
             <div className="flex flex-wrap items-center gap-3">
               <button className={btn.primary} onClick={() => void save()} disabled={!!busy || !included.length}>
                 {busy ?? `Save ${included.length} question(s)`}
@@ -580,6 +737,14 @@ export default function ImportPage() {
                       </Link>
                     </span>
                   ))}
+                  {saved.reservoirCount > 0 && (
+                    <>
+                      {" · "}
+                      <Link href="/media/" prefetch={false} className="font-medium text-app-good underline">
+                        +{saved.reservoirCount} figure(s) in Media Reservoir
+                      </Link>
+                    </>
+                  )}
                   {" · "}
                   <Link href="/library/" prefetch={false} className="underline">
                     Library

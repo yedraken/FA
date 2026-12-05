@@ -25,9 +25,11 @@ import type {
   XyCurveSeries,
 } from "./graphTypes";
 
+import { normalizeExtraGraphSpec, renderExtraGraphSvg } from "./graphEngineExtra";
+
 const PALETTE = ["#135d8a", "#c0392b", "#1e7e4f", "#b45309", "#0f766e", "#374151"];
 
-const GRAPH_KINDS: readonly GraphKind[] = [
+export const GRAPH_KINDS: readonly GraphKind[] = [
   "xy_curves",
   "pv_loop",
   "flow_volume",
@@ -40,6 +42,13 @@ const GRAPH_KINDS: readonly GraphKind[] = [
   "pedigree",
   "acid_base",
   "wiggers",
+  "action_potential",
+  "nephron_tfp",
+  "autonomic_tracing",
+  "lung_compliance",
+  "spirogram",
+  "jvp_waveform",
+  "pk_curve",
 ];
 
 export function escXml(s: unknown): string {
@@ -1312,6 +1321,11 @@ export function renderGraphSvg(spec: GraphSpec): string {
       return renderAcidBase(spec);
     case "wiggers":
       return renderWiggers(spec);
+    default: {
+      const extra = renderExtraGraphSvg(spec);
+      if (extra) return extra;
+      return wrapSvg(640, 360, "", spec.title);
+    }
   }
 }
 
@@ -1582,10 +1596,11 @@ export function normalizeGraphSpec(raw: unknown): GraphSpec | null {
         : undefined;
       return { kind, title, caption, markers };
     }
+
+    return normalizeExtraGraphSpec(kind, o, title, caption);
   } catch {
     return null;
   }
-  return null;
 }
 
 export async function svgToPngDataUrl(svg: string, width = 960): Promise<{ dataUrl: string; width: number; height: number }> {

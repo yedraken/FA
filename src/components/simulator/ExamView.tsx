@@ -13,6 +13,7 @@ import { LabValuesDrawer } from "@/components/simulator/LabValuesDrawer";
 import { OptionList } from "@/components/simulator/OptionList";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { TutorPanel } from "@/components/simulator/TutorPanel";
+import { VisualLookupDrawer } from "@/components/simulator/VisualLookupDrawer";
 import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
 import { similar } from "@/lib/ai/service";
@@ -23,8 +24,9 @@ import { getAll, getOne, getQuestions, putOne, saveBlockWithQuestions } from "@/
 import { addCard, syncMistakeCards } from "@/lib/srs/deck";
 import { blockSections, initialSectionTimers, remainingFor, sectionOfIndex, sectionRange } from "@/lib/examSections";
 import { explainImported } from "@/lib/import/aiImport";
-import { emptyItemState, type Block, type Highlight, type ItemState, type Question, type Session } from "@/lib/types";
+import { emptyItemState, type Block, type Highlight, type ItemState, type Question, type QuestionImage, type Session } from "@/lib/types";
 import { uid } from "@/lib/util/id";
+import { normalizeQuestionTags } from "@/lib/util/questionSearch";
 
 const THEME_KEY = "fa-qbank:exam-theme";
 const FONT_KEY = "fa-qbank:exam-font";
@@ -52,7 +54,7 @@ export function ExamView() {
 
   const [theme, setTheme] = useState<ExamTheme>("prometric");
   const [fontSize, setFontSize] = useState(16);
-  const [panel, setPanel] = useState<"labs" | "tutor" | null>(null);
+  const [panel, setPanel] = useState<"labs" | "tutor" | "visuals" | null>(null);
   const [calcOpen, setCalcOpen] = useState(false);
   const [highlighter, setHighlighter] = useState(true);
   const [confirmEnd, setConfirmEnd] = useState(false);
@@ -330,6 +332,23 @@ export function ExamView() {
     }
   };
 
+  const attachFigureToQuestion = async (img: QuestionImage) => {
+    if (!q) return;
+    const existing = q.images ?? [];
+    if (img.mediaId && existing.some((im) => im.mediaId === img.mediaId)) return;
+    const updated: Question = { ...q, images: [...existing, img] };
+    await putOne("questions", updated);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+  };
+
+  const updateQuestionTags = async (tags: string[]) => {
+    if (!q) return;
+    const norm = normalizeQuestionTags(tags);
+    const updated: Question = { ...q, tags: norm.length ? norm : undefined };
+    await putOne("questions", updated);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+  };
+
   // ---------- Keyboard ----------
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   keyHandlerRef.current = (e: KeyboardEvent) => {
@@ -418,6 +437,8 @@ export function ExamView() {
         labsOpen={panel === "labs"}
         onTutor={() => setPanel((p) => (p === "tutor" ? null : "tutor"))}
         tutorOpen={panel === "tutor"}
+        onVisuals={() => setPanel((p) => (p === "visuals" ? null : "visuals"))}
+        visualsOpen={panel === "visuals"}
         onCalc={() => setCalcOpen((v) => !v)}
         fontSize={fontSize}
         onFont={(n) => {
@@ -518,6 +539,8 @@ export function ExamView() {
                 onSimilar={(n, pivot) => void runSimilar(n, pivot)}
                 similarState={drill}
                 onOpenTutor={() => setPanel("tutor")}
+                onOpenVisuals={() => setPanel("visuals")}
+                onUpdateTags={(tags) => void updateQuestionTags(tags)}
                 onExplain={() => void writeExplanation()}
                 explainState={explainState}
               />
@@ -534,6 +557,19 @@ export function ExamView() {
             selected={item.selected}
             struck={item.struck}
             locked={session.mode === "timed" && !completed ? "The tutor is off during a timed block, like the real exam. It unlocks for every question once you end the block — or use Tutor mode to get guided reasoning while you answer." : undefined}
+            onClose={() => setPanel(null)}
+          />
+        )}
+        {panel === "visuals" && (
+          <VisualLookupDrawer
+            q={q}
+            reveal={reveal}
+            locked={
+              session.mode === "timed" && !completed
+                ? "Visual lookup is locked during an active timed block, just like the real exam. End the block to browse your Media Reservoir and online medical figures — or use Tutor mode."
+                : undefined
+            }
+            onAttach={attachFigureToQuestion}
             onClose={() => setPanel(null)}
           />
         )}

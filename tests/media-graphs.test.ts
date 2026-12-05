@@ -4,10 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { normalizeGraphSpec, renderGraphSvg, svgToDataUrl } from "../src/lib/media/graphEngine";
+import { GRAPH_KINDS, normalizeGraphSpec, renderGraphSvg, svgToDataUrl } from "../src/lib/media/graphEngine";
 import { GRAPH_PRESETS } from "../src/lib/media/graphPresets";
 import { matchReservoirMedia } from "../src/lib/media/reservoir";
-import { parseOpenIResponse, parseWikimediaResponse } from "../src/lib/media/onlineSearch";
+import { parseOpenIResponse, parseWikimediaResponse, rankOnlineHits, suggestOnlineImageQuery, type OnlineImageHit } from "../src/lib/media/onlineSearch";
 import type { MediaItem } from "../src/lib/types";
 
 const require = createRequire(import.meta.url);
@@ -15,9 +15,13 @@ const { resolveAppFile } = require("../electron/resolveAppFile.cjs") as {
   resolveAppFile: (outDir: string, urlPath: string) => { filePath: string | null; status: number; mime: string };
 };
 
-test("GRAPH_PRESETS cover all 12 graph kinds and render clean, NaN-free SVG", () => {
+test("GRAPH_PRESETS cover all 19 graph kinds and render clean, NaN-free SVG", () => {
   const kinds = new Set(GRAPH_PRESETS.map((p) => p.spec.kind));
-  assert.equal(kinds.size, 12);
+  assert.equal(GRAPH_KINDS.length, 19);
+  assert.equal(kinds.size, 19);
+  for (const gk of GRAPH_KINDS) {
+    assert.ok(kinds.has(gk), `Missing preset for graph kind ${gk}`);
+  }
 
   for (const preset of GRAPH_PRESETS) {
     const svg = renderGraphSvg(preset.spec);
@@ -25,6 +29,10 @@ test("GRAPH_PRESETS cover all 12 graph kinds and render clean, NaN-free SVG", ()
     assert.ok(svg.trimEnd().endsWith("</svg>"), `${preset.id} should end with </svg>`);
     assert.ok(!svg.includes("NaN"), `${preset.id} SVG contains NaN`);
     assert.ok(!svg.includes("undefined"), `${preset.id} SVG contains undefined`);
+
+    const normalized = normalizeGraphSpec(preset.spec);
+    assert.ok(normalized, `${preset.id} should pass normalizeGraphSpec`);
+    assert.equal(normalized.kind, preset.spec.kind);
 
     if ("xLabel" in preset.spec && preset.spec.xLabel) {
       assert.ok(svg.includes(preset.spec.xLabel.slice(0, 8)), `${preset.id} missing xLabel`);
@@ -49,6 +57,15 @@ test("renderGraphSvg escapes XML/script payloads safely and svgToDataUrl round-t
   assert.ok(!svg.includes("<img "));
   assert.ok(svg.includes("&lt;script&gt;alert(1)&lt;/script&gt; &amp; Title"));
   assert.ok(svg.includes("Po2 &lt;mm Hg&gt;"));
+
+  const extraSvg = renderGraphSvg({
+    kind: "action_potential",
+    title: '<b>AP & Phase 0</b>',
+    cellType: "ventricular",
+    overlay: "class_ia",
+  });
+  assert.ok(!extraSvg.includes("<b>"));
+  assert.ok(extraSvg.includes("&lt;b&gt;AP &amp; Phase 0&lt;/b&gt;"));
 
   const url = svgToDataUrl(svg);
   assert.ok(url.startsWith("data:image/svg+xml;charset=utf-8,"));
@@ -92,6 +109,88 @@ test("normalizeGraphSpec validates valid inputs and rejects malformed specs", ()
   });
   assert.ok(pv && pv.kind === "pv_loop");
   assert.equal(pv.loops[0].preset, "increased_afterload");
+
+  const ap = normalizeGraphSpec({ kind: "action_potential", cellType: "pacemaker", overlay: "class_4", labelPhases: true });
+  assert.ok(ap && ap.kind === "action_potential");
+  assert.equal(ap.cellType, "pacemaker");
+  assert.equal(ap.overlay, "class_iv");
+
+  const jvp = normalizeGraphSpec({ kind: "jvp_waveform", pattern: "tricuspid_regurg", showNormalRef: true });
+  assert.ok(jvp && jvp.kind === "jvp_waveform");
+  assert.equal(jvp.pattern, "tricuspid_regurg");
+
+  const auto = normalizeGraphSpec({ kind: "autonomic_tracing", drug: "epinephrine_alpha_block" });
+  assert.ok(auto && auto.kind === "autonomic_tracing");
+  assert.equal(auto.drug, "epinephrine_alpha_block");
+
+  const pk = normalizeGraphSpec({ kind: "pk_curve", pattern: "loading_vs_maintenance" });
+  assert.ok(pk && pk.kind === "pk_curve");
+  assert.equal(pk.pattern, "loading_vs_maintenance");
+});
+
+test("suggestOnlineImageQuery and rankOnlineHits select visual queries and penalize labeled diagrams", () => {
+  assert.equal(
+    suggestOnlineImageQuery({
+      title: "Informed consent in minors",
+      fact: "Medical ethics capacity decision making",
+      system: "Psychiatry",
+    }),
+    null,
+  );
+
+  const histo = suggestOnlineImageQuery({
+    title: "Hodgkin Lymphoma",
+    fact: "Reed-Sternberg cells on lymph node biopsy H&E stain",
+    hiddenDiagnosis: "Hodgkin lymphoma",
+    system: "Hematology/Oncology",
+  });
+  assert.ok(histo);
+  assert.equal(histo.category, "histology");
+
+  const explicit = suggestOnlineImageQuery({
+    imageQuery: "Auer rods peripheral blood smear",
+    title: "AML",
+    fact: "MPO positive",
+  });
+  assert.deepEqual(explicit, { query: "Auer rods peripheral blood smear", category: "microbiology" });
+
+  const hits: OnlineImageHit[] = [
+    {
+      id: "diagram",
+      source: "wikimedia",
+      title: "Hodgkin lymphoma labeled diagram pathway summary",
+      thumbUrl: "https://x/d.png",
+      fullUrl: "https://x/d.png",
+      pageUrl: "https://commons.wikimedia.org/wiki/File:Diagram",
+      description: "Textbook schematic diagram of Hodgkin lymphoma",
+      attribution: "A",
+      license: "CC",
+      suggestedKind: "diagram",
+      suggestedCaption: "Schematic diagram",
+      width: 800,
+      height: 600,
+    },
+    {
+      id: "histo",
+      source: "wikimedia",
+      title: "Hodgkin lymphoma Reed Sternberg cell biopsy",
+      thumbUrl: "https://x/h.jpg",
+      fullUrl: "https://x/h.jpg",
+      pageUrl: "https://commons.wikimedia.org/wiki/File:Histo",
+      description: "H&E histopathology showing binucleated cell",
+      attribution: "B",
+      license: "CC",
+      suggestedKind: "histology",
+      suggestedCaption: "Histopathologic section",
+      width: 800,
+      height: 600,
+    },
+  ];
+  const ranked = rankOnlineHits(hits, "Hodgkin lymphoma biopsy", new Set());
+  assert.equal(ranked[0]?.id, "histo");
+  // Used pageUrl is filtered out
+  const rankedUsed = rankOnlineHits(hits, "Hodgkin lymphoma biopsy", new Set(["https://commons.wikimedia.org/wiki/File:Histo"]));
+  assert.ok(!rankedUsed.some((h) => h.id === "histo"));
 });
 
 test("matchReservoirMedia ranks exact tags, applies organ system bonus, deduplicates usedIds, and rejects unrelated items", () => {

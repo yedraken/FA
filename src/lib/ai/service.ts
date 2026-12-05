@@ -3,7 +3,16 @@
 import type { BlockSettings, Exam, ExtractedFact, FlashcardTier, MediaItem, Question } from "../types";
 import { allocateSlots } from "./blueprint";
 import { activeAiConfig, tutorAiConfig } from "./client";
-import { runBlueprint, runExtraction, runSimilar, runTopicPlan, writeItem, type WrittenItem } from "./pipeline";
+import {
+  buildDirectPlans,
+  runBlueprint,
+  runExtraction,
+  runSimilar,
+  runTopicPlan,
+  writeItem,
+  type BlueprintRunOptions,
+  type WrittenItem,
+} from "./pipeline";
 import { callJson, callText, effectiveMaxOutput, PROVIDERS, type ChatMessage, type ImagePart } from "./providers";
 import {
   FLASHCARD_SYSTEM,
@@ -62,16 +71,28 @@ export function topicPlan(topic: string, exam: Exam, discipline?: string, signal
   return runTopicPlan(activeAiConfig(), topic, exam, discipline, signal);
 }
 
-export function blueprint(facts: ExtractedFact[], settings: BlockSettings, signal?: AbortSignal): Promise<BlueprintPlan[]> {
+export function directBlueprint(facts: ExtractedFact[], settings: BlockSettings): BlueprintPlan[] {
   const slots = allocateSlots(facts, settings);
-  return runBlueprint(activeAiConfig(), slots, facts, undefined, signal);
+  return buildDirectPlans(slots, facts);
+}
+
+export function blueprint(
+  facts: ExtractedFact[],
+  settings: BlockSettings,
+  signal?: AbortSignal,
+  opts?: BlueprintRunOptions,
+): Promise<BlueprintPlan[]> {
+  const cfg = activeAiConfig();
+  const slots = allocateSlots(facts, settings);
+  const batchSize = effectiveMaxOutput(PROVIDERS[cfg.provider], cfg.model) < 12000 ? 4 : 5;
+  return runBlueprint(cfg, slots, facts, undefined, signal, { batchSize, ...opts });
 }
 
 export function write(
   plan: BlueprintPlan,
   fact: ExtractedFact,
   llmReview: boolean,
-  opts?: { attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal },
+  opts?: { attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void },
 ): Promise<WrittenItem> {
   return writeItem(activeAiConfig(), plan, fact, { llmReview, ...opts });
 }

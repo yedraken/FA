@@ -9,6 +9,7 @@ import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { CLINICAL_PIVOTS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { FACT_KIND_META, IMPORT_SOURCE_LABELS, examOf, isImported } from "@/lib/types";
 import type { Question } from "@/lib/types";
+import { normalizeQuestionTags } from "@/lib/util/questionSearch";
 
 export function ExplanationPanel({
   q,
@@ -18,6 +19,8 @@ export function ExplanationPanel({
   onSimilar,
   similarState,
   onOpenTutor,
+  onOpenVisuals,
+  onUpdateTags,
   onExplain,
   explainState,
 }: {
@@ -28,6 +31,8 @@ export function ExplanationPanel({
   onSimilar: (count: number, pivot?: string) => void;
   similarState: { busy: boolean; error?: string; blockId?: string; made?: number; count?: number };
   onOpenTutor: () => void;
+  onOpenVisuals?: () => void;
+  onUpdateTags?: (tags: string[]) => void;
   /** Imported questions: write a UWorld-style explanation with AI */
   onExplain?: () => void;
   explainState?: { busy: boolean; error?: string };
@@ -36,6 +41,7 @@ export function ExplanationPanel({
   const [fcOpen, setFcOpen] = useState(false);
   const [fcToast, setFcToast] = useState<string | null>(null);
   const [count, setCount] = useState(3);
+  const [tagDraft, setTagDraft] = useState("");
   const step2 = examOf(q) === "step2ck";
   const [pivot, setPivot] = useState<string>(CLINICAL_PIVOTS[0]);
   const [customPivot, setCustomPivot] = useState("");
@@ -44,6 +50,7 @@ export function ExplanationPanel({
   const ex = q.explanation;
   const imported = isImported(q);
   const hasAiExplanation = !imported || q.explanationStatus === "generated";
+  const qTags = q.tags ?? [];
 
   return (
     <section className="mt-6 border-t-2 border-ex-border pt-5" aria-label="Explanation">
@@ -210,6 +217,11 @@ export function ExplanationPanel({
           <button onClick={onOpenTutor} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
             🎓 Debrief with tutor
           </button>
+          {onOpenVisuals && (
+            <button onClick={onOpenVisuals} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
+              🖼 Find images (Reservoir)
+            </button>
+          )}
           <button onClick={() => setFcOpen(true)} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
             Make key-fact flashcards
           </button>
@@ -229,6 +241,50 @@ export function ExplanationPanel({
             </span>
           )}
         </div>
+        {onUpdateTags && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs">
+            <span className="font-semibold text-ex-muted">Tags:</span>
+            {qTags.map((t) => (
+              <span key={t} className="inline-flex items-center gap-1 rounded-full border border-ex-border bg-ex-bg px-2 py-0.5 text-ex-text">
+                #{t}
+                <button
+                  type="button"
+                  onClick={() => onUpdateTags(qTags.filter((x) => x !== t))}
+                  className="text-ex-muted hover:text-red-500"
+                  aria-label={`Remove tag ${t}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <form
+              className="inline-flex items-center gap-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const added = normalizeQuestionTags(tagDraft);
+                if (!added.length) return;
+                onUpdateTags([...qTags, ...added]);
+                setTagDraft("");
+              }}
+            >
+              <input
+                value={tagDraft}
+                onChange={(e) => setTagDraft(e.target.value)}
+                onKeyDown={(e) => e.stopPropagation()}
+                placeholder="+ Add tag (e.g. high-yield)…"
+                className="w-44 rounded border border-ex-border bg-ex-bg px-2 py-0.5 text-xs text-ex-text focus:outline-none"
+                aria-label="Add custom tag"
+              />
+              <button
+                type="submit"
+                disabled={!tagDraft.trim()}
+                className="rounded border border-ex-border bg-ex-bg px-2 py-0.5 font-medium hover:brightness-95 disabled:opacity-50"
+              >
+                Add
+              </button>
+            </form>
+          </div>
+        )}
         {(q.images ?? []).some((im) => im.attribution || im.sourceRef) && (
           <div className="rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs text-ex-muted">
             <span className="font-semibold">Exhibit source: </span>

@@ -62,10 +62,11 @@ Plan the item before anyone writes it:
 - correctAnswer and answerCategory (the single class all options share — e.g. "next actions", "diagnoses", "initial tests", "physician responses", "system interventions").
 - distractors: 4 options from the same class, each with the trap it represents (gold standard first, unstable to CT, contraindicated first-line, wrong timing, too aggressive/conservative, different mimic).
 - discipline: one of Medicine, Surgery, Pediatrics, Obstetrics & Gynecology, Psychiatry (keep the slot's discipline if given).
+- imageQuery: optional concise 2–5 word medical image search phrase (e.g. "pneumothorax chest radiograph", "erythema migrans rash") ONLY when a real clinical photo, radiograph, histology slide, or smear genuinely enhances the question; omit or null otherwise.
 Vary ages, sexes and settings across slots. Gap-fill slots must each pick a DIFFERENT scenario.
 
 Output JSON shape:
-{ "items": [ { "slot": 1, "testedConcept": "", "hiddenDiagnosis": "", "clinicalDisguise": "", "forbiddenBuzzwords": [""], "leadIn": "", "correctAnswer": "", "answerCategory": "", "distractors": [{ "option": "", "trap": "" }], "discipline": "" } ] }
+{ "items": [ { "slot": 1, "testedConcept": "", "hiddenDiagnosis": "", "clinicalDisguise": "", "forbiddenBuzzwords": [""], "leadIn": "", "correctAnswer": "", "answerCategory": "", "distractors": [{ "option": "", "trap": "" }], "discipline": "", "imageQuery": null } ] }
 ${JSON_ONLY}`;
 
 export const BLUEPRINT_SYSTEM = `${examRules("step1")}
@@ -80,10 +81,11 @@ Plan the item before anyone writes it:
 - correctAnswer and answerCategory (the single semantic class all options share).
 - distractors: 4 (or 5) options from the SAME category, each with the specific cognitive trap it represents.
 - arrowHeaders: only for arrow format (2–4 variables); then correctAnswer and each distractor option are arrow rows written like "↑ / ↑ / ↓".
+- imageQuery: optional concise 2–5 word medical image search phrase (e.g. "Reed-Sternberg cell histology", "malaria blood smear") ONLY when a real clinical photo, histology slide, radiograph, or smear genuinely strengthens the item; omit or null otherwise.
 Vary patient ages, sexes, settings and presentations across slots. Two slots on the same fact must test different angles.
 
 Output JSON shape:
-{ "items": [ { "slot": 1, "testedConcept": "", "hiddenDiagnosis": "", "clinicalDisguise": "", "forbiddenBuzzwords": [""], "leadIn": "", "correctAnswer": "", "answerCategory": "", "distractors": [{ "option": "", "trap": "" }], "arrowHeaders": [] } ] }
+{ "items": [ { "slot": 1, "testedConcept": "", "hiddenDiagnosis": "", "clinicalDisguise": "", "forbiddenBuzzwords": [""], "leadIn": "", "correctAnswer": "", "answerCategory": "", "distractors": [{ "option": "", "trap": "" }], "arrowHeaders": [], "imageQuery": null } ] }
 ${JSON_ONLY}`;
 
 export function blueprintPrompt(slots: BlueprintSlot[], facts: Map<string, ExtractedFact>, notes?: string): string {
@@ -117,11 +119,18 @@ export function itemWriterSystem(exam: Exam | undefined): string {
 }
 
 
-const GRAPH_SPEC_GUIDE = `Optional visual exhibit ("figureSpec"): ONLY include "figureSpec" when a quantitative plot, hemodynamic loop, ECG, or pedigree genuinely makes the item stronger (omit entirely otherwise, or when an exhibit is already attached). Keep it tiny — use one of these parametric shapes:
+const GRAPH_SPEC_GUIDE = `Optional visual exhibit ("figureSpec"): ONLY include "figureSpec" when a quantitative plot, hemodynamic loop, ECG, action potential, autonomic tracing, compliance/spirogram, JVP, PK curve, or pedigree genuinely makes the item stronger (omit entirely otherwise, or when an exhibit is already attached). Keep it tiny — use one of these parametric shapes:
 - {"kind":"xy_curves","caption":"...","xLabel":"...","yLabel":"...","xRange":[min,max],"yRange":[min,max],"logX":false,"series":[{"label":"A","fn":"sigmoid|michaelis|lineweaver|starling|linear","params":{"yMax":100,"k50":27},"dashed":false}]}
 - {"kind":"pv_loop","caption":"Left ventricular pressure-volume loop","showEspvr":true,"labelValveEvents":false,"loops":[{"label":"Baseline","preset":"normal","dashed":true},{"label":"Patient","preset":"increased_afterload|decreased_contractility|aortic_stenosis|aortic_regurgitation|mitral_regurgitation|mitral_stenosis|increased_preload|increased_contractility"}]}
 - {"kind":"flow_volume","caption":"Spirometry flow-volume loop","pattern":"obstructive|restrictive|fixed_upper_airway|variable_extrathoracic|variable_intrathoracic","showNormalRef":true}
 - {"kind":"ecg","caption":"Rhythm strip","preset":"normal_sinus|afib|aflutter|svt|vtach|torsades|av_block_1|av_block_2_mobitz1|av_block_2_mobitz2|av_block_3|stemi|hyperkalemia|wpw|long_qt","leadLabel":"Lead II","heartRate":110}
+- {"kind":"action_potential","caption":"Cardiac action potential","cellType":"ventricular|pacemaker","overlay":"none|class_ia|class_ib|class_ic|class_ii|class_iii|class_iv|hyperkalemia|hypocalcemia","overlayLabel":"With Drug X","labelPhases":true}
+- {"kind":"nephron_tfp","caption":"Proximal tubule TF/P concentration ratios","solutes":["pah","inulin","cl","na","hco3","glucose"],"blinded":true}
+- {"kind":"autonomic_tracing","caption":"Arterial pressure and heart rate tracing","drug":"norepinephrine|epinephrine|epinephrine_alpha_block|isoproterenol|phenylephrine|acetylcholine","drugLabel":"Drug X","showHr":true}
+- {"kind":"lung_compliance","caption":"Pulmonary compliance curves","curves":[{"id":"emphysema","label":"A"},{"id":"normal","label":"Normal","dashed":true},{"id":"fibrosis","label":"B"}]}
+- {"kind":"spirogram","caption":"Spirometry volume-time tracing","pattern":"normal|obstructive|restrictive","showVolumeBrackets":true,"showForcedCurve":true}
+- {"kind":"jvp_waveform","caption":"Jugular venous pressure tracing","pattern":"normal|tricuspid_regurg|cannon_a|constrictive_pericarditis|cardiac_tamponade|afib","labelWaves":true,"showNormalRef":true}
+- {"kind":"pk_curve","caption":"Plasma drug concentration curve","pattern":"loading_vs_maintenance|first_vs_zero_order|iv_vs_oral|therapeutic_window"}
 - {"kind":"kaplan_meier","caption":"Kaplan-Meier survival curve","xLabel":"Time (months)","xMax":48,"statsNote":"HR ...","groups":[{"label":"Drug","steps":[[0,100],[24,78],[48,64]]},{"label":"Control","dashed":true,"steps":[[0,100],[24,55],[48,38]]}]}
 - {"kind":"forest_plot","caption":"Forest plot","metricLabel":"Odds Ratio (95% CI)","nullValue":1,"logScale":true,"rows":[{"study":"Trial A","estimate":0.68,"low":0.45,"high":1.02},{"study":"Pooled","estimate":0.66,"low":0.52,"high":0.84,"isSummary":true}]}
 - {"kind":"cutoff_distribution","caption":"Test value distribution","xLabel":"Biomarker","healthyMean":35,"healthySd":10,"diseaseMean":70,"diseaseSd":10,"cutoffs":[{"value":45,"label":"X"},{"value":60,"label":"Y"}]}
@@ -193,6 +202,7 @@ Incorporate this exhibit naturally into the vignette (e.g. "A biopsy specimen is
       ? 'Visuals rule: Do NOT include "figureSpec" for this item.'
       : "";
 
+  const isDirectFast = !plan.clinicalDisguise && !plan.distractors.length;
   return [
     `Style: ${styleSpec(plan.exam, plan.style)}`,
     `Format: ${formatSpec(plan.exam, plan.format)}`,
@@ -203,21 +213,23 @@ Incorporate this exhibit naturally into the vignette (e.g. "A biopsy specimen is
     plan.pivot ? `CLINICAL PIVOT (must drive the answer): ${plan.pivot}` : "",
     mediaNote,
     fact ? `${step2 ? (fact.id.startsWith("gap_") ? "Blueprint brief" : "Source note") : "First Aid source fact"}: ${factLine(fact)}` : "",
-    `Blueprint:\n${JSON.stringify(
-      {
-        testedConcept: plan.testedConcept,
-        hiddenDiagnosis: plan.hiddenDiagnosis,
-        clinicalDisguise: plan.clinicalDisguise,
-        forbiddenBuzzwords: plan.forbiddenBuzzwords,
-        leadIn: plan.leadIn,
-        correctAnswer: plan.correctAnswer,
-        answerCategory: plan.answerCategory,
-        distractors: plan.distractors,
-        ...(plan.format === "arrow" ? { arrowHeaders: plan.arrowHeaders } : {}),
-      },
-      null,
-      2,
-    )}`,
+    isDirectFast
+      ? `Direct fast mode (Slot #${plan.slot}): Design a realistic, original patient vignette (disguising the diagnosis — never state buzzwords or the diagnosis name), 5 homogeneous same-category choices (1 best answer + 4 plausible traps), and a complete UWorld-grade explanation testing: ${plan.testedConcept || fact?.title || "the source fact"}.`
+      : `Blueprint:\n${JSON.stringify(
+          {
+            testedConcept: plan.testedConcept,
+            hiddenDiagnosis: plan.hiddenDiagnosis,
+            clinicalDisguise: plan.clinicalDisguise,
+            forbiddenBuzzwords: plan.forbiddenBuzzwords,
+            leadIn: plan.leadIn,
+            correctAnswer: plan.correctAnswer,
+            answerCategory: plan.answerCategory,
+            distractors: plan.distractors,
+            ...(plan.format === "arrow" ? { arrowHeaders: plan.arrowHeaders } : {}),
+          },
+          null,
+          2,
+        )}`,
     "Write the item as JSON.",
   ]
     .filter(Boolean)

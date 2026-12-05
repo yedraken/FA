@@ -94,14 +94,51 @@ export async function runTopicPlan(cfg: AiConfig, topic: string, exam: Exam, dis
   return { ...out, facts: out.facts.map((f) => ({ ...f, sourceLabel: "Topic mode" })) };
 }
 
-const BLUEPRINT_BATCH = 4;
+const BLUEPRINT_BATCH_DEFAULT = 5;
 
-export async function runBlueprint(cfg: AiConfig, slots: BlueprintSlot[], facts: ExtractedFact[], notes?: string, signal?: AbortSignal): Promise<BlueprintPlan[]> {
+/** Zero-API-call direct plans for Fast 1-pass generation mode. */
+export function buildDirectPlans(slots: BlueprintSlot[], facts: ExtractedFact[]): BlueprintPlan[] {
   const byId = new Map(facts.map((f) => [f.id, f]));
-  const batches: BlueprintSlot[][] = [];
-  for (let i = 0; i < slots.length; i += BLUEPRINT_BATCH) batches.push(slots.slice(i, i + BLUEPRINT_BATCH));
+  return slots.map((slot) => {
+    const f = slotFact(slot, byId);
+    return {
+      ...slot,
+      testedConcept: f?.title || "Clinical reasoning",
+      hiddenDiagnosis: f?.title || "",
+      clinicalDisguise: "",
+      forbiddenBuzzwords: [],
+      leadIn: "",
+      correctAnswer: "",
+      answerCategory: "",
+      distractors: [],
+    };
+  });
+}
 
-  const planBatch = async (batch: BlueprintSlot[], depth = 0): Promise<BlueprintPlan[]> => {
+export interface BlueprintRunOptions {
+  onBatch?: (plans: BlueprintPlan[], doneBatches: number, totalBatches: number) => void;
+  onStatus?: (msg: string) => void;
+  batchSize?: number;
+}
+
+export async function runBlueprint(
+  cfg: AiConfig,
+  slots: BlueprintSlot[],
+  facts: ExtractedFact[],
+  notes?: string,
+  signal?: AbortSignal,
+  opts?: BlueprintRunOptions,
+): Promise<BlueprintPlan[]> {
+  const byId = new Map(facts.map((f) => [f.id, f]));
+  const batchSize = Math.max(1, opts?.batchSize ?? BLUEPRINT_BATCH_DEFAULT);
+  const batches: BlueprintSlot[][] = [];
+  for (let i = 0; i < slots.length; i += batchSize) batches.push(slots.slice(i, i + batchSize));
+  const totalBatches = batches.length;
+  let doneBatches = 0;
+
+  opts?.onStatus?.(`Planning ${slots.length} item${slots.length === 1 ? "" : "s"} in ${totalBatches} blueprint batch${totalBatches === 1 ? "" : "es"}…`);
+
+  const planBatch = async (batch: BlueprintSlot[], batchIdx: number, depth = 0): Promise<BlueprintPlan[]> => {
     try {
       const raw = await callJson<unknown>(cfg, {
         system: blueprintSystem(batch[0]?.exam),
@@ -110,20 +147,28 @@ export async function runBlueprint(cfg: AiConfig, slots: BlueprintSlot[], facts:
         thinkingBudget: 1024,
         reasoningEffort: "low",
         signal,
+        onStatus: (m) => opts?.onStatus?.(`Blueprint ${batchIdx + 1}/${totalBatches}: ${m}`),
       });
       return normalizeBlueprint(raw, batch);
     } catch (e) {
       if (!signal?.aborted && batch.length > 1 && depth < 3 && isRetryableSplitError(e)) {
+        opts?.onStatus?.(`Blueprint ${batchIdx + 1}/${totalBatches} hit limit/timeout — splitting ${batch.length} slots in half…`);
         const mid = Math.ceil(batch.length / 2);
-        const left = await planBatch(batch.slice(0, mid), depth + 1);
-        const right = await planBatch(batch.slice(mid), depth + 1);
+        const left = await planBatch(batch.slice(0, mid), batchIdx, depth + 1);
+        const right = await planBatch(batch.slice(mid), batchIdx, depth + 1);
         return [...left, ...right];
       }
       throw e;
     }
   };
 
-  const results = await mapLimit(batches, 2, (batch) => planBatch(batch));
+  const results = await mapLimit(batches, 3, async (batch, idx) => {
+    const planned = await planBatch(batch, idx);
+    doneBatches += 1;
+    opts?.onStatus?.(`Blueprint batch ${doneBatches}/${totalBatches} ready (${planned.length} slot${planned.length === 1 ? "" : "s"})`);
+    opts?.onBatch?.(planned, doneBatches, totalBatches);
+    return planned;
+  });
   return results.flat();
 }
 
@@ -244,7 +289,7 @@ export async function writeItem(
   cfg: AiConfig,
   plan: BlueprintPlan,
   fact: ExtractedFact,
-  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal },
+  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void },
 ): Promise<WrittenItem> {
   if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
   const allowGraphs = opts.allowGraphs ?? true;
@@ -255,12 +300,18 @@ export async function writeItem(
     thinkingBudget: 2048,
     reasoningEffort: "medium",
     signal: opts.signal,
+    onStatus: opts.onStatus,
   });
   const g = await gate(cfg, normalizeDraftItem(raw, plan.format), plan, opts.llmReview, opts.signal);
   return { questions: [finalize(g.draft, plan, fact, g.flags, opts.attachedMedia, allowGraphs)], repaired: g.repaired };
 }
 
-async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact, opts: { llmReview: boolean; signal?: AbortSignal }): Promise<WrittenItem> {
+async function writeSet(
+  cfg: AiConfig,
+  plan: BlueprintPlan,
+  fact: ExtractedFact,
+  opts: { llmReview: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void },
+): Promise<WrittenItem> {
   const raw = await callJson<unknown>(cfg, {
     system: setWriterSystem(),
     prompt: [
@@ -276,6 +327,7 @@ async function writeSet(cfg: AiConfig, plan: BlueprintPlan, fact: ExtractedFact,
     thinkingBudget: 2048,
     reasoningEffort: "medium",
     signal: opts.signal,
+    onStatus: opts.onStatus,
   });
   const set = normalizeDraftSet(raw);
   const setId = uid("set");

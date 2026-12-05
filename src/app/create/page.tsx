@@ -11,7 +11,7 @@ import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePic
 import { MediaPickerModal } from "@/components/media/MediaPickerModal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
-import { blueprint as runBlueprintStage, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
+import { blueprint as runBlueprintStage, directBlueprint, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
 import { slotFact } from "@/lib/ai/schemas";
 import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
@@ -19,6 +19,7 @@ import type { ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { findAndCacheBestOnlineMedia } from "@/lib/media/onlineSearch";
 import { getMedia, listMedia, matchReservoirMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
@@ -63,10 +64,12 @@ const DEFAULT_FORMATS: Record<Exam, ItemFormat[]> = { step1: ["vignette", "ehr",
 
 interface SlotStatus {
   plan: BlueprintPlan;
-  state: "queued" | "writing" | "done" | "error";
+  state: "planning" | "media" | "queued" | "writing" | "done" | "error";
   error?: string;
   questionIds?: string[];
   repaired?: boolean;
+  mediaTitle?: string;
+  statusNote?: string;
 }
 
 function dataUrlToPart(dataUrl: string): ImagePart {
@@ -119,10 +122,12 @@ export default function CreatePage() {
     nichePercent: 50,
     formats: DEFAULT_FORMATS.step1,
     mode: "tutor",
-    llmReview: true,
+    llmReview: false,
+    fastMode: false,
     exam: "step1",
     step2: { taskMix: "official", discipline: "all", injectEthicsQI: true },
     useReservoirImages: true,
+    autoSearchOnlineImages: false,
     generateGraphs: true,
   });
 
@@ -135,6 +140,11 @@ export default function CreatePage() {
   const [blockTitle, setBlockTitle] = useState("");
   const [phase, setPhase] = useState<"idle" | "blueprint" | "writing" | "done">("idle");
   const [genError, setGenError] = useState<string | null>(null);
+  const [genStatus, setGenStatus] = useState<string>("");
+  const [genLog, setGenLog] = useState<{ t: string; msg: string }[]>([]);
+  const [genStartedAt, setGenStartedAt] = useState<number | null>(null);
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
+  const [bpProgress, setBpProgress] = useState<{ done: number; total: number } | null>(null);
   const [slots, setSlots] = useState<SlotStatus[]>([]);
   const blockRef = useRef<Block | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -378,93 +388,233 @@ export default function CreatePage() {
     setSourceId(src.id);
   };
 
+  const pushLog = (msg: string) => {
+    setGenStatus(msg);
+    const now = new Date();
+    const t = now.toTimeString().slice(0, 8);
+    setGenLog((prev) => [...prev.slice(-30), { t, msg }]);
+  };
+
+  useEffect(() => {
+    if (phase !== "blueprint" && phase !== "writing") return;
+    const t0 = genStartedAt ?? Date.now();
+    const id = window.setInterval(() => setGenElapsedSec(Math.max(0, Math.floor((Date.now() - t0) / 1000))), 1000);
+    return () => window.clearInterval(id);
+  }, [phase, genStartedAt]);
+
   // ---------- Stages 2–4 ----------
-  const writeSlot = async (s: SlotStatus, index: number, signal: AbortSignal) => {
-    const fact = slotFact(s.plan, facts);
+  const writeSlot = async (
+    plan: BlueprintPlan,
+    index: number,
+    signal: AbortSignal,
+    mediaCtx?: { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> },
+  ) => {
+    const fact = slotFact(plan, facts);
     if (!fact) {
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "error", error: "Fact no longer exists" } : x)));
+      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "error", error: "Fact no longer exists" } : x)));
       return;
     }
-    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "writing", error: undefined } : x)));
+
+    let attachedMedia = slotMediaRef.current.get(index);
+    if (!attachedMedia && mediaCtx) {
+      if (settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
+        const match = matchReservoirMedia(
+          {
+            title: fact.title,
+            fact: fact.fact,
+            hiddenDiagnosis: plan.hiddenDiagnosis,
+            testedConcept: plan.testedConcept,
+            system: fact.system,
+          },
+          mediaCtx.pool,
+          mediaCtx.usedIds,
+        );
+        if (match) {
+          attachedMedia = match;
+          mediaCtx.usedIds.add(match.id);
+          if (match.sourceRef) mediaCtx.usedRefs.add(match.sourceRef);
+          slotMediaRef.current.set(index, match);
+          pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${match.title}”`);
+        }
+      }
+      if (!attachedMedia && settings.autoSearchOnlineImages) {
+        setSlots((prev) =>
+          prev.map((x, i) => (i === index ? { ...x, plan, state: "media", statusNote: "Searching Wikimedia / Open-i…" } : x)),
+        );
+        const found = await findAndCacheBestOnlineMedia(
+          {
+            imageQuery: plan.imageQuery,
+            title: fact.title,
+            fact: fact.fact,
+            hiddenDiagnosis: plan.hiddenDiagnosis,
+            testedConcept: plan.testedConcept,
+            system: fact.system,
+          },
+          mediaCtx.pool,
+          mediaCtx.usedIds,
+          mediaCtx.usedRefs,
+          signal,
+        );
+        if (signal.aborted) return;
+        if (found) {
+          attachedMedia = found;
+          mediaCtx.usedIds.add(found.id);
+          if (!mediaCtx.pool.some((m) => m.id === found.id)) {
+            mediaCtx.pool.unshift(found);
+            setReservoirPool((prev) => (prev.some((m) => m.id === found.id) ? prev : [found, ...prev]));
+          }
+          slotMediaRef.current.set(index, found);
+          pushLog(`Slot ${index + 1}: found & cached online exhibit “${found.title}”`);
+        }
+      }
+    }
+
+    setSlots((prev) =>
+      prev.map((x, i) =>
+        i === index
+          ? { ...x, plan, state: "writing", error: undefined, mediaTitle: attachedMedia?.title, statusNote: undefined }
+          : x,
+      ),
+    );
     try {
-      const attachedMedia = slotMediaRef.current.get(index);
-      const r = await writeOne(s.plan, fact, settings.llmReview, {
+      const r = await writeOne(plan, fact, settings.llmReview, {
         attachedMedia,
         allowGraphs: settings.generateGraphs !== false,
         signal,
+        onStatus: (m) => {
+          pushLog(`Slot ${index + 1}: ${m}`);
+          setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: m } : x)));
+        },
       });
       if (signal.aborted) return;
       const block = blockRef.current!;
       const qs: Question[] = r.questions.map((x) => ({ ...x, blockId: block.id }));
       block.questionIds = [...block.questionIds, ...qs.map((q) => q.id)];
       await saveBlockWithQuestions({ ...block }, qs);
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "done", questionIds: qs.map((q) => q.id), repaired: r.repaired } : x)));
+      setSlots((prev) =>
+        prev.map((x, i) =>
+          i === index
+            ? { ...x, plan, state: "done", questionIds: qs.map((q) => q.id), repaired: r.repaired, statusNote: undefined }
+            : x,
+        ),
+      );
+      pushLog(`Slot ${index + 1}: ready (${fact.title.slice(0, 48)})`);
     } catch (e) {
       if (signal.aborted || (e as Error).name === "AbortError") return;
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, state: "error", error: (e as Error).message } : x)));
+      const msg = (e as Error).message;
+      pushLog(`Slot ${index + 1} failed: ${msg}`);
+      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "error", error: msg, statusNote: undefined } : x)));
     }
   };
 
   const generate = async () => {
     setGenError(null);
+    setGenLog([]);
+    const now = Date.now();
+    setGenStartedAt(now);
+    setGenElapsedSec(0);
+    setBpProgress(null);
+
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    setPhase("blueprint");
-    try {
-      const plans = await runBlueprintStage(facts.filter((f) => f.selected), { ...settings, exam }, ctrl.signal);
-      if (ctrl.signal.aborted) return;
 
-      // Pair pinned and matched Reservoir images across slots (zero API tokens).
-      const mediaMap = new Map<number, MediaItem>();
-      const usedMedia = new Set<string>();
-      pinnedMedia.forEach((m, idx) => {
-        if (idx < plans.length) {
-          mediaMap.set(idx, m);
-          usedMedia.add(m.id);
-        }
-      });
-      if (settings.useReservoirImages !== false && reservoirPool.length > 0) {
-        plans.forEach((p, idx) => {
-          if (mediaMap.has(idx)) return;
-          const fact = slotFact(p, facts);
-          const match = matchReservoirMedia(
-            {
-              title: fact?.title ?? "",
-              fact: fact?.fact ?? "",
-              hiddenDiagnosis: p.hiddenDiagnosis,
-              testedConcept: p.testedConcept,
-              system: fact?.system,
-            },
-            reservoirPool,
-            usedMedia,
-          );
-          if (match) {
-            mediaMap.set(idx, match);
-            usedMedia.add(match.id);
-          }
-        });
+    const selectedFacts = facts.filter((f) => f.selected);
+    const runSettings: BlockSettings = { ...settings, exam };
+
+    // Immediately pre-allocate skeleton slots so Step 4 shows live progress from millisecond 0!
+    const skeletonPlans = directBlueprint(selectedFacts, runSettings);
+    const block: Block = {
+      id: uid("blk"),
+      title: blockTitle.trim() || sourceTitle || "Untitled block",
+      createdAt: now,
+      questionIds: [],
+      settings: runSettings,
+      sourceId: sourceId ?? undefined,
+      kind: "generated",
+      exam,
+    };
+    blockRef.current = block;
+    await saveBlockWithQuestions(block, []);
+
+    const mediaMap = new Map<number, MediaItem>();
+    const usedIds = new Set<string>();
+    const usedRefs = new Set<string>();
+    pinnedMedia.forEach((m, idx) => {
+      if (idx < skeletonPlans.length) {
+        mediaMap.set(idx, m);
+        usedIds.add(m.id);
+        if (m.sourceRef) usedRefs.add(m.sourceRef);
       }
-      slotMediaRef.current = mediaMap;
+    });
+    slotMediaRef.current = mediaMap;
+    const mediaCtx = { pool: [...reservoirPool], usedIds, usedRefs };
 
-      const block: Block = {
-        id: uid("blk"),
-        title: blockTitle.trim() || sourceTitle || "Untitled block",
-        createdAt: Date.now(),
-        questionIds: [],
-        settings: { ...settings, exam },
-        sourceId: sourceId ?? undefined,
-        kind: "generated",
-        exam,
-      };
-      blockRef.current = block;
-      await saveBlockWithQuestions(block, []);
-      const initial: SlotStatus[] = plans.map((plan) => ({ plan, state: "queued" }));
-      setSlots(initial);
-      setPhase("writing");
-      await mapLimit(initial, 2, (s, i) => writeSlot(s, i, ctrl.signal));
+    const initialSlots: SlotStatus[] = skeletonPlans.map((plan, idx) => ({
+      plan,
+      state: runSettings.fastMode ? "queued" : "planning",
+      mediaTitle: mediaMap.get(idx)?.title,
+    }));
+    setSlots(initialSlots);
+
+    // Bounded worker semaphore (4 concurrent writers) so batches stream straight into writing!
+    const MAX_WRITERS = 4;
+    let activeWriters = 0;
+    const queue: (() => void)[] = [];
+    const runLimited = <T,>(fn: () => Promise<T>): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const launch = () => {
+          activeWriters++;
+          fn()
+            .then(resolve, reject)
+            .finally(() => {
+              activeWriters--;
+              queue.shift()?.();
+            });
+        };
+        if (activeWriters < MAX_WRITERS) launch();
+        else queue.push(launch);
+      });
+
+    try {
+      if (runSettings.fastMode) {
+        setPhase("writing");
+        pushLog(`Fast 1-pass mode: writing ${skeletonPlans.length} items directly (concurrency ${MAX_WRITERS})…`);
+        await Promise.all(
+          skeletonPlans.map((plan, idx) =>
+            runLimited(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, mediaCtx))),
+          ),
+        );
+      } else {
+        setPhase("blueprint");
+        pushLog(`Planning blueprint for ${skeletonPlans.length} items (items start writing as soon as each batch finishes)…`);
+        const writePromises: Promise<void>[] = [];
+        await runBlueprintStage(selectedFacts, runSettings, ctrl.signal, {
+          onStatus: (m) => pushLog(m),
+          onBatch: (plannedBatch, doneB, totalB) => {
+            setBpProgress({ done: doneB, total: totalB });
+            setPhase("writing");
+            for (const p of plannedBatch) {
+              const idx = Math.max(0, Math.min(skeletonPlans.length - 1, p.slot - 1));
+              setSlots((prev) => prev.map((x, i) => (i === idx ? { ...x, plan: p, state: "queued" } : x)));
+              writePromises.push(
+                runLimited(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(p, idx, ctrl.signal, mediaCtx))),
+              );
+            }
+          },
+        });
+        if (!ctrl.signal.aborted) {
+          pushLog("All blueprint batches planned — finishing remaining questions…");
+          await Promise.all(writePromises);
+        }
+      }
+      if (!ctrl.signal.aborted) pushLog("Block generation complete.");
       setPhase("done");
     } catch (e) {
-      if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") setGenError((e as Error).message);
+      if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
+        const msg = (e as Error).message;
+        setGenError(msg);
+        pushLog(`Error: ${msg}`);
+      }
       setPhase(blockRef.current ? "done" : "idle");
     }
   };
@@ -472,7 +622,7 @@ export default function CreatePage() {
   const retry = async (i: number) => {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    await writeSlot(slots[i], i, ctrl.signal);
+    await writeSlot(slots[i].plan, i, ctrl.signal);
   };
 
   const retryFailed = async () => {
@@ -481,7 +631,7 @@ export default function CreatePage() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setPhase("writing");
-    await mapLimit(failedIdx, 2, (idx) => writeSlot(slots[idx], idx, ctrl.signal));
+    await mapLimit(failedIdx, 3, (idx) => writeSlot(slots[idx].plan, idx, ctrl.signal));
     setPhase("done");
   };
 
@@ -776,15 +926,32 @@ export default function CreatePage() {
                   ))}
                 </div>
               </fieldset>
-              <label className="flex items-start gap-2 text-sm">
-                <input type="checkbox" className="mt-0.5" checked={settings.llmReview} onChange={(e) => setSettings({ ...settings, llmReview: e.target.checked })} />
-                <span>
-                  <span className="font-medium">NBME critic review on every item</span>
-                  <span className="block text-xs text-app-muted">
-                    A second model pass checks medical accuracy and single-best-answer. Items that fail the automated checks are always repaired; this adds the review for all of them (≈2× tokens).
+              <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/40 p-3 text-sm">
+                <span className="block font-semibold text-app-text">Speed &amp; Quality</span>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={!!settings.fastMode}
+                    onChange={(e) => setSettings({ ...settings, fastMode: e.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Fast 1-pass mode (skip separate blueprint step)</span>
+                    <span className="block text-xs text-app-muted">
+                      Starts writing items immediately with 4 parallel workers (~2× faster, ideal for fast/flash models).
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-0.5" checked={settings.llmReview} onChange={(e) => setSettings({ ...settings, llmReview: e.target.checked })} />
+                  <span>
+                    <span className="font-medium">Extra AI critic pass on every item</span>
+                    <span className="block text-xs text-app-muted">
+                      Automated NBME checks + AI repair on hard issues always run. Enable this for a second AI pass on clean items too (≈2× tokens &amp; time).
+                    </span>
+                  </span>
+                </label>
+              </div>
 
               <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/60 p-3.5 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -811,13 +978,27 @@ export default function CreatePage() {
                   <input
                     type="checkbox"
                     className="mt-0.5"
+                    checked={!!settings.autoSearchOnlineImages}
+                    onChange={(e) => setSettings({ ...settings, autoSearchOnlineImages: e.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Auto-search &amp; attach free online images (Wikimedia &amp; NIH Open-i)</span>
+                    <span className="block text-xs text-app-muted">
+                      Automatically searches open-access histology, radiology, derm, and micro images for visual items, blinds the caption, and caches matches into your Reservoir ($0 API tokens).
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
                     checked={settings.generateGraphs !== false}
                     onChange={(e) => setSettings({ ...settings, generateGraphs: e.target.checked })}
                   />
                   <span>
-                    <span className="font-medium">Auto-generate medical graphs &amp; ECGs (API-cheap SVG)</span>
+                    <span className="font-medium">Auto-generate medical graphs &amp; ECGs (19 SVG engines, API-cheap)</span>
                     <span className="block text-xs text-app-muted">
-                      Model emits a tiny ~100-token graph spec instead of raster images; rendered as crisp vector exhibits.
+                      P-V loops, ECGs, action potentials, JVP, autonomic tracings, lung compliance, spirograms, PCT TF/P, PK curves &amp; more.
                     </span>
                   </span>
                 </label>
@@ -848,7 +1029,11 @@ export default function CreatePage() {
 
           <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-app-border pt-4">
             <button className={btn.primary} onClick={generate} disabled={!canGenerate || busy}>
-              {phase === "blueprint" ? "Planning blueprint…" : phase === "writing" ? `Writing items… ${doneCount}/${settings.count}` : `Generate ${settings.count} questions`}
+              {phase === "blueprint"
+                ? `Planning blueprint${bpProgress ? ` (${bpProgress.done}/${bpProgress.total})` : ""}…`
+                : phase === "writing"
+                  ? `Writing items… ${doneCount}/${slots.length || settings.count}`
+                  : `Generate ${settings.count} questions`}
             </button>
             {busy && (
               <button
@@ -861,6 +1046,12 @@ export default function CreatePage() {
                 Stop
               </button>
             )}
+            {busy && (
+              <span className="text-xs font-medium tabular-nums text-app-muted">
+                {Math.floor(genElapsedSec / 60)}:{String(genElapsedSec % 60).padStart(2, "0")} elapsed
+                {genStatus ? ` · ${genStatus}` : ""}
+              </span>
+            )}
             {genError && <span className="text-sm text-app-bad">{genError}</span>}
           </div>
         </section>
@@ -872,7 +1063,8 @@ export default function CreatePage() {
           <div className="mb-3 flex flex-wrap items-center gap-3">
             <h2 className="text-base font-semibold">4 · Generation</h2>
             <span className="text-sm text-app-muted">
-              {doneCount} ready{failed ? ` · ${failed} failed` : ""} · Blueprint → Item writer → NBME critic → option sorter
+              {doneCount}/{slots.length} ready{failed ? ` · ${failed} failed` : ""}
+              {busy ? ` · ${Math.floor(genElapsedSec / 60)}:${String(genElapsedSec % 60).padStart(2, "0")}` : ""}
             </span>
             <span className="ml-auto flex flex-wrap gap-2">
               {failed > 0 && !busy && (
@@ -892,11 +1084,55 @@ export default function CreatePage() {
               )}
             </span>
           </div>
+
+          {/* Live progress bar & status strip */}
+          {(() => {
+            const total = Math.max(1, slots.length);
+            const completedUnits = slots.reduce((acc, s) => {
+              if (s.state === "done" || s.state === "error") return acc + 1;
+              if (s.state === "writing") return acc + 0.55;
+              if (s.state === "media") return acc + 0.35;
+              if (s.state === "queued") return acc + 0.25;
+              return acc + 0.05;
+            }, 0);
+            const pct = Math.min(100, Math.round((completedUnits / total) * 100));
+            return (
+              <div className="mb-4 space-y-2 rounded-lg border border-app-border bg-app-bg/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-app-text">
+                    {genStatus || (phase === "done" ? "Generation complete." : "Working…")}
+                  </span>
+                  <span className="tabular-nums text-app-muted">{pct}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-app-border/70">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${phase === "done" && !failed ? "bg-app-good" : "bg-app-accent"}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                {genLog.length > 0 && (
+                  <details className="text-xs text-app-muted">
+                    <summary className="cursor-pointer select-none font-medium hover:text-app-text">
+                      Live activity log ({genLog.length} events)
+                    </summary>
+                    <ul className="thin-scroll mt-1.5 max-h-32 space-y-0.5 overflow-y-auto font-mono text-[11px]">
+                      {genLog.map((e, idx) => (
+                        <li key={idx}>
+                          <span className="opacity-60">{e.t}</span> {e.msg}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            );
+          })()}
+
           <ol className="divide-y divide-app-border rounded-lg border border-app-border">
             {slots.map((s, i) => {
               const fact = slotFact(s.plan, facts);
               return (
-                <li key={i} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
+                <li key={i} className="flex flex-wrap items-center gap-2.5 px-3 py-2 text-sm">
                   <span className="w-6 text-right tabular-nums text-app-muted">{i + 1}</span>
                   <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${s.plan.granularity === "niche_pearl" || s.plan.task === "ethics" || s.plan.task === "safety" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
                     {s.plan.task ? TASK_SHORT[s.plan.task] : s.plan.granularity === "niche_pearl" ? "Niche" : "Core"}
@@ -906,12 +1142,23 @@ export default function CreatePage() {
                     {s.plan.discipline ? ` · ${s.plan.discipline}` : ""}
                   </span>
                   <span className="min-w-0 flex-1 truncate">{fact?.id.startsWith("gap_") ? s.plan.testedConcept || fact.title : fact?.title ?? s.plan.testedConcept}</span>
-                  {s.state === "queued" && <span className="text-app-muted">Queued</span>}
-                  {s.state === "writing" && <span className="animate-pulse text-app-accent">Writing…</span>}
-                  {s.state === "done" && <span className="text-app-good">✓ Ready{s.repaired ? " (critic-repaired)" : ""}</span>}
+                  {s.mediaTitle && (
+                    <span className="max-w-36 truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={`Exhibit: ${s.mediaTitle}`}>
+                      🖼 {s.mediaTitle}
+                    </span>
+                  )}
+                  {s.state === "planning" && <span className="animate-pulse text-xs text-app-muted">Planning…</span>}
+                  {s.state === "media" && <span className="animate-pulse text-xs text-app-accent">Finding image…</span>}
+                  {s.state === "queued" && <span className="text-xs text-app-muted">Queued</span>}
+                  {s.state === "writing" && (
+                    <span className="animate-pulse text-xs text-app-accent" title={s.statusNote}>
+                      {s.statusNote ? s.statusNote.slice(0, 42) : "Writing…"}
+                    </span>
+                  )}
+                  {s.state === "done" && <span className="text-xs font-medium text-app-good">✓ Ready{s.repaired ? " (repaired)" : ""}</span>}
                   {s.state === "error" && (
                     <span className="flex items-center gap-2 text-app-bad">
-                      <span className="max-w-md truncate" title={s.error}>
+                      <span className="max-w-md truncate text-xs" title={s.error}>
                         {s.error}
                       </span>
                       <button className={btn.ghost} onClick={() => retry(i)} disabled={busy}>

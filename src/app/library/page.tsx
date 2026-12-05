@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
-import { deleteBlock, deleteOne, getAll, putMany, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
+import { deleteBlock, deleteOne, getAll, putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
 import { EXAM_PRESETS, makeSections } from "@/lib/examSections";
@@ -13,10 +14,13 @@ import { DISCIPLINES, EXAM_LABELS, IMPORT_SOURCE_LABELS, ORGAN_SYSTEMS, STEP2_SY
 import { TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
 import { uid } from "@/lib/util/id";
+import { collectTopTags, collectTopTopics, normalizeQuestionTags, questionMatchesQuery, questionTopicLabel } from "@/lib/util/questionSearch";
 
 type StatusFilter = "all" | "missed" | "flagged" | "missed_flagged" | "correct" | "unseen";
 type GranFilter = "all" | "niche_pearl" | "big_concept" | PhysicianTask;
 type OriginFilter = "all" | "generated" | "imported" | ImportSourceKind;
+type ExhibitFilter = "all" | "with_media" | "text_only";
+type SortOrder = "newest" | "missed" | "topic";
 
 function shuffle<T>(a: T[]): T[] {
   const x = [...a];
@@ -57,6 +61,13 @@ export default function LibraryPage() {
   const [query, setQuery] = useState("");
   const [openQ, setOpenQ] = useState<string | null>(null);
   const [origin, setOrigin] = useState<OriginFilter>("all");
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [topicFilter, setTopicFilter] = useState("all");
+  const [blockFilter, setBlockFilter] = useState("all");
+  const [exhibitFilter, setExhibitFilter] = useState<ExhibitFilter>("all");
+  const [sortBy, setSortBy] = useState<SortOrder>("newest");
+  const [tagDraft, setTagDraft] = useState("");
+  const [batchTagInput, setBatchTagInput] = useState("");
   const [builder, setBuilder] = useState<{ open: boolean; mode: ExamMode; title: string; preset: string; size: number; perSection: number; minutes: number; shuffle: boolean; importedPct: number }>({
     open: false,
     mode: "tutor",
@@ -107,9 +118,11 @@ export default function LibraryPage() {
     return [...v.values()].sort((a, b) => b.q.createdAt - a.q.createdAt);
   }, [questions, sessions]);
 
+  const topTags = useMemo(() => collectTopTags(questions, 28), [questions]);
+  const topTopics = useMemo(() => collectTopTopics(questions, 50), [questions]);
+
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return views.filter((v) => {
+    const res = views.filter((v) => {
       if (status === "missed" && !v.everMissed) return false;
       if (status === "flagged" && !v.flagged) return false;
       if (status === "missed_flagged" && !(v.everMissed || v.flagged)) return false;
@@ -122,13 +135,44 @@ export default function LibraryPage() {
       if (origin === "generated" && isImported(v.q)) return false;
       if (origin === "imported" && !isImported(v.q)) return false;
       if (origin !== "all" && origin !== "generated" && origin !== "imported" && v.q.importInfo?.source !== origin) return false;
-      if (needle) {
-        const hay = `${v.q.sourceFact.title} ${v.q.leadIn} ${v.q.stem} ${v.q.explanation.educationalObjective}`.toLowerCase();
-        if (!hay.includes(needle)) return false;
-      }
+      if (selectedTag && !(v.q.tags ?? []).some((t) => t.toLowerCase() === selectedTag)) return false;
+      if (topicFilter !== "all" && questionTopicLabel(v.q) !== topicFilter) return false;
+      if (blockFilter !== "all" && v.q.blockId !== blockFilter) return false;
+      const hasMedia = !!(v.q.images && v.q.images.length > 0);
+      if (exhibitFilter === "with_media" && !hasMedia) return false;
+      if (exhibitFilter === "text_only" && hasMedia) return false;
+      if (query.trim() && !questionMatchesQuery(v.q, query)) return false;
       return true;
     });
-  }, [views, status, gran, system, query, examFilter, discipline, origin]);
+    if (sortBy === "missed") {
+      return [...res].sort((a, b) => Number(b.everMissed) - Number(a.everMissed) || Number(b.flagged) - Number(a.flagged) || b.q.createdAt - a.q.createdAt);
+    }
+    if (sortBy === "topic") {
+      return [...res].sort((a, b) => questionTopicLabel(a.q).localeCompare(questionTopicLabel(b.q)) || b.q.createdAt - a.q.createdAt);
+    }
+    return res;
+  }, [views, status, gran, system, query, examFilter, discipline, origin, selectedTag, topicFilter, blockFilter, exhibitFilter, sortBy]);
+
+  const updateQuestionTags = async (q: Question, nextTags: string[]) => {
+    const norm = normalizeQuestionTags(nextTags);
+    const updated: Question = { ...q, tags: norm.length ? norm : undefined };
+    await putOne("questions", updated);
+    setQuestions((prev) => prev.map((x) => (x.id === q.id ? updated : x)));
+  };
+
+  const batchTagFiltered = async () => {
+    const toAdd = normalizeQuestionTags(batchTagInput);
+    if (!toAdd.length || !filtered.length) return;
+    const updatedList: Question[] = filtered.map((v) => {
+      const merged = normalizeQuestionTags([...(v.q.tags ?? []), ...toAdd]);
+      return { ...v.q, tags: merged };
+    });
+    await putMany("questions", updatedList);
+    const byId = new Map(updatedList.map((q) => [q.id, q]));
+    setQuestions((prev) => prev.map((x) => byId.get(x.id) ?? x));
+    setBatchTagInput("");
+    setMsg(`Added ${toAdd.map((t) => `#${t}`).join(", ")} to ${updatedList.length} matching question(s).`);
+  };
 
   const pool = useMemo(() => {
     const imp = filtered.filter((v) => isImported(v.q));
@@ -333,6 +377,25 @@ export default function LibraryPage() {
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              className={`${inputBase} min-w-[220px] flex-1`}
+              placeholder="Search stems, topics, #tags, system:renal, has:image, has:graph…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Search questions"
+            />
+            {query && (
+              <button type="button" className={btn.ghost} onClick={() => setQuery("")}>
+                Clear
+              </button>
+            )}
+            <select className={`${inputBase} w-auto`} value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOrder)} aria-label="Sort">
+              <option value="newest">Sort: Newest</option>
+              <option value="missed">Sort: Missed / flagged first</option>
+              <option value="topic">Sort: Topic A–Z</option>
+            </select>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <select className={`${inputBase} w-auto`} value={examFilter} onChange={(e) => setExamFilter(e.target.value as Exam | "all")} aria-label="Exam">
               <option value="all">Both exams</option>
               <option value="step1">{EXAM_LABELS.step1}</option>
@@ -364,6 +427,26 @@ export default function LibraryPage() {
                 ))}
               </select>
             )}
+            {topTopics.length > 0 && (
+              <select className={`${inputBase} max-w-[220px]`} value={topicFilter} onChange={(e) => setTopicFilter(e.target.value)} aria-label="Topic">
+                <option value="all">All topics ({topTopics.length})</option>
+                {topTopics.map((t) => (
+                  <option key={t.topic} value={t.topic}>
+                    {t.topic} ({t.count})
+                  </option>
+                ))}
+              </select>
+            )}
+            {blocks.length > 0 && (
+              <select className={`${inputBase} max-w-[200px]`} value={blockFilter} onChange={(e) => setBlockFilter(e.target.value)} aria-label="Block">
+                <option value="all">All blocks</option>
+                {blocks.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title}
+                  </option>
+                ))}
+              </select>
+            )}
             <select className={`${inputBase} w-auto`} value={origin} onChange={(e) => setOrigin(e.target.value as OriginFilter)} aria-label="Origin">
               <option value="all">AI + imported</option>
               <option value="generated">AI-generated</option>
@@ -374,10 +457,64 @@ export default function LibraryPage() {
                 </option>
               ))}
             </select>
-            <input className={`${inputBase} w-64`} placeholder="Search questions…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <select className={`${inputBase} w-auto`} value={exhibitFilter} onChange={(e) => setExhibitFilter(e.target.value as ExhibitFilter)} aria-label="Exhibits">
+              <option value="all">All exhibits</option>
+              <option value="with_media">With images / graphs</option>
+              <option value="text_only">Text only</option>
+            </select>
           </div>
+
+          {topTags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-xs font-medium text-app-muted">Tags:</span>
+              {selectedTag && (
+                <button
+                  type="button"
+                  className="rounded-full border border-app-border px-2 py-0.5 text-xs text-app-muted hover:text-app-text"
+                  onClick={() => setSelectedTag(null)}
+                >
+                  All tags ✕
+                </button>
+              )}
+              {topTags.map((t) => (
+                <button
+                  key={t.tag}
+                  type="button"
+                  onClick={() => setSelectedTag(selectedTag === t.tag ? null : t.tag)}
+                  className={`rounded-full px-2.5 py-0.5 text-xs transition ${
+                    selectedTag === t.tag
+                      ? "bg-app-accent font-semibold text-white"
+                      : "bg-app-bg text-app-muted hover:bg-app-accent-soft hover:text-app-accent"
+                  }`}
+                >
+                  #{t.tag} <span className="opacity-70">({t.count})</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className="text-sm text-app-muted">{filtered.length} matching</span>
+            {filtered.length > 0 && (
+              <form
+                className="flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void batchTagFiltered();
+                }}
+              >
+                <input
+                  className={`${inputBase} w-36 py-1 text-xs`}
+                  placeholder="Batch tag (e.g. high-yield)"
+                  value={batchTagInput}
+                  onChange={(e) => setBatchTagInput(e.target.value)}
+                  aria-label="Batch tag matching questions"
+                />
+                <button type="submit" className={btn.ghost} disabled={!batchTagInput.trim()}>
+                  + Tag {filtered.length}
+                </button>
+              </form>
+            )}
             <span className="flex-1" />
             <button className={btn.primary} disabled={!filtered.length} onClick={() => setBuilder({ ...builder, open: true, size: Math.min(builder.size, filtered.length) || 40 })}>
               Build block from these
@@ -391,36 +528,98 @@ export default function LibraryPage() {
           </div>
         </div>
         <ul className="divide-y divide-app-border">
-          {filtered.slice(0, 300).map((v) => (
-            <li key={v.q.id} className="px-5 py-2.5">
-              <button className="flex w-full flex-wrap items-center gap-2 text-left text-sm" onClick={() => setOpenQ(openQ === v.q.id ? null : v.q.id)}>
-                <span className={`w-5 text-center ${v.lastCorrect === undefined ? "text-app-muted" : v.lastCorrect ? "text-app-good" : "text-app-bad"}`}>
-                  {v.lastCorrect === undefined ? "·" : v.lastCorrect ? "✓" : "✗"}
-                </span>
-                {v.flagged && <span className="text-app-bad">⚑</span>}
-                <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${v.q.granularity === "niche_pearl" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
-                  {v.q.physicianTask ? TASK_SHORT[v.q.physicianTask] : v.q.granularity === "niche_pearl" ? "Niche" : "Core"}
-                </span>
-                <span className="min-w-0 flex-1 truncate font-medium">{v.q.sourceFact.title}</span>
-                <span className="text-xs text-app-muted">
-                  {v.q.system} · {v.q.style === "uworld" ? "UWorld" : "Free 120"} · {v.q.format}
-                </span>
-              </button>
-              {openQ === v.q.id && (
-                <div className="mt-2 space-y-2 rounded-lg bg-app-bg p-3 text-sm">
-                  <p className="font-medium">{v.q.leadIn}</p>
-                  <p>
-                    Answer: <strong>{v.q.correctChoiceId}</strong>
-                    {v.q.format !== "arrow" ? ` — ${v.q.choices.find((c) => c.id === v.q.correctChoiceId)?.text ?? ""}` : ""}
-                  </p>
-                  <p className="text-app-muted">{v.q.explanation.educationalObjective}</p>
-                  <Link className="text-sm font-medium text-app-accent hover:underline" href={`/exam/?id=${v.q.blockId}&q=${v.q.id}`} prefetch={false}>
-                    Open question → tutor, notes, generate similar
-                  </Link>
-                </div>
-              )}
-            </li>
-          ))}
+          {filtered.slice(0, 300).map((v) => {
+            const qTags = v.q.tags ?? [];
+            const figCount = v.q.images?.length ?? 0;
+            return (
+              <li key={v.q.id} className="px-5 py-2.5">
+                <button
+                  className="flex w-full flex-wrap items-center gap-2 text-left text-sm"
+                  onClick={() => {
+                    setOpenQ(openQ === v.q.id ? null : v.q.id);
+                    setTagDraft("");
+                  }}
+                >
+                  <span className={`w-5 text-center ${v.lastCorrect === undefined ? "text-app-muted" : v.lastCorrect ? "text-app-good" : "text-app-bad"}`}>
+                    {v.lastCorrect === undefined ? "·" : v.lastCorrect ? "✓" : "✗"}
+                  </span>
+                  {v.flagged && <span className="text-app-bad">⚑</span>}
+                  <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${v.q.granularity === "niche_pearl" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
+                    {v.q.physicianTask ? TASK_SHORT[v.q.physicianTask] : v.q.granularity === "niche_pearl" ? "Niche" : "Core"}
+                  </span>
+                  {figCount > 0 && (
+                    <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={`${figCount} attached figure(s)`}>
+                      🖼 {figCount}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1 truncate font-medium">{questionTopicLabel(v.q)}</span>
+                  {qTags.slice(0, 3).map((t) => (
+                    <span key={t} className="hidden rounded-full bg-app-bg px-2 py-0.5 text-[11px] text-app-muted sm:inline">
+                      #{t}
+                    </span>
+                  ))}
+                  <span className="text-xs text-app-muted">
+                    {v.q.system} · {v.q.style === "uworld" ? "UWorld" : "Free 120"} · {v.q.format}
+                  </span>
+                </button>
+                {openQ === v.q.id && (
+                  <div className="mt-2 space-y-2.5 rounded-lg bg-app-bg p-3 text-sm">
+                    <p className="font-medium">{v.q.leadIn}</p>
+                    <p>
+                      Answer: <strong>{v.q.correctChoiceId}</strong>
+                      {v.q.format !== "arrow" ? ` — ${v.q.choices.find((c) => c.id === v.q.correctChoiceId)?.text ?? ""}` : ""}
+                    </p>
+                    {v.q.explanation.educationalObjective && <p className="text-app-muted">{v.q.explanation.educationalObjective}</p>}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-app-muted">Tags:</span>
+                      {qTags.map((t) => (
+                        <span key={t} className="inline-flex items-center gap-1 rounded-full bg-app-surface px-2 py-0.5 text-xs border border-app-border">
+                          <button type="button" className="hover:text-app-accent" onClick={() => setSelectedTag(t)}>
+                            #{t}
+                          </button>
+                          <button
+                            type="button"
+                            className="text-app-muted hover:text-app-bad"
+                            aria-label={`Remove tag ${t}`}
+                            onClick={() => void updateQuestionTags(v.q, qTags.filter((x) => x !== t))}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const added = normalizeQuestionTags(tagDraft);
+                          if (!added.length) return;
+                          void updateQuestionTags(v.q, [...qTags, ...added]);
+                          setTagDraft("");
+                        }}
+                      >
+                        <input
+                          className={`${inputBase} w-32 py-0.5 text-xs`}
+                          placeholder="+ Add tag…"
+                          value={tagDraft}
+                          onChange={(e) => setTagDraft(e.target.value)}
+                          aria-label="Add tag to question"
+                        />
+                        <button type="submit" className={btn.ghost} disabled={!tagDraft.trim()}>
+                          Add
+                        </button>
+                      </form>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                      <Link className="text-sm font-medium text-app-accent hover:underline" href={`/exam/?id=${v.q.blockId}&q=${v.q.id}`} prefetch={false}>
+                        Open question → tutor, visuals, notes, generate similar
+                      </Link>
+                      <SourceAnchorLink sourceRef={v.q.sourceFact.ref} titleHint={v.q.sourceFact.title} compact />
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
           {filtered.length > 300 && <li className="px-5 py-3 text-sm text-app-muted">Showing the first 300 — narrow the filters to see more.</li>}
           {loaded && filtered.length === 0 && <li className="px-5 py-6 text-center text-sm text-app-muted">No questions match.</li>}
         </ul>
