@@ -22,9 +22,11 @@ import {
   smartAssembleFromXberg,
   tagQuestions,
   transcribeImagesRich,
+  transcribeScreenshotFragments,
   visionAvailable,
   type AssembledQuestion,
 } from "@/lib/import/aiImport";
+import { mergeFragments, type ScreenshotFragment } from "@/lib/import/fragments";
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
 import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -88,6 +90,7 @@ export default function ImportPage() {
     pdfPageOffset,
     extractPdfFigs,
     saveFigsToReservoir,
+    shotsInPieces,
     extractedFigCount,
     stitchedExpCount,
     presetId,
@@ -121,6 +124,7 @@ export default function ImportPage() {
   const setPdfPageOffset = (v: number) => updateImportState({ pdfPageOffset: v });
   const setExtractPdfFigs = (v: boolean) => updateImportState({ extractPdfFigs: v });
   const setSaveFigsToReservoir = (v: boolean) => updateImportState({ saveFigsToReservoir: v });
+  const piecesMode = shotsInPieces ?? (source === "amboss" || source === "uworld");
   const setExtractedFigCount = (v: number) => updateImportState({ extractedFigCount: v });
   const setStitchedExpCount = (v: number) => updateImportState({ stitchedExpCount: v });
   const setPresetId = (v: string) => updateImportState({ presetId: v });
@@ -542,6 +546,20 @@ export default function ImportPage() {
         }
         if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings.");
         const imgs = snap.shots.map((s, i) => ({ dataUrl: s.dataUrl, label: s.name || `Screenshot ${i + 1}` }));
+        if (snap.shotsInPieces ?? (snap.source === "amboss" || snap.source === "uworld")) {
+          // Web QBank screenshots: any order, one question spread over several shots → fragments → questions.
+          const frags: ScreenshotFragment[] = [];
+          for (let i = 0; i < imgs.length; i += 3) {
+            if (ctrl.signal.aborted) return;
+            setStatus(`Reading screenshots ${i + 1}–${Math.min(i + 3, imgs.length)} of ${imgs.length}…`);
+            frags.push(...(await transcribeScreenshotFragments(imgs.slice(i, i + 3).map((x) => toPart(x.dataUrl)), i, ctrl.signal)));
+          }
+          if (ctrl.signal.aborted) return;
+          setStatus("Piecing screenshots together into questions…");
+          const pieced = mergeFragments(frags);
+          await finishParse(pieced as (ParsedQuestion & { partial?: boolean })[], imgs);
+          return;
+        }
         const allQs: (ParsedQuestion & { partial?: boolean })[] = [];
         const allExps: ParsedExplanation[] = [];
         for (let i = 0; i < imgs.length; i += 2) {
@@ -882,8 +900,17 @@ export default function ImportPage() {
         {tab === "images" && (
           <div>
             <ImageDropzone images={shots} onChange={setShots} active={tab === "images"} />
+            <label className="mt-2 flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
+              <input type="checkbox" className="mt-0.5" checked={piecesMode} onChange={(e) => updateImportState({ shotsInPieces: e.target.checked })} />
+              <span>
+                <span className="font-medium">Screenshots are in pieces / any order</span>
+                <span className="mt-0.5 block text-xs text-app-muted">
+                  For web QBanks like AMBOSS and UWorld: one question spread over several screenshots (stem, lab table, options, each option&apos;s explanation), taken in any order and mixed with other questions. Each screenshot is read separately, then pieced together by the app&apos;s question number, the answer options and the stem. The key comes from the green check; the tip box and per-option explanations are kept.
+                </span>
+              </span>
+            </label>
             <p className="mt-2 text-xs text-app-muted">
-              Paste (Ctrl+V) or drop question &amp; explanation screenshots in order. UWorld/AMBOSS review screens and separate explanation screenshots are automatically stitched onto matching questions.
+              Paste (Ctrl+V) or drop question &amp; explanation screenshots. {piecesMode ? "Order doesn't matter." : "Keep them in order — NBME/Free 120 style pages and separate explanation screenshots are stitched onto matching questions."}
             </p>
           </div>
         )}

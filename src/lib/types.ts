@@ -258,6 +258,12 @@ export interface MediaItem {
   height: number;
   graphSpec?: GraphSpec;
   createdAt: number;
+  /** The AI labeller wasn't confident (or no AI was available) — shown in the "Needs your label" queue */
+  needsLabel?: boolean;
+  /** Why the labeller was unsure, shown next to the figure */
+  labelNote?: string;
+  /** Fingerprint of an image extracted from a PDF, to avoid adding the same figure twice */
+  pdfSignature?: string;
 }
 
 export interface QuestionImage {

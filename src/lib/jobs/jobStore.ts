@@ -100,6 +100,8 @@ export interface ImportSessionState {
   pdfPageOffset: number;
   extractPdfFigs: boolean;
   saveFigsToReservoir: boolean;
+  /** Screenshots may be out of order / one question split over several (web QBanks). null = decide from the source */
+  shotsInPieces: boolean | null;
   extractedFigCount: number;
   stitchedExpCount: number;
   presetId: string;
@@ -177,6 +179,7 @@ function initialImportState(): ImportSessionState {
     pdfPageOffset: 0,
     extractPdfFigs: true,
     saveFigsToReservoir: true,
+    shotsInPieces: null,
     extractedFigCount: 0,
     stitchedExpCount: 0,
     presetId: "nbme",

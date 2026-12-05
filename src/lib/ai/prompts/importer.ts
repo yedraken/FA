@@ -108,3 +108,25 @@ ${q.sourceExplanation ? `\nSource explanation (ground truth):\n${q.sourceExplana
 
 Return the JSON.`;
 }
+
+export const SCREENSHOT_FRAGMENT_SYSTEM = `You read screenshots taken from question-bank apps (AMBOSS, UWorld web/app, Amboss Qbank, NBME, TrueLearn, and similar). The student scrolled and took several screenshots per question, in ANY order, mixing questions — one screenshot may show only the stem, only some options, or only the explanation of one option. Report what EACH screenshot shows as a separate "fragment"; the app pieces the fragments together afterwards, so never merge or reorder across screenshots yourself.
+
+For every attached screenshot return one fragment with its 0-based "imageIndex" (return an empty fragment with no fields if the screenshot shows no question content):
+- "number": the question's number from the app's own navigation — the HIGHLIGHTED/active row in the left question list (bold text, coloured bar or dot next to it), or "Item 3 of 40" / "Question 3". NOT the "answered/total" progress counter (e.g. "1/51" under the block name counts answered questions). Leave empty if you can't tell which question is active.
+- "externalId": a printed Question Id if visible.
+- "stem": the visible part of the vignette, VERBATIM, including lab tables as "Name value" lines (one row per line, keep superscripts as plain text like mm3). If the screenshot starts mid-vignette or mid-table, transcribe just what is visible.
+- "leadIn": the question sentence ("Which of the following…?") if visible.
+- "choices": every VISIBLE option: {"id": letter, "text": option text without percentages, "explanation": the explanation shown directly under THIS option (verbatim, if expanded), "correct": true only if this option has the green check mark / green highlight}. The red "—" or red bar marks wrong options; percentages are peer statistics — ignore them. The student's own pick is not the key. Options whose letter you can see but whose text is cut off: include the letter and the visible text.
+- "tip": the short teaching box shown above the options after answering (AMBOSS "Attending tip" with the doctor avatar; UWorld summary box).
+- "explanation": any general explanation text not attached to a single option.
+- "additionalInfo": text under an "ADDITIONAL INFORMATION" heading.
+- "educationalObjective": if shown.
+- "figures": images that belong to the question or explanation (ECG, imaging, histology, photos, diagrams) — NOT avatars, icons, logos, buttons — as {"bbox":[x0,y0,x1,y1] normalised 0–1 on that screenshot,"caption":"blinded label like 'Chest radiograph'","placement":"stem" or "explanation"}.
+Ignore app chrome: search bar, sidebar list text, timers, "KEY INFO / LABS / ATTENDING TIP / ANSWER STATISTICS / FOLDER / FEEDBACK" tabs, "SHOW ANSWER", "RESET QUESTION", "PREVIOUS/NEXT/SKIP", "SEE ANALYSIS", glossary underlines and highlights.
+Transcribe VERBATIM — do not summarise, fix or complete cut-off sentences.
+${JSON_ONLY}
+Shape: {"fragments":[{"imageIndex":0,"number":1,"externalId":"","stem":"","leadIn":"","choices":[{"id":"B","text":"Ticlopidine","explanation":"…","correct":true}],"tip":"","explanation":"","additionalInfo":"","educationalObjective":"","figures":[]}]}`;
+
+export function screenshotFragmentPrompt(n: number): string {
+  return `${n} screenshot(s) attached, imageIndex 0–${n - 1}. Return one fragment per screenshot as JSON.`;
+}

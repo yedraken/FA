@@ -8,6 +8,8 @@ import {
   tagPrompt,
   tagSystem,
   VISION_IMPORT_SYSTEM,
+  SCREENSHOT_FRAGMENT_SYSTEM,
+  screenshotFragmentPrompt,
   visionImportPrompt,
   XBERG_ASSEMBLE_SYSTEM,
   xbergAssemblePrompt,
@@ -16,6 +18,7 @@ import { coerceDiscipline, coerceSystem, coerceYieldTag } from "../ai/schemas";
 import type { Exam, Explanation, PhysicianTask, Question } from "../types";
 import { LETTERS } from "../util/id";
 import { clampBox } from "./figures";
+import type { ScreenshotFragment } from "./fragments";
 import { applyExplanations, inferKeyFromExplanation, type ParsedExplanation, type ParsedQuestion } from "./parseText";
 
 const str = (x: unknown) => (typeof x === "string" ? x : x == null ? "" : String(x));
@@ -393,3 +396,70 @@ export async function explainImported(q: Question): Promise<{ explanation: Expla
     keyNote: keyNote || undefined,
   };
 }
+
+/**
+ * Screenshot sets from web QBanks (AMBOSS, UWorld web…): each screenshot becomes a fragment, then
+ * fragments are pieced together into questions regardless of the order the screenshots were taken in.
+ */
+export async function transcribeScreenshotFragments(images: ImagePart[], imageOffset: number, signal?: AbortSignal): Promise<ScreenshotFragment[]> {
+  const cfg = activeAiConfig();
+  if (!PROVIDERS[cfg.provider].vision) {
+    throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings.`);
+  }
+  let raw: { fragments?: unknown[] };
+  try {
+    raw = await callJson<{ fragments?: unknown[] }>(cfg, {
+      system: SCREENSHOT_FRAGMENT_SYSTEM,
+      prompt: screenshotFragmentPrompt(images.length),
+      images,
+      maxTokens: 16000,
+      thinkingBudget: 1024,
+      reasoningEffort: "low",
+      timeoutMs: 150_000,
+      signal,
+    });
+  } catch (e) {
+    if (images.length > 1 && e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout")) {
+      const mid = Math.ceil(images.length / 2);
+      return [
+        ...(await transcribeScreenshotFragments(images.slice(0, mid), imageOffset, signal)),
+        ...(await transcribeScreenshotFragments(images.slice(mid), imageOffset + mid, signal)),
+      ];
+    }
+    throw e;
+  }
+  const out: ScreenshotFragment[] = [];
+  (raw.fragments ?? []).forEach((r, k) => {
+    const o = (r ?? {}) as Record<string, unknown>;
+    const local = Number.isInteger(Number(o.imageIndex)) ? Math.min(images.length - 1, Math.max(0, Number(o.imageIndex))) : Math.min(k, images.length - 1);
+    const choices = (Array.isArray(o.choices) ? o.choices : [])
+      .map((c) => {
+        const co = (c ?? {}) as Record<string, unknown>;
+        const id = str(co.id).trim().toUpperCase().replace(/[^A-J]/g, "").slice(0, 1);
+        return {
+          id,
+          text: str(co.text).replace(/\s*\(?\d{1,3}\s*%\)?\s*$/, "").trim(),
+          explanation: str(co.explanation).trim() || undefined,
+          correct: co.correct === true || co.correct === "true",
+        };
+      })
+      .filter((c) => LETTERS.includes(c.id));
+    const correctLetter = choices.find((c) => c.correct)?.id;
+    out.push({
+      imageIndex: imageOffset + local,
+      number: Number(o.number) > 0 ? Math.trunc(Number(o.number)) : undefined,
+      externalId: str(o.externalId).trim() || undefined,
+      stem: str(o.stem).trim() || undefined,
+      leadIn: str(o.leadIn).trim() || undefined,
+      choices,
+      correct: correctLetter,
+      explanation: str(o.explanation).trim() || undefined,
+      tip: str(o.tip).trim() || undefined,
+      additionalInfo: str(o.additionalInfo).trim() || undefined,
+      educationalObjective: str(o.educationalObjective).trim() || undefined,
+      figures: parseRawFigures(o.figures, 1, imageOffset + local),
+    });
+  });
+  return out;
+}
+

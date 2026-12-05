@@ -20,7 +20,15 @@ import {
   type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
 import {
+  canAutoLabel,
+  candidateToMedia,
+  findPdfFigures,
+  labelCandidate,
+  type FigureCandidate,
+} from "@/lib/media/pdfFigures";
+import {
   autoTagMediaImage,
+  LABEL_CONFIDENCE_THRESHOLD,
   defaultBlindedCaption,
   deleteMedia,
   downscaleDataUrl,
@@ -31,7 +39,7 @@ import {
   saveMedia,
 } from "@/lib/media/reservoir";
 import { getPdfDoc, printedPage } from "@/lib/pdf/pdfLibrary";
-import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
+import { openPdf, parsePageRange, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { ORGAN_SYSTEMS, type MediaItem, type MediaKind, type OrganSystem, type PdfDoc } from "@/lib/types";
 
 type MediaTab = "reservoir" | "crop" | "online" | "graphs";
@@ -48,6 +56,9 @@ export default function MediaStudioPage() {
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<MediaKind | "all">("all");
   const [sysFilter, setSysFilter] = useState<string>("all");
+  const [needsLabelOnly, setNeedsLabelOnly] = useState(false);
+  const [bulkLabel, setBulkLabel] = useState<string | null>(null);
+  const [editAiBusy, setEditAiBusy] = useState(false);
   const [editing, setEditing] = useState<MediaItem | null>(null);
   const [editTags, setEditTags] = useState("");
   const [graphToEdit, setGraphToEdit] = useState<MediaItem | null>(null);
@@ -68,6 +79,14 @@ export default function MediaStudioPage() {
   const [cropTags, setCropTags] = useState("");
   const [cropBusy, setCropBusy] = useState(false);
   const [cropMsg, setCropMsg] = useState<string | null>(null);
+
+  // Auto-find figures in a PDF
+  const [autoPages, setAutoPages] = useState("");
+  const [autoLabel, setAutoLabel] = useState(true);
+  const [cands, setCands] = useState<FigureCandidate[]>([]);
+  const [finding, setFinding] = useState<string | null>(null);
+  const [findMsg, setFindMsg] = useState<string | null>(null);
+  const findAbort = useRef<AbortController | null>(null);
 
   // Online search state
   const [onlineQ, setOnlineQ] = useState("");
@@ -131,6 +150,7 @@ export default function MediaStudioPage() {
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return items.filter((m) => {
+      if (needsLabelOnly && !m.needsLabel) return false;
       if (kindFilter !== "all" && m.kind !== kindFilter) return false;
       if (sysFilter !== "all" && m.system !== sysFilter) return false;
       if (!needle) return true;
@@ -141,7 +161,97 @@ export default function MediaStudioPage() {
         m.tags.some((t) => t.toLowerCase().includes(needle))
       );
     });
-  }, [items, query, kindFilter, sysFilter]);
+  }, [items, query, kindFilter, sysFilter, needsLabelOnly]);
+  const needsLabelCount = useMemo(() => items.filter((m) => m.needsLabel).length, [items]);
+
+  const patchCand = (key: string, fn: (c: FigureCandidate) => FigureCandidate) => setCands((cs) => cs.map((c) => (c.key === key ? fn(c) : c)));
+
+  const runFindFigures = async () => {
+    if (!selectedDoc) return;
+    const pages = autoPages.trim() ? parsePageRange(autoPages, selectedDoc.pageCount) : [pageNum];
+    if (!pages.length) {
+      setFindMsg("Enter pages like 12, 40-55 or 1-" + selectedDoc.pageCount);
+      return;
+    }
+    findAbort.current?.abort();
+    const ctrl = new AbortController();
+    findAbort.current = ctrl;
+    setFindMsg(null);
+    setCands([]);
+    try {
+      const found = await findPdfFigures(selectedDoc.id, pages, items, setFinding, ctrl.signal);
+      setCands(found);
+      const fresh = found.filter((c) => c.status === "found");
+      if (!found.length) {
+        setFindMsg("No embedded figures on these pages. Figures that are drawn (vector art) or part of a scanned page can't be pulled out — draw a box around them below instead.");
+        return;
+      }
+      if (autoLabel && canAutoLabel()) {
+        for (let i = 0; i < fresh.length; i++) {
+          if (ctrl.signal.aborted) break;
+          setFinding(`Labelling figure ${i + 1}/${fresh.length} with AI…`);
+          patchCand(fresh[i].key, (c) => ({ ...c, status: "labelling" }));
+          try {
+            const labelled = await labelCandidate(selectedDoc.id, fresh[i], exam);
+            patchCand(fresh[i].key, () => labelled);
+          } catch (e) {
+            patchCand(fresh[i].key, (c) => ({ ...c, status: "error", note: (e as Error).message }));
+          }
+        }
+      }
+    } catch (e) {
+      setFindMsg((e as Error).message);
+    } finally {
+      if (findAbort.current === ctrl) findAbort.current = null;
+      setFinding(null);
+    }
+  };
+
+  const saveCandidates = async () => {
+    if (!selectedDoc) return;
+    const chosen = cands.filter((c) => c.selected && c.status !== "saved" && c.status !== "duplicate");
+    let flagged = 0;
+    for (const c of chosen) {
+      const item = await candidateToMedia(c, selectedDoc.id);
+      if (item.needsLabel) flagged++;
+      await saveMedia(item);
+      patchCand(c.key, (x) => ({ ...x, status: "saved", selected: false }));
+    }
+    setFindMsg(
+      `Saved ${chosen.length} figure(s) to the Reservoir${flagged ? ` — ${flagged} need your label (find them with the “Needs your label” filter)` : ""}.`,
+    );
+    await refresh();
+  };
+
+  /** Re-runs the AI labeller on Reservoir items flagged "Needs your label"; confident results clear the flag. */
+  const labelFlaggedWithAi = async () => {
+    const todo = items.filter((m) => m.needsLabel);
+    let cleared = 0;
+    for (let i = 0; i < todo.length; i++) {
+      setBulkLabel(`Labelling ${i + 1}/${todo.length}…`);
+      try {
+        const small = await downscaleDataUrl(todo[i].dataUrl, 1024);
+        const meta = await autoTagMediaImage(small.dataUrl, { hint: todo[i].sourceRef, exam });
+        const sure = meta.isMedicalFigure && meta.confidence >= LABEL_CONFIDENCE_THRESHOLD;
+        if (sure) cleared++;
+        await saveMedia({
+          ...todo[i],
+          title: meta.title,
+          caption: meta.caption,
+          description: meta.description || todo[i].description,
+          kind: meta.kind,
+          system: meta.system,
+          tags: meta.tags,
+          needsLabel: sure ? undefined : true,
+          labelNote: sure ? undefined : meta.isMedicalFigure ? meta.uncertainty || "Still unsure — please label." : "Looks like a logo or decoration — delete it if so.",
+        });
+      } catch {
+        /* keep flagged */
+      }
+    }
+    setBulkLabel(`${cleared} labelled automatically · ${todo.length - cleared} still need you.`);
+    await refresh();
+  };
 
   const uploadImages = async (files: File[]) => {
     const imgs = files.filter((f) => f.type.startsWith("image/"));
@@ -315,7 +425,7 @@ export default function MediaStudioPage() {
         {(
           [
             ["reservoir", `My Reservoir (${items.length})`],
-            ["crop", "Crop from First Aid PDF"],
+            ["crop", "From a PDF"],
             ["online", "Find Online (Wikimedia & NIH Open-i)"],
             ["graphs", "Graph & ECG Studio ($0 API)"],
           ] as [MediaTab, string][]
@@ -356,6 +466,22 @@ export default function MediaStudioPage() {
                 </option>
               ))}
             </select>
+            {needsLabelCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setNeedsLabelOnly((v) => !v)}
+                className={`rounded-full px-3 py-1.5 text-xs font-semibold ${needsLabelOnly ? "bg-app-amber text-white" : "bg-app-amber-soft text-app-amber"}`}
+                aria-pressed={needsLabelOnly}
+              >
+                ⚠ Needs your label ({needsLabelCount})
+              </button>
+            )}
+            {needsLabelOnly && needsLabelCount > 0 && canAutoLabel() && (
+              <button type="button" className={btn.secondary} disabled={!!bulkLabel?.endsWith("…")} onClick={() => void labelFlaggedWithAi()}>
+                {bulkLabel?.endsWith("…") ? bulkLabel : "Try AI labelling again"}
+              </button>
+            )}
+            {bulkLabel && !bulkLabel.endsWith("…") && <span className="text-xs text-app-muted">{bulkLabel}</span>}
             <select
               className={`${inputBase} w-auto`}
               value={sysFilter}
@@ -375,7 +501,7 @@ export default function MediaStudioPage() {
             <div className={`${card} p-10 text-center`}>
               <h2 className="text-base font-semibold">No figures in your Reservoir yet</h2>
               <p className="mx-auto mt-1 max-w-md text-sm text-app-muted">
-                Crop diagrams directly from your First Aid PDF, search free open-access medical images on Wikimedia/NIH Open-i, or build crisp vector ECGs &amp; curves in Graph Studio.
+                Pull figures out of any PDF in your library (First Aid, question banks, lecture notes), search free open-access medical images on Wikimedia/NIH Open-i, or build crisp vector ECGs &amp; curves in Graph Studio.
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <button type="button" className={btn.primary} onClick={() => setTab("graphs")}>
@@ -385,7 +511,7 @@ export default function MediaStudioPage() {
                   Search Free Medical Images
                 </button>
                 <button type="button" className={btn.secondary} onClick={() => setTab("crop")}>
-                  Crop from PDF
+                  Get figures from a PDF
                 </button>
               </div>
             </div>
@@ -399,6 +525,11 @@ export default function MediaStudioPage() {
                     <span className="absolute left-2 top-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
                       {m.kind}
                     </span>
+                    {m.needsLabel && (
+                      <span className="absolute right-2 top-2 rounded bg-app-amber px-1.5 py-0.5 text-[10px] font-semibold text-white" title={m.labelNote}>
+                        ⚠ Needs label
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-1 flex-col gap-2 border-t border-app-border p-3.5">
                     <div>
@@ -406,6 +537,7 @@ export default function MediaStudioPage() {
                       <p className="truncate text-xs text-app-muted">
                         {m.system} · {m.caption || "No blinded caption"}
                       </p>
+                      {m.needsLabel && m.labelNote && <p className="mt-0.5 line-clamp-2 text-[11px] text-app-amber">{m.labelNote}</p>}
                     </div>
                     {m.tags.length > 0 && (
                       <div className="flex flex-wrap gap-1">
@@ -438,13 +570,13 @@ export default function MediaStudioPage() {
                       )}
                       <button
                         type="button"
-                        className={btn.ghost}
+                        className={m.needsLabel ? btn.primary : btn.ghost}
                         onClick={() => {
                           setEditing(m);
                           setEditTags(m.tags.join(", "));
                         }}
                       >
-                        Edit
+                        {m.needsLabel ? "Label" : "Edit"}
                       </button>
                       <button
                         type="button"
@@ -465,12 +597,163 @@ export default function MediaStudioPage() {
         </section>
       )}
 
+      {/* Tab 2a: Find figures in a PDF automatically */}
+      {tab === "crop" && docs.length > 0 && (
+        <section className={`${card} space-y-4 p-5`}>
+          <div>
+            <h2 className="text-base font-semibold">Find figures automatically</h2>
+            <p className="mt-0.5 text-xs text-app-muted">
+              Pulls every embedded image (histology, radiology, ECGs, photos, image tables) out of the pages you choose — works on any PDF, indexed or not.
+              {canAutoLabel()
+                ? " Your vision model labels each one; anything it isn't sure about is flagged for you to label."
+                : " Add a vision-capable AI key in Settings to label them automatically — otherwise they're saved as “Needs your label”."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <select className={`${inputBase} min-w-52`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); setCands([]); }} aria-label="PDF">
+              {docs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.pageCount} pages)
+                </option>
+              ))}
+            </select>
+            <label className="flex items-center gap-1.5">
+              Pages
+              <input
+                className={`${inputBase} w-36 py-1`}
+                value={autoPages}
+                onChange={(e) => setAutoPages(e.target.value)}
+                placeholder={`${pageNum} (current)`}
+                aria-label="Pages to search"
+              />
+            </label>
+            <button type="button" className={btn.ghost} onClick={() => setAutoPages(`1-${selectedDoc?.pageCount ?? 1}`)}>
+              Whole PDF
+            </button>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={autoLabel && canAutoLabel()} disabled={!canAutoLabel()} onChange={(e) => setAutoLabel(e.target.checked)} /> Label with AI
+            </label>
+            <button type="button" className={btn.primary} disabled={!!finding} onClick={() => void runFindFigures()}>
+              {finding ?? "Find figures"}
+            </button>
+            {finding && (
+              <button type="button" className={btn.ghost} onClick={() => findAbort.current?.abort()}>
+                Stop
+              </button>
+            )}
+          </div>
+          {findMsg && <p className="text-xs text-app-muted">{findMsg}</p>}
+          {cands.length > 0 && (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-app-muted">
+                <span>
+                  {cands.length} found · {cands.filter((c) => c.status === "labelled").length} labelled · {cands.filter((c) => c.status === "unsure" || c.status === "found" || c.status === "error").length} need your label ·{" "}
+                  {cands.filter((c) => c.status === "not_figure").length} look like logos/decoration · {cands.filter((c) => c.status === "duplicate").length} already in Reservoir
+                </span>
+                <span className="flex-1" />
+                <button type="button" className={btn.ghost} onClick={() => setCands((cs) => cs.map((c) => ({ ...c, selected: c.status !== "duplicate" && c.status !== "saved" && c.status !== "not_figure" })))}>
+                  Select figures
+                </button>
+                <button type="button" className={btn.ghost} onClick={() => setCands((cs) => cs.map((c) => ({ ...c, selected: false })))}>
+                  Select none
+                </button>
+                <button type="button" className={btn.primary} disabled={!cands.some((c) => c.selected) || !!finding} onClick={() => void saveCandidates()}>
+                  Save {cands.filter((c) => c.selected).length} to Reservoir
+                </button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {cands.map((c) => {
+                  const warn = c.status === "unsure" || c.status === "found" || c.status === "error";
+                  const badge =
+                    c.status === "labelled" ? ["✓ Labelled", "bg-app-good-soft text-app-good"]
+                    : c.status === "labelling" ? ["Labelling…", "bg-app-accent-soft text-app-accent"]
+                    : c.status === "unsure" ? ["⚠ AI unsure — label me", "bg-app-amber-soft text-app-amber"]
+                    : c.status === "not_figure" ? ["Logo / decoration?", "bg-app-bg text-app-muted"]
+                    : c.status === "duplicate" ? ["Already in Reservoir", "bg-app-bg text-app-muted"]
+                    : c.status === "saved" ? ["✓ Saved", "bg-app-good-soft text-app-good"]
+                    : c.status === "error" ? ["⚠ Labelling failed", "bg-app-amber-soft text-app-amber"]
+                    : ["⚠ Not labelled", "bg-app-amber-soft text-app-amber"];
+                  return (
+                    <article key={c.key} className={`flex flex-col overflow-hidden rounded-xl border ${warn ? "border-app-amber/70" : "border-app-border"} ${c.selected ? "" : "opacity-60"}`}>
+                      <label className="relative flex h-36 cursor-pointer items-center justify-center bg-white p-2">
+                        <input
+                          type="checkbox"
+                          className="absolute left-2 top-2"
+                          checked={c.selected}
+                          disabled={c.status === "duplicate" || c.status === "saved"}
+                          onChange={(e) => patchCand(c.key, (x) => ({ ...x, selected: e.target.checked }))}
+                          aria-label={`Include figure from page ${c.page}`}
+                        />
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={c.dataUrl} alt={c.label.title} className="max-h-full max-w-full object-contain" />
+                        <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[10px] text-white">p. {c.page}</span>
+                      </label>
+                      <div className="space-y-1.5 border-t border-app-border p-2.5 text-xs">
+                        <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge[1]}`}>{badge[0]}</span>
+                        {c.note && <p className="text-[11px] text-app-muted">{c.note}</p>}
+                        <input
+                          className={`${inputBase} w-full py-1 text-xs`}
+                          value={c.label.title}
+                          onChange={(e) => patchCand(c.key, (x) => ({ ...x, label: { ...x.label, title: e.target.value }, status: x.status === "saved" ? x.status : "labelled" }))}
+                          aria-label="Title"
+                          disabled={c.status === "saved" || c.status === "duplicate"}
+                        />
+                        <div className="flex gap-1">
+                          <select
+                            className={`${inputBase} w-1/2 py-1 text-xs`}
+                            value={c.label.kind}
+                            onChange={(e) => {
+                              const k = e.target.value as MediaKind;
+                              patchCand(c.key, (x) => ({ ...x, label: { ...x.label, kind: k, caption: defaultBlindedCaption(k) }, status: x.status === "saved" ? x.status : "labelled" }));
+                            }}
+                            aria-label="Type"
+                            disabled={c.status === "saved" || c.status === "duplicate"}
+                          >
+                            {MEDIA_KINDS.map((k) => (
+                              <option key={k.id} value={k.id}>
+                                {k.label}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            className={`${inputBase} w-1/2 py-1 text-xs`}
+                            value={c.label.system}
+                            onChange={(e) => patchCand(c.key, (x) => ({ ...x, label: { ...x.label, system: e.target.value as OrganSystem }, status: x.status === "saved" ? x.status : "labelled" }))}
+                            aria-label="System"
+                            disabled={c.status === "saved" || c.status === "duplicate"}
+                          >
+                            {ORGAN_SYSTEMS.map((sys) => (
+                              <option key={sys} value={sys}>
+                                {sys}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <input
+                          className={`${inputBase} w-full py-1 text-xs`}
+                          value={c.label.tags.join(", ")}
+                          onChange={(e) => patchCand(c.key, (x) => ({ ...x, label: { ...x.label, tags: e.target.value.split(",").map((t: string) => t.trim()).filter(Boolean) } }))}
+                          placeholder="tags, e.g. histology, granuloma"
+                          aria-label="Tags"
+                          disabled={c.status === "saved" || c.status === "duplicate"}
+                        />
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-app-muted">Editing a figure&apos;s title, type or system counts as labelling it. Unlabelled or unsure figures are still saved, marked “Needs your label”.</p>
+            </>
+          )}
+        </section>
+      )}
+
       {/* Tab 2: Crop from PDF */}
       {tab === "crop" && (
         <section className={`${card} p-5`}>
           {!docs.length ? (
             <div className="py-8 text-center text-sm text-app-muted">
-              No PDFs in your library yet. <Link href="/pdf/" prefetch={false} className="font-semibold text-app-accent underline">Add your First Aid PDF</Link> first, then return here to crop figures into your Reservoir.
+              No PDFs in your library yet. <Link href="/pdf/" prefetch={false} className="font-semibold text-app-accent underline">Add a PDF</Link> (First Aid, a question bank export, lecture slides…) first, then come back to pull its figures into your Reservoir.
             </div>
           ) : (
             <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
@@ -506,7 +789,7 @@ export default function MediaStudioPage() {
                     ▶
                   </button>
                   {selectedDoc?.pageOffset ? (
-                    <span className="text-xs text-app-muted">FA p. {printedPage(pageNum, selectedDoc.pageOffset)}</span>
+                    <span className="text-xs text-app-muted">Printed p. {printedPage(pageNum, selectedDoc.pageOffset)}</span>
                   ) : null}
                 </div>
                 <div className="rounded-xl border border-app-border bg-white p-2">
@@ -528,7 +811,7 @@ export default function MediaStudioPage() {
                   )}
                 </div>
                 <p className="text-xs text-app-muted">
-                  Drag a rectangle around any First Aid diagram, histology photo, or table on the left. Keep the exam caption blinded (no diagnosis spoiler).
+                  Drag a rectangle around any diagram, histology photo, or table on the left — useful for drawn diagrams and tables that “Find figures” can&apos;t pull out on its own. Keep the exam caption blinded (no diagnosis spoiler).
                 </p>
                 <label className="block">
                   <span className="mb-1 block font-medium">Reservoir title</span>
@@ -674,9 +957,39 @@ export default function MediaStudioPage() {
       )}
 
       {/* Edit Metadata Modal */}
-      <Modal open={!!editing} onClose={() => setEditing(null)} title="Edit Reservoir figure" width="max-w-lg">
+      <Modal open={!!editing} onClose={() => setEditing(null)} title={editing?.needsLabel ? "Label this figure" : "Edit Reservoir figure"} width="max-w-lg">
         {editing && (
           <div className="space-y-3 text-sm">
+            <div className="flex items-start gap-3">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={editing.dataUrl} alt={editing.title} className="max-h-40 max-w-[45%] rounded border border-app-border bg-white object-contain" />
+              <div className="min-w-0 flex-1 space-y-1.5 text-xs text-app-muted">
+                {editing.sourceRef && <p>{editing.sourceRef}</p>}
+                {editing.needsLabel && <p className="text-app-amber">{editing.labelNote || "The AI wasn't sure what this shows — please check the details."}</p>}
+                {canAutoLabel() && (
+                  <button
+                    type="button"
+                    className={btn.secondary}
+                    disabled={editAiBusy}
+                    onClick={async () => {
+                      setEditAiBusy(true);
+                      try {
+                        const small = await downscaleDataUrl(editing.dataUrl, 1024);
+                        const meta = await autoTagMediaImage(small.dataUrl, { hint: editing.sourceRef, exam });
+                        setEditing({ ...editing, title: meta.title, caption: meta.caption, description: meta.description, kind: meta.kind, system: meta.system, labelNote: meta.uncertainty || editing.labelNote });
+                        setEditTags(meta.tags.join(", "));
+                      } catch (e) {
+                        setEditing({ ...editing, labelNote: (e as Error).message });
+                      } finally {
+                        setEditAiBusy(false);
+                      }
+                    }}
+                  >
+                    {editAiBusy ? "Asking AI…" : "Suggest with AI"}
+                  </button>
+                )}
+              </div>
+            </div>
             <label className="block">
               <span className="mb-1 block font-medium">Reservoir title</span>
               <input className={input} value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} />
@@ -723,12 +1036,12 @@ export default function MediaStudioPage() {
                 type="button"
                 className={btn.primary}
                 onClick={async () => {
-                  await saveMedia({ ...editing, tags: normalizeTags(editTags) });
+                  await saveMedia({ ...editing, tags: normalizeTags(editTags), needsLabel: undefined, labelNote: undefined });
                   setEditing(null);
                   await refresh();
                 }}
               >
-                Save changes
+                {editing.needsLabel ? "Save label" : "Save changes"}
               </button>
             </div>
           </div>

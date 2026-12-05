@@ -101,6 +101,12 @@ export async function autoTagMediaImage(
   kind: MediaKind;
   system: OrganSystem;
   tags: string[];
+  /** 0–1: how sure the model is about what the image shows */
+  confidence: number;
+  /** false for logos, icons, decorative banners, page furniture */
+  isMedicalFigure: boolean;
+  /** What the model was unsure about */
+  uncertainty: string;
 }> {
   const cfg = activeAiConfig();
   if (!hasKey() || !PROVIDERS[cfg.provider].vision) {
@@ -119,10 +125,14 @@ Return JSON with:
 - "kind": one of [${kinds}]
 - "system": one of [${systems}]
 - "tags": 4-8 lowercase keywords (condition, finding, stain/modality, organ)
+- "isMedicalFigure": false if this is a logo, icon, avatar, UI button, decorative banner or page furniture rather than a medical figure/table/diagram
+- "confidence": 0-1, how sure you are of the title/kind/system (below 0.6 if the image is low-resolution, cropped, ambiguous, or you are guessing the condition)
+- "uncertainty": short note on what you are unsure about (empty if confident)
+Use the source context (page text near the figure) when it names the figure, but describe only what is visible.
 Return ONLY valid JSON.`,
     prompt: opts?.hint ? `Source context hint: ${opts.hint}` : "Catalog this medical figure.",
     images: [{ mimeType: m[1], base64: m[2] }],
-    maxTokens: 500,
+    maxTokens: 700,
   });
 
   const rawKind = String(raw.kind ?? "other").toLowerCase() as MediaKind;
@@ -135,8 +145,14 @@ Return ONLY valid JSON.`,
     kind,
     system,
     tags: normalizeTags(Array.isArray(raw.tags) ? raw.tags.map(String) : String(raw.tags ?? "")),
+    confidence: Math.min(1, Math.max(0, Number(raw.confidence ?? 0.5) || 0)),
+    isMedicalFigure: raw.isMedicalFigure !== false,
+    uncertainty: String(raw.uncertainty ?? "").trim().slice(0, 200),
   };
 }
+
+/** Labels at or above this confidence are saved as-is; below it they go to the "Needs your label" queue. */
+export const LABEL_CONFIDENCE_THRESHOLD = 0.6;
 
 // ---------- Zero-token Local Reservoir Matcher ----------
 
