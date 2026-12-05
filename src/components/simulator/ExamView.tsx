@@ -11,6 +11,7 @@ import { ExplanationPanel } from "@/components/simulator/ExplanationPanel";
 import { HighlightArea, HL } from "@/components/simulator/Highlight";
 import { LabValuesDrawer } from "@/components/simulator/LabValuesDrawer";
 import { OptionList } from "@/components/simulator/OptionList";
+import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { TutorPanel } from "@/components/simulator/TutorPanel";
 import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
@@ -20,10 +21,11 @@ import { DEMO_BLOCKS } from "@/lib/data/demoBlocks";
 import { Markdown } from "@/components/ui/Markdown";
 import { getAll, getOne, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { addCard, syncMistakeCards } from "@/lib/srs/deck";
+import { blockSections, initialSectionTimers, remainingFor, sectionOfIndex, sectionRange } from "@/lib/examSections";
+import { explainImported } from "@/lib/import/aiImport";
 import { emptyItemState, type Block, type Highlight, type ItemState, type Question, type Session } from "@/lib/types";
 import { uid } from "@/lib/util/id";
 
-const SECONDS_PER_ITEM = 90;
 const THEME_KEY = "fa-qbank:exam-theme";
 const FONT_KEY = "fa-qbank:exam-font";
 
@@ -56,6 +58,7 @@ export function ExamView() {
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [deckIds, setDeckIds] = useState<Set<string>>(new Set());
   const [drill, setDrill] = useState<{ busy: boolean; error?: string; blockId?: string; made?: number; count?: number }>({ busy: false });
+  const [explainState, setExplainState] = useState<{ busy: boolean; error?: string }>({ busy: false });
 
   // ---------- Load ----------
   useEffect(() => {
@@ -80,14 +83,17 @@ export function ExamView() {
         let s = await getOne("sessions", blockId);
         if (!s) {
           const urlMode = new URLSearchParams(window.location.search).get("mode");
-          const mode = urlMode === "timed" || urlMode === "tutor" ? urlMode : b.settings.mode;
+          // Self-assessments always run like the real thing: timed, no answers until the end.
+          const mode = b.format === "self_assessment" ? "timed" : urlMode === "timed" || urlMode === "tutor" ? urlMode : b.settings.mode;
           s = {
             blockId,
             mode,
             status: "in_progress",
             currentIndex: 0,
             startedAt: Date.now(),
-            remainingSeconds: mode === "timed" ? SECONDS_PER_ITEM * qs.length : undefined,
+            section: 0,
+            sectionsDone: 0,
+            sectionRemaining: mode === "timed" ? initialSectionTimers(blockSections(b)) : undefined,
             items: {},
           };
           await putOne("sessions", s);
@@ -95,7 +101,8 @@ export function ExamView() {
         const cards = await getAll("cards");
         if (startQuestion) {
           const i = b.questionIds.indexOf(startQuestion);
-          if (i >= 0) s = { ...s, currentIndex: i };
+          // While a multi-block exam is running you can only jump inside the current block.
+          if (i >= 0 && (s.status === "completed" || sectionOfIndex(blockSections(b), i) === (s.section ?? 0))) s = { ...s, currentIndex: i };
         }
         if (!alive) return;
         setBlock(b);
@@ -131,6 +138,11 @@ export function ExamView() {
   }, []);
 
   const completed = session?.status === "completed";
+  const sections = useMemo(() => (block ? blockSections(block) : []), [block]);
+  const multi = sections.length > 1;
+  const sec = Math.min(session?.section ?? 0, Math.max(0, sections.length - 1));
+  const [secStart, secEnd] = useMemo(() => (completed || !sections.length ? [0, questions.length] : sectionRange(sections, sec)), [completed, sections, sec, questions.length]);
+  const onBreak = !!session?.onBreak && !completed;
   const idx = Math.min(session?.currentIndex ?? 0, Math.max(0, questions.length - 1));
   const q = questions[idx];
   const item: ItemState = (q && session?.items[q.id]) || emptyItemState();
@@ -143,10 +155,10 @@ export function ExamView() {
 
   const go = useCallback(
     (i: number) => {
-      setSession((s) => (s ? { ...s, currentIndex: Math.max(0, Math.min(questions.length - 1, i)) } : s));
+      setSession((s) => (s ? { ...s, currentIndex: Math.max(secStart, Math.min(secEnd - 1, i)) } : s));
       document.getElementById("exam-main")?.scrollTo({ top: 0 });
     },
-    [questions.length],
+    [secStart, secEnd],
   );
 
   // ---------- End block ----------
@@ -169,25 +181,72 @@ export function ExamView() {
     setConfirmEnd(false);
   }, [questions]);
 
+  /** Multi-block exams: lock this block's answers and go to the break screen (or finish after the last block). */
+  const endSection = useCallback(async () => {
+    const s = sessionRef.current;
+    if (!s || s.status === "completed") return;
+    const cur = s.section ?? 0;
+    if (cur >= sections.length - 1) return endBlock();
+    const [a, b] = sectionRange(sections, cur);
+    const now = Date.now();
+    const items = { ...s.items };
+    for (const qq of questions.slice(a, b)) {
+      const st = items[qq.id];
+      if (st?.selected && !st.answeredAt) items[qq.id] = { ...st, submitted: true, answeredAt: now };
+    }
+    const next: Session = {
+      ...s,
+      items,
+      section: cur + 1,
+      sectionsDone: cur + 1,
+      currentIndex: b,
+      onBreak: true,
+      breakStartedAt: now,
+    };
+    setSession(next);
+    await putOne("sessions", next);
+    setConfirmEnd(false);
+    setPanel(null);
+  }, [sections, questions, endBlock]);
+
+  const resumeFromBreak = () => {
+    setSession((s) => {
+      if (!s) return s;
+      const used = s.breakStartedAt ? Math.round((Date.now() - s.breakStartedAt) / 1000) : 0;
+      return { ...s, onBreak: false, breakStartedAt: undefined, breakSecondsUsed: (s.breakSecondsUsed ?? 0) + used };
+    });
+  };
+
   // ---------- Timer ----------
   const hasSession = !!session;
+  const [, forceTick] = useState(0);
   useEffect(() => {
     if (!hasSession || completed) return;
     const t = window.setInterval(() => {
       setSession((s) => {
         if (!s || s.status === "completed") return s;
+        if (s.onBreak) return s; // the break clock is derived from breakStartedAt
         const cur = questions[Math.min(s.currentIndex, questions.length - 1)];
         const st = cur ? s.items[cur.id] ?? emptyItemState() : null;
         const items = cur && st && !(s.mode === "tutor" && st.submitted) ? { ...s.items, [cur.id]: { ...st, timeSpentMs: st.timeSpentMs + 1000 } } : s.items;
-        return { ...s, items, remainingSeconds: s.mode === "timed" ? Math.max(0, (s.remainingSeconds ?? 0) - 1) : s.remainingSeconds };
+        if (s.mode !== "timed") return { ...s, items };
+        if (s.sectionRemaining) {
+          const r = [...s.sectionRemaining];
+          const k = s.section ?? 0;
+          r[k] = Math.max(0, (r[k] ?? 0) - 1);
+          return { ...s, items, sectionRemaining: r };
+        }
+        return { ...s, items, remainingSeconds: Math.max(0, (s.remainingSeconds ?? 0) - 1) };
       });
+      forceTick((n) => n + 1);
     }, 1000);
     return () => window.clearInterval(t);
   }, [hasSession, completed, questions]);
 
+  const timeLeft = session && sections.length ? remainingFor(session, sections) : 0;
   useEffect(() => {
-    if (session?.mode === "timed" && session.status === "in_progress" && session.remainingSeconds === 0) void endBlock();
-  }, [session?.mode, session?.status, session?.remainingSeconds, endBlock]);
+    if (session?.mode === "timed" && session.status === "in_progress" && !session.onBreak && timeLeft === 0) void (multi ? endSection() : endBlock());
+  }, [session?.mode, session?.status, session?.onBreak, timeLeft, multi, endSection, endBlock]);
 
   // ---------- Actions ----------
   const select = (id: string) => {
@@ -248,7 +307,28 @@ export function ExamView() {
       setDrill({ busy: false, error: (e as Error).message });
     }
   };
-  useEffect(() => setDrill({ busy: false }), [idx]);
+  useEffect(() => {
+    setDrill({ busy: false });
+    setExplainState({ busy: false });
+  }, [idx]);
+
+  const writeExplanation = async () => {
+    if (!q) return;
+    if (!hasKey()) {
+      openSettings();
+      return;
+    }
+    setExplainState({ busy: true });
+    try {
+      const { explanation, keyNote } = await explainImported(q);
+      const updated: Question = { ...q, explanation: { ...explanation, educationalObjective: explanation.educationalObjective || q.explanation.educationalObjective }, explanationStatus: "generated", keyNote };
+      await putOne("questions", updated);
+      setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+      setExplainState({ busy: false });
+    } catch (e) {
+      setExplainState({ busy: false, error: (e as Error).message });
+    }
+  };
 
   // ---------- Keyboard ----------
   useEffect(() => {
@@ -257,7 +337,8 @@ export function ExamView() {
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
       if (e.metaKey || e.ctrlKey || e.altKey || !q) return;
       const k = e.key.toUpperCase();
-      if (/^[A-H]$/.test(k) && q.choices.some((c) => c.id === k)) {
+      if (onBreak) return;
+      if (/^[A-J]$/.test(k) && q.choices.some((c) => c.id === k)) {
         select(k);
         e.preventDefault();
       } else if (e.key === "ArrowRight" || k === "N") go(idx + 1);
@@ -298,9 +379,15 @@ export function ExamView() {
   const elapsed = Math.floor((Date.now() - session.startedAt) / 1000);
   const totalTimeSec = Math.round(Object.values(session.items).reduce((s, it) => s + it.timeSpentMs, 0) / 1000);
   const clock =
-    completed ? fmtClock(totalTimeSec) : session.mode === "timed" ? fmtClock(session.remainingSeconds ?? 0) : fmtClock(Math.round((item.timeSpentMs ?? 0) / 1000));
-  const clockLabel = completed ? "Total time" : session.mode === "timed" ? "Block time remaining" : `Item time · block ${fmtClock(elapsed)}`;
-  const unanswered = questions.filter((qq) => !session.items[qq.id]?.selected).length;
+    completed ? fmtClock(totalTimeSec) : session.mode === "timed" ? fmtClock(timeLeft) : fmtClock(Math.round((item.timeSpentMs ?? 0) / 1000));
+  const clockLabel = completed
+    ? "Total time"
+    : session.mode === "timed"
+      ? multi ? `Block ${sec + 1} of ${sections.length} time remaining` : "Block time remaining"
+      : `Item time · block ${fmtClock(elapsed)}`;
+  const unanswered = questions.slice(secStart, secEnd).filter((qq) => !session.items[qq.id]?.selected).length;
+  const lastSection = sec >= sections.length - 1;
+  const breakUsed = session.breakStartedAt ? Math.round((Date.now() - session.breakStartedAt) / 1000) : 0;
 
   return (
     <div
@@ -309,13 +396,13 @@ export function ExamView() {
       style={{ "--ex-size": `${fontSize}px` } as CSSProperties}
     >
       <ExamTopBar
-        index={idx}
-        total={questions.length}
+        index={idx - secStart}
+        total={secEnd - secStart}
         flagged={item.flagged}
         onFlag={toggleFlag}
         clock={clock}
         clockLabel={clockLabel}
-        clockWarn={session.mode === "timed" && !completed && (session.remainingSeconds ?? 0) < 60}
+        clockWarn={session.mode === "timed" && !completed && timeLeft < 60}
         theme={theme}
         onTheme={(t) => {
           setTheme(t);
@@ -341,18 +428,23 @@ export function ExamView() {
         }}
         highlighter={highlighter}
         onHighlighter={() => setHighlighter((v) => !v)}
-        modeLabel={`${block.title} · ${completed ? "Review" : session.mode === "tutor" ? "Tutor" : "Timed"}`}
+        modeLabel={`${block.title} · ${completed ? "Review" : block.format === "self_assessment" ? "Self-assessment" : session.mode === "tutor" ? "Tutor" : "Timed"}`}
       />
 
       <div className="flex min-h-0 flex-1">
         {/* Question navigator */}
         <nav className="thin-scroll w-12 shrink-0 overflow-y-auto sm:w-[76px] border-r border-ex-border bg-ex-nav py-1 text-ex-nav-text" aria-label="Questions">
           {questions.map((qq, i) => {
+            if (i < secStart || i >= secEnd) return null;
             const st = session.items[qq.id];
+            const header = completed && multi && sections.some((_, k) => sectionRange(sections, k)[0] === i) ? (
+              <div key={`h${i}`} className="mt-1 px-2 pt-1 text-[10px] font-bold uppercase tracking-wide opacity-70">B{sectionOfIndex(sections, i) + 1}</div>
+            ) : null;
             const isCur = i === idx;
             const showResult = completed || (session.mode === "tutor" && st?.submitted);
             const right = st?.selected === qq.correctChoiceId;
-            return (
+            return [
+              header,
               <button
                 key={qq.id}
                 onClick={() => go(i)}
@@ -362,15 +454,15 @@ export function ExamView() {
               >
                 <span className="flex items-center gap-1">
                   {!st?.selected && !isCur && <span className="h-1.5 w-1.5 rounded-full bg-sky-500" aria-hidden />}
-                  {i + 1}
+                  {completed ? i + 1 : i - secStart + 1}
                 </span>
                 <span className="flex items-center gap-0.5 text-xs">
                   {st?.flagged && <span className="text-red-500">⚑</span>}
                   {showResult && st?.selected && <span className={right ? "text-green-500" : "text-red-500"}>{right ? "✓" : "✗"}</span>}
                   {showResult && !st?.selected && completed && <span className="text-ex-muted">–</span>}
                 </span>
-              </button>
-            );
+              </button>,
+            ];
           })}
         </nav>
 
@@ -378,7 +470,10 @@ export function ExamView() {
         <main id="exam-main" className="thin-scroll min-w-0 flex-1 overflow-y-auto">
           {completed && idx === 0 && (
             <div className="mx-auto mt-4 max-w-4xl rounded-md border border-ex-border bg-ex-panel px-5 py-3 text-sm">
-              <strong>Block complete.</strong> Score {score.correct}/{questions.length} ({Math.round((score.correct / questions.length) * 100)}%) · {questions.length - score.answered} omitted · total time {fmtClock(totalTimeSec)}. Missed questions were added to your review deck.
+              <strong>{multi ? "Exam complete." : "Block complete."}</strong> Score {score.correct}/{questions.length} ({Math.round((score.correct / questions.length) * 100)}%) · {questions.length - score.answered} omitted · total time {fmtClock(totalTimeSec)}. Missed questions were added to your review deck.{" "}
+              <Link href={`/report/?id=${encodeURIComponent(block.id)}`} className="font-semibold underline">
+                Open score report →
+              </Link>
             </div>
           )}
           <div className={q.stimulus ? "lg:grid lg:grid-cols-2" : ""}>
@@ -400,6 +495,7 @@ export function ExamView() {
                     <HL unit={`stem:${i}`} text={p} />
                   </p>
                 ))}
+              {q.images && q.images.length > 0 && <QuestionFigures images={q.images} />}
               {q.ehrTabs && q.ehrTabs.length > 0 && (
                 <div className="mb-4">
                   <EhrChartView tabs={q.ehrTabs} qid={q.id} />
@@ -420,6 +516,8 @@ export function ExamView() {
                 onSimilar={(n, pivot) => void runSimilar(n, pivot)}
                 similarState={drill}
                 onOpenTutor={() => setPanel("tutor")}
+                onExplain={() => void writeExplanation()}
+                explainState={explainState}
               />
             )}
           </div>
@@ -441,10 +539,10 @@ export function ExamView() {
 
       {/* Bottom bar */}
       <footer className="flex h-14 shrink-0 items-center gap-1 overflow-x-auto bg-ex-bar px-2 text-ex-bar-text sm:gap-2 sm:px-4">
-        <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-40" onClick={() => go(idx - 1)} disabled={idx === 0}>
+        <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-40" onClick={() => go(idx - 1)} disabled={idx <= secStart}>
           ◀<span className="hidden sm:inline"> Previous</span>
         </button>
-        <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-40" onClick={() => go(idx + 1)} disabled={idx >= questions.length - 1}>
+        <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-40" onClick={() => go(idx + 1)} disabled={idx >= secEnd - 1}>
           <span className="hidden sm:inline">Next </span>▶
         </button>
         {session.mode === "tutor" && !completed && !item.submitted && (
@@ -458,7 +556,10 @@ export function ExamView() {
             <span className="text-sm opacity-80">
               {score.correct}/{questions.length} correct
             </span>
-            <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10" onClick={() => router.push("/library")}>
+            <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10" onClick={() => router.push(`/report/?id=${encodeURIComponent(block.id)}`)}>
+              Score report
+            </button>
+            <button className="hidden rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 sm:block" onClick={() => router.push("/library")}>
               Library
             </button>
             <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10" onClick={() => router.push("/review")}>
@@ -471,24 +572,52 @@ export function ExamView() {
               Suspend
             </button>
             <button className="whitespace-nowrap rounded border border-white/40 px-3 py-1.5 text-sm font-semibold hover:bg-white/10 sm:px-4" onClick={() => setConfirmEnd(true)}>
-              End Block
+              {multi && !lastSection ? `End Block ${sec + 1}` : multi ? "End Exam" : "End Block"}
             </button>
           </>
         )}
       </footer>
 
       <Calculator open={calcOpen} onClose={() => setCalcOpen(false)} />
-      <Modal open={confirmEnd} onClose={() => setConfirmEnd(false)} title="End block?" width="max-w-md">
+      {onBreak && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-ex-bg p-6 text-ex-text" role="dialog" aria-label="Break">
+          <div className="w-full max-w-lg rounded-lg border border-ex-border bg-ex-panel p-6 text-center shadow-lg">
+            <div className="text-xs font-bold uppercase tracking-wide text-ex-muted">
+              Block {sec} of {sections.length} complete
+            </div>
+            <h2 className="mt-2 text-2xl font-bold">Break</h2>
+            <p className="mt-3 text-5xl font-bold tabular-nums">{fmtClock(breakUsed)}</p>
+            <p className="mt-2 text-sm text-ex-muted">
+              {block.breakMinutes ? `Suggested break: ${block.breakMinutes} min. ` : ""}Total break used: {fmtClock((session.breakSecondsUsed ?? 0) + breakUsed)}.
+              The next block&apos;s clock starts when you continue.
+            </p>
+            <p className="mt-1 text-sm text-ex-muted">
+              Next: {sections[sec]?.title ?? `Block ${sec + 1}`} · {sections[sec]?.questionIds.length ?? 0} questions · {sections[sec]?.minutes ?? 0} min
+            </p>
+            <div className="mt-5 flex justify-center gap-2">
+              <button className="rounded border border-ex-border px-4 py-2 text-sm font-semibold" onClick={() => router.push("/library")}>
+                Suspend
+              </button>
+              <button className="rounded bg-ex-bar px-5 py-2 text-sm font-bold text-ex-bar-text" onClick={resumeFromBreak}>
+                Start block {sec + 1}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <Modal open={confirmEnd} onClose={() => setConfirmEnd(false)} title={multi && !lastSection ? `End block ${sec + 1}?` : multi ? "End exam?" : "End block?"} width="max-w-md">
         <p className="text-sm">
-          {unanswered > 0 ? `${unanswered} question(s) are unanswered. ` : ""}
-          Ending the block locks your answers and opens review with all explanations. Missed questions go to your FSRS review deck.
+          {unanswered > 0 ? `${unanswered} question(s) in this block are unanswered. ` : ""}
+          {multi && !lastSection
+            ? "Ending this block locks its answers — you can't come back to it. You'll get a break screen, then the next block. Answers stay hidden until the whole exam is done."
+            : "Ending locks your answers and opens review with all explanations and the score report. Missed questions go to your FSRS review deck."}
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <button className="rounded-lg border border-app-border px-4 py-2 text-sm" onClick={() => setConfirmEnd(false)}>
             Keep working
           </button>
-          <button className="rounded-lg bg-app-accent px-4 py-2 text-sm font-semibold text-white" onClick={() => void endBlock()}>
-            End block
+          <button className="rounded-lg bg-app-accent px-4 py-2 text-sm font-semibold text-white" onClick={() => void (multi ? endSection() : endBlock())}>
+            {multi && !lastSection ? `End block ${sec + 1}` : multi ? "End exam" : "End block"}
           </button>
         </div>
       </Modal>

@@ -20,7 +20,7 @@ export interface PdfPick {
 type DocMeta = Omit<PdfDoc, "blob">;
 const THUMB_LIMIT = 24;
 
-export function PdfRangePicker({ value, onChange }: { value: PdfPick; onChange: (v: PdfPick) => void }) {
+export function PdfRangePicker({ value, onChange, what }: { value: PdfPick; onChange: (v: PdfPick) => void; /** e.g. "a question PDF" */ what?: string }) {
   const [docs, setDocs] = useState<DocMeta[]>([]);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [rangeText, setRangeText] = useState(() => formatPageList(value.pages));
@@ -67,13 +67,13 @@ export function PdfRangePicker({ value, onChange }: { value: PdfPick; onChange: 
   if (!docs.length) {
     return (
       <div className="space-y-3">
-        <PdfDropzone
+        <PdfDropzone what={what}
           onImported={(d) => {
             void refreshDocs();
             onChange({ docId: d.id, pages: [], vision: value.vision });
           }}
         />
-        <p className="text-xs text-app-muted">The PDF is stored in your First Aid library and every page is indexed for search, so you only add it once.</p>
+        <p className="text-xs text-app-muted">{what ? "The PDF is stored in your PDF library and indexed for search, so you only add it once." : "The PDF is stored in your First Aid library and every page is indexed for search, so you only add it once."}</p>
       </div>
     );
   }
@@ -154,7 +154,7 @@ export function PdfRangePicker({ value, onChange }: { value: PdfPick; onChange: 
       <details className="text-sm">
         <summary className="cursor-pointer text-app-muted">Add another PDF</summary>
         <div className="mt-2">
-          <PdfDropzone
+          <PdfDropzone what={what}
             compact
             onImported={(d) => {
               void refreshDocs();

@@ -1,0 +1,107 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseAnswerKey, parseDocument, parseQuestionsText } from "../src/lib/import/parseText";
+
+const NBME = `National Board of Medical Examiners
+Exam Section 1: Item 1 of 50
+A 34-year-old woman comes to the physician because of fatigue for 3 months. She has had a
+6-kg (13-lb) weight loss. Her pulse is 112/min.
+Laboratory studies show:
+Hemoglobin 10.2 g/dL
+1. Serum ferritin 8 ng/mL
+Which of the following is the most likely cause of these findings?
+A) Celiac disease
+B) Graves disease
+C) Hereditary hemochromatosis
+D) Iron deficiency due to
+menorrhagia
+E) Vitamin B12 deficiency
+Exam Section 1: Item 2 of 50
+A 6-year-old boy has periorbital edema.
+Which of the following would most likely be seen on electron microscopy?
+A. Effacement of podocyte foot processes
+B. Mesangial deposits
+C. Splitting of the basement membrane
+D. Subendothelial deposits
+E. Subepithelial humps
+Page 1 of 25
+Answer Key
+1. D
+2. A
+3. B
+4. C
+5. E`;
+
+test("NBME-style text: item markers, wrapped options, furniture and embedded key", () => {
+  const { questions, keyCount } = parseDocument(NBME);
+  assert.equal(keyCount, 5);
+  assert.equal(questions.length, 2);
+  const [q1, q2] = questions;
+  assert.equal(q1.number, 1);
+  assert.match(q1.stem, /6-kg \(13-lb\) weight loss/);
+  assert.match(q1.stem, /1\. Serum ferritin/); // numbered line inside a stem is not a new question
+  assert.equal(q1.leadIn, "Which of the following is the most likely cause of these findings?");
+  assert.equal(q1.choices.length, 5);
+  assert.equal(q1.choices[3].text, "Iron deficiency due to menorrhagia");
+  assert.equal(q1.correct, "D");
+  assert.equal(q2.correct, "A");
+  assert.doesNotMatch(q2.stem + q2.leadIn, /National Board|Page 1/);
+});
+
+const UWORLD = `Question Id: 104523
+A 58-year-old man has crushing chest pain. ECG shows ST elevations in leads II, III and aVF.
+Which of the following is the most appropriate next step in management?
+A. Aspirin and percutaneous coronary intervention
+B. CT angiography of the chest
+C. Exercise stress test
+D. Thrombolytics after 24 hours
+E. Troponin in 6 hours
+Correct answer
+A
+Explanation:
+This patient has an inferior ST-elevation myocardial infarction. Primary PCI within 90 minutes of first medical contact is the preferred reperfusion strategy.
+Educational objective:
+STEMI → aspirin + primary PCI.
+Question Id: 104524
+A 30-year-old woman has a painless neck mass.
+What is the best initial test?
+A. Fine-needle aspiration
+B. Radioactive iodine uptake
+C. TSH measurement
+D. Thyroid ultrasound
+The correct answer is C.`;
+
+test("UWorld-style text: question ids, answers, explanations", () => {
+  const qs = parseQuestionsText(UWORLD);
+  assert.equal(qs.length, 2);
+  assert.equal(qs[0].externalId, "104523");
+  assert.equal(qs[0].correct, "A");
+  assert.match(qs[0].explanation ?? "", /Primary PCI within 90 minutes/);
+  assert.match(qs[0].explanation ?? "", /Educational objective/);
+  assert.equal(qs[1].externalId, "104524");
+  assert.equal(qs[1].correct, "C");
+  assert.equal(qs[1].choices.length, 4);
+  assert.deepEqual(qs[1].warnings, []);
+});
+
+test("numbered plain questions, inline options and separate key", () => {
+  const raw = `1. A man has a cough. Which drug is best? A) Azithromycin B) Doxycycline C) Levofloxacin D) Amoxicillin E) Vancomycin
+2. A woman has a rash.
+Which virus is responsible?
+A. HSV-1
+B. Parvovirus B19
+C. Rubella
+D. Measles
+E. Varicella`;
+  const { questions } = parseDocument(raw, "1-B, 2-B");
+  assert.equal(questions.length, 2);
+  assert.equal(questions[0].choices.length, 5);
+  assert.equal(questions[0].leadIn, "Which drug is best?");
+  assert.equal(questions[0].correct, "B");
+  assert.equal(questions[1].correct, "B");
+});
+
+test("answer key formats", () => {
+  assert.deepEqual(parseAnswerKey("1:C 2:A, 3-E; 4) B\n5. J"), { 1: "C", 2: "A", 3: "E", 4: "B", 5: "J" });
+  assert.deepEqual(parseAnswerKey("1 C 2 D 3 A"), { 1: "C", 2: "D", 3: "A" });
+});

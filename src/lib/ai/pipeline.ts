@@ -186,11 +186,15 @@ export async function runSimilar(
 ): Promise<{ items: WrittenItem[]; errors: string[] }> {
   const exam = examOf(q);
   const count = Math.max(1, Math.min(10, Math.round(opts.count)));
+  const imported = q.origin === "imported";
   const fact: ExtractedFact = {
     id: uid("fact"),
     kind: q.granularity,
-    title: q.sourceFact.title,
-    fact: q.sourceFact.fact,
+    // Imported questions carry "NBME Form 30 #12" as the title; the concept is the topic / objective / explanation.
+    title: imported ? q.sourceFact.fact || q.explanation.educationalObjective || q.leadIn : q.sourceFact.title,
+    fact: imported
+      ? [q.explanation.educationalObjective, q.sourceFact.fact, (q.sourceExplanation ?? q.explanation.walkthrough).slice(0, 1500)].filter(Boolean).join("\n")
+      : q.sourceFact.fact,
     yieldTag: q.yieldTag,
     system: q.system,
     selected: true,
@@ -223,6 +227,7 @@ export async function runSimilar(
       : exam === "step2ck"
         ? "These are follow-up items on a decision rule the student just practised. Test the SAME rule from DIFFERENT angles: vary the patient, the setting, the stage of disease and the lead-in target (diagnosis → initial test → next step → contraindicated alternative → prevention). Every slot must differ from the others and from the original."
         : "These are follow-up items on a concept the student just practised. Test the SAME First Aid fact from DIFFERENT clinical angles: vary the patient (age/sex/setting), the presentation or stage of disease, and the lead-in target (e.g. mechanism → adverse effect → treatment → embryologic origin → lab pattern). Every slot must differ from every other slot and from the original.",
+    imported ? "The original item comes from an official / commercial question bank: test the same concept but never copy its wording, numbers or distractor list." : "",
     `Original stem (do NOT reuse it): ${(q.stem || q.ehrTabs?.map((t) => t.text ?? "").join(" ") || q.stimulus?.title || "").slice(0, 600)}`,
     `Original lead-in: ${q.leadIn}`,
     correct ? `Original correct answer: ${correct.text}` : "",

@@ -171,6 +171,46 @@ export interface Question {
   setId?: string;
   setIndex?: number;
   setSize?: number;
+  /** Imported from an NBME/CMS/UWorld/… PDF, screenshot or text (vs AI-generated) */
+  origin?: "generated" | "imported";
+  importInfo?: { source: ImportSourceKind; form?: string; number?: number; externalId?: string };
+  /** Figures (ECG, imaging, histology…) shown with the stem */
+  images?: QuestionImage[];
+  /** The source's own explanation, verbatim (e.g. UWorld) */
+  sourceExplanation?: string;
+  /** none = imported without explanation (AI one can be written on demand) */
+  explanationStatus?: "generated" | "official" | "none";
+  /** Set when the AI explanation writer thinks the imported key may be wrong (key is never changed) */
+  keyNote?: string;
+}
+
+export type ImportSourceKind = "nbme_sa" | "nbme_cms" | "free120" | "uworld" | "amboss" | "other";
+export const IMPORT_SOURCE_LABELS: Record<ImportSourceKind, string> = {
+  nbme_sa: "NBME Self-Assessment",
+  nbme_cms: "NBME CMS / Shelf form",
+  free120: "USMLE Free 120",
+  uworld: "UWorld",
+  amboss: "AMBOSS",
+  other: "Other question bank",
+};
+
+export interface QuestionImage {
+  id: string;
+  assetId: string;
+  caption?: string;
+}
+
+/** Binary-ish assets (cropped figures) kept out of the question records */
+export interface Asset {
+  id: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  createdAt: number;
+}
+
+export function isImported(q: Question): boolean {
+  return q.origin === "imported";
 }
 
 export function examOf(x: { exam?: Exam } | undefined): Exam {
@@ -197,6 +237,12 @@ export interface Step2Settings {
   injectEthicsQI: boolean;
 }
 
+export interface BlockSection {
+  title: string;
+  questionIds: string[];
+  minutes: number;
+}
+
 export interface Block {
   id: string;
   title: string;
@@ -204,8 +250,13 @@ export interface Block {
   questionIds: string[];
   settings: BlockSettings;
   sourceId?: string;
-  kind: "generated" | "demo" | "review" | "drill";
+  kind: "generated" | "demo" | "review" | "drill" | "imported" | "assessment" | "remediation";
   exam?: Exam;
+  /** Multi-block exams (self-assessments, Free 120): questionIds is the concatenation of the sections */
+  sections?: BlockSection[];
+  format?: "standard" | "self_assessment";
+  /** Suggested break between sections (not enforced) */
+  breakMinutes?: number;
 }
 
 export interface Highlight {
@@ -233,9 +284,16 @@ export interface Session {
   currentIndex: number;
   startedAt: number;
   completedAt?: number;
-  /** Timed mode: remaining block time in seconds */
+  /** Timed mode: remaining block time in seconds (single-section blocks created before sections existed) */
   remainingSeconds?: number;
   items: Record<string, ItemState>;
+  /** Multi-section exams */
+  section?: number;
+  sectionRemaining?: number[];
+  sectionsDone?: number;
+  onBreak?: boolean;
+  breakStartedAt?: number;
+  breakSecondsUsed?: number;
 }
 
 export interface Source {

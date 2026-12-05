@@ -26,6 +26,8 @@ function questionContext(q: Question): string {
     `CORRECT ANSWER (confidential until the student has submitted): ${q.correctChoiceId}`,
     `EXPLANATION (confidential until submitted):\n${q.explanation.walkthrough}\n\n${breakdown}\nEducational objective: ${q.explanation.educationalObjective}`,
     `${examOf(q) === "step2ck" ? "DECISION RULE" : "FIRST AID FACT"}: ${q.sourceFact.title} — ${q.sourceFact.fact}`,
+    q.sourceExplanation ? `SOURCE'S OWN EXPLANATION (confidential until submitted; ground truth):\n${q.sourceExplanation.slice(0, 5000)}` : "",
+    q.images?.length ? `NOTE: the question shows ${q.images.length} figure(s) (image/ECG/histology) that you cannot see. Ask the student to describe what they see when it matters.` : "",
     q.stimulus ? `LINKED STIMULUS (${q.stimulus.kind === "drug_ad" ? "drug ad" : "abstract"}): ${q.stimulus.title}\n${q.stimulus.markdown}` : "",
   ].join("\n\n");
 }

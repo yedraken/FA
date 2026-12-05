@@ -13,6 +13,7 @@ import { EXAM_LABELS, type Exam } from "@/lib/types";
 const NAV = [
   { href: "/", label: "Dashboard" },
   { href: "/create", label: "Create" },
+  { href: "/import", label: "Import" },
   { href: "/pdf", label: "PDFs" },
   { href: "/library", label: "Library" },
   { href: "/notes", label: "Notes" },
@@ -56,7 +57,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, [pathname]);
 
-  if (pathname.startsWith("/exam")) {
+  if (pathname === "/exam" || pathname.startsWith("/exam/")) {
     return (
       <>
         {children}

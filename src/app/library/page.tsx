@@ -8,13 +8,24 @@ import { Modal } from "@/components/ui/Modal";
 import { deleteBlock, deleteOne, getAll, putMany, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
-import { DISCIPLINES, EXAM_LABELS, ORGAN_SYSTEMS, STEP2_SYSTEMS, examOf, type Block, type Exam, type ExamMode, type PhysicianTask, type Question, type Session } from "@/lib/types";
+import { EXAM_PRESETS, makeSections } from "@/lib/examSections";
+import { DISCIPLINES, EXAM_LABELS, IMPORT_SOURCE_LABELS, ORGAN_SYSTEMS, STEP2_SYSTEMS, examOf, isImported, type ImportSourceKind, type Block, type Exam, type ExamMode, type PhysicianTask, type Question, type Session } from "@/lib/types";
 import { TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
 import { uid } from "@/lib/util/id";
 
 type StatusFilter = "all" | "missed" | "flagged" | "missed_flagged" | "correct" | "unseen";
 type GranFilter = "all" | "niche_pearl" | "big_concept" | PhysicianTask;
+type OriginFilter = "all" | "generated" | "imported" | ImportSourceKind;
+
+function shuffle<T>(a: T[]): T[] {
+  const x = [...a];
+  for (let i = x.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [x[i], x[j]] = [x[j], x[i]];
+  }
+  return x;
+}
 
 interface QView {
   q: Question;
@@ -45,7 +56,18 @@ export default function LibraryPage() {
   }, [globalExam]);
   const [query, setQuery] = useState("");
   const [openQ, setOpenQ] = useState<string | null>(null);
-  const [builder, setBuilder] = useState<{ open: boolean; mode: ExamMode; title: string }>({ open: false, mode: "tutor", title: "" });
+  const [origin, setOrigin] = useState<OriginFilter>("all");
+  const [builder, setBuilder] = useState<{ open: boolean; mode: ExamMode; title: string; preset: string; size: number; perSection: number; minutes: number; shuffle: boolean; importedPct: number }>({
+    open: false,
+    mode: "tutor",
+    title: "",
+    preset: "prometric",
+    size: 40,
+    perSection: 40,
+    minutes: 60,
+    shuffle: true,
+    importedPct: 50,
+  });
   const [confirmDelete, setConfirmDelete] = useState<Block | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -97,28 +119,75 @@ export default function LibraryPage() {
       if (gran !== "all" && v.q.granularity !== gran && v.q.physicianTask !== gran) return false;
       if (system !== "all" && v.q.system !== system) return false;
       if (discipline !== "all" && v.q.discipline !== discipline) return false;
+      if (origin === "generated" && isImported(v.q)) return false;
+      if (origin === "imported" && !isImported(v.q)) return false;
+      if (origin !== "all" && origin !== "generated" && origin !== "imported" && v.q.importInfo?.source !== origin) return false;
       if (needle) {
         const hay = `${v.q.sourceFact.title} ${v.q.leadIn} ${v.q.stem} ${v.q.explanation.educationalObjective}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
     });
-  }, [views, status, gran, system, query, examFilter, discipline]);
+  }, [views, status, gran, system, query, examFilter, discipline, origin]);
+
+  const pool = useMemo(() => {
+    const imp = filtered.filter((v) => isImported(v.q));
+    return { imported: imp.length, generated: filtered.length - imp.length };
+  }, [filtered]);
+  const hybrid = pool.imported > 0 && pool.generated > 0;
+
+  /** Picks questions for the builder: keeps linked sets together, honours the imported/AI mix. */
+  const pickQuestions = (): string[] => {
+    const size = Math.min(builder.size, filtered.length);
+    const order = (list: QView[]) => (builder.shuffle ? shuffle(list) : list);
+    let chosen: QView[];
+    if (hybrid) {
+      const imp = order(filtered.filter((v) => isImported(v.q)));
+      const gen = order(filtered.filter((v) => !isImported(v.q)));
+      let nImp = Math.min(imp.length, Math.round((size * builder.importedPct) / 100));
+      let nGen = Math.min(gen.length, size - nImp);
+      nImp = Math.min(imp.length, size - nGen); // top up from the other pool if one runs short
+      nGen = Math.min(gen.length, size - nImp);
+      chosen = [...imp.slice(0, nImp), ...gen.slice(0, nGen)];
+      if (builder.shuffle) chosen = shuffle(chosen);
+    } else chosen = order(filtered).slice(0, size);
+    // keep drug-ad / abstract sets intact and in order
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const v of chosen) {
+      if (seen.has(v.q.id)) continue;
+      if (v.q.setId) {
+        const set = questions.filter((q) => q.setId === v.q.setId).sort((a, b) => (a.setIndex ?? 0) - (b.setIndex ?? 0));
+        for (const q of set) if (!seen.has(q.id)) (seen.add(q.id), ids.push(q.id));
+      } else {
+        seen.add(v.q.id);
+        ids.push(v.q.id);
+      }
+    }
+    return ids;
+  };
 
   const buildBlock = async () => {
-    const ids = filtered.map((v) => v.q.id);
+    const ids = pickQuestions();
     if (!ids.length) return;
+    const preset = EXAM_PRESETS.find((p) => p.id === builder.preset);
+    const multi = ids.length > builder.perSection;
+    const sections = makeSections(ids, builder.perSection, builder.minutes);
+    const selfAssessment = multi || preset?.format === "self_assessment";
     const b: Block = {
       id: uid("blk"),
-      title: builder.title.trim() || `Review — ${ids.length} questions`,
+      title: builder.title.trim() || `${selfAssessment ? "Practice exam" : "Custom block"} — ${ids.length} questions`,
       createdAt: Date.now(),
-      questionIds: ids.slice(0, 40),
-      settings: { count: Math.min(40, ids.length), uworldPercent: 50, nichePercent: 50, formats: ["vignette", "ehr", "arrow"], mode: builder.mode, llmReview: true },
-      kind: "review",
+      questionIds: sections.flatMap((x) => x.questionIds),
+      settings: { count: ids.length, uworldPercent: 50, nichePercent: 50, formats: ["vignette", "ehr", "arrow"], mode: selfAssessment ? "timed" : builder.mode, llmReview: true },
+      kind: selfAssessment ? "assessment" : "review",
       exam: examFilter !== "all" ? examFilter : examOf(filtered[0]?.q),
+      sections,
+      format: multi ? "self_assessment" : "standard",
+      breakMinutes: multi ? preset?.breakMinutes ?? 10 : undefined,
     };
     await saveBlockWithQuestions(b, []);
-    router.push(`/exam?id=${b.id}`);
+    router.push(`/exam?id=${b.id}${selfAssessment ? "" : `&mode=${builder.mode}`}`);
   };
 
   const exportAnki = () => {
@@ -128,15 +197,16 @@ export default function LibraryPage() {
   const exportMd = () => downloadText(`step1-qbank-${new Date().toISOString().slice(0, 10)}.md`, buildMarkdown(filtered.map((v) => v.q)), "text/markdown");
 
   const exportBackup = async () => {
-    const [sources, cards, reviewLogs, notes, flashcards, tutorThreads] = await Promise.all([
+    const [sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets] = await Promise.all([
       getAll("sources"),
       getAll("cards"),
       getAll("reviewLogs"),
       getAll("notes"),
       getAll("flashcards"),
       getAll("tutorThreads"),
+      getAll("assets"),
     ]);
-    const data = { app: "fa-step1-qbank", version: 2, exportedAt: Date.now(), blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads };
+    const data = { app: "fa-step1-qbank", version: 3, exportedAt: Date.now(), blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets };
     downloadText(`step1-qbank-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data), "application/json");
   };
   const importBackup = async (file: File) => {
@@ -153,6 +223,7 @@ export default function LibraryPage() {
       await putMany("notes", arr("notes"));
       await putMany("flashcards", arr("flashcards"));
       await putMany("tutorThreads", arr("tutorThreads"));
+      await putMany("assets", arr("assets"));
       setMsg(`Imported ${arr("questions").length} questions and ${arr("blocks").length} blocks.`);
       await load();
     } catch (e) {
@@ -177,7 +248,10 @@ export default function LibraryPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button className={btn.secondary} onClick={exportBackup}>
+          <Link href="/import" className={btn.secondary}>
+            Import NBME / UWorld…
+          </Link>
+          <button className={btn.secondary} onClick={exportBackup} title="Includes imported questions and figures — keep the file private">
             Back up everything
           </button>
           <label className={`${btn.secondary} cursor-pointer`}>
@@ -210,12 +284,18 @@ export default function LibraryPage() {
                       <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">{EXAM_LABELS[examOf(b)]}</span>
                     </div>
                     <div className="text-xs text-app-muted">
-                      {new Date(b.createdAt).toLocaleDateString()} · {b.questionIds.length} questions · {(s?.mode ?? b.settings.mode) === "timed" ? "Timed" : "Tutor"} · {stateLabel}
+                      {new Date(b.createdAt).toLocaleDateString()} · {b.questionIds.length} questions
+                      {b.sections && b.sections.length > 1 ? ` in ${b.sections.length} blocks` : ""} · {b.format === "self_assessment" ? "Self-assessment" : (s?.mode ?? b.settings.mode) === "timed" ? "Timed" : "Tutor"} · {stateLabel}
                     </div>
                   </div>
                   <Link href={`/exam?id=${b.id}`} className={btn.primary}>
                     {!s ? "Start" : s.status === "completed" ? "Review" : "Resume"}
                   </Link>
+                  {s?.status === "completed" && (
+                    <Link href={`/report?id=${b.id}`} className={btn.ghost}>
+                      Report
+                    </Link>
+                  )}
                   {s && (
                     <button className={btn.ghost} onClick={() => void restart(b)}>
                       Retake
@@ -282,12 +362,22 @@ export default function LibraryPage() {
                 ))}
               </select>
             )}
+            <select className={`${inputBase} w-auto`} value={origin} onChange={(e) => setOrigin(e.target.value as OriginFilter)} aria-label="Origin">
+              <option value="all">AI + imported</option>
+              <option value="generated">AI-generated</option>
+              <option value="imported">All imported</option>
+              {(Object.keys(IMPORT_SOURCE_LABELS) as ImportSourceKind[]).map((k) => (
+                <option key={k} value={k}>
+                  Imported · {IMPORT_SOURCE_LABELS[k]}
+                </option>
+              ))}
+            </select>
             <input className={`${inputBase} w-64`} placeholder="Search questions…" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className="text-sm text-app-muted">{filtered.length} matching</span>
             <span className="flex-1" />
-            <button className={btn.primary} disabled={!filtered.length} onClick={() => setBuilder({ open: true, mode: "tutor", title: "" })}>
+            <button className={btn.primary} disabled={!filtered.length} onClick={() => setBuilder({ ...builder, open: true, size: Math.min(builder.size, filtered.length) || 40 })}>
               Build block from these
             </button>
             <button className={btn.secondary} disabled={!filtered.length} onClick={exportAnki}>
@@ -334,19 +424,73 @@ export default function LibraryPage() {
         </ul>
       </section>
 
-      <Modal open={builder.open} onClose={() => setBuilder({ ...builder, open: false })} title="Build a review block" width="max-w-md">
+      <Modal open={builder.open} onClose={() => setBuilder({ ...builder, open: false })} title="Build a block or practice exam" width="max-w-lg">
         <div className="space-y-3 text-sm">
-          <p>
-            {Math.min(40, filtered.length)} question(s){filtered.length > 40 ? " (first 40 of the filtered list)" : ""}.
+          <p className="text-app-muted">
+            From {filtered.length} matching question(s){hybrid ? ` — ${pool.imported} imported, ${pool.generated} AI-generated` : ""}.
           </p>
-          <input className={input} placeholder="Block title" value={builder.title} onChange={(e) => setBuilder({ ...builder, title: e.target.value })} />
-          <div className="grid grid-cols-2 gap-2">
-            {(["tutor", "timed"] as ExamMode[]).map((m) => (
-              <button key={m} className={`rounded-lg border p-2 ${builder.mode === m ? "border-app-accent bg-app-accent-soft" : "border-app-border"}`} onClick={() => setBuilder({ ...builder, mode: m })}>
-                {m === "tutor" ? "Tutor" : "Timed"}
-              </button>
-            ))}
+          <input className={input} placeholder="Title" value={builder.title} onChange={(e) => setBuilder({ ...builder, title: e.target.value })} />
+          <label className="block">
+            <span className="mb-1 block font-medium">Format</span>
+            <select
+              className={input}
+              value={builder.preset}
+              onChange={(e) => {
+                const p = EXAM_PRESETS.find((x) => x.id === e.target.value)!;
+                setBuilder({
+                  ...builder,
+                  preset: p.id,
+                  ...(p.id === "custom" ? {} : { perSection: p.perSection, minutes: p.minutes, size: Math.min(filtered.length, p.perSection * p.sections) }),
+                  mode: p.format === "self_assessment" ? "timed" : builder.mode,
+                });
+              }}
+            >
+              {EXAM_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label} — {p.hint}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="flex flex-wrap gap-3">
+            <label className="flex items-center gap-1.5">
+              Questions
+              <input type="number" min={1} max={Math.max(1, filtered.length)} className={`${inputBase} w-20 px-2 py-1`} value={builder.size} onChange={(e) => setBuilder({ ...builder, size: Math.max(1, Math.min(filtered.length, Number(e.target.value) || 1)) })} />
+            </label>
+            <label className="flex items-center gap-1.5">
+              Per block
+              <input type="number" min={5} max={60} className={`${inputBase} w-20 px-2 py-1`} value={builder.perSection} onChange={(e) => setBuilder({ ...builder, perSection: Math.max(5, Math.min(60, Number(e.target.value) || 40)) })} />
+            </label>
+            <label className="flex items-center gap-1.5">
+              Min / block
+              <input type="number" min={5} max={180} className={`${inputBase} w-20 px-2 py-1`} value={builder.minutes} onChange={(e) => setBuilder({ ...builder, minutes: Math.max(5, Math.min(180, Number(e.target.value) || 60)) })} />
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={builder.shuffle} onChange={(e) => setBuilder({ ...builder, shuffle: e.target.checked })} /> Shuffle
+            </label>
           </div>
+          {hybrid && (
+            <label className="block">
+              <span className="mb-1 block font-medium">
+                Mix: {builder.importedPct}% imported · {100 - builder.importedPct}% AI-generated
+              </span>
+              <input type="range" min={0} max={100} step={10} value={builder.importedPct} onChange={(e) => setBuilder({ ...builder, importedPct: Number(e.target.value) })} className="w-full" />
+            </label>
+          )}
+          {builder.size > builder.perSection ? (
+            <p className="rounded-lg bg-app-bg px-3 py-2 text-xs">
+              {Math.ceil(builder.size / builder.perSection)} blocks of up to {builder.perSection} in one sitting, {builder.minutes} min each, with break screens. Timed; answers and the
+              score report appear at the end.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              {(["tutor", "timed"] as ExamMode[]).map((m) => (
+                <button key={m} className={`rounded-lg border p-2 ${builder.mode === m ? "border-app-accent bg-app-accent-soft" : "border-app-border"}`} onClick={() => setBuilder({ ...builder, mode: m })}>
+                  {m === "tutor" ? "Tutor" : `Timed (${builder.minutes} min)`}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex justify-end">
             <button className={btn.primary} onClick={() => void buildBlock()}>
               Start

@@ -66,6 +66,9 @@ export default function Dashboard() {
               <Link href={`/exam?id=${demoId}&mode=timed`} className={btn.secondary}>
                 Demo (timed)
               </Link>
+              <Link href="/import" className={btn.secondary}>
+                Import NBME / UWorld questions
+              </Link>
             </div>
           </div>
           <ol className="space-y-3 text-sm">

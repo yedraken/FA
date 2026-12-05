@@ -1,0 +1,297 @@
+// Fast local question parser (no AI, no tokens) for selectable-text PDFs and pasted questions.
+// Splits numbered questions, A–J options, answers and explanations, and strips page furniture.
+
+import { LETTERS } from "../util/id";
+
+export interface ParsedFigure {
+  /** Index of the source image (screenshot / rasterised page) the figure is cropped from */
+  imageIndex: number;
+  /** Normalised [x0, y0, x1, y1] in 0..1 */
+  bbox: [number, number, number, number];
+  caption?: string;
+}
+
+export interface ParsedQuestion {
+  number?: number;
+  stem: string;
+  leadIn: string;
+  choices: { id: string; text: string }[];
+  correct?: string;
+  explanation?: string;
+  externalId?: string;
+  figures?: ParsedFigure[];
+  warnings: string[];
+}
+
+const FURNITURE: RegExp[] = [
+  /^\s*page\s+\d+(\s+of\s+\d+)?\s*$/i,
+  /^\s*\d+\s*\/\s*\d+\s*$/,
+  /national board of medical examiners/i,
+  /^\s*(©|copyright|all rights reserved)/i,
+  /\bnbme\.org\b/i,
+  /^\s*(exam section|section)\s+\d+\s*:?\s*$/i,
+  /^\s*time (remaining|spent|elapsed)\b/i,
+  /^\s*(block|test) time\b/i,
+  /^\s*(mark|flag|previous|next|submit|lab values|calculator|notes|feedback|suspend|end block|full screen|tutorial)\s*$/i,
+  /^\s*(\d+%?\s*)?answered correctly\s*$/i,
+  /^\s*\d+\s*(secs?|mins?|seconds|minutes)\s*$/i,
+  /^\s*version\s*$/i,
+];
+
+const UI_WORDS = /\b(previous|next|mark|lab values|calculator|notes|feedback|suspend|end block|tutorial|full screen)\b/gi;
+
+const TERMINATOR = /^\s*(the\s+)?(correct answer|answer|explanation|educational objective|bottom line|incorrect answers?|references?|subject|system|topic|copyright|choice [a-j] is)\b/i;
+
+function cleanLines(raw: string): string[] {
+  const lines = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .replace(/[\u2028\u2029]/g, "\n")
+    .split("\n")
+    .map((l) => l.replace(/\s+$/g, ""));
+  const out: string[] = [];
+  for (const l of lines) {
+    if (FURNITURE.some((r) => r.test(l))) continue;
+    if ((l.match(UI_WORDS)?.length ?? 0) >= 3) continue; // a toolbar row captured from a screenshot/PDF print
+    // Normalise boundary markers
+    const item = l.match(/^\s*(?:exam section\s*\d+\s*:\s*)?(?:item|question)\s+(\d{1,3})\s+of\s+\d{1,3}\b.*$/i);
+    if (item) {
+      out.push(`@@Q ${item[1]}@@`);
+      continue;
+    }
+    const qid = l.match(/^\s*question\s*id\s*[:#]?\s*(\d{3,7})\b/i);
+    if (qid) {
+      out.push(`@@ID ${qid[1]}@@`);
+      continue;
+    }
+    out.push(l);
+  }
+  return out;
+}
+
+interface Chunk {
+  number?: number;
+  externalId?: string;
+  lines: string[];
+}
+
+function splitQuestions(lines: string[]): Chunk[] {
+  const hasItemMarkers = lines.some((l) => l.startsWith("@@Q "));
+  const hasIdMarkers = lines.some((l) => l.startsWith("@@ID "));
+  const chunks: Chunk[] = [];
+  let cur: Chunk | null = null;
+  let lastNum = 0;
+  const start = (c: Chunk) => {
+    if (cur && cur.lines.join("").trim()) chunks.push(cur);
+    cur = c;
+  };
+  for (const l of lines) {
+    const item = l.match(/^@@Q (\d+)@@$/);
+    const id = l.match(/^@@ID (\d+)@@$/);
+    if (item) {
+      start({ number: Number(item[1]), lines: [] });
+      lastNum = Number(item[1]);
+      continue;
+    }
+    if (id) {
+      // UWorld prints the Question Id at the top of each question (or at the end of the explanation).
+      if (hasItemMarkers) {
+        if (cur) (cur as Chunk).externalId ??= id[1];
+      } else if (cur && !(cur as Chunk).lines.join("").trim()) (cur as Chunk).externalId = id[1];
+      else start({ externalId: id[1], lines: [] });
+      continue;
+    }
+    if (!hasItemMarkers && !hasIdMarkers) {
+      const m = l.match(/^\s*(\d{1,3})\s*[.)]\s+(\S.*)$/);
+      if (m) {
+        const n = Number(m[1]);
+        // Accept only the next number in sequence (lab lists and numbered steps inside a stem stay put).
+        if ((lastNum === 0 && n <= 200) || n === lastNum + 1) {
+          start({ number: n, lines: [m[2]] });
+          lastNum = n;
+          continue;
+        }
+      }
+    }
+    if (!cur) cur = { lines: [] };
+    (cur as Chunk).lines.push(l);
+  }
+  if (cur && (cur as Chunk).lines.join("").trim()) chunks.push(cur);
+  return chunks;
+}
+
+const OPTION_RE = /^\s*\(?([A-J])\s*[.):]\s+(.*\S)?\s*$/;
+
+/** Finds the last run of option lines A, B, C… in sequence. */
+function findOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[] } | null {
+  let best: { startLine: number; endLine: number; choices: { id: string; text: string }[] } | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(OPTION_RE);
+    if (!m || m[1] !== "A") continue;
+    const choices: { id: string; text: string }[] = [{ id: "A", text: m[2] ?? "" }];
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const n = lines[j].match(OPTION_RE);
+      const expected = LETTERS[choices.length];
+      if (n && n[1] === expected) {
+        choices.push({ id: n[1], text: n[2] ?? "" });
+        continue;
+      }
+      if (!lines[j].trim()) {
+        // blank line: options may continue after it
+        const next = lines.slice(j + 1).find((x) => x.trim());
+        const nm = next?.match(OPTION_RE);
+        if (nm && nm[1] === LETTERS[choices.length]) continue;
+        break;
+      }
+      if (TERMINATOR.test(lines[j]) || lines[j].startsWith("@@")) break;
+      if (n) break; // out-of-order letter
+      // continuation of the previous option (wrapped line)
+      choices[choices.length - 1].text = `${choices[choices.length - 1].text} ${lines[j].trim()}`.trim();
+    }
+    if (choices.length >= 2 && (!best || i > best.startLine)) best = { startLine: i, endLine: j, choices };
+    i = j - 1;
+  }
+  return best;
+}
+
+/** Splits "A) foo B) bar C) baz" written on one line into options. */
+function findInlineOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string } | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (!/\(?A\s*[.)]\s+\S/.test(l) || !/\(?B\s*[.)]\s+\S/.test(l)) continue;
+    const all = l.split(/\s*\(?\b([A-J])\s*[.)]\s+/);
+    const prefix = all[0].trim();
+    const parts = all.slice(1);
+    const choices: { id: string; text: string }[] = [];
+    for (let k = 0; k < parts.length - 1; k += 2) choices.push({ id: parts[k], text: parts[k + 1].trim() });
+    if (choices.length >= 3 && choices.every((c, idx) => c.id === LETTERS[idx])) return { startLine: i, endLine: i + 1, choices, prefix };
+  }
+  return null;
+}
+
+const ANSWER_RES: RegExp[] = [
+  /(?:the\s+)?correct\s+answer\s*(?:is|:|-)?\s*\(?\s*([A-J])\b/i,
+  /^\s*answer\s*[:.\-]?\s*\(?\s*([A-J])\b/im,
+  /^\s*correct\s*answer\s*\n+\s*([A-J])\s*$/im,
+  /\(\s*choice\s+([A-J])\s*\)\s+is\s+correct/i,
+];
+
+function splitLeadIn(text: string): { stem: string; leadIn: string } {
+  const t = text.trim();
+  const q = t.lastIndexOf("?");
+  if (q < 0) {
+    const paras = t.split(/\n\s*\n/);
+    const last = paras.pop() ?? "";
+    return { stem: paras.join("\n\n").trim(), leadIn: last.trim() };
+  }
+  // the lead-in is the sentence (or line) that ends with the last "?"
+  let s = q - 1;
+  while (s > 0) {
+    const ch = t[s];
+    if (ch === "\n") break;
+    if ((ch === "." || ch === "?" || ch === "!") && /\s/.test(t[s + 1] ?? "") && /[A-Z]/.test(t.slice(s + 1).trimStart()[0] ?? "")) break;
+    s--;
+  }
+  const leadIn = t.slice(s === 0 ? 0 : s + 1, q + 1).trim();
+  const stem = t.slice(0, s === 0 ? 0 : s + 1).trim();
+  return { stem, leadIn };
+}
+
+function tidy(text: string): string {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .join("\n")
+    .replace(/([a-z,;])\n(?=[a-z(])/g, "$1 ") // re-join lines wrapped mid-sentence by PDF extraction
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function parseQuestionsText(raw: string): ParsedQuestion[] {
+  const chunks = splitQuestions(cleanLines(raw));
+  const out: ParsedQuestion[] = [];
+  for (const c of chunks) {
+    const opts: { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string } | null = findOptions(c.lines) ?? findInlineOptions(c.lines);
+    const warnings: string[] = [];
+    if (!opts) {
+      // Not a question (cover page, key page, stray text) unless it looks like one.
+      if (c.number && c.lines.join(" ").includes("?")) {
+        const { stem, leadIn } = splitLeadIn(tidy(c.lines.join("\n")));
+        out.push({ number: c.number, externalId: c.externalId, stem, leadIn, choices: [], warnings: ["No answer options found — add them in review."] });
+      }
+      continue;
+    }
+    const pre = tidy([...c.lines.slice(0, opts.startLine), opts.prefix ?? ""].join("\n"));
+    const post = c.lines.slice(opts.endLine).join("\n");
+    const { stem, leadIn } = splitLeadIn(pre);
+    let correct: string | undefined;
+    for (const r of ANSWER_RES) {
+      const m = post.match(r);
+      if (m && opts.choices.some((ch) => ch.id === m[1].toUpperCase())) {
+        correct = m[1].toUpperCase();
+        break;
+      }
+    }
+    const expStart = post.search(/^\s*explanation\b\s*:?/im);
+    const explanation = tidy(expStart >= 0 ? post.slice(expStart).replace(/^\s*explanation\b\s*:?/i, "") : post.replace(ANSWER_RES[0], "").replace(ANSWER_RES[1], ""));
+    if (opts.choices.length < 4) warnings.push(`Only ${opts.choices.length} options found.`);
+    if (!leadIn) warnings.push("No lead-in question found.");
+    if (!correct) warnings.push("No answer — add an answer key or pick it in review.");
+    out.push({
+      number: c.number,
+      externalId: c.externalId,
+      stem,
+      leadIn,
+      choices: opts.choices.map((ch) => ({ id: ch.id, text: ch.text.trim() })),
+      correct,
+      explanation: explanation.length > 40 ? explanation : undefined,
+      warnings,
+    });
+  }
+  return out;
+}
+
+/** Parses keys like "1:C 2:A", "1. C\n2. A", "1-C, 2-A", or a two-column "1 C 2 A" table. */
+export function parseAnswerKey(text: string): Record<number, string> {
+  const key: Record<number, string> = {};
+  const re = /(?:^|[\s,;|])(\d{1,3})\s*[.):\-–=]?\s*\(?([A-J])\)?(?=$|[\s,;|])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const n = Number(m[1]);
+    if (n > 0 && !key[n]) key[n] = m[2];
+  }
+  return key;
+}
+
+/** Applies a key by question number (or by position when the questions have no numbers). */
+export function applyAnswerKey(qs: ParsedQuestion[], key: Record<number, string>): ParsedQuestion[] {
+  return qs.map((q, i) => {
+    const n = q.number ?? i + 1;
+    const letter = key[n];
+    if (!letter || !q.choices.some((c) => c.id === letter)) return q;
+    return { ...q, correct: letter, warnings: q.warnings.filter((w) => !w.startsWith("No answer")) };
+  });
+}
+
+/** Finds an answer-key page at the end of a document ("Answer Key" heading followed by n–letter pairs). */
+export function extractEmbeddedKey(raw: string): Record<number, string> {
+  const i = raw.search(/answer\s+key|answers?\s*:\s*\n|key\s*:\s*\n/i);
+  if (i < 0) return {};
+  const key = parseAnswerKey(raw.slice(i));
+  return Object.keys(key).length >= 5 ? key : {};
+}
+
+/** Whole-document parse: strips a trailing answer-key section, parses questions and applies the key. */
+export function parseDocument(raw: string, extraKey = ""): { questions: ParsedQuestion[]; keyCount: number } {
+  let body = raw;
+  let key: Record<number, string> = {};
+  const embedded = extractEmbeddedKey(raw);
+  if (Object.keys(embedded).length) {
+    key = embedded;
+    body = raw.slice(0, raw.search(/answer\s+key|answers?\s*:\s*\n|key\s*:\s*\n/i));
+  }
+  if (extraKey.trim()) key = { ...key, ...parseAnswerKey(extraKey) };
+  const questions = applyAnswerKey(parseQuestionsText(body), key);
+  return { questions, keyCount: Object.keys(key).length };
+}

@@ -5,7 +5,7 @@ import { importPdf } from "@/lib/pdf/pdfLibrary";
 import type { PdfDoc } from "@/lib/types";
 
 /** Drop, paste (Ctrl+V a copied PDF file) or pick a whole PDF; imports it and indexes every page. */
-export function PdfDropzone({ onImported, compact = false, listenPaste = true }: { onImported: (d: PdfDoc) => void; compact?: boolean; listenPaste?: boolean }) {
+export function PdfDropzone({ onImported, compact = false, listenPaste = true, what = "the whole First Aid PDF" }: { onImported: (d: PdfDoc) => void; compact?: boolean; listenPaste?: boolean; what?: string }) {
   const [drag, setDrag] = useState(false);
   const [progress, setProgress] = useState<{ name: string; done: number; total: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -78,7 +78,7 @@ export function PdfDropzone({ onImported, compact = false, listenPaste = true }:
         onClick={() => ref.current?.click()}
         className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed text-center transition ${compact ? "px-4 py-5" : "min-h-44 px-6 py-10"} ${drag ? "border-app-accent bg-app-accent-soft" : "border-app-border bg-app-bg/50 hover:border-app-accent/60"}`}
       >
-        <div className="text-sm font-semibold">Drop the whole First Aid PDF here, paste it (Ctrl+V), or click to choose</div>
+        <div className="text-sm font-semibold">Drop {what} here, paste it (Ctrl+V), or click to choose</div>
         <div className="mt-1 text-xs text-app-muted">Stored locally in your browser. Every page is read and indexed so you can search it and pick pages.</div>
         <input
           ref={ref}

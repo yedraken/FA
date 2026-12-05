@@ -2,10 +2,10 @@
 // Stores: sources (FA input + extracted facts), questions, blocks, sessions (one per block).
 // Browser-only: import from client components.
 
-import type { Block, Flashcard, Note, PdfDoc, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
+import type { Asset, Block, Flashcard, Note, PdfDoc, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
 
 const DB_NAME = "fa-step1-qbank";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 interface StoreMap {
   sources: Source;
@@ -19,6 +19,7 @@ interface StoreMap {
   tutorThreads: TutorThread;
   notes: Note;
   flashcards: Flashcard;
+  assets: Asset;
 }
 type StoreName = keyof StoreMap;
 
@@ -57,6 +58,7 @@ function openDb(): Promise<IDBDatabase> {
         ns.createIndex("questionId", "questionId", { unique: false });
       }
       if (!db.objectStoreNames.contains("flashcards")) db.createObjectStore("flashcards", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("assets")) db.createObjectStore("assets", { keyPath: "id" });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => {
@@ -159,8 +161,10 @@ export async function deleteBlock(blockId: string): Promise<void> {
   const stillUsed = new Set<string>();
   for (const b of blocks) if (b.id !== blockId) b.questionIds.forEach((id) => stillUsed.add(id));
   const orphanIds = block.questionIds.filter((id) => !stillUsed.has(id));
+  const assetIds = (await getQuestions(orphanIds)).flatMap((q) => (q.images ?? []).map((i) => i.assetId));
   const db = await openDb();
-  const t = db.transaction(["blocks", "sessions", "questions", "cards"], "readwrite");
+  const t = db.transaction(["blocks", "sessions", "questions", "cards", "assets"], "readwrite");
+  for (const id of assetIds) t.objectStore("assets").delete(id);
   t.objectStore("blocks").delete(blockId);
   t.objectStore("sessions").delete(blockId);
   for (const id of orphanIds) {

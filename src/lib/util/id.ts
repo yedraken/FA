@@ -6,4 +6,4 @@ export function uid(prefix = ""): string {
   return prefix ? `${prefix}_${rand}` : rand;
 }
 
-export const LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"];
+export const LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];

@@ -85,6 +85,42 @@ In a plain **browser**, Gemini, OpenAI, Claude and OpenRouter work directly. Som
 - **Make flashcards** on any note: the AI drafts 1–3 atomic cards, or you write your own. They go into the same **FSRS deck** as your missed questions, and the Anki export includes them.
 - **Generate similar questions** (under any explanation) creates 1–10 new items on the same First Aid fact from different angles. If you missed the question, at least one item hinges on the distractor you picked.
 
+## Import NBME, Free 120, UWorld & other questions
+
+The **Import** page (`/import`) turns questions you already have into exams you can take in the simulator, alongside AI-generated ones.
+
+- **Sources:** NBME self-assessments, USMLE Free 120, NBME CMS/shelf forms, UWorld, AMBOSS, or any similar-style bank.
+- **Text PDFs and pasted text** are parsed **on your device** (free, offline). The parser splits numbered questions or "Item X of Y" / "Question Id" markers, reads options A–J (including wrapped lines and one-line "A) … B) …" lists), and strips page furniture such as headers, page numbers and toolbars. It also picks up answers written inline ("Correct answer: C"), explanations and educational objectives (UWorld exports), and an **Answer Key** page at the end of the PDF.
+- **Scanned PDFs and screenshots** are read by your AI model in Vision mode (3 pages or 4 screenshots per call). It transcribes the questions word for word and ignores highlights, strike-throughs and app toolbars. It merges questions that run across two images and captures the answer and explanation when a review screen shows them. It also **finds figures** (ECGs, imaging, histology) and crops them out automatically.
+- **Answer key box:** paste keys in any common format (`1:C 2:A`, `1. C`, `1-C`, a two-column table).
+- **Review before saving:** every question shows warnings (no key, missing options, cut off at a page edge, figure not cropped). You can edit the stem, lead-in and options, pick the key, **merge** split questions, delete junk, and **draw or adjust figure crops** on the original page.
+- **Save as an exam:**
+  - **NBME Self-Assessment:** 4 × 50, 75 min each.
+  - **Free 120:** 3 × 40, 60 min each.
+  - **Shelf form:** 2 × 55, 82 min each.
+  - **Prometric block:** 40 Q, 60 min.
+  - **Custom.**
+- **Optional AI extras:** tag each question with organ system and topic (Step 2 CK also gets physician task and discipline) for the score report, and write UWorld-style explanations up front. Otherwise you can write them later from review.
+
+**Self-assessment mode** works like the real thing:
+- Blocks are timed separately, and you can only move within the current block.
+- **End Block** locks it and opens a **break screen**. The next block's clock starts when you continue.
+- No answers, explanations or tutor until the whole exam is over.
+
+**Score report** (`/report?id=…`):
+- Percent correct overall and **per block**, by **organ system**, by **physician task / discipline** (Step 2 CK) or yield tag (Step 1), and imported vs AI-generated.
+- A list of missed and omitted questions with review links.
+- The **readiness gauge** compares percent correct with a target you set. It is **not** a score conversion: NBME doesn't publish one, and the official NBME report is the estimate to trust.
+
+**Remediation:** one click writes a **sister question** for each missed, omitted or flagged item. Each one tests the same concept with a new patient and aims a distractor at the trap you fell for, and they all go into a tutor-mode block.
+
+**Imported questions keep their source.**
+- Explanations: review shows the original explanation verbatim. **Write UWorld-style explanation (AI)** adds the full breakdown (walkthrough, comparison table, every option) written against the imported key. The key is never changed; if the AI thinks the key is wrong, it adds a visible note instead.
+- Practice tools: **Test similar**, **Flip the clinical pivot**, the Socratic tutor and notes/flashcards all work on imported questions.
+- Mixed blocks: in the Library, filter by origin (AI / imported / each source) and **build mixed blocks or full practice exams** with an imported-vs-AI slider.
+
+> Only import material you have access to. Imported questions and figures are stored **only on your device**. Pages are sent only to your own AI provider, and only in Vision mode or for tagging/explanations. **Backups include imported content**, so keep backup files private.
+
 ## Pages
 
 | Page | What it does |
@@ -92,8 +128,10 @@ In a plain **browser**, Gemini, OpenAI, Claude and OpenRouter work directly. Som
 | **Dashboard** `/` | Setup checklist, headline stats, resume blocks, demo block |
 | **Create** `/create` | Paste text · pick PDF pages (with thumbnails, printed-page numbering, Vision mode) · paste/drop screenshots → **Extract testable facts** → star/edit/add facts → style blend, granularity, formats, tutor/timed, critic review → **Generate** (per-item progress and retry) |
 | **First Aid PDF** `/pdf` | Drop, paste (Ctrl+V a copied file) or pick the **whole PDF** once. Every page's text is indexed locally. Search all pages (`"quoted phrases"` supported), with hits highlighted on the page. Jump by PDF or printed FA page, select pages, then **Generate from N pages →** |
-| **Exam** `/exam?id=…` | Item X of N, Mark, timer (tutor count-up / timed 90 s per item countdown), Lab Values side drawer (searchable, conventional + SI), draggable calculator, three themes, text size, yellow highlighter (select to highlight, click to remove), strikethrough (click or right-click option text), EHR chart tabs, arrow tables, keyboard shortcuts (A–F, ←/→ or P/N, Enter submits in tutor) |
-| **Library** `/library` | Blocks (start / resume / review / retake / delete); question browser filtered by Missed, Flagged, Incorrect + Flagged, Last correct, Unseen, niche vs big, organ system, and text search; build a review block from the filter; export Anki/Markdown; full JSON backup & restore |
+| **Import** `/import` | Import NBME / Free 120 / shelf / UWorld / AMBOSS questions from PDFs, screenshots or text → review & fix → save as a block or multi-block self-assessment (see above) |
+| **Score report** `/report?id=…` | Per-block / system / task / discipline breakdown, readiness gauge against your target, missed list, one-click remediation |
+| **Exam** `/exam?id=…` | Item X of N, Mark, timer (tutor count-up / timed 90 s per item countdown, or per-block timers with break screens in self-assessment mode), zoomable figures, Lab Values side drawer (searchable, conventional + SI), draggable calculator, three themes, text size, yellow highlighter (select to highlight, click to remove), strikethrough (click or right-click option text), EHR chart tabs, arrow tables, keyboard shortcuts (A–J, ←/→ or P/N, Enter submits in tutor) |
+| **Library** `/library` | Blocks (start / resume / review / retake / delete); question browser filtered by Missed, Flagged, Incorrect + Flagged, Last correct, Unseen, niche vs big, organ system, and text search; filter by origin (AI / imported / source); build a block or a full multi-block practice exam from the filter (presets, shuffle, imported-vs-AI mix); export Anki/Markdown; full JSON backup & restore |
 | **Notes** `/notes` | Notes, starred tutor replies, extracted insights and flashcards; search, edit, star, make flashcards |
 | **Review** `/review` | The FSRS deck: missed questions plus your note flashcards. Study with Again/Hard/Good/Easy (keys 1–4, Space to reveal) and interval previews. Suspend/remove cards. **Download Anki file**: only cards not exported before, by default |
 | **Stats** `/stats` | Accuracy and time by organ system, discipline, niche vs core, style and format; **weakest First Aid topics** (Bayesian-adjusted so 0/1 doesn't outrank 3/10); 30-day trend; 14-day review forecast; **Generate a block on my weak topics** |
@@ -131,7 +169,9 @@ src/components/     ingestion/, simulator/ (exam, tutor), notes/, pdf/, settings
 src/lib/ai/         providers (10 providers, 3 wire formats), transport (Electron/Capacitor/browser),
                     prompts/ (NBME rules, extractor, item writer, critic, tutor), pipeline, quality gate, service
 src/lib/db/         IndexedDB (sources, questions, blocks, sessions, pdfDocs, pdfPages, cards, reviewLogs,
-                    tutorThreads, notes, flashcards)
+                    tutorThreads, notes, flashcards, assets = cropped figures)
+src/lib/import/     local question parser + answer keys, vision import, figure cropping, record builder
+src/lib/examSections.ts  multi-block sections, timers & presets
 src/lib/pdf/        pdf.js processing + whole-PDF library/search
 src/lib/srs/        FSRS + deck;  src/lib/notes.ts  notes & flashcards
 electron/           Windows shell (app:// protocol, native HTTP bridge)

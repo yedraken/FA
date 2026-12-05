@@ -19,6 +19,7 @@ function mdLite(s: string): string {
 function stemHtml(q: Question): string {
   const parts: string[] = [];
   if (q.stem) parts.push(esc(q.stem));
+  if (q.images?.length) parts.push(`<i>[${q.images.length} figure(s) — see the question in the app]</i>`);
   for (const t of q.ehrTabs ?? []) {
     parts.push(`<b>${esc(t.label)}</b>`);
     if (t.text) parts.push(esc(t.text));
@@ -72,7 +73,11 @@ export function buildAnkiTsv(
     const back = [
       `<b>Answer: ${esc(q.correctChoiceId)}. ${esc(correct?.text ?? "")}</b>`,
       missed ? `You chose ${esc(missed.id)}. ${esc(missed.text)}${why ? ` — ${mdLite(why)}` : ""}` : "",
-      `<b>Educational objective:</b> ${mdLite(q.explanation.educationalObjective)}`,
+      q.explanation.educationalObjective
+        ? `<b>Educational objective:</b> ${mdLite(q.explanation.educationalObjective)}`
+        : q.sourceExplanation
+          ? mdLite(q.sourceExplanation.slice(0, 600))
+          : "",
       `<i>${q.exam === "step2ck" ? "Rule" : "First Aid"}: ${esc(q.explanation.faFactTag || q.sourceFact.title)}</i>`,
     ]
       .filter(Boolean)
