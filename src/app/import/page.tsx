@@ -26,6 +26,8 @@ import {
   type AssembledQuestion,
 } from "@/lib/import/aiImport";
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
+import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import { applyAnswerKey, applyExplanations, parseAnswerKey, parseDocument, type ParsedExplanation, type ParsedQuestion } from "@/lib/import/parseText";
 import {
@@ -47,6 +49,7 @@ import {
   parsePageRange,
   renderPagePng,
   type ExtractedPdfImage,
+  findTextBottomOnPage,
 } from "@/lib/pdf/pdfProcessor";
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
 import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
@@ -144,6 +147,8 @@ export default function ImportPage() {
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [figPage, setFigPage] = useState(1);
   const sourcesRef = useRef<SourceImage[]>(sources);
+  /** The PDF being imported, used to locate figures relative to the answer options */
+  const placementPdfRef = useRef<PDFDocumentProxy | null>(null);
   sourcesRef.current = sources;
 
   const preset = EXAM_PRESETS.find((p) => p.id === presetId) ?? EXAM_PRESETS[0];
@@ -172,6 +177,7 @@ export default function ImportPage() {
     imgs: SourceImage[],
     extractedPdfImages?: { docName: string; images: ExtractedPdfImage[] },
   ) => {
+    const placementPdf = placementPdfRef.current;
     const curKeyText = getImportState().keyText;
     const keyed = curKeyText.trim() ? applyAnswerKey(parsed, parseAnswerKey(curKeyText)) : parsed;
     const ds = keyed.map((p) => toDraft(p as ParsedQuestion & { partial?: boolean }));
@@ -189,11 +195,50 @@ export default function ImportPage() {
     }
     // Map extracted PDF images (from Xberg native Rust or pdf.js) onto matching questions (both stem AND explanation pages!)
     let attachedCount = 0;
+    // Where does each question's option list end on its page? Figures below it belong to the explanation.
+    const optionsBottom = new Map<string, number | null>();
+    const ctxFor = async (d: DraftQuestion): Promise<PlacementContext> => {
+      if (!optionsBottom.has(d.key)) {
+        let y: number | null = null;
+        if (placementPdf && d.optionsPage != null && d.lastOptionText) {
+          try {
+            y = await findTextBottomOnPage(placementPdf, d.optionsPage, d.lastOptionText);
+          } catch {
+            y = null;
+          }
+        }
+        optionsBottom.set(d.key, y);
+      }
+      return { ...d, optionsBottomY: optionsBottom.get(d.key) };
+    };
+    // Xberg reports images per page without positions; borrow positions from pdf.js for the pages that need them.
+    const pdfjsPageImages = new Map<number, ExtractedPdfImage[]>();
+    const yTopOf = async (img: ExtractedPdfImage): Promise<number | undefined> => {
+      if (img.yTop != null || !placementPdf) return img.yTop;
+      if (!pdfjsPageImages.has(img.page)) {
+        try {
+          pdfjsPageImages.set(img.page, await extractPdfPageImages(placementPdf, img.page));
+        } catch {
+          pdfjsPageImages.set(img.page, []);
+        }
+      }
+      const twin = pdfjsPageImages.get(img.page)!.find((o) => Math.abs(o.width - img.width) <= 2 && Math.abs(o.height - img.height) <= 2);
+      return twin?.yTop;
+    };
+    const placeOn = async (d: DraftQuestion, img: ExtractedPdfImage, forced?: "explanation"): Promise<Pick<DraftFigure, "placement" | "placementSure">> => {
+      if (forced) return { placement: forced, placementSure: true };
+      const ctx = await ctxFor(d);
+      const needsY = ctx.optionsPage != null && img.page === ctx.optionsPage;
+      const r = placeFigure(img.page, needsY ? await yTopOf(img) : img.yTop, ctx);
+      return { placement: r.placement, placementSure: r.sure };
+    };
     if (extractedPdfImages && extractedPdfImages.images.length > 0 && ds.length > 0) {
       const usedImgIdx = new Set<number>();
+      const pendingPlacement: { draft: DraftQuestion; img: ExtractedPdfImage; forced?: "explanation"; figIndex: number }[] = [];
       // 1. Honor explicit AI-matched image indices first (when Xberg + AI Smart Piece-Together ran)
       keyed.forEach((rawQ, qi) => {
         const matched = (rawQ as AssembledQuestion).matchedImageIndices ?? [];
+        const expIdx = new Set((rawQ as AssembledQuestion).explanationImageIndices ?? []);
         const captions = (rawQ as AssembledQuestion).imageCaptions ?? {};
         const target = ds[qi];
         if (!target || !matched.length) return;
@@ -201,6 +246,7 @@ export default function ImportPage() {
           const img = extractedPdfImages.images[idx];
           if (!img || usedImgIdx.has(idx)) continue;
           usedImgIdx.add(idx);
+          pendingPlacement.push({ draft: target, img, forced: expIdx.has(idx) ? "explanation" : undefined, figIndex: target.figures.length });
           target.figures.push({
             id: uid("f_"),
             sourceIndex: -1,
@@ -231,11 +277,7 @@ export default function ImportPage() {
           target = before[before.length - 1] ?? (ds.length === 1 ? ds[0] : undefined);
         }
         if (target) {
-          // Avoid attaching duplicate images if Vision already cropped a figure on the same page
-          const isExpImg =
-            target.explanationPage != null &&
-            img.page >= target.explanationPage &&
-            img.page <= (target.explanationEndPage ?? target.explanationPage);
+          pendingPlacement.push({ draft: target, img, figIndex: target.figures.length });
           target.figures.push({
             id: uid("f_"),
             sourceIndex: -1,
@@ -243,12 +285,22 @@ export default function ImportPage() {
             width: img.width,
             height: img.height,
             pdfPage: img.page,
-            caption: isExpImg ? "Explanation figure" : defaultBlindedCaption("other"),
-            sourceRef: `${extractedPdfImages.docName} · PDF p. ${img.page}${isExpImg ? " (explanation)" : ""}`,
+            caption: defaultBlindedCaption("other"),
+            sourceRef: `${extractedPdfImages.docName} · PDF p. ${img.page}`,
           });
           attachedCount++;
         }
       });
+      // Decide question vs explanation for every attached image (page + vertical position on the page).
+      for (const pp of pendingPlacement) {
+        const fig = pp.draft.figures[pp.figIndex];
+        if (!fig) continue;
+        Object.assign(fig, await placeOn(pp.draft, pp.img, pp.forced));
+        if (fig.placement === "explanation") {
+          if (!fig.caption || fig.caption === defaultBlindedCaption("other")) fig.caption = "Explanation figure";
+          if (fig.sourceRef && !fig.sourceRef.endsWith("(explanation)")) fig.sourceRef += " (explanation)";
+        }
+      }
     }
     const expCount = ds.filter((d) => !!(d.explanation && d.explanation.trim().length > 20)).length;
     setExtractedFigCount(attachedCount);
@@ -286,6 +338,7 @@ export default function ImportPage() {
     try {
       if (snap.tab === "text") {
         setPdfSourceRef(undefined);
+        placementPdfRef.current = null;
         setPdfPageOffset(0);
         const { questions } = parseDocument(snap.text, snap.keyText, snap.expText);
         await finishParse(questions, []);
@@ -326,6 +379,7 @@ export default function ImportPage() {
         }
 
         const pdf = await openPdf(doc.id, doc.blob);
+        placementPdfRef.current = pdf;
         const collectPdfImages = async (targetPages: number[]): Promise<ExtractedPdfImage[]> => {
           if (!snap.extractPdfFigs) return [];
           const tSet = new Set(targetPages);
@@ -479,6 +533,7 @@ export default function ImportPage() {
         }
       } else {
         setPdfSourceRef(undefined);
+        placementPdfRef.current = null;
         setPdfPageOffset(0);
         if (!snap.shots.length) throw new Error("Paste or drop screenshots first.");
         if (!hasKey()) {
@@ -927,7 +982,13 @@ export default function ImportPage() {
                   {d.choices.map((c, ci) => (
                     <div key={ci} className="flex items-center gap-2">
                       <label className="flex w-12 shrink-0 items-center gap-1 text-sm font-semibold" title="Mark as correct">
-                        <input type="radio" name={`key-${d.key}`} checked={d.correct === c.id} onChange={() => patch(d.key, (x) => ({ ...x, correct: c.id }))} />
+                        <input
+                          type="radio"
+                          name={`key-${d.key}`}
+                          checked={d.correct === c.id}
+                          onChange={() => patch(d.key, (x) => ({ ...x, correct: c.id, keySource: undefined }))}
+                          onClick={() => patch(d.key, (x) => ({ ...x, correct: c.id, keySource: undefined }))}
+                        />
                         {c.id}
                       </label>
                       <input
@@ -968,6 +1029,25 @@ export default function ImportPage() {
                         <div className="grid h-20 w-32 place-items-center text-app-muted">Not cropped</div>
                       )}
                       {f.caption && <div className="mt-1 max-w-[220px] truncate text-[11px] text-app-muted">{f.caption}</div>}
+                      <div
+                        className={`mt-1 inline-flex overflow-hidden rounded border text-[11px] ${f.placementSure === false ? "border-app-amber" : "border-app-border"}`}
+                        role="radiogroup"
+                        aria-label="Where this figure appears"
+                        title={f.placementSure === false ? "Couldn't tell for sure — check against the original" : "Question = shown before answering · Explanation = shown after answering"}
+                      >
+                        {(["stem", "explanation"] as const).map((pl) => (
+                          <button
+                            key={pl}
+                            type="button"
+                            role="radio"
+                            aria-checked={(f.placement ?? "stem") === pl}
+                            className={`px-2 py-0.5 ${(f.placement ?? "stem") === pl ? "bg-app-accent font-semibold text-white" : "text-app-muted"}`}
+                            onClick={() => patch(d.key, (x) => ({ ...x, figures: x.figures.map((ff) => (ff.id === f.id ? { ...ff, placement: pl, placementSure: true } : ff)) }))}
+                          >
+                            {pl === "stem" ? "Question" : "Explanation"}
+                          </button>
+                        ))}
+                      </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1">
                         {f.mediaId ? (
                           <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[10px] font-semibold text-app-good">✓ In Reservoir</span>

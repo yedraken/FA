@@ -126,3 +126,40 @@ Chest imaging reveals a large, anterior mediastinal mass. Subsequent blood work 
     assert.equal(questions[0].number, 1);
   }
 });
+
+test("answered UWorld print over two pages: results bar, repeated header, explanation and inferred key", () => {
+  const page = (n: number, body: string) => `[PDF page ${n}]\nItem 1 of 1\nQuestion Id: 20877\nMark\nPrevious\nNext\nFull Screen\nLab Values\nCalculator\nReverse Color\nText Zoom\nSettings\n${body}\nBlock Time Remaining: 00:02:00\nTUTOR`;
+  const raw =
+    page(1, `A 27-year-old man has an anterior mediastinal mass with elevated β-hCG and alpha fetoprotein. Which of the following is the most likely diagnosis?
+A.Benign teratoma (8%)
+B.Bronchogenic cyst (1%)
+C.Hodgkin lymphoma (4%)
+D.Nonseminomatous germ cell tumor (59%)
+E.Seminoma (13%)
+F.Thymoma (13%)
+Correct
+59%
+Answered correctly
+02 mins
+Time Spent
+02/15/2021
+Last Updated
+Explanation
+This patient has a nonseminomatous germ cell tumor of the anterior mediastinum.`) +
+    "\n" +
+    page(2, `(Choice A) Benign teratomas do not raise AFP.
+(Choice B) Bronchogenic cysts arise in the middle mediastinum.
+(Choices C and F) Hodgkin lymphoma and thymoma do not produce β-hCG or AFP.
+(Choice E) Seminomas never raise AFP.
+Educational objective:
+Nonseminomatous germ cell tumors secrete AFP and β-hCG.`);
+  const { questions } = parseDocument(raw, "");
+  assert.equal(questions.length, 1);
+  const q = questions[0];
+  assert.equal(q.choices[5].text, "Thymoma");
+  assert.equal(q.correct, "D");
+  assert.equal(q.keySource, "inferred-from-explanation");
+  assert.match(q.explanation ?? "", /^This patient has/);
+  assert.match(q.explanation ?? "", /\n\n\(Choice B\)/);
+  assert.deepEqual([q.sourcePage, q.endPage, q.optionsPage, q.explanationPage, q.explanationEndPage], [1, 2, 1, 1, 2]);
+});

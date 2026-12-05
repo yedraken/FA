@@ -16,7 +16,7 @@ import { coerceDiscipline, coerceSystem, coerceYieldTag } from "../ai/schemas";
 import type { Exam, Explanation, PhysicianTask, Question } from "../types";
 import { LETTERS } from "../util/id";
 import { clampBox } from "./figures";
-import { applyExplanations, type ParsedExplanation, type ParsedQuestion } from "./parseText";
+import { applyExplanations, inferKeyFromExplanation, type ParsedExplanation, type ParsedQuestion } from "./parseText";
 
 const str = (x: unknown) => (typeof x === "string" ? x : x == null ? "" : String(x));
 
@@ -29,14 +29,16 @@ export interface VisionBatchResult {
   explanations: ParsedExplanation[];
 }
 
-function parseRawFigures(rawFigs: unknown, imageCount: number, imageOffset: number) {
+function parseRawFigures(rawFigs: unknown, imageCount: number, imageOffset: number, forcePlacement?: "explanation") {
   return (Array.isArray(rawFigs) ? rawFigs : [])
     .map((f) => {
       const fo = (f ?? {}) as Record<string, unknown>;
       const bb = Array.isArray(fo.bbox) ? (fo.bbox as unknown[]).map(Number) : [];
       if (bb.length !== 4) return null;
       const idx = Math.min(Math.max(0, imageCount - 1), Math.max(0, Number(fo.imageIndex) || 0));
-      return { imageIndex: imageOffset + idx, bbox: clampBox(bb as [number, number, number, number]), caption: str(fo.caption) || undefined };
+      const pl = str(fo.placement).toLowerCase();
+      const placement: "stem" | "explanation" | undefined = forcePlacement ?? (pl.startsWith("exp") ? "explanation" : pl === "stem" || pl === "question" ? "stem" : undefined);
+      return { imageIndex: imageOffset + idx, bbox: clampBox(bb as [number, number, number, number]), caption: str(fo.caption) || undefined, ...(placement ? { placement } : {}) };
     })
     .filter((f): f is NonNullable<typeof f> => !!f);
 }
@@ -142,7 +144,7 @@ export async function transcribeImagesRich(
     const correct = str(o.correct).trim().toUpperCase().slice(0, 1);
     const explanation = str(o.explanation).trim();
     const educationalObjective = str(o.educationalObjective).trim() || undefined;
-    const figures = parseRawFigures(o.figures, images.length, imageOffset);
+    const figures = parseRawFigures(o.figures, images.length, imageOffset, "explanation");
     if (!explanation && !LETTERS.includes(correct)) continue;
     explanations.push({
       number: num,
@@ -165,6 +167,8 @@ export async function transcribeImages(images: ImagePart[], imageOffset: number,
 
 export interface AssembledQuestion extends ParsedQuestion {
   matchedImageIndices?: number[];
+  /** Subset of matchedImageIndices that appear in the explanation (hidden until answered) */
+  explanationImageIndices?: number[];
   imageCaptions?: Record<string, string>;
 }
 
@@ -199,6 +203,7 @@ export async function smartAssembleFromXberg(
 
   const allQuestions: AssembledQuestion[] = [];
   const allExplanations: ParsedExplanation[] = [];
+  const laterExpImages: { number?: number; externalId?: string; indices: number[] }[] = [];
 
   for (let b = 0; b < batches.length; b++) {
     if (signal?.aborted) break;
@@ -230,6 +235,10 @@ export async function smartAssembleFromXberg(
       const matchedImageIndices = Array.isArray(o.matchedImageIndices)
         ? o.matchedImageIndices.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < images.length)
         : [];
+      const explanationImageIndices = Array.isArray(o.explanationImageIndices)
+        ? o.explanationImageIndices.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < images.length)
+        : [];
+      for (const n of explanationImageIndices) if (!matchedImageIndices.includes(n)) matchedImageIndices.push(n);
       const imageCaptions: Record<string, string> = {};
       if (o.imageCaptions && typeof o.imageCaptions === "object") {
         for (const [k, v] of Object.entries(o.imageCaptions as Record<string, unknown>)) {
@@ -250,6 +259,7 @@ export async function smartAssembleFromXberg(
         systemHint: str(o.systemHint).trim() || undefined,
         topicHint: str(o.topicHint).trim() || undefined,
         matchedImageIndices,
+        explanationImageIndices,
         imageCaptions,
         warnings: [],
       };
@@ -263,6 +273,10 @@ export async function smartAssembleFromXberg(
       const explanation = str(o.explanation).trim();
       const educationalObjective = str(o.educationalObjective).trim() || undefined;
       if (!explanation && !LETTERS.includes(correct)) continue;
+      const expImgs = Array.isArray(o.matchedImageIndices)
+        ? o.matchedImageIndices.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < images.length)
+        : [];
+      if (expImgs.length) laterExpImages.push({ number: num, externalId, indices: expImgs });
       allExplanations.push({
         number: num,
         externalId,
@@ -275,7 +289,16 @@ export async function smartAssembleFromXberg(
     }
   }
 
-  const stitched = applyExplanations(allQuestions, allExplanations) as AssembledQuestion[];
+  const stitched = (applyExplanations(allQuestions, allExplanations) as AssembledQuestion[]).map(
+    (q) => inferKeyFromExplanation(q) as AssembledQuestion,
+  );
+  // Images found on later Answers & Explanations pages belong to their question's explanation.
+  for (const e of laterExpImages) {
+    const q = stitched.find((x, i) => (e.externalId && x.externalId === e.externalId) || (e.number != null && (x.number ?? i + 1) === e.number));
+    if (!q) continue;
+    q.matchedImageIndices = [...new Set([...(q.matchedImageIndices ?? []), ...e.indices])];
+    q.explanationImageIndices = [...new Set([...(q.explanationImageIndices ?? []), ...e.indices])];
+  }
   return { questions: stitched, explanations: allExplanations };
 }
 

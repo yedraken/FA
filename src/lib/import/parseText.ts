@@ -9,6 +9,8 @@ export interface ParsedFigure {
   /** Normalised [x0, y0, x1, y1] in 0..1 */
   bbox: [number, number, number, number];
   caption?: string;
+  /** Where the figure appears: with the question, or in the answer explanation */
+  placement?: "stem" | "explanation";
 }
 
 export interface ParsedQuestion {
@@ -26,6 +28,12 @@ export interface ParsedQuestion {
   /** PDF page range where a later-page explanation for this question appears (for attaching explanation images) */
   explanationPage?: number;
   explanationEndPage?: number;
+  /** PDF page holding the last answer option — figures below the options on this page belong to the explanation */
+  optionsPage?: number;
+  /** Last answer option's text, used to find where the options end on the page */
+  lastOptionText?: string;
+  /** How the key was found when it wasn't printed as text */
+  keySource?: "inferred-from-explanation";
   /** Optional metadata extracted locally from UWorld/AMBOSS headers (0 AI tokens) */
   systemHint?: string;
   topicHint?: string;
@@ -57,6 +65,12 @@ const FURNITURE: RegExp[] = [
   /^\s*(block|test) time\b/i,
   /^\s*(mark|flag|previous|next|submit|lab values|labs|calculator|notes|feedback|suspend|end block|full screen|tutorial|next question|previous question|show hint|key info|attending tip|answer statistics|hide answer statistics|folder|show answer|question session|amboss|qbank|peer responses?|report an issue|reverse colou?r|text zoom|settings|zoom|tutor|timed|untimed|exit|pause|end|help|feedback|lab|note)\s*$/i,
   /^\s*block time (remaining|elapsed)\b/i,
+  // Results bar of answered UWorld screens: "Correct · 59% Answered correctly · 02 mins Time Spent · 02/15/2021 Last Updated"
+  /^\s*(correct|incorrect|omitted|unanswered)\s*$/i,
+  /^\s*\d{1,3}\s*%\s*$/,
+  /^\s*(answered correctly|time spent|last updated)\s*$/i,
+  /^\s*\d{1,2}\/\d{1,2}\/\d{2,4}\s*$/,
+  /\b(answered correctly|time spent|last updated)\b.*\b(answered correctly|time spent|last updated)\b/i,
   /^\s*(\d+%?\s*)?(answered correctly|peer response|difficulty)\s*$/i,
   /^\s*\d+\s*(secs?|mins?|seconds|minutes)\s*$/i,
   /^\s*version\s*$/i,
@@ -134,6 +148,8 @@ interface Chunk {
   sourcePage?: number;
   endPage?: number;
   lines: string[];
+  /** PDF page of each line (parallel to lines) */
+  linePages?: (number | undefined)[];
 }
 
 function splitQuestions(lines: string[]): Chunk[] {
@@ -145,7 +161,7 @@ function splitQuestions(lines: string[]): Chunk[] {
   let currentPage: number | undefined;
   const start = (c: Chunk) => {
     if (cur && cur.lines.join("").trim()) chunks.push(cur);
-    cur = { ...c, sourcePage: c.sourcePage ?? currentPage, endPage: currentPage };
+    cur = { ...c, sourcePage: c.sourcePage ?? currentPage, endPage: currentPage, linePages: c.lines.map(() => currentPage) };
   };
   for (const l of lines) {
     const pg = l.match(/^@@PAGE (\d+)@@$/);
@@ -156,6 +172,8 @@ function splitQuestions(lines: string[]): Chunk[] {
     const item = l.match(/^@@Q (\d+)@@$/);
     const id = l.match(/^@@ID (\d+)@@$/);
     if (item) {
+      // Exam-screen prints repeat "Item 1 of 40" at the top of every page: same number = same question continuing.
+      if (cur && (cur as Chunk).number === Number(item[1])) continue;
       start({ number: Number(item[1]), lines: [] });
       lastNum = Number(item[1]);
       continue;
@@ -164,6 +182,8 @@ function splitQuestions(lines: string[]): Chunk[] {
       // UWorld prints the Question Id at the top of each question (or at the end of the explanation).
       if (hasItemMarkers) {
         if (cur) (cur as Chunk).externalId ??= id[1];
+      } else if (cur && (cur as Chunk).externalId === id[1]) {
+        /* repeated on the next page of the same question */
       } else if (cur && !(cur as Chunk).lines.join("").trim()) (cur as Chunk).externalId = id[1];
       else start({ externalId: id[1], lines: [] });
       continue;
@@ -182,8 +202,9 @@ function splitQuestions(lines: string[]): Chunk[] {
         }
       }
     }
-    if (!cur) cur = { lines: [], sourcePage: currentPage, endPage: currentPage };
+    if (!cur) cur = { lines: [], sourcePage: currentPage, endPage: currentPage, linePages: [] };
     (cur as Chunk).lines.push(l);
+    ((cur as Chunk).linePages ??= []).push(currentPage);
     if (l.trim() && currentPage != null) {
       if ((cur as Chunk).sourcePage == null) (cur as Chunk).sourcePage = currentPage;
       (cur as Chunk).endPage = currentPage;
@@ -456,6 +477,14 @@ export function applyExplanations(qs: ParsedQuestion[], exps: ParsedExplanation[
   });
 }
 
+/** UWorld-style explanations: each "(Choice X) …" note and the educational objective start a new paragraph. */
+function paragraphise(text: string): string {
+  return text
+    .replace(/\n(?=\s*\(\s*choices?\s+[A-J]\b)/gi, "\n\n")
+    .replace(/\n(?=\s*(?:educational objective|learning objective|bottom line)\b)/gi, "\n\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 export function parseQuestionsText(raw: string): ParsedQuestion[] {
   const chunks = splitQuestions(cleanLines(raw));
   const out: ParsedQuestion[] = [];
@@ -498,6 +527,10 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
     }
     const pre = tidy([...c.lines.slice(0, opts.startLine), opts.prefix ?? ""].join("\n"));
     const post = c.lines.slice(opts.endLine).join("\n");
+    const optionsPage = c.linePages?.[opts.endLine - 1] ?? c.linePages?.[opts.startLine];
+    const postPages = c.lines
+      .map((l, k) => (k >= opts.endLine && l.trim() ? c.linePages?.[k] : undefined))
+      .filter((p): p is number => p != null);
     const { stem, leadIn } = splitLeadIn(pre);
     let correct: string | undefined = opts.markedCorrect;
     for (const r of ANSWER_RES) {
@@ -515,7 +548,9 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
       .trim();
 
     const expStart = post.search(/^\s*explanation\b\s*:?/im);
-    const explanation = tidy(expStart >= 0 ? post.slice(expStart).replace(/^\s*explanation\b\s*:?/i, "") : post.replace(ANSWER_RES[0], "").replace(ANSWER_RES[1], ""));
+    const explanation = paragraphise(
+      tidy(expStart >= 0 ? post.slice(expStart).replace(/^\s*explanation\b\s*:?/i, "") : post.replace(ANSWER_RES[0], "").replace(ANSWER_RES[1], "")),
+    );
     if (opts.choices.length < 4) warnings.push(`Only ${opts.choices.length} options found.`);
     if (!leadIn) warnings.push("No lead-in question found.");
     if (!correct) warnings.push("No answer — add an answer key or pick it in review.");
@@ -529,13 +564,36 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
       choices: opts.choices.map((ch) => ({ id: ch.id, text: ch.text.trim() })),
       correct,
       explanation: explanation.length > 40 ? explanation : undefined,
+      ...(optionsPage != null ? { optionsPage } : {}),
+      lastOptionText: opts.choices[opts.choices.length - 1]?.text.trim(),
+      ...(explanation.length > 40 && postPages.length ? { explanationPage: postPages[0], explanationEndPage: postPages[postPages.length - 1] } : {}),
       ...(systemHint ? { systemHint } : {}),
       ...(topicHint ? { topicHint } : {}),
       ...(objective ? { educationalObjective: objective } : {}),
       warnings,
     });
   }
-  return applyExplanations(out, trailingExplanations);
+  return applyExplanations(out, trailingExplanations).map(inferKeyFromExplanation);
+}
+
+/**
+ * UWorld explanations discuss every wrong option as "(Choice A) …" / "(Choices C and F) …" and never label the
+ * correct one. When exactly one option is left undiscussed, that is the key (the ✓ itself is an icon, not text).
+ */
+export function inferKeyFromExplanation(q: ParsedQuestion): ParsedQuestion {
+  if (q.correct || !q.explanation || q.choices.length < 3) return q;
+  const mentioned = new Set<string>();
+  for (const m of q.explanation.matchAll(/\(\s*choices?\s+([A-J](?:\s*(?:,|and|&|or)\s*[A-J])*)\s*\)/gi)) {
+    for (const l of m[1].match(/\b[A-Ja-j]\b/g) ?? []) mentioned.add(l.toUpperCase());
+  }
+  const left = q.choices.filter((c) => !mentioned.has(c.id));
+  if (mentioned.size < 2 || left.length !== 1 || [...mentioned].some((l) => !q.choices.some((c) => c.id === l))) return q;
+  return {
+    ...q,
+    correct: left[0].id,
+    keySource: "inferred-from-explanation",
+    warnings: [...q.warnings.filter((w) => !w.startsWith("No answer")), `Answer ${left[0].id} inferred from the explanation (the only option not discussed as wrong) — confirm it.`],
+  };
 }
 
 /** Parses keys like "1:C 2:A", "1. C\n2. A", "1-C, 2-A", or a two-column "1 C 2 A" table. */

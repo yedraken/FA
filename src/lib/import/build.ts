@@ -26,6 +26,10 @@ export interface DraftFigure {
   sourceRef?: string;
   /** PDF page this figure was extracted from */
   pdfPage?: number;
+  /** Shown with the question (default) or only in the explanation after answering */
+  placement?: "stem" | "explanation";
+  /** false when placement was guessed — flagged in review */
+  placementSure?: boolean;
 }
 
 export interface DraftQuestion extends Omit<ParsedQuestion, "figures"> {
@@ -40,7 +44,14 @@ export function toDraft(p: ParsedQuestion & { partial?: boolean }): DraftQuestio
     ...p,
     key: uid("d_"),
     include: !p.partial,
-    figures: (p.figures ?? []).map((f) => ({ id: uid("f_"), sourceIndex: f.imageIndex, bbox: f.bbox, caption: f.caption })),
+    figures: (p.figures ?? []).map((f) => ({
+      id: uid("f_"),
+      sourceIndex: f.imageIndex,
+      bbox: f.bbox,
+      caption: f.caption,
+      placement: f.placement ?? "stem",
+      placementSure: f.placement != null,
+    })),
   };
 }
 
@@ -52,9 +63,11 @@ export function validateDraft(d: DraftQuestion): string[] {
   if (d.choices.length < 2) w.push("Fewer than 2 options.");
   if (d.choices.some((c) => !c.text.trim())) w.push("An option is empty.");
   if (!d.correct) w.push("No answer key.");
+  else if (d.keySource === "inferred-from-explanation") w.push(`Key ${d.correct} inferred from the explanation — click it to confirm.`);
   else if (!d.choices.some((c) => c.id === d.correct)) w.push("Answer key letter isn't an option.");
   if (d.partial) w.push("Cut off at a page/screenshot edge — check or merge.");
   if (d.figures.some((f) => !f.dataUrl && !f.graphSpec && !f.mediaId)) w.push("Figure not cropped yet.");
+  if (d.figures.some((f) => f.placementSure === false)) w.push("Check where each figure belongs (question or explanation).");
   return w;
 }
 
@@ -146,6 +159,10 @@ export function buildImported(
         }
       }
     }
+
+    // Explanation figures stay hidden until the question is answered.
+    const placementOf = new Map(d.figures.map((f) => [f.id, f.placement]));
+    for (const im of images) if (placementOf.get(im.id) === "explanation") im.placement = "explanation";
 
     const exp = d.explanation?.trim();
     const objective =

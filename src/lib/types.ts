@@ -268,6 +268,8 @@ export interface QuestionImage {
   caption?: string;
   attribution?: string;
   sourceRef?: string;
+  /** "explanation" figures (tables, diagrams from the answer explanation) are hidden until the question is answered */
+  placement?: "stem" | "explanation";
 }
 
 /** Binary-ish assets (cropped figures) kept out of the question records */

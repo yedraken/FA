@@ -170,6 +170,72 @@ export interface ExtractedPdfImage {
   height: number;
   /** Lightweight fingerprint used to drop repeating logos/watermarks across pages */
   signature?: string;
+  /** Vertical position on the page as fractions from the top (0 = top edge, 1 = bottom), when known */
+  yTop?: number;
+  yBottom?: number;
+}
+
+type Mat = [number, number, number, number, number, number];
+const IDENTITY: Mat = [1, 0, 0, 1, 0, 0];
+function mul(m: Mat, n: Mat): Mat {
+  // m applied after n (pdf.js / canvas convention: ctm = ctm × n)
+  return [
+    m[0] * n[0] + m[2] * n[1],
+    m[1] * n[0] + m[3] * n[1],
+    m[0] * n[2] + m[2] * n[3],
+    m[1] * n[2] + m[3] * n[3],
+    m[0] * n[4] + m[2] * n[5] + m[4],
+    m[1] * n[4] + m[3] * n[5] + m[5],
+  ];
+}
+
+/** Top/bottom of the unit-square image drawn with `ctm`, as fractions from the top of the page box `view`. */
+export function imageVerticalSpan(ctm: number[], view: number[]): { yTop: number; yBottom: number } | null {
+  const [, b, , d, , f] = ctm;
+  const ys = [f, b + f, d + f, b + d + f];
+  const [, y0, , y1] = view;
+  const h = y1 - y0;
+  if (!(h > 0) || ys.some((y) => !Number.isFinite(y))) return null;
+  const frac = (y: number) => Math.min(1, Math.max(0, (y1 - y) / h));
+  return { yTop: frac(Math.max(...ys)), yBottom: frac(Math.min(...ys)) };
+}
+
+/**
+ * Fraction from the top of the page at which the text line containing `needle` ends (its baseline),
+ * e.g. the last answer option — figures drawn below it belong to the explanation.
+ */
+export async function findTextBottomOnPage(doc: PDFDocumentProxy, pageNumber: number, needle: string): Promise<number | null> {
+  const key = needle.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 24);
+  if (key.length < 3) return null;
+  const page = await doc.getPage(pageNumber);
+  try {
+    const content = await page.getTextContent();
+    const [, y0, , y1] = page.view;
+    let best: number | null = null;
+    // Walk lines so options split across several text items still match.
+    let line = "";
+    let lineY: number | null = null;
+    const flush = () => {
+      if (lineY != null && line.replace(/\s+/g, " ").toLowerCase().includes(key)) {
+        const frac = (y1 - lineY) / (y1 - y0);
+        best = best == null ? frac : Math.max(best, frac);
+      }
+    };
+    for (const raw of content.items) {
+      if (!isTextItem(raw)) continue;
+      const y = raw.transform[5];
+      if (lineY != null && Math.abs(y - lineY) > Math.max(2, raw.height * 0.6)) {
+        flush();
+        line = "";
+      }
+      lineY = y;
+      line += raw.str + " ";
+    }
+    flush();
+    return best;
+  } finally {
+    page.cleanup();
+  }
 }
 
 /**
@@ -281,8 +347,36 @@ export async function extractPdfPageImages(doc: PDFDocumentProxy, pageNumber: nu
   try {
     const opList = await page.getOperatorList();
     const { OPS } = pdfjs;
+    const view = page.view;
+    // Track the current transformation matrix so each image gets its position on the page.
+    let ctm: Mat = IDENTITY;
+    const stack: Mat[] = [];
     for (let i = 0; i < opList.fnArray.length; i++) {
       const fn = opList.fnArray[i];
+      const args = opList.argsArray[i] as unknown[] | null;
+      if (fn === OPS.save) {
+        stack.push(ctm);
+        continue;
+      }
+      if (fn === OPS.restore) {
+        ctm = stack.pop() ?? IDENTITY;
+        continue;
+      }
+      if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+        ctm = mul(ctm, args.slice(0, 6).map(Number) as Mat);
+        continue;
+      }
+      if (fn === OPS.paintFormXObjectBegin) {
+        stack.push(ctm);
+        const m = Array.isArray(args?.[0]) ? (args![0] as number[]) : null;
+        if (m && m.length >= 6) ctm = mul(ctm, m.slice(0, 6).map(Number) as Mat);
+        continue;
+      }
+      if (fn === OPS.paintFormXObjectEnd) {
+        ctm = stack.pop() ?? IDENTITY;
+        continue;
+      }
+      const span = fn === OPS.paintImageXObject || fn === OPS.paintImageXObjectRepeat || fn === OPS.paintInlineImageXObject ? imageVerticalSpan(ctm, view) : null;
       if (fn === OPS.paintImageXObject || fn === OPS.paintImageXObjectRepeat) {
         const name = String(opList.argsArray[i]?.[0] ?? "");
         if (!name || seenNames.has(name)) continue;
@@ -310,6 +404,7 @@ export async function extractPdfPageImages(doc: PDFDocumentProxy, pageNumber: nu
             out.push({
               page: pageNumber,
               ...converted,
+              ...(span ?? {}),
               signature: `${converted.width}x${converted.height}:${converted.dataUrl.slice(0, 80)}:${converted.dataUrl.slice(-40)}`,
             });
           }
@@ -324,6 +419,7 @@ export async function extractPdfPageImages(doc: PDFDocumentProxy, pageNumber: nu
           out.push({
             page: pageNumber,
             ...converted,
+            ...(span ?? {}),
             signature: `${converted.width}x${converted.height}:${converted.dataUrl.slice(0, 80)}:${converted.dataUrl.slice(-40)}`,
           });
         }

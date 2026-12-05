@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { getOne } from "@/lib/db/qbankDb";
 import type { QuestionImage } from "@/lib/types";
@@ -8,7 +8,18 @@ import type { QuestionImage } from "@/lib/types";
 const cache = new Map<string, string>();
 
 /** Figures (ECG, imaging, histology, Reservoir photos, and parametric vector graphs) with a zoomable lightbox. */
-export function QuestionFigures({ images }: { images: QuestionImage[] }) {
+export function QuestionFigures({
+  images: allImages,
+  show = "stem",
+}: {
+  images: QuestionImage[];
+  /** "stem" (default): figures shown with the question; "explanation": figures revealed with the answer; "all" */
+  show?: "stem" | "explanation" | "all";
+}) {
+  const images = useMemo(
+    () => (show === "all" ? allImages : allImages.filter((im) => (im.placement ?? "stem") === show)),
+    [allImages, show],
+  );
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);

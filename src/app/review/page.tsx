@@ -552,6 +552,7 @@ export default function ReviewPage() {
                   </div>
                 ) : (
                   <div className="mt-6 space-y-4 text-[15px]">
+                    {q.images && q.images.some((im) => im.placement === "explanation") && <QuestionFigures images={q.images} show="explanation" />}
                     <div className="rounded-md border border-sky-400/50 bg-sky-500/10 px-4 py-3">
                       <div className="mb-1 text-xs font-bold uppercase tracking-wide text-sky-700">Educational objective</div>
                       <Markdown text={q.explanation.educationalObjective} />

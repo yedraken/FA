@@ -579,7 +579,7 @@ export default function LibraryPage() {
                 {isOpen && (
                   <div className="mt-2 space-y-3 rounded-lg border border-app-border/60 bg-app-bg p-3.5 text-sm">
                     {v.q.stem && <p className="whitespace-pre-line leading-relaxed text-app-text">{v.q.stem}</p>}
-                    {v.q.images && v.q.images.length > 0 && <QuestionFigures images={v.q.images} />}
+                    {v.q.images && v.q.images.length > 0 && <QuestionFigures images={v.q.images} show="all" />}
                     <p className="font-medium text-app-text">{v.q.leadIn}</p>
                     {v.q.format === "arrow" && v.q.arrowHeaders && v.q.arrowHeaders.length > 0 ? (
                       <div className="overflow-x-auto">

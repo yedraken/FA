@@ -5,6 +5,7 @@ import Link from "next/link";
 import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { QuestionNotes } from "@/components/notes/QuestionNotes";
 import { Markdown } from "@/components/ui/Markdown";
+import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { CLINICAL_PIVOTS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { FACT_KIND_META, IMPORT_SOURCE_LABELS, examOf, isImported } from "@/lib/types";
@@ -97,6 +98,12 @@ export function ExplanationPanel({
           <div className="rounded-md border border-ex-border px-4 py-3">
             <div className="mb-2 text-xs font-bold uppercase tracking-wide text-ex-muted">Original explanation ({IMPORT_SOURCE_LABELS[q.importInfo?.source ?? "other"]})</div>
             <Markdown text={q.sourceExplanation} />
+          </div>
+        )}
+        {q.images && q.images.some((im) => im.placement === "explanation") && (
+          <div>
+            <div className="mb-2 text-xs font-bold uppercase tracking-wide text-ex-muted">Explanation figures</div>
+            <QuestionFigures images={q.images} show="explanation" />
           </div>
         )}
         {imported && !hasAiExplanation && onExplain && (
