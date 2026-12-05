@@ -77,11 +77,10 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
     keyRequired: true,
     keyHint: "platform.deepseek.com → API keys",
     models: ["deepseek-flash", "deepseek-chat", "deepseek-reasoner"],
-    vision: false,
+    vision: true,
     jsonMode: true,
     tokenParam: "max_tokens",
     maxOutput: 8192,
-    note: "Text only — screenshots and Vision-mode PDF pages need a vision provider.",
   },
   openrouter: {
     id: "openrouter",

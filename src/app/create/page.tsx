@@ -15,7 +15,7 @@ import { blueprint as runBlueprintStage, directBlueprint, extract as runExtract,
 import { slotFact } from "@/lib/ai/schemas";
 import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
-import type { ImagePart } from "@/lib/ai/providers";
+import { PROVIDERS, type ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
@@ -103,7 +103,7 @@ export default function CreatePage() {
   const text = useMemo(() => combineSnippets(snippets), [snippets]);
   const [topic, setTopic] = useState("");
   const [topicDiscipline, setTopicDiscipline] = useState<Discipline | "">("");
-  const [pdfPick, setPdfPick] = useState<PdfPick>({ docId: null, pages: [], vision: false });
+  const [pdfPick, setPdfPick] = useState<PdfPick>({ docId: null, pages: [], vision: true });
   const [images, setImages] = useState<PastedImage[]>([]);
 
   const [extracting, setExtracting] = useState<{ done: number; total: number } | null>(null);
@@ -157,7 +157,7 @@ export default function CreatePage() {
     const sel = takeSelection();
     if (sel) {
       setTab("pdf");
-      setPdfPick({ docId: sel.docId, pages: sel.pages, vision: false });
+      setPdfPick({ docId: sel.docId, pages: sel.pages, vision: true });
     }
     const params = new URLSearchParams(window.location.search);
     const mediaId = params.get("media");
@@ -280,7 +280,12 @@ export default function CreatePage() {
       if (doc) {
         const pageTexts = await getPageTexts(doc.id, pdfPick.pages);
         const pageTextMap = new Map(pageTexts.map((pt) => [pt.page, pt.text]));
-        if (pdfPick.vision) {
+        const rawPdfText = pageTexts.map((pt) => `[PDF page ${pt.page}]\n${pt.text}`).join("\n\n");
+        const hasSelectableText = rawPdfText.replace(/\[PDF page \d+\]/g, "").trim().length > 0;
+        const providerSupportsVision = PROVIDERS[ai.provider].vision;
+        const useVision = providerSupportsVision && (pdfPick.vision || !hasSelectableText);
+
+        if (useVision) {
           const pdf = await openPdf(doc.id, doc.blob);
           for (let i = 0; i < pdfPick.pages.length; i += VISION_PAGES_PER_CALL) {
             const group = pdfPick.pages.slice(i, i + VISION_PAGES_PER_CALL);
@@ -305,12 +310,11 @@ export default function CreatePage() {
             });
           }
         } else {
-          const t = pageTexts.map((pt) => `[PDF page ${pt.page}]\n${pt.text}`).join("\n\n");
-          if (!t.replace(/\[PDF page \d+\]/g, "").trim()) {
-            setExtractErrors(["The selected pages have no extractable text (scanned PDF?). Turn on Vision mode to read them as images."]);
+          if (!hasSelectableText) {
+            setExtractErrors(["The selected pages have no extractable text (scanned PDF) and the current provider is text-only. Switch to a vision provider (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings."]);
             return;
           }
-          pdfText = t;
+          pdfText = rawPdfText;
           pdfMetaForText = {
             docId: doc.id,
             docName: doc.name,

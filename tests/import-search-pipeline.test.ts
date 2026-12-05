@@ -235,3 +235,81 @@ test("buildDirectPlans produces fast 1-pass blueprints covering all requested sl
   assert.equal(plans[1].factId, "f2");
   assert.equal(plans[1].format, "arrow");
 });
+
+test("parseDocument & buildImported convert AMBOSS-style 7-option exports (toolbar chrome, circled/split badges, × icons) into clean NBME/UWorld format", () => {
+  const splitLineAmboss = `
+A 66-year-old man with hypertension develops acute substernal chest pain and collapses. Autopsy demonstrates a fresh occlusive thrombus overlying a disrupted coronary atheroma. Which of the following enzymatic processes directly destabilizes the fibrous cap?
+KEY INFO  LABS  ATTENDING TIP  ANSWER STATISTICS  FOLDER  FEEDBACK
+A
+Venous stasis
+×
+B
+Type I collagen synthesis
+×
+C
+Endothelial nitric oxide release
+×
+D
+Smooth muscle proliferation
+×
+E
+Matrix metalloproteinase secretion  58%  (Correct)
+×
+F
+Platelet-derived growth factor release
+×
+G
+Foam cell apoptosis inhibition
+×
+`;
+
+  const res1 = parseDocument(splitLineAmboss);
+  assert.equal(res1.questions.length, 1);
+  const q1 = res1.questions[0];
+  assert.equal(q1.choices.length, 7);
+  assert.deepEqual(
+    q1.choices.map((c) => c.id),
+    ["A", "B", "C", "D", "E", "F", "G"],
+  );
+  assert.equal(q1.correct, "E");
+  assert.equal(q1.choices[4].text, "Matrix metalloproteinase secretion");
+  assert.ok(!q1.leadIn.includes("KEY INFO"));
+  assert.ok(!q1.leadIn.includes("ANSWER STATISTICS"));
+  assert.ok(!q1.choices.some((c) => c.text.includes("×") || c.text.includes("58%")));
+
+  const circledAmboss = `
+A 42-year-old woman presents with progressive fatigue and hyperpigmentation of palmar creases. Which of the following laboratory abnormalities is most likely present?
+KEY INFO
+LABS
+ATTENDING TIP
+ANSWER STATISTICS
+FOLDER
+FEEDBACK
+Ⓐ Hypernatremia ×
+Ⓑ Hypokalemia ×
+Ⓒ Hyponatremia and hyperkalemia ✓ ×
+Ⓓ Metabolic alkalosis ×
+Ⓔ Elevated serum cortisol ×
+Ⓕ Suppressed ACTH ×
+Ⓖ Elevated aldosterone ×
+`;
+
+  const res2 = parseDocument(circledAmboss);
+  assert.equal(res2.questions.length, 1);
+  const q2 = res2.questions[0];
+  assert.equal(q2.choices.length, 7);
+  assert.equal(q2.correct, "C");
+  assert.equal(q2.choices[2].text, "Hyponatremia and hyperkalemia");
+  assert.ok(!q2.stem.includes("ATTENDING TIP"));
+
+  const built = buildImported(
+    [toDraft(q1), toDraft(q2)],
+    { source: "amboss", form: "Cardio + Endo", exam: "step1" },
+    "blk_amboss",
+  );
+  assert.equal(built.questions.length, 2);
+  assert.equal(built.questions[0].style, "uworld");
+  assert.equal(built.questions[0].choices.length, 7);
+  assert.equal(built.questions[1].choices.length, 7);
+});
+

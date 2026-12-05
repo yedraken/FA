@@ -168,22 +168,25 @@ export default function ImportPage() {
         setPdfSourceRef(ref);
         setPdfPageOffset(pageOffset);
         const pdf = await openPdf(doc.id, doc.blob);
-        if (pick.vision) {
+        const runPdfVision = async (statusPrefix = "Reading") => {
           if (!hasKey()) {
             openSettings();
-            throw new Error("Add an API key (with a vision model) to read pages with AI.");
+            throw new Error("Add an API key to read scanned or complex PDF pages with Vision mode.");
           }
-          if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model in Settings, or turn off “Vision mode”.");
+          if (!visionAvailable()) throw new Error("The selected provider can't read images. Pick a vision provider (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings, or turn off “Vision mode”.");
           const imgs: SourceImage[] = [];
           const all: (ParsedQuestion & { partial?: boolean })[] = [];
           for (let i = 0; i < pick.pages.length; i += 2) {
             const pages = pick.pages.slice(i, i + 2);
-            setBusy(`Reading pages ${pages[0]}–${pages[pages.length - 1]} with AI (${Math.min(i + 2, pick.pages.length)}/${pick.pages.length})…`);
+            setBusy(`${statusPrefix} pages ${pages[0]}–${pages[pages.length - 1]} with Vision (${Math.min(i + 2, pick.pages.length)}/${pick.pages.length})…`);
             const offset = imgs.length;
             for (const p of pages) imgs.push({ dataUrl: `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, label: `Page ${p}` });
             all.push(...(await transcribeImages(imgs.slice(offset).map((x) => toPart(x.dataUrl)), offset, pages[0])));
           }
           await finishParse(mergeAcrossBoundary(all), imgs);
+        };
+        if (pick.vision) {
+          await runPdfVision("Reading");
         } else {
           const stored = await getPageTexts(doc.id, pick.pages);
           const byPage = new Map(stored.map((t) => [t.page, t.text]));
@@ -193,25 +196,36 @@ export default function ImportPage() {
             parts.push(`[PDF page ${p}]\n${pageText}`);
           }
           const raw = parts.join("\n");
-          if (raw.replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length < 50 * pick.pages.length * 0.2)
-            throw new Error("These pages have almost no selectable text (scanned or image-only). Tick “Vision mode” to transcribe them.");
-          const { questions } = parseDocument(raw, keyText);
-          let extractedImages: ExtractedPdfImage[] = [];
-          if (extractPdfFigs && questions.length > 0) {
-            const rawImgs: ExtractedPdfImage[] = [];
-            for (let i = 0; i < pick.pages.length; i++) {
-              const p = pick.pages[i];
-              setBusy(`Extracting embedded figures from PDF page ${p} (${i + 1}/${pick.pages.length})…`);
-              try {
-                const found = await extractPdfPageImages(pdf, p);
-                rawImgs.push(...found);
-              } catch {
-                /* skip unreadable image objects on this page */
-              }
+          const sparseText = raw.replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length < 50 * pick.pages.length * 0.2;
+          if (sparseText) {
+            if (hasKey() && visionAvailable()) {
+              await runPdfVision("Scanned PDF detected — Vision reading");
+            } else {
+              throw new Error("These pages have almost no selectable text (scanned or image-only). Add an API key or tick “Vision mode” to transcribe them.");
             }
-            extractedImages = filterExtractedPdfImages(rawImgs, pick.pages.length);
+          } else {
+            const { questions } = parseDocument(raw, keyText);
+            if (!questions.length && hasKey() && visionAvailable()) {
+              await runPdfVision("Auto-switching to Vision mode for");
+            } else {
+              let extractedImages: ExtractedPdfImage[] = [];
+              if (extractPdfFigs && questions.length > 0) {
+                const rawImgs: ExtractedPdfImage[] = [];
+                for (let i = 0; i < pick.pages.length; i++) {
+                  const p = pick.pages[i];
+                  setBusy(`Extracting embedded figures from PDF page ${p} (${i + 1}/${pick.pages.length})…`);
+                  try {
+                    const found = await extractPdfPageImages(pdf, p);
+                    rawImgs.push(...found);
+                  } catch {
+                    /* skip unreadable image objects on this page */
+                  }
+                }
+                extractedImages = filterExtractedPdfImages(rawImgs, pick.pages.length);
+              }
+              await finishParse(questions, [], { docName: doc.name, images: extractedImages });
+            }
           }
-          await finishParse(questions, [], { docName: doc.name, images: extractedImages });
         }
       } else {
         setPdfSourceRef(undefined);
@@ -492,7 +506,7 @@ export default function ImportPage() {
               </label>
             )}
             <p className="text-xs text-app-muted">
-              Leave “Vision mode” off for digital PDFs (fast, $0, parses UWorld/AMBOSS systems, topics, objectives, answers &amp; images offline). Turn Vision mode on only for scanned/image-only PDFs.
+              Digital UWorld/AMBOSS/NBME PDFs parse offline at $0 (with embedded images). If a PDF is scanned or can&apos;t be parsed as text, Vision mode kicks in automatically when an API key is set — or tick Vision mode above to force AI page reading.
             </p>
           </div>
         )}

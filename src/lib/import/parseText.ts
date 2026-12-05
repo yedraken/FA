@@ -39,15 +39,26 @@ const FURNITURE: RegExp[] = [
   /^\s*(exam section|section)\s+\d+\s*:?\s*$/i,
   /^\s*time (remaining|spent|elapsed)\b/i,
   /^\s*(block|test) time\b/i,
-  /^\s*(mark|flag|previous|next|submit|lab values|calculator|notes|feedback|suspend|end block|full screen|tutorial|next question|previous question|show hint|key info|attending tip)\s*$/i,
+  /^\s*(mark|flag|previous|next|submit|lab values|labs|calculator|notes|feedback|suspend|end block|full screen|tutorial|next question|previous question|show hint|key info|attending tip|answer statistics|hide answer statistics|folder|show answer|question session|amboss|qbank|peer responses?|report an issue)\s*$/i,
   /^\s*(\d+%?\s*)?(answered correctly|peer response|difficulty)\s*$/i,
   /^\s*\d+\s*(secs?|mins?|seconds|minutes)\s*$/i,
   /^\s*version\s*$/i,
+  /^\s*[×✕✗✘x?+%©]\s*$/i,
 ];
 
-const UI_WORDS = /\b(previous|next|mark|lab values|calculator|notes|feedback|suspend|end block|tutorial|full screen)\b/gi;
+const UI_WORDS = /\b(previous|next|mark|lab values|labs|calculator|notes|feedback|suspend|end block|tutorial|full screen|key info|attending tip|answer statistics|folder|show hint|show answer)\b/gi;
 
 const TERMINATOR = /^\s*(the\s+)?(correct answer|answer|explanation|educational objective|bottom line|incorrect answers?|references?|subject|system|topic|copyright|choice [a-j] is|summary|learning objective)\b/i;
+
+/** Normalises Unicode circled Latin letters (option badges) to standard A./A format. */
+function normalizeCircledLetter(line: string): string {
+  const lead = line.match(/^(\s*[✓✔✗✘✕×•○●□■]?\s*)([\u24B6-\u24BF])(\s+)(.+\S)\s*$/);
+  if (lead) {
+    const letter = String.fromCharCode(65 + (lead[2].charCodeAt(0) - 0x24b6));
+    return `${lead[1]}${letter}. ${lead[4]}`;
+  }
+  return line.replace(/[\u24B6-\u24BF]/g, (ch) => String.fromCharCode(65 + (ch.charCodeAt(0) - 0x24b6)));
+}
 
 function cleanLines(raw: string): string[] {
   const lines = raw
@@ -55,7 +66,7 @@ function cleanLines(raw: string): string[] {
     .replace(/\u00a0/g, " ")
     .replace(/[\u2028\u2029]/g, "\n")
     .split("\n")
-    .map((l) => l.replace(/\s+$/g, ""));
+    .map((l) => normalizeCircledLetter(l).replace(/\s+$/g, ""));
   const out: string[] = [];
   for (const l of lines) {
     const pg = l.match(/^\s*\[PDF page (\d+)\]\s*$/i);
@@ -64,7 +75,7 @@ function cleanLines(raw: string): string[] {
       continue;
     }
     if (FURNITURE.some((r) => r.test(l))) continue;
-    if ((l.match(UI_WORDS)?.length ?? 0) >= 3) continue; // a toolbar row captured from a screenshot/PDF print
+    if ((l.match(UI_WORDS)?.length ?? 0) >= 3) continue; // a toolbar row captured from a screenshot/PDF print (NBME/UWorld/AMBOSS)
     // Normalise boundary markers ("Question 1 of 40", "Item 3 of 50", "Question 1", "Question #2:")
     const item = l.match(/^\s*(?:exam section\s*\d+\s*:\s*)?(?:item|question)\s+#?(\d{1,3})(?:\s+of\s+\d{1,3}\b.*|\s*[:.]?\s*)$/i);
     if (item) {
@@ -144,16 +155,22 @@ function splitQuestions(lines: string[]): Chunk[] {
   return chunks;
 }
 
-// Handles A. ..., A) ..., ✓ B. ... (54%), ✕ C. ... (12%)
+// Handles A. ..., A) ..., (A) ..., ✓ B. ... (54%), ✕ C. ... (12%)
 const OPTION_RE = /^\s*([✓✔✗✘✕×•○●□■]?)\s*\(?([A-J])\s*[.):]\s+(.*\S)?\s*$/;
+
+// Handles AMBOSS circled-badge PDF/copy exports:
+//   "A\tStasis of blood flow ×"  or  "A   Stasis of blood flow"  or standalone "A" on its own line
+const AMBOSS_OPTION_RE = /^\s*([✓✔✗✘✕×•○●□■]?)\s*\(?([A-J])\)?(?:(?:\t+|\s{2,})(.+\S)|\s*)$/;
 
 function stripChoiceDecorations(text: string): { clean: string; markedCorrect: boolean } {
   let s = text.trim();
   let markedCorrect = false;
-  // Iteratively strip trailing peer percentages "(42%)" and "(Correct)" / "✓" markers in any order
-  for (let pass = 0; pass < 3; pass++) {
+  // Iteratively strip trailing AMBOSS strikeout icons (× / ✕ / ✗), peer percentages "(42%)" or "42%", and "(Correct)" / "✓" markers in any order
+  for (let pass = 0; pass < 4; pass++) {
     const before = s;
+    s = s.replace(/\s+[×✕✗✘]\s*$/, "").trim();
     s = s.replace(/\s*\(\s*\d{1,3}\s*%\s*\)\s*$/, "").trim();
+    s = s.replace(/\s+\d{1,3}\s*%\s*$/, "").trim();
     if (/\(\s*correct(?:\s+answer)?\s*\)\s*$/i.test(s) || /\[\s*correct\s*\]\s*$/i.test(s) || /[✓✔]\s*$/.test(s)) {
       markedCorrect = true;
       s = s.replace(/\s*(?:\(\s*correct(?:\s+answer)?\s*\)|\[\s*correct\s*\]|[✓✔])\s*$/i, "").trim();
@@ -163,18 +180,22 @@ function stripChoiceDecorations(text: string): { clean: string; markedCorrect: b
   return { clean: s, markedCorrect };
 }
 
-/** Finds the last run of option lines A, B, C… in sequence. */
-function findOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string } | null {
+/** Finds the last run of option lines A, B, C… in sequence (standard A./A)/(A) or AMBOSS bare-badge format). */
+function findOptionsWithRe(
+  lines: string[],
+  re: RegExp,
+  minChoices: number,
+): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string } | null {
   let best: { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string } | null = null;
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(OPTION_RE);
+    const m = lines[i].match(re);
     if (!m || m[2] !== "A") continue;
     const first = stripChoiceDecorations(m[3] ?? "");
     let markedCorrect: string | undefined = /[✓✔]/.test(m[1] ?? "") || first.markedCorrect ? "A" : undefined;
     const choices: { id: string; text: string }[] = [{ id: "A", text: first.clean }];
     let j = i + 1;
     for (; j < lines.length; j++) {
-      const n = lines[j].match(OPTION_RE);
+      const n = lines[j].match(re);
       const expected = LETTERS[choices.length];
       if (n && n[2] === expected) {
         const parsed = stripChoiceDecorations(n[3] ?? "");
@@ -185,21 +206,27 @@ function findOptions(lines: string[]): { startLine: number; endLine: number; cho
       if (!lines[j].trim()) {
         // blank line: options may continue after it
         const next = lines.slice(j + 1).find((x) => x.trim());
-        const nm = next?.match(OPTION_RE);
+        const nm = next?.match(re);
         if (nm && nm[2] === LETTERS[choices.length]) continue;
         break;
       }
       if (TERMINATOR.test(lines[j]) || lines[j].startsWith("@@")) break;
       if (n) break; // out-of-order letter
-      // continuation of the previous option (wrapped line)
+      // continuation of the previous option (wrapped line or AMBOSS split-line badge where text sits below the letter)
       const cont = stripChoiceDecorations(lines[j].trim());
       if (!markedCorrect && cont.markedCorrect) markedCorrect = choices[choices.length - 1].id;
-      choices[choices.length - 1].text = `${choices[choices.length - 1].text} ${cont.clean}`.trim();
+      if (cont.clean) choices[choices.length - 1].text = `${choices[choices.length - 1].text} ${cont.clean}`.trim();
     }
-    if (choices.length >= 2 && (!best || i > best.startLine)) best = { startLine: i, endLine: j, choices, markedCorrect };
+    if (choices.length >= minChoices && choices.every((c) => c.text.length > 0) && (!best || i > best.startLine)) {
+      best = { startLine: i, endLine: j, choices, markedCorrect };
+    }
     i = j - 1;
   }
   return best;
+}
+
+function findOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string } | null {
+  return findOptionsWithRe(lines, OPTION_RE, 2) ?? findOptionsWithRe(lines, AMBOSS_OPTION_RE, 3);
 }
 
 /** Splits "A) foo B) bar C) baz" written on one line into options. */

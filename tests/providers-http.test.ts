@@ -75,12 +75,13 @@ test("DeepSeek / OpenAI-compatible providers use their base URL, max_tokens and 
     return { choices: [{ message: { content: '<think>hmm</think>{"ok":true}' }, finish_reason: "stop" }] };
   });
   try {
-    const r = await callJson<{ ok: boolean }>({ provider: "deepseek", model: "deepseek-flash", apiKey: "k" }, { system: "S", prompt: "P JSON", maxTokens: 16000 });
+    const r = await callJson<{ ok: boolean }>({ provider: "deepseek", model: "deepseek-flash", apiKey: "k" }, { system: "S", prompt: "P JSON", maxTokens: 16000, images: img });
     assert.equal(r.ok, true);
     assert.equal(seen.url, "https://api.deepseek.com/chat/completions");
     assert.equal(seen.body.max_tokens, 8192); // clamped to the provider limit
     assert.equal(seen.body.max_completion_tokens, undefined);
     assert.equal(seen.body.response_format.type, "json_object");
+    assert.equal(seen.body.messages[1].content[1].image_url.url, "data:image/png;base64,AAAA");
     await callJson({ provider: "custom", model: "m", apiKey: "", baseUrl: "http://192.168.1.5:1234/v1/" }, { system: "S", prompt: "P JSON" });
     assert.equal(seen.url, "http://192.168.1.5:1234/v1/chat/completions");
     assert.equal(seen.headers.authorization, undefined);
@@ -91,7 +92,7 @@ test("DeepSeek / OpenAI-compatible providers use their base URL, max_tokens and 
 
 test("text-only providers refuse images with a clear message", async () => {
   await assert.rejects(
-    callJson({ provider: "deepseek", model: "deepseek-flash", apiKey: "k" }, { system: "S", prompt: "P", images: img }),
+    callJson({ provider: "groq", model: "llama-3.3-70b-versatile", apiKey: "k" }, { system: "S", prompt: "P", images: img }),
     /can't read images/,
   );
 });

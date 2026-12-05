@@ -9,10 +9,10 @@ import { examRules } from "./step2Prompts";
 export const VISION_IMPORT_SYSTEM = `You transcribe USMLE-style multiple-choice questions from screenshots or scanned pages (NBME self-assessments, USMLE Free 120, NBME shelf/CMS forms, UWorld, AMBOSS and similar banks).
 
 Rules:
-- Transcribe VERBATIM. Do not paraphrase, fix, shorten, summarise or "improve" anything. Keep units, lab values, punctuation and line breaks of tables.
-- Ignore everything that is not question content: app toolbars, timers, "Item 3 of 40", "Question Id", Mark/Next/Previous buttons, percent-correct banners, user highlights, strike-throughs, handwriting, cursor, watermarks, page numbers.
+- Transcribe VERBATIM into clean NBME/UWorld exam format (vignette stem, bolded lead-in question, plain A–J choices). Do not paraphrase, fix, shorten, summarise or "improve" anything. Keep units, lab values, punctuation and line breaks of tables.
+- Ignore everything that is not question content: app toolbars, timers, "Item 3 of 40", "Question Id", Mark/Next/Previous buttons, AMBOSS action bars ("KEY INFO", "LABS", "ATTENDING TIP", "ANSWER STATISTICS", "FOLDER", "FEEDBACK"), per-option "×" strike-out icons, percent-correct / peer-statistics bars, user highlights, strike-throughs, handwriting, cursor, watermarks, page numbers.
 - A stem's lab table becomes plain lines like "Hemoglobin 10.2 g/dL".
-- Options: keep the original letters (A, B, C…). Up to 10 options (A–J). Do not reorder.
+- Options: keep the original letters (A, B, C… up to J — including AMBOSS circled badges Ⓐ–Ⓙ). Do not include trailing "×" icons or peer percentages in option text. Do not reorder.
 - If the image shows the answer (a review/explanation screen, a check mark, "Correct answer: C", a highlighted correct option, an answer key), set "correct". Do NOT guess the answer yourself — if it isn't shown, leave "correct" empty.
 - If an explanation / educational objective is visible, transcribe it into "explanation" verbatim (markdown allowed for its tables/bullets).
 - Figures (ECG, X-ray, CT, histology, gross photo, graph, pedigree, diagram, table rendered as an image): add an entry to "figures" with the 0-based image index and a TIGHT normalised bounding box [x0, y0, x1, y1] (0–1, origin top-left) around the figure only — no surrounding text or UI.
