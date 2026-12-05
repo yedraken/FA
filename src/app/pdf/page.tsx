@@ -31,6 +31,7 @@ export default function PdfLibraryPage() {
   const [indexing, setIndexing] = useState<{ done: number; total: number } | null>(null);
   const [offsetDraft, setOffsetDraft] = useState("");
   const [confirmDel, setConfirmDel] = useState<DocMeta | null>(null);
+  const [originHint, setOriginHint] = useState<string | null>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
   const [viewerW, setViewerW] = useState(760);
 
@@ -47,10 +48,12 @@ export default function PdfLibraryPage() {
       const params = new URLSearchParams(window.location.search);
       const want = params.get("doc");
       const p = Number(params.get("page"));
+      const qParam = params.get("q")?.trim();
+      if (qParam) setOriginHint(qParam);
       const first = d.find((x) => x.id === want) ?? d[0];
       if (first) {
         setDocId(first.id);
-        if (p > 0) setPage(p);
+        if (p > 0) setPage(Math.min(first.pageCount, p));
       }
     })();
   }, [refresh]);
@@ -177,6 +180,27 @@ export default function PdfLibraryPage() {
               Remove
             </button>
           </div>
+
+          {originHint && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-app-border bg-app-accent-soft px-4 py-2 text-sm text-app-accent">
+              <span className="min-w-0 flex-1 truncate">
+                Opened from question · <strong>{originHint}</strong>
+              </span>
+              <button
+                type="button"
+                className={`${btn.primary} py-1 text-xs`}
+                onClick={() => {
+                  setQuery(originHint);
+                  setSubmitted(originHint);
+                }}
+              >
+                Search in PDF
+              </button>
+              <button type="button" className="px-1.5 text-app-muted hover:text-app-text" aria-label="Dismiss hint" onClick={() => setOriginHint(null)}>
+                ×
+              </button>
+            </div>
+          )}
 
           <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
             {/* Search + selection */}

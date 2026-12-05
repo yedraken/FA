@@ -96,6 +96,7 @@ You are a USMLE Step 2 CK content analyst. Step 2 CK notes come from anywhere �
 Rules:
 - Be exhaustive; keep exact numbers, drugs, tests and cutoffs. Each item's "fact" is 1–2 concise sentences a question writer can use without the source; never repeat the same node in multiple buckets.
 - "title" ≤ 10 words, e.g. "Unstable ruptured ectopic → straight to surgery".
+- When "[PDF page N]" markers appear, include "page": N (integer) on each extracted item; omit if absent.
 - discipline is one of: ${DISCIPLINES.join(", ")}.
 - system is one of: ${STEP2_SYSTEMS.join(", ")}.
 - If images are attached (algorithms, tables), follow every arrow/branch and row.
@@ -105,10 +106,10 @@ Output JSON shape:
 {
   "sourceTitle": "short title, e.g. 'GI bleeding — Inner Circle + AMBOSS algorithm'",
   "system": "<dominant system>",
-  "management": [{ "title": "", "fact": "", "discipline": "", "system": "" }],
-  "mimics": [{ "title": "", "fact": "", "discipline": "", "system": "" }],
-  "contraindications": [{ "title": "", "fact": "", "discipline": "", "system": "" }],
-  "thresholds": [{ "title": "", "fact": "", "discipline": "", "system": "" }]
+  "management": [{ "title": "", "fact": "", "discipline": "", "system": "", "page": 14 }],
+  "mimics": [{ "title": "", "fact": "", "discipline": "", "system": "", "page": 14 }],
+  "contraindications": [{ "title": "", "fact": "", "discipline": "", "system": "", "page": 14 }],
+  "thresholds": [{ "title": "", "fact": "", "discipline": "", "system": "", "page": 14 }]
 }
 ${JSON_ONLY}
 `.trim();

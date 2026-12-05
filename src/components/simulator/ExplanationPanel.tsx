@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { QuestionNotes } from "@/components/notes/QuestionNotes";
 import { Markdown } from "@/components/ui/Markdown";
+import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { CLINICAL_PIVOTS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { FACT_KIND_META, IMPORT_SOURCE_LABELS, examOf, isImported } from "@/lib/types";
 import type { Question } from "@/lib/types";
@@ -31,6 +33,8 @@ export function ExplanationPanel({
   explainState?: { busy: boolean; error?: string };
 }) {
   const [showSource, setShowSource] = useState(false);
+  const [fcOpen, setFcOpen] = useState(false);
+  const [fcToast, setFcToast] = useState<string | null>(null);
   const [count, setCount] = useState(3);
   const step2 = examOf(q) === "step2ck";
   const [pivot, setPivot] = useState<string>(CLINICAL_PIVOTS[0]);
@@ -120,15 +124,23 @@ export function ExplanationPanel({
           </div>
         )}
         <div className="rounded-md border border-ex-border">
-          <button className="flex w-full items-center justify-between px-4 py-2 text-left text-sm font-semibold" onClick={() => setShowSource((v) => !v)}>
-            <span>{imported ? "Source" : step2 ? "Decision rule / source" : "First Aid source anchor"} · {ex.faFactTag || q.sourceFact.title}</span>
-            <span>{showSource ? "▴" : "▾"}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-sm">
+            <button type="button" className="flex min-w-48 flex-1 items-center justify-between text-left font-semibold" onClick={() => setShowSource((v) => !v)}>
+              <span>{imported ? "Source" : step2 ? "Decision rule / source" : "First Aid source anchor"} · {ex.faFactTag || q.sourceFact.title}</span>
+              <span className="ml-2">{showSource ? "▴" : "▾"}</span>
+            </button>
+            <SourceAnchorLink sourceRef={q.sourceFact.ref} titleHint={ex.faFactTag || q.sourceFact.title} compact />
+          </div>
           {showSource && (
-            <div className="border-t border-ex-border px-4 py-3 text-sm">
+            <div className="space-y-2 border-t border-ex-border px-4 py-3 text-sm">
               <div className="font-semibold">{q.sourceFact.title}</div>
-              {q.sourceFact.fact && <p className="mt-1 text-ex-muted">{imported ? `Topic: ${q.sourceFact.fact}` : q.sourceFact.fact}</p>}
-              {imported && <p className="mt-1 text-xs text-ex-muted">Imported content stays on this device (and in your backups).</p>}
+              {q.sourceFact.fact && <p className="text-ex-muted">{imported ? `Topic: ${q.sourceFact.fact}` : q.sourceFact.fact}</p>}
+              {q.sourceFact.ref?.excerpt && (
+                <blockquote className="rounded border-l-4 border-app-accent bg-ex-panel px-3 py-2 text-xs italic text-ex-muted">
+                  “{q.sourceFact.ref.excerpt}”
+                </blockquote>
+              )}
+              {imported && <p className="text-xs text-ex-muted">Imported content stays on this device (and in your backups).</p>}
             </div>
           )}
         </div>
@@ -198,9 +210,13 @@ export function ExplanationPanel({
           <button onClick={onOpenTutor} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
             🎓 Debrief with tutor
           </button>
+          <button onClick={() => setFcOpen(true)} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
+            Make key-fact flashcards
+          </button>
           <button onClick={onAddToDeck} disabled={inDeck} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95 disabled:opacity-60">
             {inDeck ? "✓ In review deck" : "Add to review deck"}
           </button>
+          {fcToast && <span className="text-sm font-medium text-green-700 dark:text-green-400">✓ {fcToast}</span>}
           {similarState.busy && <span className="text-sm text-ex-muted">Writing {similarState.count ?? 1} new item(s) from fresh angles…</span>}
           {similarState.error && <span className="text-sm text-red-600">{similarState.error}</span>}
           {similarState.blockId && !similarState.busy && (
@@ -224,6 +240,16 @@ export function ExplanationPanel({
         )}
         <QuestionNotes q={q} />
       </div>
+      <FlashcardMaker
+        open={fcOpen}
+        q={q}
+        missedChoiceId={selected && selected !== q.correctChoiceId ? selected : undefined}
+        onClose={() => setFcOpen(false)}
+        onDone={(n) => {
+          setFcToast(`Added ${n} key-fact card${n === 1 ? "" : "s"} to Review`);
+          setTimeout(() => setFcToast(null), 3500);
+        }}
+      />
     </section>
   );
 }

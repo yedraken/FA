@@ -181,7 +181,11 @@ function finalize(
     choices: sorted.choices,
     correctChoiceId: sorted.correctChoiceId,
     explanation: { ...sorted.explanation, faFactTag: sorted.explanation.faFactTag || fact.title },
-    sourceFact: { title: topicTitle.slice(0, 140), fact: synthetic ? sorted.explanation.educationalObjective : fact.fact },
+    sourceFact: {
+      title: topicTitle.slice(0, 140),
+      fact: synthetic ? sorted.explanation.educationalObjective : fact.fact,
+      ...(fact.sourceRef ? { ref: fact.sourceRef } : {}),
+    },
     qualityFlags: flags,
     exam,
     ...(step2 && plan.task ? { physicianTask: plan.task } : {}),
@@ -310,6 +314,7 @@ export async function runSimilar(
     selected: true,
     starred: true,
     ...(q.discipline ? { discipline: q.discipline } : {}),
+    ...(q.sourceFact.ref ? { sourceRef: q.sourceFact.ref } : {}),
   };
   const baseFormat: ItemFormat = q.format === "ehr" ? "vignette" : q.format;
   const altFormats: ItemFormat[] =

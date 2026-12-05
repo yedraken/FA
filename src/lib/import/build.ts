@@ -1,6 +1,6 @@
 // Turns reviewed parsed questions into Question records + figure assets + blocks.
 
-import type { Asset, Block, BlockSection, Exam, GraphSpec, ImportSourceKind, Question, QuestionImage } from "../types";
+import type { Asset, Block, BlockSection, Exam, GraphSpec, ImportSourceKind, Question, QuestionImage, SourceRef } from "../types";
 import { IMPORT_SOURCE_LABELS } from "../types";
 import { uid } from "../util/id";
 import type { ParsedQuestion } from "./parseText";
@@ -56,6 +56,7 @@ export interface ImportMeta {
   source: ImportSourceKind;
   form: string;
   exam: Exam;
+  sourceRef?: SourceRef;
 }
 
 export function buildImported(drafts: DraftQuestion[], meta: ImportMeta, blockId: string): { questions: Question[]; assets: Asset[] } {
@@ -96,7 +97,11 @@ export function buildImported(drafts: DraftQuestion[], meta: ImportMeta, blockId
         educationalObjective: objective,
         faFactTag: "",
       },
-      sourceFact: { title: `${IMPORT_SOURCE_LABELS[meta.source]}${meta.form ? ` · ${meta.form}` : ""}${d.number ? ` #${d.number}` : ""}`, fact: "" },
+      sourceFact: {
+        title: `${IMPORT_SOURCE_LABELS[meta.source]}${meta.form ? ` · ${meta.form}` : ""}${d.number ? ` #${d.number}` : ""}`,
+        fact: "",
+        ...(meta.sourceRef ? { ref: meta.sourceRef } : {}),
+      },
       qualityFlags: [],
       exam: meta.exam,
       origin: "imported",

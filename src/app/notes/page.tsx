@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { Markdown } from "@/components/ui/Markdown";
+import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { getAll } from "@/lib/db/qbankDb";
 import { NOTES_CHANGED_EVENT, allNotes, createNote, deleteFlashcard, deleteNote, updateFlashcard, updateNote } from "@/lib/notes";
 import { formatInterval } from "@/lib/srs/fsrs";
-import type { Flashcard, Note, Question, SrsCard } from "@/lib/types";
+import { FLASHCARD_TIERS, type Flashcard, type FlashcardTier, type Note, type Question, type SrsCard } from "@/lib/types";
 
 type Filter = "all" | "starred" | "user" | "tutor" | "insight";
 const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight" };
@@ -219,18 +220,32 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
   const [edit, setEdit] = useState(false);
   const [front, setFront] = useState(f.front);
   const [back, setBack] = useState(f.back);
+  const [tier, setTier] = useState<FlashcardTier>(f.tier ?? "key_fact");
   const dueIn = c ? c.due - Date.now() : 0;
+  const tierMeta = FLASHCARD_TIERS.find((t) => t.id === (f.tier ?? "key_fact"));
   return (
     <div className={`${card} p-4 text-sm`}>
       {edit ? (
         <div className="space-y-2">
+          <select
+            className={`${inputBase} w-auto py-1 text-xs font-medium`}
+            value={tier}
+            aria-label="Flashcard tier"
+            onChange={(e) => setTier(e.target.value as FlashcardTier)}
+          >
+            {FLASHCARD_TIERS.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
           <textarea className={`${input} min-h-16`} value={front} onChange={(e) => setFront(e.target.value)} />
           <textarea className={`${input} min-h-16`} value={back} onChange={(e) => setBack(e.target.value)} />
           <div className="flex gap-2">
             <button
               className={btn.primary}
               onClick={async () => {
-                await updateFlashcard(f, { front, back });
+                await updateFlashcard(f, { front, back, tier });
                 setEdit(false);
               }}
             >
@@ -243,13 +258,19 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
         </div>
       ) : (
         <>
+          <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{tierMeta?.short ?? "Key Fact"}</span>
+            {f.system && <span className="text-app-muted">{f.system}</span>}
+          </div>
           <div className="font-medium">{f.front}</div>
           <div className="mt-1 border-t border-app-border pt-1 text-app-muted">{f.back}</div>
+          {f.context && <div className="mt-1 text-xs italic text-app-muted">{f.context}</div>}
         </>
       )}
-      <div className="mt-2 flex items-center gap-2 text-xs text-app-muted">
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-app-muted">
         {c && <span>{c.state} · {dueIn <= 0 ? "due now" : `due in ${formatInterval(dueIn)}`}</span>}
         {f.topic && <span className="truncate">· {f.topic}</span>}
+        <SourceAnchorLink sourceRef={f.sourceRef} titleHint={f.topic} compact />
         <span className="flex-1" />
         <button className="hover:text-app-text" onClick={() => setEdit(true)}>
           Edit

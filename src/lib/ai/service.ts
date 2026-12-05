@@ -1,15 +1,36 @@
 // Client-side facade over the AI pipeline. Every call uses the provider/key from Settings.
 
-import type { BlockSettings, Exam, ExtractedFact, MediaItem, Question } from "../types";
+import type { BlockSettings, Exam, ExtractedFact, FlashcardTier, MediaItem, Question } from "../types";
 import { allocateSlots } from "./blueprint";
 import { activeAiConfig, tutorAiConfig } from "./client";
 import { runBlueprint, runExtraction, runSimilar, runTopicPlan, writeItem, type WrittenItem } from "./pipeline";
 import { callJson, callText, effectiveMaxOutput, PROVIDERS, type ChatMessage, type ImagePart } from "./providers";
-import { FLASHCARD_SYSTEM, INSIGHT_SYSTEM, flashcardPrompt, tutorSystem, type TutorStudentState } from "./prompts/tutor";
+import {
+  FLASHCARD_SYSTEM,
+  INSIGHT_SYSTEM,
+  QUESTION_FLASHCARD_SYSTEM,
+  flashcardPrompt,
+  questionFlashcardPrompt,
+  tutorSystem,
+  type TutorStudentState,
+} from "./prompts/tutor";
 import type { BlueprintPlan, ExtractionResult } from "./schemas";
 import type { AiConfig } from "../types";
 
 export type { WrittenItem };
+
+const VALID_TIERS: FlashcardTier[] = ["big_picture", "key_fact", "discriminator", "detail"];
+function coerceTier(raw: unknown): FlashcardTier {
+  const s = String(raw ?? "").toLowerCase().trim();
+  return VALID_TIERS.includes(s as FlashcardTier) ? (s as FlashcardTier) : "key_fact";
+}
+
+export interface DraftFlashcard {
+  front: string;
+  back: string;
+  tier?: FlashcardTier;
+  context?: string;
+}
 
 export async function testConnection(cfg: AiConfig): Promise<{ ok: boolean; ms: number }> {
   const t0 = Date.now();
@@ -84,13 +105,42 @@ export async function extractInsights(q: Question, messages: ChatMessage[]): Pro
   return (out.insights ?? []).filter((i) => i.title && i.text).map((i) => ({ title: String(i.title), text: String(i.text) }));
 }
 
-export async function makeFlashcards(title: string, text: string, q?: Question): Promise<{ front: string; back: string }[]> {
-  const out = await callJson<{ cards?: { front?: string; back?: string }[] }>(tutorAiConfig(), {
+export async function makeFlashcards(title: string, text: string, q?: Question): Promise<DraftFlashcard[]> {
+  const out = await callJson<{ cards?: { front?: string; back?: string; tier?: string; context?: string }[] }>(tutorAiConfig(), {
     system: FLASHCARD_SYSTEM,
     prompt: flashcardPrompt(title, text, q),
     maxTokens: 4096,
     thinkingBudget: 512,
     reasoningEffort: "low",
   });
-  return (out.cards ?? []).filter((c) => c.front && c.back).map((c) => ({ front: String(c.front), back: String(c.back) }));
+  return (out.cards ?? [])
+    .filter((c) => c.front && c.back)
+    .map((c) => ({
+      front: String(c.front),
+      back: String(c.back),
+      tier: coerceTier(c.tier),
+      ...(c.context ? { context: String(c.context).trim() } : {}),
+    }));
+}
+
+export async function makeQuestionFlashcards(
+  q: Question,
+  opts?: { missedChoiceId?: string; tiers?: FlashcardTier[]; signal?: AbortSignal },
+): Promise<DraftFlashcard[]> {
+  const out = await callJson<{ cards?: { front?: string; back?: string; tier?: string; context?: string }[] }>(tutorAiConfig(), {
+    system: QUESTION_FLASHCARD_SYSTEM,
+    prompt: questionFlashcardPrompt(q, opts),
+    maxTokens: 4096,
+    thinkingBudget: 1024,
+    reasoningEffort: "low",
+    signal: opts?.signal,
+  });
+  return (out.cards ?? [])
+    .filter((c) => c.front && c.back)
+    .map((c) => ({
+      front: String(c.front),
+      back: String(c.back),
+      tier: coerceTier(c.tier),
+      ...(c.context ? { context: String(c.context).trim() } : {}),
+    }));
 }

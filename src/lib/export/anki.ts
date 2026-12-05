@@ -2,6 +2,7 @@
 // Anki recomputes scheduling on import with its own FSRS settings; memory state cannot be imported via text.
 
 import type { Flashcard, Question, SrsCard } from "../types";
+import { formatSourceRefLabel } from "../util/sourceRef";
 
 const esc = (s: string) =>
   s
@@ -67,6 +68,7 @@ export function buildAnkiTsv(
       .filter(Boolean)
       .join(" ");
     const why = missed ? q.explanation.choiceBreakdown.find((b) => b.choiceId === missed.id)?.text : undefined;
+    const srcLabel = formatSourceRefLabel(q.sourceFact.ref);
 
     const stim = q.stimulus ? `<b>${esc(q.stimulus.title)}</b><br>${mdLite(q.stimulus.markdown)}<br><br>` : "";
     const front = `${stim}${stemHtml(q)}<br><br><b>${esc(q.leadIn)}</b><br><br>${choicesHtml(q)}`;
@@ -78,7 +80,7 @@ export function buildAnkiTsv(
         : q.sourceExplanation
           ? mdLite(q.sourceExplanation.slice(0, 600))
           : "",
-      `<i>${q.exam === "step2ck" ? "Rule" : "First Aid"}: ${esc(q.explanation.faFactTag || q.sourceFact.title)}</i>`,
+      `<i>${q.exam === "step2ck" ? "Rule" : "First Aid"}: ${esc(q.explanation.faFactTag || q.sourceFact.title)}${srcLabel ? ` (${esc(srcLabel)})` : ""}</i>`,
     ]
       .filter(Boolean)
       .join("<br><br>");
@@ -97,8 +99,20 @@ export function buildAnkiTsv(
     }
   }
   for (const fc of flashcards) {
-    const tags = ["usmle-qbank", "flashcard", ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : [])].join(" ");
-    lines.push([mdLite(fc.front), mdLite(fc.back), tags].join("\t"));
+    const fcSrc = formatSourceRefLabel(fc.sourceRef);
+    const backParts = [
+      mdLite(fc.back),
+      fc.context ? `<i>Hook: ${mdLite(fc.context)}</i>` : "",
+      fcSrc ? `<i>Source: ${esc(fcSrc)}</i>` : "",
+    ].filter(Boolean);
+    const tags = [
+      "usmle-qbank",
+      "flashcard",
+      ...(fc.tier ? [`tier::${fc.tier}`] : []),
+      ...(fc.system ? [tag(fc.system)] : []),
+      ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : []),
+    ].join(" ");
+    lines.push([mdLite(fc.front), backParts.join("<br><br>"), tags].join("\t"));
   }
   return lines.join("\n") + "\n";
 }

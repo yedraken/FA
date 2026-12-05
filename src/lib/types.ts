@@ -91,6 +91,25 @@ export const STEP2_SYSTEMS = [
 
 export type OrganSystem = (typeof ORGAN_SYSTEMS)[number] | (typeof STEP2_SYSTEMS)[number];
 
+export interface SourceRef {
+  docId?: string;
+  docName?: string;
+  pdfPage?: number;
+  printedPage?: number;
+  sourceId?: string;
+  label?: string;
+  excerpt?: string;
+}
+
+export type FlashcardTier = "big_picture" | "key_fact" | "discriminator" | "detail";
+
+export const FLASHCARD_TIERS: { id: FlashcardTier; label: string; short: string; hint: string }[] = [
+  { id: "big_picture", label: "Big Picture", short: "Big Picture", hint: "Core mechanism, clinical principle, or management rule" },
+  { id: "key_fact", label: "Key Fact", short: "Key Fact", hint: "High-yield atomic takeaway or classic presentation" },
+  { id: "discriminator", label: "Discriminator", short: "Vs Mimic", hint: "What separates the answer from the trap you picked" },
+  { id: "detail", label: "Fine Detail", short: "Detail", hint: "Specific enzyme, gene, receptor, stain, cutoff, or toxicity" },
+];
+
 /** One testable item mined from First Aid in Stage 1. */
 export interface ExtractedFact {
   id: string;
@@ -106,6 +125,8 @@ export interface ExtractedFact {
   discipline?: Discipline;
   /** Where it came from (source tray label) */
   sourceLabel?: string;
+  /** Structured provenance link back to PDF page or saved source excerpt */
+  sourceRef?: SourceRef;
 }
 
 export type ItemStyle = "uworld" | "free120";
@@ -163,7 +184,7 @@ export interface Question {
   choices: Choice[];
   correctChoiceId: string;
   explanation: Explanation;
-  sourceFact: { title: string; fact: string };
+  sourceFact: { title: string; fact: string; ref?: SourceRef };
   qualityFlags: string[];
   /** Missing on items created before Step 2 CK support → treat as Step 1 */
   exam?: Exam;
@@ -457,6 +478,10 @@ export interface Flashcard {
   id: string;
   front: string;
   back: string;
+  tier?: FlashcardTier;
+  context?: string;
+  system?: OrganSystem;
+  sourceRef?: SourceRef;
   noteId?: string;
   questionId?: string;
   topic?: string;

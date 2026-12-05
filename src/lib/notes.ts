@@ -1,7 +1,7 @@
 // Notes, saved tutor insights and flashcards. Flashcards are reviewed in the same FSRS deck as missed questions.
 
 import { deleteOne, getAll, getByIndex, getOne, putOne } from "./db/qbankDb";
-import type { Flashcard, Note, Question, SrsCard } from "./types";
+import type { Flashcard, FlashcardTier, Note, OrganSystem, Question, SourceRef, SrsCard } from "./types";
 import { uid } from "./util/id";
 import { newCard } from "./srs/fsrs";
 
@@ -56,8 +56,90 @@ export async function allNotes(): Promise<Note[]> {
   return (await getAll("notes")).sort((a, b) => Number(b.starred) - Number(a.starred) || b.updatedAt - a.updatedAt);
 }
 
+export interface DraftedCard {
+  front: string;
+  back: string;
+  tier?: FlashcardTier;
+  context?: string;
+}
+
+/** Deterministic $0-API flashcard extractor from a question's objective, source fact, and missed distractor. */
+export function quickDraftQuestionFlashcards(q: Question, missedChoiceId?: string, tiers?: FlashcardTier[]): DraftedCard[] {
+  const want = new Set<FlashcardTier>(tiers?.length ? tiers : ["big_picture", "key_fact", "discriminator", "detail"]);
+  const topic = q.explanation.faFactTag?.trim() || q.sourceFact.title || q.system;
+  const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId);
+  const correctText =
+    q.format === "arrow" && correctChoice?.cells?.length ? correctChoice.cells.join(" / ") : correctChoice?.text ?? q.correctChoiceId;
+
+  const out: DraftedCard[] = [];
+  const obj = q.explanation.educationalObjective?.trim();
+
+  if (want.has("big_picture") && (obj || q.sourceFact.fact)) {
+    out.push({
+      tier: "big_picture",
+      front: `Core principle — ${topic}: what overarching mechanism or management rule decides this case?`,
+      back: obj || q.sourceFact.fact,
+      context: `Big picture · ${q.system}`,
+    });
+  }
+
+  if (want.has("discriminator")) {
+    const wrongId =
+      missedChoiceId && missedChoiceId !== q.correctChoiceId
+        ? missedChoiceId
+        : q.explanation.choiceBreakdown.find((b) => b.choiceId !== q.correctChoiceId)?.choiceId;
+    const wrongChoice = wrongId ? q.choices.find((c) => c.id === wrongId) : undefined;
+    const wrongText =
+      q.format === "arrow" && wrongChoice?.cells?.length ? wrongChoice.cells.join(" / ") : wrongChoice?.text;
+    const whyWrong = wrongId ? q.explanation.choiceBreakdown.find((b) => b.choiceId === wrongId)?.text : undefined;
+    if (correctText && wrongText && wrongText !== correctText) {
+      out.push({
+        tier: "discriminator",
+        front: `${topic}: what discriminates **${correctText}** from **${wrongText}**?`,
+        back: whyWrong ? `**${correctText}** applies here. ${whyWrong}` : `Choose **${correctText}** rather than **${wrongText}**${obj ? ` — ${obj}` : "."}`,
+        context:
+          missedChoiceId && missedChoiceId !== q.correctChoiceId
+            ? `Missed trap (you chose ${missedChoiceId})`
+            : "Closest differential discriminator",
+      });
+    }
+  }
+
+  if (want.has("key_fact") && q.sourceFact.fact?.trim()) {
+    out.push({
+      tier: "key_fact",
+      front: `Key takeaway (${q.sourceFact.title || topic}): what essential relationship must you recall?`,
+      back: q.sourceFact.fact.trim(),
+      context: q.explanation.faFactTag ? `Source tag: ${q.explanation.faFactTag}` : undefined,
+    });
+  }
+
+  if (want.has("detail") && correctText) {
+    const firstCompareRow = q.explanation.comparisonTable
+      ?.split("\n")
+      .map((r) => r.trim())
+      .filter((r) => r.startsWith("|") && !/^[\s|:-]+$/.test(r))[2];
+    const detailBack = firstCompareRow
+      ? `**${correctText}** (${firstCompareRow.replace(/^\|+|\|+$/g, "").replace(/\s*\|\s*/g, " · ")})`
+      : obj
+        ? `**${correctText}** — ${obj}`
+        : `**${correctText}**`;
+    out.push({
+      tier: "detail",
+      front: `Fine detail (${topic}): ${q.leadIn || `what specific finding points to ${correctText}?`}`,
+      back: detailBack,
+      context: `${q.system}${q.yieldTag ? ` · ${q.yieldTag}` : ""}`,
+    });
+  }
+
+  return out;
+}
+
 /** Saves flashcards and schedules each as a new FSRS card. */
-export async function addFlashcards(cards: { front: string; back: string }[], from: { note?: Note; questionId?: string; topic?: string }): Promise<Flashcard[]> {
+export async function addFlashcards(
+  cards: { front: string; back: string; tier?: FlashcardTier; context?: string }[],
+  from: { note?: Note; questionId?: string; topic?: string; system?: OrganSystem; sourceRef?: SourceRef },
+): Promise<Flashcard[]> {
   const now = Date.now();
   const out: Flashcard[] = [];
   for (const c of cards) {
@@ -65,6 +147,10 @@ export async function addFlashcards(cards: { front: string; back: string }[], fr
       id: uid("fc"),
       front: c.front.trim(),
       back: c.back.trim(),
+      tier: c.tier ?? "key_fact",
+      ...(c.context?.trim() ? { context: c.context.trim() } : {}),
+      ...(from.system ?? from.note?.system ? { system: from.system ?? from.note?.system } : {}),
+      ...(from.sourceRef ? { sourceRef: from.sourceRef } : {}),
       noteId: from.note?.id,
       questionId: from.questionId ?? from.note?.questionId,
       topic: from.topic ?? from.note?.topic,

@@ -20,6 +20,7 @@ Rules:
 - Each item is self-contained and exact: keep First Aid's specifics (enzyme names, chromosome loci, numbers, drug names,
   associations). "fact" is 1–2 concise sentences that a question writer could build an item from without seeing the page; never put the same fact in both buckets.
 - "title" is a short label (≤ 10 words), e.g. "Avidin binds biotin (raw egg whites)".
+- When "[PDF page N]" markers appear in the input, include "page": N (integer) on every extracted item from that page; omit "page" if no page markers appear.
 - yieldTag is one of: ${YIELD_TAGS.join(", ")}.
 - system is one of: ${ORGAN_SYSTEMS.join(", ")}.
 - If page images are provided, read tables row by row and pathway diagrams arrow by arrow; do not mangle two-column layouts.
@@ -30,8 +31,8 @@ Output JSON shape:
 {
   "sourceTitle": "short title of the section, e.g. 'Renal physiology — RAAS & diuretics'",
   "system": "<dominant organ system>",
-  "big_concepts": [{ "title": "...", "fact": "...", "yieldTag": "...", "system": "..." }],
-  "niche_pearls": [{ "title": "...", "fact": "...", "yieldTag": "...", "system": "..." }]
+  "big_concepts": [{ "title": "...", "fact": "...", "yieldTag": "...", "system": "...", "page": 312 }],
+  "niche_pearls": [{ "title": "...", "fact": "...", "yieldTag": "...", "system": "...", "page": 312 }]
 }
 ${JSON_ONLY}
 `.trim();

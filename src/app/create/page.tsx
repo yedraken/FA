@@ -40,6 +40,7 @@ import {
 } from "@/lib/types";
 import { chunkText, mapLimit } from "@/lib/util/async";
 import { uid } from "@/lib/util/id";
+import { enrichExtractedFacts, formatSourceRefLabel, type PdfEnrichContext } from "@/lib/util/sourceRef";
 
 type Tab = "text" | "pdf" | "images" | "topic";
 const VISION_PAGES_PER_CALL = 2;
@@ -166,6 +167,7 @@ export default function CreatePage() {
           starred: true,
           custom: true,
           sourceLabel: "Media Reservoir",
+          ...(m.sourceRef ? { sourceRef: { label: m.sourceRef } } : {}),
         };
         setFacts((prev) => (prev.length ? prev : [fact]));
         setSourceTitle((t) => t || m.title);
@@ -247,13 +249,16 @@ export default function CreatePage() {
     const ctrl = new AbortController();
     extractAbortRef.current = ctrl;
     setExtractErrors([]);
-    const jobs: { text: string; images: ImagePart[]; label: string }[] = [];
+    const nextSourceId = uid("src");
+    const jobs: { text: string; images: ImagePart[]; label: string; pdfMeta?: PdfEnrichContext }[] = [];
     let combinedText = text.trim();
+    let pdfMetaForText: PdfEnrichContext | undefined;
 
     if (pdfPick.docId && pdfPick.pages.length) {
       const doc = await getPdfDoc(pdfPick.docId);
       if (doc) {
         const pageTexts = await getPageTexts(doc.id, pdfPick.pages);
+        const pageTextMap = new Map(pageTexts.map((pt) => [pt.page, pt.text]));
         if (pdfPick.vision) {
           const pdf = await openPdf(doc.id, doc.blob);
           for (let i = 0; i < pdfPick.pages.length; i += VISION_PAGES_PER_CALL) {
@@ -263,7 +268,19 @@ export default function CreatePage() {
               .filter((pt) => group.includes(pt.page))
               .map((pt) => `[PDF page ${pt.page}]\n${pt.text}`)
               .join("\n\n");
-            jobs.push({ text: t, images: imgs, label: `PDF pages ${group.join(", ")}` });
+            jobs.push({
+              text: t,
+              images: imgs,
+              label: `PDF pages ${group.join(", ")}`,
+              pdfMeta: {
+                docId: doc.id,
+                docName: doc.name,
+                pages: group,
+                pageCount: doc.pageCount,
+                pageOffset: doc.pageOffset ?? 0,
+                pageTextMap,
+              },
+            });
           }
         } else {
           const t = pageTexts.map((pt) => `[PDF page ${pt.page}]\n${pt.text}`).join("\n\n");
@@ -272,23 +289,49 @@ export default function CreatePage() {
             return;
           }
           combinedText = [combinedText, t].filter(Boolean).join("\n\n");
+          pdfMetaForText = {
+            docId: doc.id,
+            docName: doc.name,
+            pages: pdfPick.pages,
+            pageCount: doc.pageCount,
+            pageOffset: doc.pageOffset ?? 0,
+            pageTextMap,
+          };
         }
         if (!sourceTitle) setSourceTitle(`${doc.name} p. ${pdfPick.pages[0]}${pdfPick.pages.length > 1 ? `–${pdfPick.pages[pdfPick.pages.length - 1]}` : ""}`);
       }
     }
     const chunks = chunkText(combinedText, extractionChunkSize());
-    chunks.forEach((c, i) => jobs.push({ text: c, images: [], label: chunks.length > 1 ? `part ${i + 1} of ${chunks.length}` : "" }));
+    chunks.forEach((c, i) =>
+      jobs.push({
+        text: c,
+        images: [],
+        label: chunks.length > 1 ? `part ${i + 1} of ${chunks.length}` : "",
+        ...(pdfMetaForText ? { pdfMeta: pdfMetaForText } : {}),
+      }),
+    );
     for (let i = 0; i < images.length; i += 2) {
       jobs.push({ text: "", images: images.slice(i, i + 2).map((im) => dataUrlToPart(im.dataUrl)), label: `screenshots ${i + 1}–${Math.min(images.length, i + 2)}` });
     }
     if (!jobs.length) return;
 
+    const firstSnippetLabel = snippets.find((x) => x.text.trim())?.label?.trim();
     setExtracting({ done: 0, total: jobs.length });
     const errors: string[] = [];
     const results = await mapLimit(jobs, 2, async (job) => {
       if (ctrl.signal.aborted) return null;
       try {
-        return await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam, ctrl.signal);
+        const res = await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam, ctrl.signal);
+        const fallbackLabel = sourceTitle || firstSnippetLabel || res.sourceTitle || job.label || "Imported material";
+        return {
+          ...res,
+          facts: enrichExtractedFacts(res.facts, {
+            pdf: job.pdfMeta,
+            sourceId: combinedText ? nextSourceId : undefined,
+            label: job.pdfMeta ? formatSourceRefLabel({ docId: job.pdfMeta.docId, docName: job.pdfMeta.docName, pdfPage: job.pdfMeta.pages[0] }) : fallbackLabel,
+            rawText: job.text || undefined,
+          }),
+        };
       } catch (e) {
         if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
           errors.push(`${job.label || "Extraction"}: ${(e as Error).message}`);
@@ -309,7 +352,7 @@ export default function CreatePage() {
     const title = sourceTitle || ok[0].sourceTitle;
     setSourceTitle(title);
     if (!blockTitle) setBlockTitle(title);
-    const src: Source = { id: uid("src"), title, createdAt: Date.now(), text: combinedText.slice(0, 200_000), imageCount: images.length, facts: merged };
+    const src: Source = { id: nextSourceId, title, createdAt: Date.now(), text: combinedText.slice(0, 200_000), imageCount: images.length, facts: merged };
     await putOne("sources", src);
     setSourceId(src.id);
   };

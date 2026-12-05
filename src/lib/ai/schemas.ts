@@ -122,17 +122,21 @@ export function normalizeExtraction(raw: unknown, exam: Exam = "step1"): Extract
   const toFacts = (list: unknown, kind: FactKind): ExtractedFact[] =>
     arr(list)
       .filter(isObj)
-      .map((f) => ({
-        id: uid("fact"),
-        kind,
-        title: str(f.title).trim().slice(0, 140),
-        fact: str(f.fact ?? f.detail ?? f.text).trim(),
-        yieldTag: coerceYieldTag(f.yieldTag ?? f.yield_tag ?? f.tag),
-        system: f.system ? coerceSystem(f.system, exam) : system,
-        selected: true,
-        starred: false,
-        ...(coerceDiscipline(f.discipline) ? { discipline: coerceDiscipline(f.discipline) } : {}),
-      }))
+      .map((f) => {
+        const pg = Math.floor(Number(f.page));
+        return {
+          id: uid("fact"),
+          kind,
+          title: str(f.title).trim().slice(0, 140),
+          fact: str(f.fact ?? f.detail ?? f.text).trim(),
+          yieldTag: coerceYieldTag(f.yieldTag ?? f.yield_tag ?? f.tag),
+          system: f.system ? coerceSystem(f.system, exam) : system,
+          selected: true,
+          starred: false,
+          ...(coerceDiscipline(f.discipline) ? { discipline: coerceDiscipline(f.discipline) } : {}),
+          ...(Number.isFinite(pg) && pg > 0 ? { sourceRef: { pdfPage: pg } } : {}),
+        };
+      })
       .filter((f) => f.title && f.fact);
   const facts =
     exam === "step2ck"

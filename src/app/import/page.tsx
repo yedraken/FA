@@ -21,8 +21,9 @@ import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import { applyAnswerKey, parseAnswerKey, parseDocument, type ParsedQuestion } from "@/lib/import/parseText";
 import { getPageTexts, getPdfDoc } from "@/lib/pdf/pdfLibrary";
 import { getPageText, openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
-import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type Question } from "@/lib/types";
+import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
+import { formatSourceRefLabel } from "@/lib/util/sourceRef";
 
 type Tab = "text" | "pdf" | "images";
 interface SourceImage {
@@ -56,6 +57,7 @@ export default function ImportPage() {
   const [cropBox, setCropBox] = useState<BBox | undefined>();
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [figPage, setFigPage] = useState(1);
+  const [pdfSourceRef, setPdfSourceRef] = useState<SourceRef | undefined>();
   const sourcesRef = useRef<SourceImage[]>([]);
   sourcesRef.current = sources;
 
@@ -102,12 +104,23 @@ export default function ImportPage() {
     setBusy("Reading…");
     try {
       if (tab === "text") {
+        setPdfSourceRef(undefined);
         const { questions } = parseDocument(text, keyText);
         await finishParse(questions, []);
       } else if (tab === "pdf") {
         if (!pick.docId || !pick.pages.length) throw new Error("Choose a PDF and pages first.");
         const doc = await getPdfDoc(pick.docId);
         if (!doc) throw new Error("PDF not found.");
+        const firstPg = pick.pages[0] ?? 1;
+        const printedPg = doc.pageOffset ? firstPg + doc.pageOffset : undefined;
+        const ref: SourceRef = {
+          docId: doc.id,
+          docName: doc.name,
+          pdfPage: firstPg,
+          ...(printedPg != null ? { printedPage: printedPg } : {}),
+        };
+        ref.label = formatSourceRefLabel(ref);
+        setPdfSourceRef(ref);
         const pdf = await openPdf(doc.id, doc.blob);
         if (pick.vision) {
           if (!hasKey()) {
@@ -137,6 +150,7 @@ export default function ImportPage() {
           await finishParse(questions, []);
         }
       } else {
+        setPdfSourceRef(undefined);
         if (!shots.length) throw new Error("Paste or drop screenshots first.");
         if (!hasKey()) {
           openSettings();
@@ -225,7 +239,7 @@ export default function ImportPage() {
       setErr("Nothing to save — each question needs options and an answer key.");
       return;
     }
-    const meta = { source, form: form.trim(), exam };
+    const meta = { source, form: form.trim(), exam, ...(pdfSourceRef ? { sourceRef: pdfSourceRef } : {}) };
     const baseTitle = title.trim() || `${sourceLabel}${form.trim() ? ` ${form.trim()}` : ""}`;
     const out: { id: string; title: string }[] = [];
     const allQs: Question[] = [];

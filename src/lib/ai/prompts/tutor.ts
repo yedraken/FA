@@ -1,6 +1,6 @@
 // Socratic tutor, insight extraction and note → flashcard prompts.
 
-import { examOf, type Question } from "../../types";
+import { examOf, type FlashcardTier, type Question } from "../../types";
 import { JSON_ONLY } from "./nbmeRules";
 
 export type TutorPhase = "pre" | "post";
@@ -148,9 +148,9 @@ Each insight: a short "title" (≤ 10 words) and a "text" of 1–3 sentences tha
 Output JSON: { "insights": [ { "title": "", "text": "" } ] }
 ${JSON_ONLY}`;
 
-export const FLASHCARD_SYSTEM = `You write Anki-quality flashcards for USMLE Step 1 from a student's note.
-Rules: 1–3 cards; each tests ONE atomic fact; the front is a specific question (no yes/no, no "what is true about"); the back is the short answer (≤ 25 words) plus, if useful, a brief "because…" mechanism. Prefer discriminating cards ("X vs Y: which causes …?") when the note contrasts things. Keep First Aid terminology. Be medically accurate; don't add facts the note doesn't support unless they are standard First Aid knowledge needed for a clear answer.
-Output JSON: { "cards": [ { "front": "", "back": "" } ] }
+export const FLASHCARD_SYSTEM = `You write Anki-quality flashcards for USMLE studying from a student's note.
+Rules: 1–3 cards; each tests ONE atomic fact; the front is a specific active-recall question (no yes/no, no "what is true about"); the back is concise (≤ 30 words) plus, when helpful, a brief "because…" mechanism. Prefer discriminating cards ("X vs Y: which causes …?") when contrasting entities. Assign each card a "tier": "big_picture" | "key_fact" | "discriminator" | "detail", and an optional short 1-line "context" hook.
+Output JSON: { "cards": [ { "tier": "key_fact", "front": "", "back": "", "context": "" } ] }
 ${JSON_ONLY}`;
 
 export function flashcardPrompt(noteTitle: string, noteText: string, q?: Question): string {
@@ -159,6 +159,56 @@ export function flashcardPrompt(noteTitle: string, noteText: string, q?: Questio
     `Note:\n${noteText}`,
     q ? `Context — the question this note came from:\nLead-in: ${q.leadIn}\nCorrect answer: ${q.choices.find((c) => c.id === q.correctChoiceId)?.text ?? q.correctChoiceId}\nFirst Aid fact: ${q.sourceFact.title} — ${q.sourceFact.fact}` : "",
     "Write the flashcards as JSON.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export const QUESTION_FLASHCARD_SYSTEM = `You turn a USMLE practice question (and its explanation / missed trap) into 3–5 standalone, Anki-grade active-recall flashcards organized by knowledge tier.
+Tiers (use only the tiers requested, or a focused subset that truly adds value):
+- "big_picture": core physiologic principle, pathophysiologic cascade, or management rule tested.
+- "key_fact": high-yield standalone association or diagnostic rule from the explanation/First Aid anchor.
+- "discriminator": the exact differentiating clue separating the correct answer from the distractor the student missed (or closest mimic).
+- "detail": one razor-sharp molecular target, enzyme, receptor, adverse effect, lab threshold, or exception tested.
+
+Rules:
+- NEVER copy or paraphrase the full patient vignette into the card front. Cards must be standalone and fast to review (front ≤ 28 words; back ≤ 35 words with brief "because…" mechanism).
+- Avoid yes/no questions and avoid vague prompts like "What is true about X?".
+- Include an optional 1-line "context" hook explaining *why* this card matters or why the trap happens.
+- Stay 100% faithful to the question's keyed answer, explanation, and source fact.
+Output JSON: { "cards": [ { "tier": "big_picture" | "key_fact" | "discriminator" | "detail", "front": "", "back": "", "context": "" } ] }
+${JSON_ONLY}`;
+
+export function questionFlashcardPrompt(
+  q: Question,
+  opts?: { missedChoiceId?: string; tiers?: FlashcardTier[] },
+): string {
+  const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId);
+  const missedChoice =
+    opts?.missedChoiceId && opts.missedChoiceId !== q.correctChoiceId
+      ? q.choices.find((c) => c.id === opts.missedChoiceId)
+      : undefined;
+  const choiceLabel = (c?: typeof correctChoice) =>
+    !c ? "" : q.format === "arrow" && c.cells?.length ? c.cells.join(" / ") : c.text;
+  const wantTiers = opts?.tiers?.length ? opts.tiers : (["big_picture", "key_fact", "discriminator", "detail"] as FlashcardTier[]);
+
+  return [
+    `Topic / anchor: ${q.sourceFact.title}${q.sourceFact.fact ? ` — ${q.sourceFact.fact}` : ""} (${q.system})`,
+    `Requested tiers: ${wantTiers.join(", ")}`,
+    `Lead-in: ${q.leadIn}`,
+    `Correct answer: ${q.correctChoiceId}. ${choiceLabel(correctChoice)}`,
+    missedChoice
+      ? `Student MISS trap: ${missedChoice.id}. ${choiceLabel(missedChoice)}${
+          q.explanation.choiceBreakdown.find((b) => b.choiceId === missedChoice.id)?.text
+            ? `\nTrap note: ${q.explanation.choiceBreakdown.find((b) => b.choiceId === missedChoice.id)!.text}`
+            : ""
+        }`
+      : "",
+    q.explanation.educationalObjective ? `Educational objective: ${q.explanation.educationalObjective}` : "",
+    q.explanation.walkthrough ? `Walkthrough:\n${q.explanation.walkthrough.slice(0, 1400)}` : "",
+    q.explanation.comparisonTable ? `Comparison table:\n${q.explanation.comparisonTable.slice(0, 900)}` : "",
+    q.sourceExplanation ? `Source explanation:\n${q.sourceExplanation.slice(0, 1200)}` : "",
+    "Generate the tiered active-recall flashcards as JSON.",
   ]
     .filter(Boolean)
     .join("\n\n");
