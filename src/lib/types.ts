@@ -408,7 +408,20 @@ export interface PdfPageText {
   id: string; // `${docId}:${page}`
   docId: string;
   page: number; // 1-based PDF page index
+  /** The text everything uses (search, Create, import): extracted, AI re-read, or edited by you */
   text: string;
+  /** Where `text` came from */
+  textSource?: "extracted" | "ai" | "user";
+  /** The original extraction, kept whenever the AI or you replace the text */
+  originalText?: string;
+  /** Local quality check of the extracted text */
+  quality?: "good" | "check" | "poor";
+  qualityIssues?: string[];
+  /** The AI re-read the page but wasn't sure about parts of it — waiting for you */
+  needsCheck?: boolean;
+  aiConfidence?: number;
+  /** What the AI couldn't read for sure */
+  aiNotes?: string;
 }
 
 /** A page selection handed from the PDF library to the Create studio. */

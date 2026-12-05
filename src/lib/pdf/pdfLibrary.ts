@@ -6,6 +6,7 @@ import type { PdfDoc, PdfPageText } from "../types";
 import { uid } from "../util/id";
 import { getPageText, openPdf } from "./pdfProcessor";
 import { extractPdfWithXberg } from "./xbergClient";
+import { extractedPageFields } from "./pageQuality";
 
 export const MAX_PDF_BYTES = 400 * 1024 * 1024;
 
@@ -55,6 +56,14 @@ export async function indexPdf(
     total: doc.pageCount,
   });
 
+  // Pages you or the AI already fixed keep their text through a re-index (the fresh extraction is kept as the original).
+  const prior = new Map((await loadPageTexts(doc.id).catch(() => [] as PdfPageText[])).filter((p) => p.textSource === "ai" || p.textSource === "user").map((p) => [p.page, p]));
+  const pageRecord = (p: number, text: string): PdfPageText => {
+    const kept = prior.get(p);
+    if (kept) return { ...kept, originalText: text };
+    return { id: `${doc.id}:${p}`, docId: doc.id, page: p, text, ...extractedPageFields(text) };
+  };
+
   try {
     // Fast path on PC (Electron native Rust / CLI / local xberg serve): extract the entire PDF in one native pass!
     if (doc.indexedPages === 0 || opts?.forceXberg) {
@@ -70,7 +79,7 @@ export async function indexPdf(
           const end = Math.min(doc.pageCount, start + BATCH - 1);
           const pages: PdfPageText[] = [];
           for (let p = start; p <= end; p++) {
-            pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text: byPage.get(p) ?? "" });
+            pages.push(pageRecord(p, byPage.get(p) ?? ""));
           }
           await putMany("pdfPages", pages);
           current = { ...current, indexedPages: end };
@@ -117,7 +126,7 @@ export async function indexPdf(
         } catch {
           text = "";
         }
-        pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text });
+        pages.push(pageRecord(p, text));
       }
       await putMany("pdfPages", pages);
       current = { ...current, indexedPages: end };

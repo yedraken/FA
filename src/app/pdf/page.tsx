@@ -12,6 +12,8 @@ import { getPdfDoc, indexPdf, loadPageTexts, parseQuery, printedPage, reindexPdf
 import { closePdf, formatPageList, openPdf } from "@/lib/pdf/pdfProcessor";
 import { DEFAULT_XBERG_CONFIG, getXbergStatus, loadXbergConfig, saveXbergConfig, type XbergConfig, type XbergStatus } from "@/lib/pdf/xbergClient";
 import type { PdfDoc, PdfPageText } from "@/lib/types";
+import { pageQualityOf } from "@/lib/pdf/pageQuality";
+import { canReadPagesWithAi, confirmPageText, readPageWithAi, restoreOriginalPageText, savePageTextEdit } from "@/lib/pdf/aiPageReader";
 
 type DocMeta = Omit<PdfDoc, "blob">;
 
@@ -119,7 +121,58 @@ export default function PdfLibraryPage() {
 
   const hits: SearchHit[] = useMemo(() => (submitted ? searchPageTexts(pages, submitted) : []), [pages, submitted]);
   const terms = useMemo(() => parseQuery(submitted), [submitted]);
-  const pageText = pages.find((p) => p.page === page)?.text ?? "";
+  const pageRec = pages.find((p) => p.page === page);
+  const pageText = pageRec?.text ?? "";
+
+  // ---- Text quality & AI re-reading ----
+  const [aiRun, setAiRun] = useState<{ done: number; total: number; failed: number; msg?: string } | null>(null);
+  const aiAbort = useRef<AbortController | null>(null);
+  const [editingText, setEditingText] = useState<string | null>(null);
+  const [pageBusy, setPageBusy] = useState<string | null>(null);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const qualityStats = useMemo(() => {
+    const weak: number[] = [];
+    const check: number[] = [];
+    let ai = 0;
+    let user = 0;
+    for (const p of pages) {
+      if (p.textSource === "ai") ai++;
+      if (p.textSource === "user") user++;
+      if (p.needsCheck) check.push(p.page);
+      else if (pageQualityOf(p).quality !== "good") weak.push(p.page);
+    }
+    return { weak, check, ai, user };
+  }, [pages]);
+  useEffect(() => {
+    setEditingText(null);
+    setPageBusy(null);
+  }, [page, docId]);
+  const upsertPage = (rec: PdfPageText) => setPages((ps) => (ps.some((p) => p.page === rec.page) ? ps.map((p) => (p.page === rec.page ? rec : p)) : [...ps, rec].sort((a, b) => a.page - b.page)));
+
+  const reReadPages = async (list: number[]) => {
+    if (!docId || !list.length) return;
+    aiAbort.current?.abort();
+    const ctrl = new AbortController();
+    aiAbort.current = ctrl;
+    let failed = 0;
+    setAiRun({ done: 0, total: list.length, failed: 0 });
+    for (let i = 0; i < list.length; i++) {
+      if (ctrl.signal.aborted) break;
+      try {
+        upsertPage(await readPageWithAi(docId, list[i], ctrl.signal));
+      } catch (e) {
+        if (ctrl.signal.aborted) break;
+        failed++;
+        if (i === 0 && /key|401|403|vision/i.test((e as Error).message)) {
+          setAiRun({ done: 0, total: list.length, failed, msg: (e as Error).message });
+          return;
+        }
+      }
+      setAiRun({ done: i + 1, total: list.length, failed });
+    }
+    if (aiAbort.current === ctrl) aiAbort.current = null;
+    setAiRun((r) => (r ? { ...r, msg: ctrl.signal.aborted ? "Stopped." : `Done — ${r.done - r.failed} page(s) re-read${r.failed ? `, ${r.failed} failed` : ""}.` } : r));
+  };
   const total = doc?.pageCount ?? 0;
 
   const goto = (p: number) => {
@@ -353,6 +406,83 @@ export default function PdfLibraryPage() {
             </button>
           </div>
 
+          {pages.length > 0 && (qualityStats.weak.length > 0 || qualityStats.check.length > 0 || qualityStats.ai > 0 || qualityStats.user > 0) && (
+            <section className={`${card} px-5 py-3 text-sm`}>
+              <div className="flex flex-wrap items-center gap-3">
+                <strong>Text quality</strong>
+                <span className="text-app-muted">
+                  {qualityStats.weak.length} page(s) with jumbled or missing text · {qualityStats.ai} re-read by AI · {qualityStats.user} edited by you
+                </span>
+                {qualityStats.check.length > 0 && (
+                  <span className="rounded bg-app-amber-soft px-1.5 py-0.5 text-xs font-semibold text-app-amber">⚠ {qualityStats.check.length} need your check</span>
+                )}
+                <span className="flex-1" />
+                {aiRun && aiRun.done < aiRun.total && !aiRun.msg ? (
+                  <>
+                    <span className="text-app-accent">
+                      Re-reading {aiRun.done}/{aiRun.total}…
+                    </span>
+                    <button type="button" className={btn.ghost} onClick={() => aiAbort.current?.abort()}>
+                      Stop
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {selected.length > 0 && canReadPagesWithAi() && (
+                      <button type="button" className={btn.secondary} onClick={() => void reReadPages(selected)}>
+                        Re-read {selected.length} selected with AI
+                      </button>
+                    )}
+                    {qualityStats.weak.length > 0 && (
+                      <button
+                        type="button"
+                        className={btn.primary}
+                        disabled={!canReadPagesWithAi()}
+                        title={canReadPagesWithAi() ? "Send only these pages' images to your vision model" : "Add a vision-capable AI key in Settings"}
+                        onClick={() => void reReadPages(qualityStats.weak)}
+                      >
+                        Fix {qualityStats.weak.length} weak page(s) with AI
+                      </button>
+                    )}
+                  </>
+                )}
+                <button type="button" className={btn.ghost} onClick={() => setQualityOpen((v) => !v)} aria-expanded={qualityOpen}>
+                  {qualityOpen ? "Hide pages" : "Show pages"}
+                </button>
+              </div>
+              {aiRun?.msg && <p className="mt-1 text-xs text-app-muted">{aiRun.msg}</p>}
+              {qualityOpen && (
+                <div className="mt-3 space-y-2">
+                  {qualityStats.check.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="mr-1 text-xs font-semibold text-app-amber">Needs your check:</span>
+                      {qualityStats.check.map((p) => (
+                        <button key={p} type="button" className="rounded bg-app-amber-soft px-1.5 py-0.5 text-xs text-app-amber hover:underline" onClick={() => { goto(p); setShowText(true); }}>
+                          p. {p}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {qualityStats.weak.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="mr-1 text-xs font-semibold text-app-muted">Weak text:</span>
+                      {qualityStats.weak.slice(0, 300).map((p) => (
+                        <button key={p} type="button" className="rounded bg-app-bg px-1.5 py-0.5 text-xs text-app-muted hover:text-app-text hover:underline" onClick={() => { goto(p); setShowText(true); }}>
+                          p. {p}
+                        </button>
+                      ))}
+                      {qualityStats.weak.length > 300 && <span className="text-xs text-app-muted">…and {qualityStats.weak.length - 300} more</span>}
+                    </div>
+                  )}
+                  <p className="text-xs text-app-muted">
+                    Weak pages are found locally for free (almost no text, garbled symbols, letters spaced apart, words run together, table or diagram fragments). “Fix with AI” sends
+                    only those page images to your vision model; good pages stay as they are. The original extraction is kept, so you can always restore it.
+                  </p>
+                </div>
+              )}
+            </section>
+          )}
+
           {originHint && (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-app-border bg-app-accent-soft px-4 py-2 text-sm text-app-accent">
               <span className="min-w-0 flex-1 truncate">
@@ -532,6 +662,7 @@ export default function PdfLibraryPage() {
                 )}
                 <button type="button" className={btn.ghost} onClick={() => setShowText((v) => !v)}>
                   {showText ? "Hide text" : "Show text"}
+                  {pageRec && (pageRec.needsCheck || pageQualityOf(pageRec).quality !== "good") && <span className="ml-1 text-app-amber" title="This page's text needs attention">⚠</span>}
                 </button>
               </div>
               {pdf ? (
@@ -541,9 +672,98 @@ export default function PdfLibraryPage() {
               ) : (
                 <div className={`${card} grid h-96 place-items-center text-sm text-app-muted`}>Opening PDF…</div>
               )}
-              {showText && (
-                <pre className={`${card} thin-scroll max-h-96 overflow-auto whitespace-pre-wrap p-4 font-sans text-[13px] leading-relaxed`}>{pageText || "No extractable text on this page (scanned image). Use Vision mode when generating."}</pre>
-              )}
+              {showText && (() => {
+                const q = pageRec ? pageQualityOf(pageRec) : { quality: "poor" as const, issues: ["Not indexed yet."] };
+                const sourceLabel =
+                  pageRec?.textSource === "ai"
+                    ? `AI re-read${pageRec.aiConfidence != null ? ` · ${Math.round(pageRec.aiConfidence * 100)}% sure` : ""}`
+                    : pageRec?.textSource === "user"
+                      ? "Edited by you"
+                      : "Extracted";
+                return (
+                  <div className={`${card} space-y-2 p-4`}>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="rounded bg-app-bg px-1.5 py-0.5 font-semibold text-app-muted">{sourceLabel}</span>
+                      {pageRec?.needsCheck ? (
+                        <span className="rounded bg-app-amber-soft px-1.5 py-0.5 font-semibold text-app-amber">⚠ Needs your check</span>
+                      ) : q.quality !== "good" ? (
+                        <span className="rounded bg-app-amber-soft px-1.5 py-0.5 font-semibold text-app-amber" title={q.issues.join(" ")}>
+                          {q.quality === "poor" ? "Poor text" : "Text may be jumbled"}
+                        </span>
+                      ) : (
+                        <span className="rounded bg-app-good-soft px-1.5 py-0.5 font-semibold text-app-good">Text looks fine</span>
+                      )}
+                      <span className="flex-1" />
+                      {pageBusy && <span className="text-app-accent">{pageBusy}</span>}
+                      {pageRec?.needsCheck && editingText === null && (
+                        <button
+                          type="button"
+                          className={btn.secondary}
+                          onClick={async () => docId && upsertPage(await confirmPageText(docId, page))}
+                        >
+                          Looks right
+                        </button>
+                      )}
+                      {canReadPagesWithAi() && editingText === null && (
+                        <button
+                          type="button"
+                          className={btn.ghost}
+                          disabled={!!pageBusy}
+                          onClick={async () => {
+                            if (!docId) return;
+                            setPageBusy("Reading page with AI…");
+                            try {
+                              upsertPage(await readPageWithAi(docId, page));
+                            } catch (e) {
+                              setPageBusy((e as Error).message);
+                              return;
+                            }
+                            setPageBusy(null);
+                          }}
+                        >
+                          {pageRec?.textSource === "ai" ? "Re-read again" : "Re-read with AI"}
+                        </button>
+                      )}
+                      {editingText === null ? (
+                        <button type="button" className={btn.ghost} onClick={() => setEditingText(pageText)}>
+                          Edit text
+                        </button>
+                      ) : (
+                        <>
+                          <button type="button" className={btn.ghost} onClick={() => setEditingText(null)}>
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className={btn.primary}
+                            onClick={async () => {
+                              if (!docId || editingText === null) return;
+                              upsertPage(await savePageTextEdit(docId, page, editingText));
+                              setEditingText(null);
+                            }}
+                          >
+                            Save text
+                          </button>
+                        </>
+                      )}
+                      {pageRec?.originalText != null && pageRec.textSource !== "extracted" && editingText === null && (
+                        <button type="button" className={btn.ghost} onClick={async () => docId && upsertPage(await restoreOriginalPageText(docId, page))}>
+                          Restore original
+                        </button>
+                      )}
+                    </div>
+                    {pageRec?.aiNotes && <p className="text-xs text-app-amber">AI wasn&apos;t sure about: {pageRec.aiNotes}</p>}
+                    {pageRec?.textSource !== "ai" && pageRec?.textSource !== "user" && q.issues.length > 0 && <p className="text-xs text-app-muted">{q.issues.join(" ")}</p>}
+                    {editingText !== null ? (
+                      <textarea className={`${input} h-96 font-mono text-[12px]`} value={editingText} onChange={(e) => setEditingText(e.target.value)} aria-label="Page text" />
+                    ) : (
+                      <pre className="thin-scroll max-h-96 overflow-auto whitespace-pre-wrap font-sans text-[13px] leading-relaxed">
+                        {pageText || "No extractable text on this page (scanned image or all figures). Re-read it with AI, or use Vision mode when generating."}
+                      </pre>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </>

@@ -24,6 +24,7 @@ import { findAndCacheBestOnlineMedia } from "@/lib/media/onlineSearch";
 import { getMedia, listMedia, matchReservoirMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
+import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
 import { buildAttempts, summarize } from "@/lib/stats";
 import {
@@ -356,11 +357,22 @@ export default function CreatePage() {
         const hasSelectableText = rawPdfText.replace(/\[PDF page \d+\]/g, "").trim().length > 0;
         const providerSupportsVision = PROVIDERS[ai.provider].vision;
         const useVision = providerSupportsVision && (pdfPick.vision || !hasSelectableText);
+        // Smart mix: pages whose extracted text is jumbled or missing (and not already fixed by AI or by you)
+        // are read from their image; clean pages stay as cheap text.
+        const weakPages =
+          providerSupportsVision && !useVision
+            ? pdfPick.pages.filter((p) => {
+                const rec = pageTexts.find((pt) => pt.page === p);
+                return !rec || (rec.textSource !== "ai" && rec.textSource !== "user" && pageQualityOf(rec).quality !== "good");
+              })
+            : [];
+        const visionPages = useVision ? pdfPick.pages : weakPages;
+        const textPages = pdfPick.pages.filter((p) => !visionPages.includes(p));
 
-        if (useVision) {
+        if (visionPages.length) {
           const pdf = await openPdf(doc.id, doc.blob);
-          for (let i = 0; i < pdfPick.pages.length; i += VISION_PAGES_PER_CALL) {
-            const group = pdfPick.pages.slice(i, i + VISION_PAGES_PER_CALL);
+          for (let i = 0; i < visionPages.length; i += VISION_PAGES_PER_CALL) {
+            const group = visionPages.slice(i, i + VISION_PAGES_PER_CALL);
             const imgs = await Promise.all(group.map(async (p) => ({ mimeType: "image/png", base64: await renderPagePng(pdf, p) })));
             const t = pageTexts
               .filter((pt) => group.includes(pt.page))
@@ -370,7 +382,7 @@ export default function CreatePage() {
             jobs.push({
               text: t,
               images: imgs,
-              label: `PDF pages ${group.join(", ")}`,
+              label: `PDF pages ${group.join(", ")}${useVision ? "" : " (read from image — extracted text was jumbled)"}`,
               pdfMeta: {
                 docId: doc.id,
                 docName: doc.name,
@@ -381,16 +393,20 @@ export default function CreatePage() {
               },
             });
           }
-        } else {
+        }
+        if (textPages.length) {
           if (!hasSelectableText) {
             setExtractErrors(["The selected pages have no extractable text (scanned PDF) and the current provider is text-only. Switch to a vision provider (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings."]);
             return;
           }
-          pdfText = rawPdfText;
+          pdfText = pageTexts
+            .filter((pt) => textPages.includes(pt.page))
+            .map((pt) => `[PDF page ${pt.page}]\n${pt.text}`)
+            .join("\n\n");
           pdfMetaForText = {
             docId: doc.id,
             docName: doc.name,
-            pages: pdfPick.pages,
+            pages: textPages,
             pageCount: doc.pageCount,
             pageOffset: doc.pageOffset ?? 0,
             pageTextMap,
