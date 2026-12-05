@@ -22,7 +22,23 @@ interface StoreMap {
   assets: Asset;
   media: MediaItem;
 }
-type StoreName = keyof StoreMap;
+export type StoreName = keyof StoreMap;
+
+export const STUDY_STORES: readonly StoreName[] = [
+  "blocks",
+  "questions",
+  "sessions",
+  "sources",
+  "cards",
+  "reviewLogs",
+  "tutorThreads",
+  "notes",
+  "flashcards",
+  "assets",
+  "media",
+];
+
+export const PDF_STORES: readonly StoreName[] = ["pdfDocs", "pdfPages"];
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -198,5 +214,20 @@ export async function saveBlockWithQuestions(block: Block, questions: Question[]
   await new Promise<void>((resolve, reject) => {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
+  });
+}
+
+/** Clears all records in the specified IndexedDB object stores in a single transaction. */
+export async function clearStores(stores: readonly StoreName[]): Promise<void> {
+  if (!stores.length) return;
+  const db = await openDb();
+  const unique = Array.from(new Set(stores)).filter((s) => db.objectStoreNames.contains(s));
+  if (!unique.length) return;
+  const t = db.transaction(unique, "readwrite");
+  for (const s of unique) t.objectStore(s).clear();
+  await new Promise<void>((resolve, reject) => {
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error ?? new Error("Clear transaction aborted"));
   });
 }

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
+import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { deleteBlock, deleteOne, getAll, putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
@@ -60,14 +61,15 @@ export default function LibraryPage() {
     setSystem("all");
   }, [globalExam]);
   const [query, setQuery] = useState("");
-  const [openQ, setOpenQ] = useState<string | null>(null);
+  const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
+  const [displayLimit, setDisplayLimit] = useState(300);
   const [origin, setOrigin] = useState<OriginFilter>("all");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [topicFilter, setTopicFilter] = useState("all");
   const [blockFilter, setBlockFilter] = useState("all");
   const [exhibitFilter, setExhibitFilter] = useState<ExhibitFilter>("all");
   const [sortBy, setSortBy] = useState<SortOrder>("newest");
-  const [tagDraft, setTagDraft] = useState("");
+  const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   const [batchTagInput, setBatchTagInput] = useState("");
   const [builder, setBuilder] = useState<{ open: boolean; mode: ExamMode; title: string; preset: string; size: number; perSection: number; minutes: number; shuffle: boolean; importedPct: number }>({
     open: false,
@@ -291,6 +293,9 @@ export default function LibraryPage() {
             Merge Backup
             <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => e.target.files?.[0] && void importBackup(e.target.files[0])} />
           </label>
+          <Link href="/sync/#reset" prefetch={false} className={btn.ghost}>
+            Reset Data…
+          </Link>
         </div>
       </div>
       {msg && <p className="rounded-lg bg-app-accent-soft px-3 py-2 text-sm text-app-accent">{msg}</p>}
@@ -483,24 +488,39 @@ export default function LibraryPage() {
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className="text-sm text-app-muted">{filtered.length} matching</span>
             {filtered.length > 0 && (
-              <form
-                className="flex items-center gap-1"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void batchTagFiltered();
-                }}
-              >
-                <input
-                  className={`${inputBase} w-36 py-1 text-xs`}
-                  placeholder="Batch tag (e.g. high-yield)"
-                  value={batchTagInput}
-                  onChange={(e) => setBatchTagInput(e.target.value)}
-                  aria-label="Batch tag matching questions"
-                />
-                <button type="submit" className={btn.ghost} disabled={!batchTagInput.trim()}>
-                  + Tag {filtered.length}
+              <>
+                <button
+                  type="button"
+                  className={btn.ghost}
+                  onClick={() => {
+                    const visible = filtered.slice(0, displayLimit);
+                    const allOpen = visible.length > 0 && visible.every((v) => openIds.has(v.q.id));
+                    setOpenIds(allOpen ? new Set() : new Set(visible.map((v) => v.q.id)));
+                  }}
+                >
+                  {filtered.slice(0, displayLimit).length > 0 && filtered.slice(0, displayLimit).every((v) => openIds.has(v.q.id))
+                    ? "Collapse all"
+                    : `Expand all (${Math.min(filtered.length, displayLimit)})`}
                 </button>
-              </form>
+                <form
+                  className="flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void batchTagFiltered();
+                  }}
+                >
+                  <input
+                    className={`${inputBase} w-36 py-1 text-xs`}
+                    placeholder="Batch tag (e.g. high-yield)"
+                    value={batchTagInput}
+                    onChange={(e) => setBatchTagInput(e.target.value)}
+                    aria-label="Batch tag matching questions"
+                  />
+                  <button type="submit" className={btn.ghost} disabled={!batchTagInput.trim()}>
+                    + Tag {filtered.length}
+                  </button>
+                </form>
+              </>
             )}
             <span className="flex-1" />
             <button className={btn.primary} disabled={!filtered.length} onClick={() => setBuilder({ ...builder, open: true, size: Math.min(builder.size, filtered.length) || 40 })}>
@@ -515,16 +535,22 @@ export default function LibraryPage() {
           </div>
         </div>
         <ul className="divide-y divide-app-border">
-          {filtered.slice(0, 300).map((v) => {
+          {filtered.slice(0, displayLimit).map((v) => {
             const qTags = v.q.tags ?? [];
             const figCount = v.q.images?.length ?? 0;
+            const isOpen = openIds.has(v.q.id);
+            const draft = tagDrafts[v.q.id] ?? "";
             return (
               <li key={v.q.id} className="px-5 py-2.5">
                 <button
                   className="flex w-full flex-wrap items-center gap-2 text-left text-sm"
                   onClick={() => {
-                    setOpenQ(openQ === v.q.id ? null : v.q.id);
-                    setTagDraft("");
+                    setOpenIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(v.q.id)) next.delete(v.q.id);
+                      else next.add(v.q.id);
+                      return next;
+                    });
                   }}
                 >
                   <span className={`w-5 text-center ${v.lastCorrect === undefined ? "text-app-muted" : v.lastCorrect ? "text-app-good" : "text-app-bad"}`}>
@@ -548,15 +574,62 @@ export default function LibraryPage() {
                   <span className="text-xs text-app-muted">
                     {v.q.system} · {v.q.style === "uworld" ? "UWorld" : "Free 120"} · {v.q.format}
                   </span>
+                  <span className="text-xs text-app-muted">{isOpen ? "▾" : "▸"}</span>
                 </button>
-                {openQ === v.q.id && (
-                  <div className="mt-2 space-y-2.5 rounded-lg bg-app-bg p-3 text-sm">
-                    <p className="font-medium">{v.q.leadIn}</p>
-                    <p>
-                      Answer: <strong>{v.q.correctChoiceId}</strong>
-                      {v.q.format !== "arrow" ? ` — ${v.q.choices.find((c) => c.id === v.q.correctChoiceId)?.text ?? ""}` : ""}
-                    </p>
-                    {v.q.explanation.educationalObjective && <p className="text-app-muted">{v.q.explanation.educationalObjective}</p>}
+                {isOpen && (
+                  <div className="mt-2 space-y-3 rounded-lg border border-app-border/60 bg-app-bg p-3.5 text-sm">
+                    {v.q.stem && <p className="whitespace-pre-line leading-relaxed text-app-text">{v.q.stem}</p>}
+                    {v.q.images && v.q.images.length > 0 && <QuestionFigures images={v.q.images} />}
+                    <p className="font-medium text-app-text">{v.q.leadIn}</p>
+                    {v.q.format === "arrow" && v.q.arrowHeaders && v.q.arrowHeaders.length > 0 ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-app-border text-left text-app-muted">
+                              <th className="py-1 pr-2">Option</th>
+                              {v.q.arrowHeaders.map((col, idx) => (
+                                <th key={idx} className="px-2 py-1">{col}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {v.q.choices.map((c) => {
+                              const correct = c.id === v.q.correctChoiceId;
+                              return (
+                                <tr key={c.id} className={correct ? "bg-app-good-soft/60 font-semibold text-app-good" : ""}>
+                                  <td className="py-1 pr-2">{c.id}.</td>
+                                  {(c.cells ?? []).map((arr, idx) => (
+                                    <td key={idx} className="px-2 py-1">{arr}</td>
+                                  ))}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <ul className="space-y-1 text-[13px]">
+                        {v.q.choices.map((c) => {
+                          const correct = c.id === v.q.correctChoiceId;
+                          return (
+                            <li
+                              key={c.id}
+                              className={`rounded px-2 py-1 ${correct ? "bg-app-good-soft font-medium text-app-good" : "text-app-text/90"}`}
+                            >
+                              <span className="mr-1.5 font-semibold">{c.id}.</span>
+                              {c.text}
+                              {correct && <span className="ml-2 text-xs">✓ Correct</span>}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    {v.q.explanation.educationalObjective && (
+                      <p className="rounded-md bg-app-surface px-2.5 py-2 text-xs text-app-muted border border-app-border">
+                        <strong className="text-app-text">Educational Objective: </strong>
+                        {v.q.explanation.educationalObjective}
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-medium text-app-muted">Tags:</span>
                       {qTags.map((t) => (
@@ -578,20 +651,20 @@ export default function LibraryPage() {
                         className="inline-flex items-center gap-1"
                         onSubmit={(e) => {
                           e.preventDefault();
-                          const added = normalizeQuestionTags(tagDraft);
+                          const added = normalizeQuestionTags(draft);
                           if (!added.length) return;
                           void updateQuestionTags(v.q, [...qTags, ...added]);
-                          setTagDraft("");
+                          setTagDrafts((prev) => ({ ...prev, [v.q.id]: "" }));
                         }}
                       >
                         <input
                           className={`${inputBase} w-32 py-0.5 text-xs`}
                           placeholder="+ Add tag…"
-                          value={tagDraft}
-                          onChange={(e) => setTagDraft(e.target.value)}
+                          value={draft}
+                          onChange={(e) => setTagDrafts((prev) => ({ ...prev, [v.q.id]: e.target.value }))}
                           aria-label="Add tag to question"
                         />
-                        <button type="submit" className={btn.ghost} disabled={!tagDraft.trim()}>
+                        <button type="submit" className={btn.ghost} disabled={!draft.trim()}>
                           Add
                         </button>
                       </form>
@@ -607,7 +680,21 @@ export default function LibraryPage() {
               </li>
             );
           })}
-          {filtered.length > 300 && <li className="px-5 py-3 text-sm text-app-muted">Showing the first 300 — narrow the filters to see more.</li>}
+          {filtered.length > displayLimit && (
+            <li className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm text-app-muted">
+              <span>
+                Showing {displayLimit} of {filtered.length} matching questions.
+              </span>
+              <div className="flex gap-2">
+                <button type="button" className={btn.secondary} onClick={() => setDisplayLimit((n) => n + 300)}>
+                  Load 300 more
+                </button>
+                <button type="button" className={btn.primary} onClick={() => setDisplayLimit(filtered.length)}>
+                  Show all {filtered.length}
+                </button>
+              </div>
+            </li>
+          )}
           {loaded && filtered.length === 0 && <li className="px-5 py-6 text-center text-sm text-app-muted">No questions match.</li>}
         </ul>
       </section>

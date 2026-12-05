@@ -5,6 +5,7 @@ const { app, BrowserWindow, protocol, net, ipcMain, shell, Menu } = require("ele
 const path = require("node:path");
 const fs = require("node:fs");
 const { resolveAppFile } = require("./resolveAppFile.cjs");
+const xbergBridge = require("./xbergBridge.cjs");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -131,6 +132,14 @@ app.whenReady().then(() => {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  ipcMain.handle("fa:xberg-status", async (_event, opts) => {
+    return xbergBridge.getStatus(opts || {}, { fetch: net.fetch });
+  });
+
+  ipcMain.handle("fa:xberg-extract-pdf", async (_event, req) => {
+    return xbergBridge.extractPdf(req || {}, { fetch: net.fetch });
   });
 
   Menu.setApplicationMenu(

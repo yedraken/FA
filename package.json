@@ -40,7 +40,6 @@
   "engines": {
     "node": ">=20.9.0"
   },
-  "dependencies": {},
   "main": "electron/main.cjs",
   "author": "USMLE QBank Studio",
   "build": {
@@ -53,7 +52,11 @@
     "files": [
       "out/**/*",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "node_modules/@xberg-io/**/*"
+    ],
+    "asarUnpack": [
+      "node_modules/@xberg-io/**"
     ],
     "win": {
       "target": [
@@ -67,5 +70,8 @@
       "createDesktopShortcut": true,
       "artifactName": "USMLE-QBank-Studio-Setup-${version}.${ext}"
     }
+  },
+  "optionalDependencies": {
+    "@xberg-io/xberg": "^1.5.5"
   }
 }

@@ -4,8 +4,16 @@ import { getAll, getByIndex, getOne, putMany, putOne } from "../db/qbankDb";
 import type { PdfDoc, PdfPageText } from "../types";
 import { uid } from "../util/id";
 import { getPageText, openPdf } from "./pdfProcessor";
+import { extractPdfWithXberg } from "./xbergClient";
 
 export const MAX_PDF_BYTES = 400 * 1024 * 1024;
+
+export interface IndexPdfOptions {
+  forceXberg?: boolean;
+  ocr?: boolean;
+  outputFormat?: "plain" | "markdown";
+  onEngine?: (info: { engine: "xberg" | "pdfjs"; backend?: string; elapsedMs?: number }) => void;
+}
 
 /** Stores the PDF, then indexes page text in batches (resumable via `indexedPages`). */
 export async function importPdf(file: File | Blob, name: string, onProgress?: (done: number, total: number) => void): Promise<PdfDoc> {
@@ -29,7 +37,39 @@ export async function importPdf(file: File | Blob, name: string, onProgress?: (d
   return indexPdf(doc, onProgress);
 }
 
-export async function indexPdf(doc: PdfDoc, onProgress?: (done: number, total: number) => void): Promise<PdfDoc> {
+export async function indexPdf(
+  doc: PdfDoc,
+  onProgress?: (done: number, total: number) => void,
+  opts?: IndexPdfOptions,
+): Promise<PdfDoc> {
+  // Fast path on PC (Electron native Rust / CLI / local xberg serve): extract the entire PDF in one native pass!
+  if (doc.indexedPages === 0 || opts?.forceXberg) {
+    const xb = await extractPdfWithXberg(doc.blob, doc.name, {
+      ocr: opts?.ocr,
+      outputFormat: opts?.outputFormat,
+    });
+    if (xb && xb.pages.length > 0) {
+      const byPage = new Map(xb.pages.map((p) => [p.page, p.text]));
+      const BATCH = 100;
+      let current: PdfDoc = { ...doc, indexedPages: 0 };
+      for (let start = 1; start <= doc.pageCount; start += BATCH) {
+        const end = Math.min(doc.pageCount, start + BATCH - 1);
+        const pages: PdfPageText[] = [];
+        for (let p = start; p <= end; p++) {
+          pages.push({ id: `${doc.id}:${p}`, docId: doc.id, page: p, text: byPage.get(p) ?? "" });
+        }
+        await putMany("pdfPages", pages);
+        current = { ...current, indexedPages: end };
+        await putOne("pdfDocs", current);
+        pageCache.delete(doc.id);
+        onProgress?.(end, doc.pageCount);
+      }
+      opts?.onEngine?.({ engine: "xberg", backend: xb.backend, elapsedMs: xb.elapsedMs });
+      return current;
+    }
+  }
+
+  opts?.onEngine?.({ engine: "pdfjs" });
   const pdf = await openPdf(doc.id, doc.blob);
   const BATCH = 20;
   let current = doc;
@@ -54,7 +94,22 @@ export async function indexPdf(doc: PdfDoc, onProgress?: (done: number, total: n
   return current;
 }
 
+/** Re-indexes every page of an existing PDF from scratch (e.g. with Xberg or OCR enabled). */
+export async function reindexPdf(
+  doc: PdfDoc,
+  onProgress?: (done: number, total: number) => void,
+  opts?: IndexPdfOptions,
+): Promise<PdfDoc> {
+  const resetDoc: PdfDoc = { ...doc, indexedPages: 0 };
+  pageCache.delete(doc.id);
+  return indexPdf(resetDoc, onProgress, { ...opts, forceXberg: true });
+}
+
 const pageCache = new Map<string, PdfPageText[]>();
+
+export function clearPdfPageCache(): void {
+  pageCache.clear();
+}
 
 export async function loadPageTexts(docId: string): Promise<PdfPageText[]> {
   const hit = pageCache.get(docId);

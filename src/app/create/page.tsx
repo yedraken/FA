@@ -9,6 +9,7 @@ import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDro
 import { SourceTray, combineSnippets, newSnippet, type SourceSnippet } from "@/components/ingestion/SourceTray";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
 import { MediaPickerModal } from "@/components/media/MediaPickerModal";
+import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { blueprint as runBlueprintStage, directBlueprint, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
@@ -23,6 +24,7 @@ import { findAndCacheBestOnlineMedia } from "@/lib/media/onlineSearch";
 import { getMedia, listMedia, matchReservoirMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
+import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
 import { buildAttempts, summarize } from "@/lib/stats";
 import {
   EXAM_LABELS,
@@ -146,6 +148,9 @@ export default function CreatePage() {
   const [genElapsedSec, setGenElapsedSec] = useState(0);
   const [bpProgress, setBpProgress] = useState<{ done: number; total: number } | null>(null);
   const [slots, setSlots] = useState<SlotStatus[]>([]);
+  const [generatedMap, setGeneratedMap] = useState<Record<string, Question>>({});
+  const [openSlots, setOpenSlots] = useState<Set<number>>(() => new Set());
+  const [revealGenAnswers, setRevealGenAnswers] = useState(false);
   const blockRef = useRef<Block | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const extractAbortRef = useRef<AbortController | null>(null);
@@ -278,8 +283,24 @@ export default function CreatePage() {
     if (pdfPick.docId && pdfPick.pages.length) {
       const doc = await getPdfDoc(pdfPick.docId);
       if (doc) {
-        const pageTexts = await getPageTexts(doc.id, pdfPick.pages);
+        let pageTexts = await getPageTexts(doc.id, pdfPick.pages);
         const pageTextMap = new Map(pageTexts.map((pt) => [pt.page, pt.text]));
+        if (pdfPick.pages.some((p) => !(pageTextMap.get(p) ?? "").trim())) {
+          const xb = await extractPdfWithXberg(doc.blob, doc.name);
+          if (xb && xb.pages.length > 0) {
+            for (const xp of xb.pages) {
+              if (xp.text.trim() && !(pageTextMap.get(xp.page) ?? "").trim()) {
+                pageTextMap.set(xp.page, xp.text);
+              }
+            }
+            pageTexts = pdfPick.pages.map((p) => ({
+              id: `${doc.id}:${p}`,
+              docId: doc.id,
+              page: p,
+              text: pageTextMap.get(p) ?? "",
+            }));
+          }
+        }
         const rawPdfText = pageTexts.map((pt) => `[PDF page ${pt.page}]\n${pt.text}`).join("\n\n");
         const hasSelectableText = rawPdfText.replace(/\[PDF page \d+\]/g, "").trim().length > 0;
         const providerSupportsVision = PROVIDERS[ai.provider].vision;
@@ -495,6 +516,11 @@ export default function CreatePage() {
       const qs: Question[] = r.questions.map((x) => ({ ...x, blockId: block.id }));
       block.questionIds = [...block.questionIds, ...qs.map((q) => q.id)];
       await saveBlockWithQuestions({ ...block }, qs);
+      setGeneratedMap((prev) => {
+        const next = { ...prev };
+        for (const q of qs) next[q.id] = q;
+        return next;
+      });
       setSlots((prev) =>
         prev.map((x, i) =>
           i === index
@@ -514,6 +540,8 @@ export default function CreatePage() {
   const generate = async () => {
     setGenError(null);
     setGenLog([]);
+    setGeneratedMap({});
+    setOpenSlots(new Set());
     const now = Date.now();
     setGenStartedAt(now);
     setGenElapsedSec(0);
@@ -1070,7 +1098,34 @@ export default function CreatePage() {
               {doneCount}/{slots.length} ready{failed ? ` · ${failed} failed` : ""}
               {busy ? ` · ${Math.floor(genElapsedSec / 60)}:${String(genElapsedSec % 60).padStart(2, "0")}` : ""}
             </span>
-            <span className="ml-auto flex flex-wrap gap-2">
+            <span className="ml-auto flex flex-wrap items-center gap-2">
+              {doneCount > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className={btn.secondary}
+                    onClick={() => {
+                      const readyIdx = slots.map((s, i) => (s.state === "done" && (s.questionIds?.length ?? 0) > 0 ? i : -1)).filter((i) => i >= 0);
+                      const allOpen = readyIdx.length > 0 && readyIdx.every((i) => openSlots.has(i));
+                      setOpenSlots(allOpen ? new Set() : new Set(readyIdx));
+                    }}
+                  >
+                    {slots.some((s, i) => s.state === "done" && (s.questionIds?.length ?? 0) > 0 && !openSlots.has(i))
+                      ? `View all generated (${doneCount})`
+                      : "Collapse all"}
+                  </button>
+                  {openSlots.size > 0 && (
+                    <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-app-border bg-app-bg px-2.5 py-1.5 text-xs font-medium">
+                      <input
+                        type="checkbox"
+                        checked={revealGenAnswers}
+                        onChange={(e) => setRevealGenAnswers(e.target.checked)}
+                      />
+                      Show answers
+                    </label>
+                  )}
+                </>
+              )}
               {failed > 0 && !busy && (
                 <button type="button" className={btn.secondary} onClick={() => void retryFailed()}>
                   Retry failed ({failed})
@@ -1135,40 +1190,115 @@ export default function CreatePage() {
           <ol className="divide-y divide-app-border rounded-lg border border-app-border">
             {slots.map((s, i) => {
               const fact = slotFact(s.plan, facts);
+              const slotQs = (s.questionIds ?? []).map((id) => generatedMap[id]).filter((q): q is Question => !!q);
+              const canExpand = s.state === "done" && slotQs.length > 0;
+              const isOpen = openSlots.has(i);
+              const toggleSlot = () => {
+                if (!canExpand) return;
+                setOpenSlots((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(i)) next.delete(i);
+                  else next.add(i);
+                  return next;
+                });
+              };
               return (
-                <li key={i} className="flex flex-wrap items-center gap-2.5 px-3 py-2 text-sm">
-                  <span className="w-6 text-right tabular-nums text-app-muted">{i + 1}</span>
-                  <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${s.plan.granularity === "niche_pearl" || s.plan.task === "ethics" || s.plan.task === "safety" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
-                    {s.plan.task ? TASK_SHORT[s.plan.task] : s.plan.granularity === "niche_pearl" ? "Niche" : "Core"}
-                  </span>
-                  <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted">
-                    {s.plan.style === "uworld" ? "UWorld" : step2 ? "Free 120/CMS" : "Free 120"} · {s.plan.format === "abstract" ? "drug ad set (2 Qs)" : s.plan.format}
-                    {s.plan.discipline ? ` · ${s.plan.discipline}` : ""}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{fact?.id.startsWith("gap_") ? s.plan.testedConcept || fact.title : fact?.title ?? s.plan.testedConcept}</span>
-                  {s.mediaTitle && (
-                    <span className="max-w-36 truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={`Exhibit: ${s.mediaTitle}`}>
-                      🖼 {s.mediaTitle}
+                <li key={i} className="px-3 py-2 text-sm">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="w-6 text-right tabular-nums text-app-muted">{i + 1}</span>
+                    <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${s.plan.granularity === "niche_pearl" || s.plan.task === "ethics" || s.plan.task === "safety" ? "bg-app-amber-soft text-app-amber" : "bg-app-accent-soft text-app-accent"}`}>
+                      {s.plan.task ? TASK_SHORT[s.plan.task] : s.plan.granularity === "niche_pearl" ? "Niche" : "Core"}
                     </span>
-                  )}
-                  {s.state === "planning" && <span className="animate-pulse text-xs text-app-muted">Planning…</span>}
-                  {s.state === "media" && <span className="animate-pulse text-xs text-app-accent">Finding image…</span>}
-                  {s.state === "queued" && <span className="text-xs text-app-muted">Queued</span>}
-                  {s.state === "writing" && (
-                    <span className="animate-pulse text-xs text-app-accent" title={s.statusNote}>
-                      {s.statusNote ? s.statusNote.slice(0, 42) : "Writing…"}
+                    <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted">
+                      {s.plan.style === "uworld" ? "UWorld" : step2 ? "Free 120/CMS" : "Free 120"} · {s.plan.format === "abstract" ? "drug ad set (2 Qs)" : s.plan.format}
+                      {s.plan.discipline ? ` · ${s.plan.discipline}` : ""}
                     </span>
-                  )}
-                  {s.state === "done" && <span className="text-xs font-medium text-app-good">✓ Ready{s.repaired ? " (repaired)" : ""}</span>}
-                  {s.state === "error" && (
-                    <span className="flex items-center gap-2 text-app-bad">
-                      <span className="max-w-md truncate text-xs" title={s.error}>
-                        {s.error}
+                    <button
+                      type="button"
+                      disabled={!canExpand}
+                      onClick={toggleSlot}
+                      className={`min-w-0 flex-1 truncate text-left ${canExpand ? "font-medium hover:text-app-accent" : ""}`}
+                    >
+                      {fact?.id.startsWith("gap_") ? s.plan.testedConcept || fact.title : fact?.title ?? s.plan.testedConcept}
+                    </button>
+                    {s.mediaTitle && (
+                      <span className="max-w-36 truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={`Exhibit: ${s.mediaTitle}`}>
+                        🖼 {s.mediaTitle}
                       </span>
-                      <button className={btn.ghost} onClick={() => retry(i)} disabled={busy}>
-                        Retry
+                    )}
+                    {s.state === "planning" && <span className="animate-pulse text-xs text-app-muted">Planning…</span>}
+                    {s.state === "media" && <span className="animate-pulse text-xs text-app-accent">Finding image…</span>}
+                    {s.state === "queued" && <span className="text-xs text-app-muted">Queued</span>}
+                    {s.state === "writing" && (
+                      <span className="animate-pulse text-xs text-app-accent" title={s.statusNote}>
+                        {s.statusNote ? s.statusNote.slice(0, 42) : "Writing…"}
+                      </span>
+                    )}
+                    {s.state === "done" && (
+                      <button
+                        type="button"
+                        onClick={toggleSlot}
+                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-app-good hover:bg-app-good-soft"
+                      >
+                        ✓ Ready{s.repaired ? " (repaired)" : ""} {canExpand ? (isOpen ? "▾" : "▸ Preview") : ""}
                       </button>
-                    </span>
+                    )}
+                    {s.state === "error" && (
+                      <span className="flex items-center gap-2 text-app-bad">
+                        <span className="max-w-md truncate text-xs" title={s.error}>
+                          {s.error}
+                        </span>
+                        <button className={btn.ghost} onClick={() => retry(i)} disabled={busy}>
+                          Retry
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                  {isOpen && slotQs.length > 0 && (
+                    <div className="mt-2.5 space-y-3 rounded-lg border border-app-border/70 bg-app-bg p-3.5 text-sm">
+                      {slotQs.map((q, qi) => (
+                        <div key={q.id} className={qi > 0 ? "border-t border-app-border pt-3" : ""}>
+                          {q.stem && <p className="whitespace-pre-line leading-relaxed text-app-text">{q.stem}</p>}
+                          {q.images && q.images.length > 0 && (
+                            <div className="my-2">
+                              <QuestionFigures images={q.images} />
+                            </div>
+                          )}
+                          <p className="mt-2 font-medium text-app-text">{q.leadIn}</p>
+                          <ul className="mt-2 space-y-1 text-[13px]">
+                            {q.choices.map((c) => {
+                              const correct = revealGenAnswers && c.id === q.correctChoiceId;
+                              return (
+                                <li
+                                  key={c.id}
+                                  className={`rounded px-2 py-1 ${correct ? "bg-app-good-soft font-medium text-app-good" : "text-app-text/90"}`}
+                                >
+                                  <span className="mr-1.5 font-semibold">{c.id}.</span>
+                                  {q.format === "arrow" && c.cells?.length ? c.cells.join(" | ") : c.text}
+                                  {correct && <span className="ml-2 text-xs">✓ Correct</span>}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                          {revealGenAnswers && q.explanation.educationalObjective && (
+                            <p className="mt-2 rounded-md border border-app-border bg-app-surface px-2.5 py-2 text-xs text-app-muted">
+                              <strong className="text-app-text">Educational Objective: </strong>
+                              {q.explanation.educationalObjective}
+                            </p>
+                          )}
+                          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+                            <Link
+                              href={`/exam/?id=${q.blockId}&q=${q.id}`}
+                              prefetch={false}
+                              className="font-medium text-app-accent hover:underline"
+                            >
+                              Open in Exam →
+                            </Link>
+                            <span className="text-app-muted">{q.system}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </li>
               );

@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
+import { Modal } from "@/components/ui/Modal";
 import { listPdfDocs } from "@/lib/db/qbankDb";
 import { downloadText } from "@/lib/export/anki";
+import { clearPdfPageCache } from "@/lib/pdf/pdfLibrary";
 import { closePdf } from "@/lib/pdf/pdfProcessor";
 import {
   collectLocalSnapshot,
@@ -16,6 +18,7 @@ import {
   measureLocalStorage,
   parseStudySnapshot,
   removeLocalPdfKeepMetadata,
+  resetLocalAppData,
   saveSyncPrefs,
   type StorageBreakdown,
   type SyncPrefs,
@@ -67,6 +70,14 @@ export default function SyncPage() {
   const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  // Reset Local Data modal state (backup strongly encouraged, never forced)
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetStudy, setResetStudy] = useState(true);
+  const [resetPdfs, setResetPdfs] = useState(false);
+  const [resetSettings, setResetSettings] = useState(false);
+  const [resetConfirmed, setResetConfirmed] = useState(false);
+  const [resetBackupDone, setResetBackupDone] = useState(false);
 
   const refreshLocal = useCallback(async () => {
     const [st, docs] = await Promise.all([measureLocalStorage(), listPdfDocs()]);
@@ -355,6 +366,66 @@ export default function SyncPage() {
       setMsg(
         `${restoreMode === "merge" ? "Merged" : "Restored"} backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s), +${summary.addedFlashcards} flashcard(s), +${summary.addedMedia} Reservoir figure(s).`,
       );
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openResetModal = () => {
+    setResetStudy(true);
+    setResetPdfs(false);
+    setResetSettings(false);
+    setResetConfirmed(false);
+    setResetBackupDone(false);
+    setResetOpen(true);
+  };
+
+  const downloadPreResetBackup = async () => {
+    setErr(null);
+    setBusy("Creating backup before reset…");
+    try {
+      const snap = await collectLocalSnapshot({ includeMedia: true });
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadText(`usmle-studio-pre-reset-backup-${stamp}.json`, JSON.stringify(snap), "application/json");
+      setResetBackupDone(true);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const executeReset = async () => {
+    if (!resetStudy && !resetPdfs && !resetSettings) return;
+    setErr(null);
+    setMsg(null);
+    setBusy("Resetting selected local data…");
+    try {
+      if (resetPdfs) {
+        for (const d of localPdfs) closePdf(d.id);
+        clearPdfPageCache();
+      }
+      const res = await resetLocalAppData({
+        studyData: resetStudy,
+        pdfs: resetPdfs,
+        settings: resetSettings,
+      });
+      if (resetSettings) {
+        setPrefs({ ...DEFAULT_SYNC_PREFS });
+        setToken(null);
+        setDriveUser(null);
+        setDriveState(null);
+      }
+      setResetOpen(false);
+      await refreshLocal();
+      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      const parts: string[] = [];
+      if (resetStudy) parts.push("study data & Media Reservoir");
+      if (resetPdfs) parts.push("stored PDFs & indexes");
+      if (resetSettings) parts.push(`local settings (${res.clearedSettingsKeys} key(s))`);
+      setMsg(`Reset complete — cleared ${parts.join(", ")}. Your Google Drive backups (if any) were untouched.`);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -746,6 +817,113 @@ export default function SyncPage() {
           </div>
         </div>
       </section>
+
+      {/* 5. Reset Local Data (Danger Zone) */}
+      <section id="reset" className="rounded-2xl border border-app-bad/30 bg-app-surface p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-2xl">
+            <h2 className="text-base font-semibold text-app-bad">Reset Local Data</h2>
+            <p className="mt-1 text-xs leading-relaxed text-app-muted">
+              Start fresh by clearing your local questions, blocks, exam history, flashcards, Media Reservoir, stored PDFs, or API settings on this device. We strongly recommend saving a quick <code className="rounded bg-app-bg px-1 py-0.5">.json</code> backup first (optional — never forced). Any files already saved in Google Drive are never deleted by a local reset.
+            </p>
+          </div>
+          <button type="button" className={btn.danger} disabled={!!busy} onClick={openResetModal}>
+            Reset Local Data…
+          </button>
+        </div>
+      </section>
+
+      <Modal open={resetOpen} onClose={() => !busy && setResetOpen(false)} title="Reset local data?" width="max-w-lg">
+        <div className="space-y-4 text-sm">
+          {/* Encouraged (not forced) backup recommendation */}
+          <div className="rounded-xl border border-app-amber/40 bg-app-amber-soft/60 p-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-app-amber">Recommended: save a backup first (optional)</div>
+                <p className="mt-0.5 text-xs text-app-text/80">
+                  Exporting takes 1 second and lets you restore all your questions, scores, notes, and Reservoir figures later. You can still reset without backing up if you want a clean slate.
+                </p>
+              </div>
+              <button
+                type="button"
+                className={resetBackupDone ? btn.secondary : btn.primary}
+                disabled={!!busy}
+                onClick={() => void downloadPreResetBackup()}
+              >
+                {resetBackupDone ? "✓ Backup Saved" : "Download Backup (.json)"}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">Choose what to wipe on this device:</span>
+              <button
+                type="button"
+                className="text-xs font-medium text-app-accent hover:underline"
+                onClick={() => {
+                  setResetStudy(true);
+                  setResetPdfs(true);
+                  setResetSettings(true);
+                }}
+              >
+                Select everything
+              </button>
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-app-border bg-app-bg/50 p-3">
+              <input type="checkbox" className="mt-0.5" checked={resetStudy} onChange={(e) => setResetStudy(e.target.checked)} />
+              <span>
+                <span className="block font-medium">Study data &amp; Media Reservoir</span>
+                <span className="block text-xs text-app-muted">
+                  {storage?.counts.blocks ?? 0} blocks · {storage?.counts.questions ?? 0} questions · {storage?.counts.flashcards ?? 0} flashcards · {storage?.counts.notes ?? 0} notes · {storage?.counts.media ?? 0} Reservoir items
+                </span>
+              </span>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-app-border bg-app-bg/50 p-3">
+              <input type="checkbox" className="mt-0.5" checked={resetPdfs} onChange={(e) => setResetPdfs(e.target.checked)} />
+              <span>
+                <span className="block font-medium">Stored PDFs &amp; search indexes</span>
+                <span className="block text-xs text-app-muted">
+                  {storage?.counts.pdfs ?? 0} PDF(s) · {formatBytes(storage?.pdfBytes ?? 0)} — untick to keep your imported books ready
+                </span>
+              </span>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-app-border bg-app-bg/50 p-3">
+              <input type="checkbox" className="mt-0.5" checked={resetSettings} onChange={(e) => setResetSettings(e.target.checked)} />
+              <span>
+                <span className="block font-medium">AI API keys, provider &amp; sync settings</span>
+                <span className="block text-xs text-app-muted">
+                  Clears saved API keys, model choices, Google OAuth Client ID, Xberg config, and theme preferences
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-app-bad/30 bg-red-500/5 px-3 py-2.5 text-xs">
+            <input type="checkbox" className="mt-0.5" checked={resetConfirmed} onChange={(e) => setResetConfirmed(e.target.checked)} />
+            <span className="text-app-text">
+              I understand this permanently deletes the selected local data from this device{resetBackupDone ? "." : " (even without downloading a backup)."}
+            </span>
+          </label>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => setResetOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={btn.danger}
+              disabled={!!busy || !resetConfirmed || (!resetStudy && !resetPdfs && !resetSettings)}
+              onClick={() => void executeReset()}
+            >
+              {busy ? "Resetting…" : "Reset Selected Data"}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

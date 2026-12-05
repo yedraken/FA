@@ -23,6 +23,7 @@ import { applyAnswerKey, parseAnswerKey, parseDocument, type ParsedQuestion } fr
 import { defaultBlindedCaption, newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { extractPdfPageImages, filterExtractedPdfImages, getPageText, openPdf, renderPagePng, type ExtractedPdfImage } from "@/lib/pdf/pdfProcessor";
+import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
 import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
 import { formatSourceRefLabel } from "@/lib/util/sourceRef";
@@ -197,6 +198,18 @@ export default function ImportPage() {
         } else {
           const stored = await getPageTexts(doc.id, pick.pages);
           const byPage = new Map(stored.map((t) => [t.page, t.text]));
+          const missingAny = pick.pages.some((p) => !byPage.has(p) || !(byPage.get(p) ?? "").trim());
+          if (missingAny) {
+            setBusy("Extracting PDF text with Xberg…");
+            const xb = await extractPdfWithXberg(doc.blob, doc.name);
+            if (xb && xb.pages.length > 0) {
+              for (const xp of xb.pages) {
+                if (xp.text.trim() && !(byPage.get(xp.page) ?? "").trim()) {
+                  byPage.set(xp.page, xp.text);
+                }
+              }
+            }
+          }
           const parts: string[] = [];
           for (const p of pick.pages) {
             const pageText = byPage.get(p) ?? (await getPageText(pdf, p));
@@ -205,6 +218,22 @@ export default function ImportPage() {
           const raw = parts.join("\n");
           const sparseText = raw.replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length < 50 * pick.pages.length * 0.2;
           if (sparseText) {
+            // Try Xberg with OCR if available before falling back to paid AI Vision
+            setBusy("Sparse text detected — trying local Xberg OCR…");
+            const xbOcr = await extractPdfWithXberg(doc.blob, doc.name, { ocr: true });
+            const ocrParts =
+              xbOcr && xbOcr.pages.length > 0
+                ? pick.pages.map((p) => `[PDF page ${p}]\n${xbOcr.pages.find((x) => x.page === p)?.text ?? ""}`)
+                : [];
+            const ocrRaw = ocrParts.join("\n");
+            const ocrUsable = ocrRaw.replace(/\[PDF page \d+\]/g, "").replace(/\s/g, "").length >= 50 * pick.pages.length * 0.2;
+            if (ocrUsable) {
+              const { questions } = parseDocument(ocrRaw, keyText);
+              if (questions.length > 0) {
+                await finishParse(questions, []);
+                return;
+              }
+            }
             if (hasKey() && visionAvailable()) {
               await runPdfVision("Scanned PDF detected — Vision reading");
             } else {

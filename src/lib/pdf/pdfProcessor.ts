@@ -132,7 +132,7 @@ export function parsePageRange(input: string, max: number): number[] {
   if (/^(all|\*)$/i.test(trimmed)) {
     return Array.from({ length: max }, (_, i) => i + 1);
   }
-  const normalized = trimmed.replace(/\s*([-–—])\s*/g, "$1");
+  const normalized = trimmed.replace(/\bto\b/gi, "-").replace(/\s*([-–—])\s*/g, "$1");
   const pages = new Set<number>();
   for (const part of normalized.split(/[,;\s]+/).filter(Boolean)) {
     const m = part.match(/^(\d+)[-–—](\d+)$/);

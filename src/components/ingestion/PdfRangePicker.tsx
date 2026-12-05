@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
 import { PdfDropzone } from "@/components/pdf/PdfDropzone";
@@ -37,6 +37,8 @@ export function PdfRangePicker({
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [rangeText, setRangeText] = useState(() => formatPageList(value.pages));
   const [usePrinted, setUsePrinted] = useState(false);
+  const lastEmittedRef = useRef<string | null>(null);
+  const inputFocusedRef = useRef(false);
 
   const refreshDocs = useCallback(() => listPdfDocs().then(setDocs).catch(() => setDocs([])), []);
   useEffect(() => {
@@ -45,12 +47,16 @@ export function PdfRangePicker({
 
   const doc = docs.find((d) => d.id === value.docId) ?? null;
   const offset = doc?.pageOffset ?? 0;
+  const pagesKey = `${value.docId ?? ""}|${value.pages.join(",")}`;
 
   useEffect(() => {
+    // Never clobber text the user is actively typing (e.g. "1-" on the way to "1-11").
+    // Only resync when the selection changed from outside (switched PDF, library hand-off, etc.).
+    if (lastEmittedRef.current === pagesKey || inputFocusedRef.current) return;
+    lastEmittedRef.current = pagesKey;
     setRangeText(formatPageList(usePrinted ? value.pages.map((p) => printedPage(p, offset)) : value.pages));
-    // only when the selection is replaced from outside (e.g. "send pages from the PDF library")
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value.docId, value.pages.join(",")]);
+  }, [pagesKey]);
 
   useEffect(() => {
     let alive = true;
@@ -76,10 +82,12 @@ export function PdfRangePicker({
     const max = printed ? doc.pageCount + offset : doc.pageCount;
     let pages = parsePageRange(text, Math.max(1, max));
     if (printed) pages = pages.map((p) => p - offset).filter((p) => p >= 1 && p <= doc.pageCount);
+    lastEmittedRef.current = `${value.docId ?? ""}|${pages.join(",")}`;
     onChange({ ...value, pages });
   };
 
   const setPages = (pages: number[]) => {
+    lastEmittedRef.current = `${value.docId ?? ""}|${pages.join(",")}`;
     onChange({ ...value, pages });
     setRangeText(formatPageList(usePrinted ? pages.map((p) => printedPage(p, offset)) : pages));
   };
@@ -135,8 +143,14 @@ export function PdfRangePicker({
               <span className="mb-1 block font-medium">Pages (single, ranges, or comma-separated)</span>
               <input
                 className={input}
-                placeholder={usePrinted ? "e.g. 312–318 (printed First Aid page numbers)" : "e.g. 1–6, 9, 12–15"}
+                placeholder={usePrinted ? "e.g. 312–318 (printed First Aid page numbers)" : "e.g. 1-11, 14, 18-20"}
                 value={rangeText}
+                onFocus={() => {
+                  inputFocusedRef.current = true;
+                }}
+                onBlur={() => {
+                  inputFocusedRef.current = false;
+                }}
                 onChange={(e) => applyRange(e.target.value)}
               />
             </label>

@@ -2,7 +2,7 @@
 // for USMLE Studio. Keeps bulky PDF blobs separate from lightweight study data so low-storage
 // mobile devices can sync all questions, progress, notes, flashcards, and figures without PDFs.
 
-import { deletePdfDoc, getAll, listPdfDocs, putMany } from "../db/qbankDb";
+import { clearStores, deletePdfDoc, getAll, listPdfDocs, PDF_STORES, putMany, STUDY_STORES, type StoreName } from "../db/qbankDb";
 import type {
   Asset,
   Block,
@@ -429,4 +429,50 @@ export async function importStudySnapshot(
 
 export async function removeLocalPdfKeepMetadata(docId: string): Promise<void> {
   await deletePdfDoc(docId);
+}
+
+export interface ResetLocalOptions {
+  /** Clear blocks, questions, sessions, FSRS cards, flashcards, notes, tutor threads, and Media Reservoir. */
+  studyData: boolean;
+  /** Clear stored PDF files and their search indexes. */
+  pdfs: boolean;
+  /** Clear API keys, provider settings, sync preferences, theme, and Xberg preferences from localStorage. */
+  settings: boolean;
+}
+
+export interface ResetLocalResult {
+  clearedStores: StoreName[];
+  clearedSettingsKeys: number;
+}
+
+export async function resetLocalAppData(opts: ResetLocalOptions): Promise<ResetLocalResult> {
+  const stores: StoreName[] = [];
+  if (opts.studyData) stores.push(...STUDY_STORES);
+  if (opts.pdfs) stores.push(...PDF_STORES);
+  if (stores.length > 0) {
+    await clearStores(stores);
+  }
+  let clearedSettingsKeys = 0;
+  if (opts.settings && typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith("fa-qbank:")) toRemove.push(k);
+      }
+      for (const k of toRemove) {
+        window.localStorage.removeItem(k);
+        clearedSettingsKeys++;
+      }
+      const sessRemove: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i);
+        if (k && k.startsWith("fa-qbank:")) sessRemove.push(k);
+      }
+      for (const k of sessRemove) window.sessionStorage.removeItem(k);
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+  return { clearedStores: stores, clearedSettingsKeys };
 }
