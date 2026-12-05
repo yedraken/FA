@@ -9,7 +9,7 @@ import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { deleteBlock, deleteOne, getAll, putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
-import { EXAM_PRESETS, makeSections } from "@/lib/examSections";
+import { EXAM_PRESETS, makeSections, makeSectionsForPreset } from "@/lib/examSections";
 import { DISCIPLINES, EXAM_LABELS, IMPORT_SOURCE_LABELS, ORGAN_SYSTEMS, STEP2_SYSTEMS, examOf, isImported, type ImportSourceKind, type Block, type Exam, type ExamMode, type PhysicianTask, type Question, type Session } from "@/lib/types";
 import { TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
@@ -73,10 +73,10 @@ export default function LibraryPage() {
     open: false,
     mode: "tutor",
     title: "",
-    preset: "prometric",
-    size: 40,
-    perSection: 40,
-    minutes: 60,
+    preset: "usmle_block_2026",
+    size: 20,
+    perSection: 20,
+    minutes: 30,
     shuffle: true,
     importedPct: 50,
   });
@@ -216,20 +216,23 @@ export default function LibraryPage() {
     const ids = pickQuestions();
     if (!ids.length) return;
     const preset = EXAM_PRESETS.find((p) => p.id === builder.preset);
-    const multi = ids.length > builder.perSection;
-    const sections = makeSections(ids, builder.perSection, builder.minutes);
+    const sections =
+      preset && preset.id !== "custom" && preset.format === "self_assessment"
+        ? makeSectionsForPreset(ids, { ...preset, perSection: builder.perSection, minutes: builder.minutes })
+        : makeSections(ids, builder.perSection, builder.minutes, 16);
+    const multi = sections.length > 1;
     const selfAssessment = multi || preset?.format === "self_assessment";
     const b: Block = {
       id: uid("blk"),
-      title: builder.title.trim() || `${selfAssessment ? "Practice exam" : "Custom block"} — ${ids.length} questions`,
+      title: builder.title.trim() || `${selfAssessment ? "Mock exam" : "Custom block"} — ${ids.length} questions`,
       createdAt: Date.now(),
       questionIds: sections.flatMap((x) => x.questionIds),
-      settings: { count: ids.length, uworldPercent: 50, nichePercent: 50, formats: ["vignette", "ehr", "arrow"], mode: selfAssessment ? "timed" : builder.mode, llmReview: true },
+      settings: { count: ids.length, uworldPercent: 50, nichePercent: 50, formats: ["vignette", "ehr", "arrow"], mode: selfAssessment ? "timed" : builder.mode, llmReview: false },
       kind: selfAssessment ? "assessment" : "review",
       exam: examFilter !== "all" ? examFilter : examOf(filtered[0]?.q),
       sections,
       format: multi ? "self_assessment" : "standard",
-      breakMinutes: multi ? preset?.breakMinutes ?? 10 : undefined,
+      breakMinutes: multi ? preset?.breakMinutes ?? 45 : undefined,
     };
     await saveBlockWithQuestions(b, []);
     router.push(`/exam/?id=${b.id}${selfAssessment ? "" : `&mode=${builder.mode}`}`);

@@ -10,7 +10,7 @@ import { getAll } from "@/lib/db/qbankDb";
 import { setExam, useExam } from "@/lib/exam";
 import { EXAM_LABELS, type Exam } from "@/lib/types";
 
-type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "library" | "review" | "notes" | "stats" | "more";
+type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "blocks" | "library" | "review" | "notes" | "stats" | "more";
 
 interface NavItem {
   href: string;
@@ -27,13 +27,14 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/media/", label: "Media & Graphs", shortLabel: "Media", icon: "media", group: "Resources" },
   { href: "/pdf/", label: "PDFs", icon: "pdf", group: "Resources" },
   { href: "/sync/", label: "Backup & Sync", shortLabel: "Sync", icon: "sync", group: "Resources" },
+  { href: "/blocks/", label: "Block & Mock", shortLabel: "Blocks", icon: "blocks", group: "Practice" },
   { href: "/library/", label: "Library", icon: "library", group: "Practice" },
   { href: "/review/", label: "Review", icon: "review", group: "Practice" },
   { href: "/notes/", label: "Notes", icon: "notes", group: "Practice" },
   { href: "/stats/", label: "Stats", icon: "stats", group: "Practice" },
 ];
 
-const MOBILE_PRIMARY = ["/", "/create/", "/import/", "/media/"];
+const MOBILE_PRIMARY = ["/", "/create/", "/blocks/", "/media/"];
 const STUDIO_THEME_KEY = "fa-qbank:studio-theme";
 
 export const OPEN_SETTINGS_EVENT = "fa-qbank:open-settings";
@@ -96,6 +97,15 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
         <svg {...common}>
           <path d="M6.5 18a4.5 4.5 0 01-.4-8.98A6 6 0 0117.7 8.2 4 4 0 0118 16h-1.5" />
           <path d="M12 12v7m0 0l-2.5-2.5M12 19l2.5-2.5" />
+        </svg>
+      );
+    case "blocks":
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="8" height="7" rx="1.5" />
+          <rect x="13" y="4" width="8" height="7" rx="1.5" />
+          <rect x="3" y="13" width="8" height="7" rx="1.5" />
+          <path d="M15 16.5l2 2 4-4" />
         </svg>
       );
     case "library":

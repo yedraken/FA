@@ -393,9 +393,9 @@ export default function ImportPage() {
           questions.map((q) => q.id),
           perSection,
           minutes,
-          g.multi ? 8 : 1,
+          g.multi ? 16 : 1,
         );
-        const b = importedBlock(meta, g.title, questions, sections, blockId, g.multi ? preset.breakMinutes ?? 15 : undefined);
+        const b = importedBlock(meta, g.title, questions, sections, blockId, g.multi ? preset.breakMinutes ?? 45 : undefined);
         b.settings.mode = g.multi || source.startsWith("nbme") || source === "free120" ? "timed" : "tutor";
         if (assets.length) await putMany("assets", assets as Asset[]);
         if (mediaItems.length) {
@@ -458,7 +458,7 @@ export default function ImportPage() {
               onChange={(e) => {
                 const v = e.target.value as ImportSourceKind;
                 setSource(v);
-                const p = v === "free120" ? "free120" : v === "nbme_cms" ? "shelf" : v === "nbme_sa" ? "nbme" : "prometric";
+                const p = v === "free120" ? "free120" : v === "nbme_cms" ? "shelf" : v === "nbme_sa" ? "nbme" : "usmle_block_2026";
                 setPresetId(p);
                 const pp = EXAM_PRESETS.find((x) => x.id === p)!;
                 setPerSection(pp.perSection);

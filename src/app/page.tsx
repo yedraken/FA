@@ -111,8 +111,11 @@ export default function Dashboard() {
                 : "Turn First Aid pages into NBME-style blocks with P-V loops, flow-volume curves, and your histology/radiology reservoir — Free 120 realism with UWorld-depth explanations."}
             </p>
             <div className="mt-5 flex flex-wrap gap-2.5">
-              <Link href="/create/" prefetch={false} className={btn.primary}>
-                Create a block
+              <Link href="/blocks/" prefetch={false} className={btn.primary}>
+                Block &amp; Mock Mode
+              </Link>
+              <Link href="/create/" prefetch={false} className={btn.secondary}>
+                Create questions
               </Link>
               <Link href="/import/" prefetch={false} className={btn.secondary}>
                 Import questions

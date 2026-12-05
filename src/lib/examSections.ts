@@ -1,6 +1,7 @@
-// Multi-section exams (NBME self-assessments, Free 120, shelf forms) and their presets.
+// Multi-section exams & May 2026 USMLE formats (Step 1: 14×20×30m, Step 2 CK: 16×18–20×30m),
+// plus NBME self-assessments, Free 120, shelf forms, and single-block presets.
 
-import type { Block, BlockSection, Session } from "./types";
+import type { Block, BlockSection, Exam, Session } from "./types";
 
 export const SECONDS_PER_ITEM = 90;
 
@@ -9,29 +10,178 @@ export interface ExamPreset {
   label: string;
   hint: string;
   perSection: number;
+  /** Optional minimum items per block (e.g., Step 2 CK May 2026: 18–20 items per 30-min block) */
+  minPerSection?: number;
   sections: number;
   minutes: number;
   format: "standard" | "self_assessment";
+  /** Total pooled break minutes across the full mock exam */
   breakMinutes?: number;
+  /** Suggested exam track (optional) */
+  exam?: Exam;
+  /** Target total items for a full mock exam */
+  targetTotal?: number;
 }
 
 export const EXAM_PRESETS: ExamPreset[] = [
-  { id: "nbme", label: "NBME Self-Assessment", hint: "4 blocks × 50 questions, 75 min each, breaks between blocks", perSection: 50, sections: 4, minutes: 75, format: "self_assessment", breakMinutes: 15 },
-  { id: "free120", label: "Free 120", hint: "3 blocks × 40 questions, 60 min each", perSection: 40, sections: 3, minutes: 60, format: "self_assessment", breakMinutes: 15 },
-  { id: "shelf", label: "NBME CMS / shelf form", hint: "2 blocks × 55 questions, 82 min each", perSection: 55, sections: 2, minutes: 82, format: "self_assessment", breakMinutes: 10 },
-  { id: "prometric", label: "Single Prometric block", hint: "1 block × 40 questions, 60 min", perSection: 40, sections: 1, minutes: 60, format: "standard" },
-  { id: "custom", label: "Custom", hint: "Choose block size, number of blocks and minutes", perSection: 40, sections: 1, minutes: 60, format: "standard" },
+  {
+    id: "usmle_block_2026",
+    label: "USMLE 2026 Block (20Q · 30 min)",
+    hint: "May 2026 format: 1 block × 20 questions, 30 min (90 s/item)",
+    perSection: 20,
+    sections: 1,
+    minutes: 30,
+    format: "standard",
+  },
+  {
+    id: "step1_mock_2026",
+    label: "USMLE Step 1 Full Mock (May 2026)",
+    hint: "14 blocks × up to 20 questions, 30 min each (280 Qs · 45 min break pool)",
+    perSection: 20,
+    sections: 14,
+    minutes: 30,
+    format: "self_assessment",
+    breakMinutes: 45,
+    exam: "step1",
+    targetTotal: 280,
+  },
+  {
+    id: "step2ck_mock_2026",
+    label: "USMLE Step 2 CK Full Mock (May 2026)",
+    hint: "16 blocks × 18–20 questions, 30 min each (~318 Qs · 45 min break pool)",
+    perSection: 20,
+    minPerSection: 18,
+    sections: 16,
+    minutes: 30,
+    format: "self_assessment",
+    breakMinutes: 45,
+    exam: "step2ck",
+    targetTotal: 318,
+  },
+  {
+    id: "step1_half_mock_2026",
+    label: "Step 1 Half-Mock (7 × 20Q · 30 min)",
+    hint: "7 blocks × 20 questions, 30 min each (140 Qs · 25 min break pool)",
+    perSection: 20,
+    sections: 7,
+    minutes: 30,
+    format: "self_assessment",
+    breakMinutes: 25,
+    exam: "step1",
+    targetTotal: 140,
+  },
+  {
+    id: "step2ck_half_mock_2026",
+    label: "Step 2 CK Half-Mock (8 × 18–20Q · 30 min)",
+    hint: "8 blocks × 18–20 questions, 30 min each (~160 Qs · 25 min break pool)",
+    perSection: 20,
+    minPerSection: 18,
+    sections: 8,
+    minutes: 30,
+    format: "self_assessment",
+    breakMinutes: 25,
+    exam: "step2ck",
+    targetTotal: 160,
+  },
+  {
+    id: "nbme",
+    label: "NBME Self-Assessment",
+    hint: "4 blocks × 50 questions, 75 min each, breaks between blocks",
+    perSection: 50,
+    sections: 4,
+    minutes: 75,
+    format: "self_assessment",
+    breakMinutes: 15,
+    targetTotal: 200,
+  },
+  {
+    id: "free120",
+    label: "USMLE Free 120",
+    hint: "3 blocks × 40 questions, 60 min each",
+    perSection: 40,
+    sections: 3,
+    minutes: 60,
+    format: "self_assessment",
+    breakMinutes: 15,
+    targetTotal: 120,
+  },
+  {
+    id: "shelf",
+    label: "NBME CMS / Shelf Form",
+    hint: "2 blocks × 55 questions, 82 min each",
+    perSection: 55,
+    sections: 2,
+    minutes: 82,
+    format: "self_assessment",
+    breakMinutes: 10,
+    targetTotal: 110,
+  },
+  {
+    id: "prometric",
+    label: "Legacy Single Block (40Q · 60 min)",
+    hint: "Pre-May 2026 format: 1 block × 40 questions, 60 min",
+    perSection: 40,
+    sections: 1,
+    minutes: 60,
+    format: "standard",
+  },
+  {
+    id: "custom",
+    label: "Custom",
+    hint: "Choose block size, number of blocks and minutes",
+    perSection: 20,
+    sections: 1,
+    minutes: 30,
+    format: "standard",
+  },
 ];
 
-/** Splits question ids into sections of `perSection` (last one may be shorter). */
-export function makeSections(questionIds: string[], perSection: number, minutesPerSection: number, maxSections = 8): BlockSection[] {
+export function defaultMockPresetForExam(exam: Exam): ExamPreset {
+  const id = exam === "step2ck" ? "step2ck_mock_2026" : "step1_mock_2026";
+  return EXAM_PRESETS.find((p) => p.id === id)!;
+}
+
+/** Splits question ids into sections of `perSection` (up to `maxSections`; last section pro-rated if shorter). */
+export function makeSections(questionIds: string[], perSection: number, minutesPerSection: number, maxSections = 16): BlockSection[] {
   const out: BlockSection[] = [];
-  for (let i = 0; i < questionIds.length && out.length < maxSections; i += perSection) {
-    const ids = questionIds.slice(i, i + perSection);
-    const minutes = ids.length === perSection ? minutesPerSection : Math.max(1, Math.round((minutesPerSection * ids.length) / perSection));
+  const size = Math.max(1, perSection);
+  for (let i = 0; i < questionIds.length && out.length < maxSections; i += size) {
+    const ids = questionIds.slice(i, i + size);
+    const minutes = ids.length === size ? minutesPerSection : Math.max(1, Math.round((minutesPerSection * ids.length) / size));
     out.push({ title: `Block ${out.length + 1}`, questionIds: ids, minutes });
   }
   return out;
+}
+
+/**
+ * Splits question ids for a preset, balancing 18–20 items per 30-min block when `minPerSection` is set
+ * (e.g., May 7, 2026 Step 2 CK: 16 blocks × 18–20 questions, 30 min each — full 318 items = 14×20 + 2×19,
+ * or 304 items = 16×19, or 288 items = 16×18, all strictly 30 minutes per block).
+ */
+export function makeSectionsForPreset(
+  questionIds: string[],
+  preset: Pick<ExamPreset, "perSection" | "minPerSection" | "sections" | "minutes">,
+): BlockSection[] {
+  if (!questionIds.length) return [];
+  const { perSection, minPerSection, sections: maxSections, minutes } = preset;
+
+  // When a variable block range (e.g. 18–20) fits across `maxSections` evenly, distribute cleanly across all blocks
+  if (minPerSection && minPerSection < perSection && questionIds.length >= minPerSection * maxSections) {
+    const total = Math.min(questionIds.length, perSection * maxSections);
+    const base = Math.floor(total / maxSections);
+    const extra = total % maxSections;
+    const out: BlockSection[] = [];
+    let cursor = 0;
+    for (let i = 0; i < maxSections; i++) {
+      const count = base + (i < extra ? 1 : 0);
+      const ids = questionIds.slice(cursor, cursor + count);
+      cursor += count;
+      out.push({ title: `Block ${i + 1}`, questionIds: ids, minutes });
+    }
+    return out;
+  }
+
+  return makeSections(questionIds, perSection, minutes, maxSections);
 }
 
 /** Sections for any block; older blocks behave as one 90 s/item section. */

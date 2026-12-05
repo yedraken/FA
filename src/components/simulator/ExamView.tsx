@@ -626,8 +626,14 @@ export function ExamView() {
             <h2 className="mt-2 text-2xl font-bold">Break</h2>
             <p className="mt-3 text-5xl font-bold tabular-nums">{fmtClock(breakUsed)}</p>
             <p className="mt-2 text-sm text-ex-muted">
-              {block.breakMinutes ? `Suggested break: ${block.breakMinutes} min. ` : ""}Total break used: {fmtClock((session.breakSecondsUsed ?? 0) + breakUsed)}.
-              The next block&apos;s clock starts when you continue.
+              {block.breakMinutes ? (
+                <>
+                  Break pool remaining:{" "}
+                  <strong>{fmtClock(Math.max(0, block.breakMinutes * 60 - ((session.breakSecondsUsed ?? 0) + breakUsed)))}</strong> of{" "}
+                  {block.breakMinutes} min ·{" "}
+                </>
+              ) : null}
+              Total break used: {fmtClock((session.breakSecondsUsed ?? 0) + breakUsed)}. The next block&apos;s clock starts when you continue.
             </p>
             <p className="mt-1 text-sm text-ex-muted">
               Next: {sections[sec]?.title ?? `Block ${sec + 1}`} · {sections[sec]?.questionIds.length ?? 0} questions · {sections[sec]?.minutes ?? 0} min
