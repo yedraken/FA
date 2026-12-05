@@ -55,14 +55,26 @@ const FURNITURE: RegExp[] = [
   /^\s*(exam section|section)\s+\d+\s*:?\s*$/i,
   /^\s*time (remaining|spent|elapsed)\b/i,
   /^\s*(block|test) time\b/i,
-  /^\s*(mark|flag|previous|next|submit|lab values|labs|calculator|notes|feedback|suspend|end block|full screen|tutorial|next question|previous question|show hint|key info|attending tip|answer statistics|hide answer statistics|folder|show answer|question session|amboss|qbank|peer responses?|report an issue)\s*$/i,
+  /^\s*(mark|flag|previous|next|submit|lab values|labs|calculator|notes|feedback|suspend|end block|full screen|tutorial|next question|previous question|show hint|key info|attending tip|answer statistics|hide answer statistics|folder|show answer|question session|amboss|qbank|peer responses?|report an issue|reverse colou?r|text zoom|settings|zoom|tutor|timed|untimed|exit|pause|end|help|feedback|lab|note)\s*$/i,
+  /^\s*block time (remaining|elapsed)\b/i,
   /^\s*(\d+%?\s*)?(answered correctly|peer response|difficulty)\s*$/i,
   /^\s*\d+\s*(secs?|mins?|seconds|minutes)\s*$/i,
   /^\s*version\s*$/i,
   /^\s*[×✕✗✘x?+%©]\s*$/i,
 ];
 
-const UI_WORDS = /\b(previous|next|mark|lab values|labs|calculator|notes|feedback|suspend|end block|tutorial|full screen|key info|attending tip|answer statistics|folder|show hint|show answer)\b/gi;
+const UI_WORDS = /\b(previous|next|mark|lab values|labs|calculator|notes|feedback|suspend|end block|tutorial|full screen|key info|attending tip|answer statistics|folder|show hint|show answer|reverse colou?r|text zoom|settings)\b/gi;
+
+// Leading decorations some extractors emit before an option letter: radio buttons/check boxes (incl. Wingdings
+// private-use glyphs), markdown bullets and bold ("- A.", "◯ A.", "**A.**").
+const OPTION_LEAD = /^(\s*)(?:[-+*]\s+|[\u25A0-\u25FF\u2610-\u2612\u26AA\u26AB\u2022\u25E6\uF000-\uF8FF]\s*)+(?=\(?\**[A-J]\**\s*[.):])/;
+
+function normalizeOptionLine(l: string): string {
+  return l
+    .replace(OPTION_LEAD, "$1")
+    .replace(/^(\s*)\*\*\(?([A-J])\s*([.):])\*\*\s*/, "$1$2$3 ") // **A.** text
+    .replace(/^(\s*)\*\*([A-J])\*\*\s*([.):])\s*/, "$1$2$3 ");
+}
 
 const TERMINATOR = /^\s*(the\s+)?(correct answer|answer|explanation|educational objective|bottom line|incorrect answers?|references?|subject|system|topic|copyright|choice [a-j] is|summary|learning objective)\b/i;
 
@@ -82,7 +94,7 @@ function cleanLines(raw: string): string[] {
     .replace(/\u00a0/g, " ")
     .replace(/[\u2028\u2029]/g, "\n")
     .split("\n")
-    .map((l) => normalizeCircledLetter(l).replace(/\s+$/g, ""));
+    .map((l) => normalizeOptionLine(normalizeCircledLetter(l)).replace(/\s+$/g, ""));
   const out: string[] = [];
   for (const l of lines) {
     const pg = l.match(/^\s*\[PDF page (\d+)\]\s*$/i);
@@ -91,7 +103,15 @@ function cleanLines(raw: string): string[] {
       continue;
     }
     if (FURNITURE.some((r) => r.test(l))) continue;
-    if ((l.match(UI_WORDS)?.length ?? 0) >= 3) continue; // a toolbar row captured from a screenshot/PDF print (NBME/UWorld/AMBOSS)
+    if ((l.match(UI_WORDS)?.length ?? 0) >= 3) {
+      // A toolbar row captured from a screenshot/PDF print (NBME/UWorld/AMBOSS). It often carries
+      // "Item 1 of 40" and/or "Question Id: 20877" on the same line — keep those markers.
+      const it = l.match(/\b(?:item|question)\s+(\d{1,3})\s+of\s+\d{1,3}\b/i);
+      if (it) out.push(`@@Q ${it[1]}@@`);
+      const id = l.match(/\b(?:question\s*id|qid)\s*[:#]?\s*(\d{3,8})\b/i);
+      if (id) out.push(`@@ID ${id[1]}@@`);
+      continue;
+    }
     // Normalise boundary markers ("Question 1 of 40", "Item 3 of 50", "Question 1", "Question #2:")
     const item = l.match(/^\s*(?:exam section\s*\d+\s*:\s*)?(?:item|question)\s+#?(\d{1,3})(?:\s+of\s+\d{1,3}\b.*|\s*[:.]?\s*)$/i);
     if (item) {
@@ -174,7 +194,8 @@ function splitQuestions(lines: string[]): Chunk[] {
 }
 
 // Handles A. ..., A) ..., (A) ..., ✓ B. ... (54%), ✕ C. ... (12%)
-const OPTION_RE = /^\s*([✓✔✗✘✕×•○●□■]?)\s*\(?([A-J])\s*[.):]\s+(.*\S)?\s*$/;
+// The text may follow the letter without a space ("A.Benign teratoma" in UWorld/NBME PDF prints).
+const OPTION_RE = /^\s*([✓✔✗✘✕×•○●□■]?)\s*\(?([A-J])\s*[.):](?:\s*(\S.*\S|\S))?\s*$/;
 
 // Handles AMBOSS circled-badge PDF/copy exports:
 //   "A\tStasis of blood flow ×"  or  "A   Stasis of blood flow"  or standalone "A" on its own line
@@ -251,8 +272,8 @@ function findOptions(lines: string[]): { startLine: number; endLine: number; cho
 function findInlineOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string; markedCorrect?: string } | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
-    if (!/\(?A\s*[.)]\s+\S/.test(l) || !/\(?B\s*[.)]\s+\S/.test(l)) continue;
-    const all = l.split(/\s*\(?\b([A-J])\s*[.)]\s+/);
+    if (!/(?:^|\s)\(?A\s*[.)]\s*[A-Z0-9(]/.test(l) || !/\sB\s*[.)]\s*[A-Z0-9(]/.test(l)) continue;
+    const all = l.split(/(?:^|\s+)\(?([A-J])\s*[.)]\s*(?=[A-Z0-9(])/);
     const prefix = all[0].trim();
     const parts = all.slice(1);
     const choices: { id: string; text: string }[] = [];

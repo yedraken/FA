@@ -105,3 +105,24 @@ test("answer key formats", () => {
   assert.deepEqual(parseAnswerKey("1:C 2:A, 3-E; 4) B\n5. J"), { 1: "C", 2: "A", 3: "E", 4: "B", 5: "J" });
   assert.deepEqual(parseAnswerKey("1 C 2 D 3 A"), { 1: "C", 2: "D", 3: "A" });
 });
+
+test("UWorld exam-screen PDF print: glued option letters, radio glyphs, toolbar rows", () => {
+  const stem = `A 27-year-old man comes to the office due to cough, chest discomfort, and dyspnea on exertion.
+Chest imaging reveals a large, anterior mediastinal mass. Subsequent blood work shows elevated levels of
+β-hCG and alpha fetoprotein. Which of the following is the most likely diagnosis?`;
+  const opts = ["Benign teratoma", "Bronchogenic cyst", "Hodgkin lymphoma", "Nonseminomatous germ cell tumor", "Seminoma", "Thymoma"];
+  const variants = [
+    `Item 1 of 1\nQuestion Id: 20877\nMark\nPrevious\nNext\nFull Screen\nTutorial\nLab Values\nNotes\nCalculator\nReverse Color\nText Zoom\nSettings\n${stem}\n${opts.map((o, i) => `${"ABCDEF"[i]}.${o}`).join("\n")}\nBlock Time Remaining: 00:00:02\nTUTOR`,
+    `Item 1 of 1   Question Id: 20877   Mark   Previous   Next   Full Screen   Lab Values   Calculator\n${stem}\n${opts.map((o, i) => `◯ ${"ABCDEF"[i]}.${o}`).join("\n")}`,
+    `Item 1 of 1\n${stem}\n\n${opts.map((o, i) => `- **${"ABCDEF"[i]}.** ${o}`).join("\n")}`,
+    `Item 1 of 1\n${stem}\n${opts.map((o, i) => `${"ABCDEF"[i]}.${o}`).join(" ")}`,
+  ];
+  for (const raw of variants) {
+    const { questions } = parseDocument(`[PDF page 1]\n${raw}`, "");
+    assert.equal(questions.length, 1, raw.slice(0, 60));
+    assert.deepEqual(questions[0].choices.map((c) => c.text), opts);
+    assert.equal(questions[0].leadIn, "Which of the following is the most likely diagnosis?");
+    assert.match(questions[0].stem, /^A 27-year-old man/);
+    assert.equal(questions[0].number, 1);
+  }
+});
