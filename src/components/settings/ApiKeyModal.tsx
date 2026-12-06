@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { btn, input } from "@/components/ui/buttons";
 import { configFor, loadAiSettings, saveAiSettings, type AiSettings } from "@/lib/ai/client";
-import { PROVIDERS, PROVIDER_ORDER } from "@/lib/ai/providers";
+import { getParallelOverride, PROVIDERS, PROVIDER_ORDER, setParallelOverride } from "@/lib/ai/providers";
 import { testConnection } from "@/lib/ai/service";
 import { runtimeName } from "@/lib/ai/transport";
 
@@ -14,6 +14,7 @@ export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => v
   const [advanced, setAdvanced] = useState(false);
   const [status, setStatus] = useState<{ kind: "idle" | "testing" | "ok" | "err"; msg?: string }>({ kind: "idle" });
   const [runtime, setRuntime] = useState("browser");
+  const [parallel, setParallel] = useState<number | null>(() => getParallelOverride());
 
   useEffect(() => {
     if (open) {
@@ -118,6 +119,30 @@ export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => v
           Any model id your account can use. Question writing benefits from the strongest model; a cheaper, faster model is fine for the tutor chat, flashcards and insights.
           {spec.vision ? "" : " This provider is text-only."}
         </p>
+        <label className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-medium">AI calls at the same time</span>
+          <select
+            className={`${input} w-auto`}
+            value={parallel ?? "auto"}
+            onChange={(e) => {
+              const v = e.target.value === "auto" ? null : Number(e.target.value);
+              setParallel(v);
+              setParallelOverride(v);
+            }}
+            aria-label="AI calls at the same time"
+          >
+            <option value="auto">Auto — {spec.maxParallel ?? 1} for {spec.label}</option>
+            {[1, 2, 3, 4, 6].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <span className="w-full text-xs text-app-muted">
+            Used for big imports. Higher is faster but some providers (DeepSeek, Groq, free tiers) refuse parallel requests — if they do, the app automatically
+            drops to one at a time and retries.
+          </span>
+        </label>
 
         <div className="flex flex-wrap items-center gap-3">
           <button className={btn.secondary} onClick={() => void test()} disabled={status.kind === "testing" || (spec.keyRequired && !s.keys[p])}>

@@ -20,6 +20,8 @@ export interface ProviderSpec {
   tokenParam: "max_tokens" | "max_completion_tokens";
   /** Upper bound we ask for in one call */
   maxOutput: number;
+  /** How many requests may run at the same time before the API starts refusing (rate / concurrency limits) */
+  maxParallel?: number;
   baseUrlEditable?: boolean;
   note?: string;
 }
@@ -32,6 +34,7 @@ export function effectiveMaxOutput(spec: ProviderSpec, model: string): number {
 export const PROVIDERS: Record<Provider, ProviderSpec> = {
   gemini: {
     id: "gemini",
+    maxParallel: 3,
     label: "Google Gemini",
     api: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
@@ -45,6 +48,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   openai: {
     id: "openai",
+    maxParallel: 3,
     label: "OpenAI",
     api: "openai",
     baseUrl: "https://api.openai.com/v1",
@@ -58,6 +62,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   anthropic: {
     id: "anthropic",
+    maxParallel: 2,
     label: "Anthropic Claude",
     api: "anthropic",
     baseUrl: "https://api.anthropic.com/v1",
@@ -71,6 +76,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   deepseek: {
     id: "deepseek",
+    maxParallel: 1,
     label: "DeepSeek",
     api: "openai",
     baseUrl: "https://api.deepseek.com",
@@ -84,6 +90,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   openrouter: {
     id: "openrouter",
+    maxParallel: 2,
     label: "OpenRouter",
     api: "openai",
     baseUrl: "https://openrouter.ai/api/v1",
@@ -98,6 +105,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   groq: {
     id: "groq",
+    maxParallel: 1,
     label: "Groq",
     api: "openai",
     baseUrl: "https://api.groq.com/openai/v1",
@@ -111,6 +119,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   mistral: {
     id: "mistral",
+    maxParallel: 1,
     label: "Mistral",
     api: "openai",
     baseUrl: "https://api.mistral.ai/v1",
@@ -124,6 +133,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   xai: {
     id: "xai",
+    maxParallel: 2,
     label: "xAI Grok",
     api: "openai",
     baseUrl: "https://api.x.ai/v1",
@@ -137,6 +147,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   ollama: {
     id: "ollama",
+    maxParallel: 1,
     label: "Ollama (local)",
     api: "openai",
     baseUrl: "http://localhost:11434/v1",
@@ -151,6 +162,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
   },
   custom: {
     id: "custom",
+    maxParallel: 1,
     label: "Custom (OpenAI-compatible)",
     api: "openai",
     baseUrl: "",
@@ -194,6 +206,8 @@ export interface CallOptions {
   thinkingBudget?: number;
   reasoningEffort?: "low" | "medium" | "high";
   retryDelayMs?: number;
+  /** Retries after "busy"/429 inside this call (default 3). Batch schedulers pass 0 and slow the whole pool down instead. */
+  busyRetries?: number;
   onStatus?: (msg: string) => void;
 }
 
@@ -458,10 +472,13 @@ export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> 
           continue;
         }
         const isTransient = e.code === "timeout" || e.code === "rate_limit" || e.code === "network" || e.status === 502 || e.status === 503 || e.status === 504;
-        if (isTransient && e.code !== "output_limit" && transientAttempt < 2) {
-          const delay = (o.retryDelayMs ?? 1200) * (transientAttempt + 1);
+        const busy = e.code === "rate_limit" || e.status === 503 || e.status === 529;
+        const maxTries = busy ? (o.busyRetries ?? 3) : 2;
+        if (isTransient && e.code !== "output_limit" && transientAttempt < maxTries) {
+          // Rate limits / "server busy" need real breathing room (DeepSeek, Groq…); other hiccups retry quickly.
+          const delay = busy ? [4000, 10000, 20000][transientAttempt] : (o.retryDelayMs ?? 1200) * (transientAttempt + 1);
           transientAttempt++;
-          o.onStatus?.(`${e.code === "rate_limit" ? "Rate limited" : e.code === "timeout" ? "Timed out" : "Temporary error"} — retrying in ${(delay / 1000).toFixed(1)}s (attempt ${transientAttempt}/2)…`);
+          o.onStatus?.(`${busy ? "The AI provider is busy / rate limiting" : e.code === "timeout" ? "Timed out" : "Temporary error"} — retrying in ${(delay / 1000).toFixed(0)}s (attempt ${transientAttempt}/${busy ? 3 : 2})…`);
           await sleepAbortable(delay, o.signal);
           continue;
         }
@@ -540,3 +557,40 @@ export async function callText(cfg: AiConfig, o: CallOptions): Promise<string> {
   const raw = await callModel(cfg, { ...o, json: false });
   return raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 }
+
+const PARALLEL_KEY = "fa-qbank:ai-parallel";
+
+/** Calls to run at once for batch jobs: your setting in Settings, else the provider's safe default. */
+export function aiParallelism(provider: Provider): number {
+  try {
+    const v = Number(localStorage.getItem(PARALLEL_KEY));
+    if (v >= 1 && v <= 6) return Math.floor(v);
+  } catch {
+    /* no storage */
+  }
+  return PROVIDERS[provider]?.maxParallel ?? 1;
+}
+
+export function getParallelOverride(): number | null {
+  try {
+    const v = Number(localStorage.getItem(PARALLEL_KEY));
+    return v >= 1 && v <= 6 ? Math.floor(v) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setParallelOverride(v: number | null): void {
+  try {
+    if (v == null) localStorage.removeItem(PARALLEL_KEY);
+    else localStorage.setItem(PARALLEL_KEY, String(v));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** True for errors that mean "slow down" rather than "this request is broken". */
+export function isBusyError(e: unknown): boolean {
+  return e instanceof ProviderError && (e.code === "rate_limit" || e.status === 503 || e.status === 529 || /busy|overloaded|rate limit|too many requests|concurren/i.test(e.message));
+}
+

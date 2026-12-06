@@ -58,6 +58,7 @@ export async function transcribeImagesRich(
   xbergHintText?: string,
   signal?: AbortSignal,
   lean = false,
+  callOpts: { busyRetries?: number } = {},
 ): Promise<VisionBatchResult> {
   const cfg = activeAiConfig();
   if (!PROVIDERS[cfg.provider].vision) {
@@ -70,6 +71,7 @@ export async function transcribeImagesRich(
       prompt: visionImportPrompt(images.length, firstPage, xbergHintText) + (lean ? LEAN_NOTE : ""),
       images,
       maxTokens: 20000,
+      ...(callOpts.busyRetries != null ? { busyRetries: callOpts.busyRetries } : {}),
       thinkingBudget: 1024,
       reasoningEffort: "low",
       timeoutMs: 150_000,
@@ -78,13 +80,15 @@ export async function transcribeImagesRich(
   } catch (e) {
     if (images.length > 1 && e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout")) {
       const mid = Math.ceil(images.length / 2);
-      const left = await transcribeImagesRich(images.slice(0, mid), imageOffset, firstPage, xbergHintText, signal);
+      const left = await transcribeImagesRich(images.slice(0, mid), imageOffset, firstPage, xbergHintText, signal, false, callOpts);
       const right = await transcribeImagesRich(
         images.slice(mid),
         imageOffset + mid,
         firstPage != null ? firstPage + mid : undefined,
         xbergHintText,
         signal,
+        false,
+        callOpts,
       );
       return {
         questions: mergeAcrossBoundary([...left.questions, ...right.questions]),
@@ -94,7 +98,7 @@ export async function transcribeImagesRich(
     // One page whose transcription is longer than the model can write (long UWorld explanations, small
     // output caps like DeepSeek's 8k): keep the question complete and shorten only the explanations.
     if (images.length === 1 && !lean && e instanceof ProviderError && e.code === "output_limit") {
-      return transcribeImagesRich(images, imageOffset, firstPage, xbergHintText, signal, true);
+      return transcribeImagesRich(images, imageOffset, firstPage, xbergHintText, signal, true, callOpts);
     }
     throw e;
   }

@@ -10,8 +10,8 @@ import { MediaPickerModal, type PickedFigure } from "@/components/media/MediaPic
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
-import { hasKey } from "@/lib/ai/client";
-import type { ImagePart } from "@/lib/ai/providers";
+import { activeAiConfig, hasKey } from "@/lib/ai/client";
+import { aiParallelism, isBusyError, type ImagePart } from "@/lib/ai/providers";
 import { coerceSystem } from "@/lib/ai/schemas";
 import { putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
@@ -32,8 +32,6 @@ import {
 import { mergeFragments, type ScreenshotFragment } from "@/lib/import/fragments";
 import { auditQuestion, looksLikeQuestionPage, pageSimilarity } from "@/lib/import/validate";
 
-/** Vision calls run at the same time — big PDFs finish several times faster. */
-const VISION_PARALLEL = 3;
 import { buildVocabulary, cleanExtractedText, deglueText, isGluedToken } from "@/lib/import/cleanText";
 
 /** Question numbers missing from 1…highest found (only when most questions carry numbers). */
@@ -522,54 +520,91 @@ export default function ImportPage() {
           const visionFailed: number[] = [];
           let done = 0;
           let fatal: Error | null = null;
-          let next = 0;
-          const worker = async () => {
-            while (next < batches.length && !ctrl.signal.aborted && !fatal) {
-              const b = next++;
-              const pagesBatch = batches[b];
-              const offset = b * 2;
-              for (let k = 0; k < pagesBatch.length; k++) {
-                imgs[offset + k] = { dataUrl: `data:image/png;base64,${await renderPagePng(pdf, pagesBatch[k], 1500)}`, label: `Page ${pagesBatch[k]}` };
-              }
-              const xbergHint = pagesBatch
-                .map((p) => {
-                  const txt = cleanExtractedText(byPage.get(p) ?? "").trim();
-                  return txt ? `[PDF page ${p}]\n${txt}` : "";
-                })
-                .filter(Boolean)
-                .join("\n\n");
-              try {
-                const r = await transcribeImagesRich(
-                  pagesBatch.map((_, k) => toPart(imgs[offset + k].dataUrl)),
-                  offset,
-                  pagesBatch[0],
-                  xbergHint || undefined,
-                  ctrl.signal,
-                );
-                for (const q of r.questions) {
-                  q.sourcePage ??= pagesBatch[0];
-                  q.endPage ??= pagesBatch[pagesBatch.length - 1];
-                }
-                for (const e of r.explanations) {
-                  e.sourcePage ??= pagesBatch[0];
-                  e.endPage ??= pagesBatch[pagesBatch.length - 1];
-                }
-                results[b] = r as { questions: (ParsedQuestion & { partial?: boolean })[]; explanations: ParsedExplanation[] };
-              } catch (e) {
-                if (ctrl.signal.aborted) return;
-                // A wrong key / no-vision model fails every call — stop; anything else: skip this batch and report it.
-                if (/key|401|403|can't read images/i.test((e as Error).message)) {
-                  fatal = e as Error;
-                  return;
-                }
-                visionFailed.push(...pagesBatch);
-              }
-              done++;
-              setStatus(`${statusPrefix} with Vision — ${done}/${batches.length} batch(es) done (${queue.length} page(s)${skipped ? `, ${skipped} duplicate page(s) skipped` : ""})…`);
+          // Adaptive pool: start at the provider's safe limit (DeepSeek 1, Gemini 3 …); on "busy"/429 drop to one call
+          // at a time, cool down, and retry the batch instead of failing it.
+          let limit = Math.max(1, Math.min(aiParallelism(activeAiConfig().provider), batches.length));
+          let running = 0;
+          let coolUntil = 0;
+          const pending = batches.map((_, i) => i);
+          const tries = new Array(batches.length).fill(0);
+          const progress = () =>
+            setStatus(`${statusPrefix} with Vision — ${done}/${batches.length} batch(es) done (${queue.length} page(s)${skipped ? `, ${skipped} duplicate page(s) skipped` : ""}${limit > 1 ? `, ${limit} at a time` : ""})…`);
+          const runBatch = async (b: number) => {
+            const pagesBatch = batches[b];
+            const offset = b * 2;
+            const wait = coolUntil - Date.now();
+            if (wait > 0) {
+              setStatus(`The AI provider asked us to slow down — waiting ${Math.ceil(wait / 1000)}s, then continuing one call at a time…`);
+              await new Promise((r) => setTimeout(r, wait));
             }
+            if (ctrl.signal.aborted || fatal) return;
+            for (let k = 0; k < pagesBatch.length; k++) {
+              imgs[offset + k] ??= { dataUrl: `data:image/png;base64,${await renderPagePng(pdf, pagesBatch[k], 1500)}`, label: `Page ${pagesBatch[k]}` };
+            }
+            const xbergHint = pagesBatch
+              .map((p) => {
+                const txt = cleanExtractedText(byPage.get(p) ?? "").trim();
+                return txt ? `[PDF page ${p}]\n${txt}` : "";
+              })
+              .filter(Boolean)
+              .join("\n\n");
+            try {
+              const r = await transcribeImagesRich(
+                pagesBatch.map((_, k) => toPart(imgs[offset + k].dataUrl)),
+                offset,
+                pagesBatch[0],
+                xbergHint || undefined,
+                ctrl.signal,
+                false,
+                { busyRetries: 0 }, // the pool slows everything down instead of each call retrying on its own
+              );
+              for (const q of r.questions) {
+                q.sourcePage ??= pagesBatch[0];
+                q.endPage ??= pagesBatch[pagesBatch.length - 1];
+              }
+              for (const e of r.explanations) {
+                e.sourcePage ??= pagesBatch[0];
+                e.endPage ??= pagesBatch[pagesBatch.length - 1];
+              }
+              results[b] = r as { questions: (ParsedQuestion & { partial?: boolean })[]; explanations: ParsedExplanation[] };
+            } catch (e) {
+              if (ctrl.signal.aborted) return;
+              if (isBusyError(e) && tries[b] < 4) {
+                tries[b]++;
+                limit = 1;
+                coolUntil = Math.max(coolUntil, Date.now() + 8000 * tries[b]);
+                pending.unshift(b);
+                return;
+              }
+              // A wrong key / no-vision model fails every call — stop; anything else: skip this batch and report it.
+              if (/key|401|403|can't read images/i.test((e as Error).message)) {
+                fatal = e as Error;
+                return;
+              }
+              visionFailed.push(...pagesBatch);
+            }
+            done++;
+            progress();
           };
-          setStatus(`${statusPrefix} ${queue.length} page(s) with Vision${skipped ? ` (${skipped} duplicate page(s) skipped)` : ""}…`);
-          await Promise.all(Array.from({ length: Math.min(VISION_PARALLEL, batches.length) }, worker));
+          progress();
+          await new Promise<void>((resolve) => {
+            const pump = () => {
+              if (ctrl.signal.aborted || fatal) {
+                if (running === 0) resolve();
+                return;
+              }
+              while (running < limit && pending.length) {
+                const b = pending.shift()!;
+                running++;
+                void runBatch(b).finally(() => {
+                  running--;
+                  pump();
+                });
+              }
+              if (running === 0 && pending.length === 0) resolve();
+            };
+            pump();
+          });
           if (fatal) throw fatal;
           if (ctrl.signal.aborted) return undefined;
           const allQs = results.flatMap((r) => r?.questions ?? []);
