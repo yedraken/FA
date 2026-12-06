@@ -8,7 +8,14 @@ import { btn, input, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
 import { makeFlashcards, makeQuestionFlashcards, type DraftFlashcard } from "@/lib/ai/service";
 import { addFlashcards, quickDraftQuestionFlashcards } from "@/lib/notes";
-import { FLASHCARD_TIERS, type FlashcardTier, type Note, type Question } from "@/lib/types";
+import { FLASHCARD_DECKS, FLASHCARD_TIERS, type FlashcardDeck, type FlashcardTier, type Note, type Question } from "@/lib/types";
+
+function defaultDeckFor(note?: Note, q?: Question): FlashcardDeck {
+  if (note?.source === "ward") return "clinical_pearls";
+  if (note) return "my_insights";
+  if (q) return "qbank";
+  return "my_insights";
+}
 
 /** Turn a note, a missed question, or a blank slate into tiered key-fact flashcards. */
 export function FlashcardMaker({
@@ -17,6 +24,7 @@ export function FlashcardMaker({
   note,
   q,
   missedChoiceId,
+  initialDeck,
   onDone,
 }: {
   open: boolean;
@@ -24,10 +32,12 @@ export function FlashcardMaker({
   note?: Note;
   q?: Question;
   missedChoiceId?: string;
+  initialDeck?: FlashcardDeck;
   onDone?: (n: number) => void;
 }) {
   const [cards, setCards] = useState<DraftFlashcard[]>([]);
   const [wantTiers, setWantTiers] = useState<FlashcardTier[]>(["big_picture", "key_fact", "discriminator", "detail"]);
+  const [deck, setDeck] = useState<FlashcardDeck>(() => initialDeck ?? defaultDeckFor(note, q));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,9 +45,10 @@ export function FlashcardMaker({
     if (open) {
       setCards(note || q ? [] : [{ front: "", back: "", tier: "key_fact" }]);
       setWantTiers(["big_picture", "key_fact", "discriminator", "detail"]);
+      setDeck(initialDeck ?? defaultDeckFor(note, q));
       setError(null);
     }
-  }, [open, note, q]);
+  }, [open, note, q, initialDeck]);
 
   const toggleTier = (id: FlashcardTier) => {
     setWantTiers((prev) => (prev.includes(id) ? (prev.length > 1 ? prev.filter((t) => t !== id) : prev) : [...prev, id]));
@@ -100,6 +111,7 @@ export function FlashcardMaker({
       topic: q?.sourceFact.title ?? note?.topic,
       system: q?.system ?? note?.system,
       sourceRef: q?.sourceFact.ref,
+      deck,
     });
     onDone?.(valid.length);
     onClose();
@@ -117,6 +129,23 @@ export function FlashcardMaker({
       width="max-w-3xl"
     >
       <div className="space-y-3 text-sm">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2">
+          <span className="mr-1 text-xs font-semibold text-app-muted">Deck:</span>
+          {FLASHCARD_DECKS.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => setDeck(d.id)}
+              title={d.hint}
+              className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition ${
+                deck === d.id ? "border-app-accent bg-app-accent text-white" : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+              }`}
+            >
+              {d.icon} {d.label}
+            </button>
+          ))}
+        </div>
+
         {note && (
           <div className="rounded-lg bg-app-bg p-3 text-app-muted">
             <div className="line-clamp-4 whitespace-pre-wrap">{note.text}</div>
@@ -232,7 +261,7 @@ export function FlashcardMaker({
             Cancel
           </button>
           <button type="button" className={btn.primary} disabled={!valid.length} onClick={() => void save()}>
-            Add {valid.length || ""} to review deck
+            Add {valid.length || ""} to {FLASHCARD_DECKS.find((d) => d.id === deck)?.short ?? "review deck"}
           </button>
         </div>
       </div>

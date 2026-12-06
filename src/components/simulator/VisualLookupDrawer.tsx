@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
+import { imageAiConfig } from "@/lib/ai/client";
 import {
   cacheOnlineImageToReservoir,
+  findVerifiedOnlineImageForQuestion,
   ONLINE_CATEGORIES,
   searchOpenIImages,
   searchWikimediaImages,
@@ -85,12 +87,18 @@ export function VisualLookupDrawer({
   const [category, setCategory] = useState<OnlineSearchCategory>("all");
   const [hits, setHits] = useState<OnlineImageHit[]>([]);
   const [searchingOnline, setSearchingOnline] = useState(false);
+  const [autoFinding, setAutoFinding] = useState(false);
+  const [attachPlacement, setAttachPlacement] = useState<"stem" | "explanation">(() => (reveal ? "explanation" : "stem"));
   const [onlineErr, setOnlineErr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ src?: string; item?: MediaItem; title: string; attribution?: string } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setAttachPlacement(reveal ? "explanation" : "stem");
+  }, [reveal, q.id]);
 
   useEffect(() => {
     let alive = true;
@@ -157,7 +165,52 @@ export function VisualLookupDrawer({
 
   const flash = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
+  };
+
+  const handleAutoFindWithAi = async () => {
+    if (autoFinding) return;
+    setAutoFinding(true);
+    setOnlineErr(null);
+    try {
+      const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId)?.text;
+      const res = await findVerifiedOnlineImageForQuestion(
+        {
+          imageQuery: query.trim() || undefined,
+          title: q.explanation.faFactTag || q.sourceFact.title,
+          stem: q.stem,
+          leadIn: q.leadIn,
+          correctText: correctChoice,
+          testedConcept: q.explanation.faFactTag || q.sourceFact.title,
+          system: q.system,
+        },
+        {
+          existingPool: media,
+          usedMediaIds: new Set(Array.from(attachedMediaIds).filter((x): x is string => !!x)),
+          preferStem: false,
+          allowGenericFallback: true,
+          verifyWithVision: true,
+        },
+      );
+      if (!res) {
+        setOnlineErr("No matching open-access image passed the check. Try typing specific visual keywords above.");
+        return;
+      }
+      setMedia((prev) => [res.media, ...prev.filter((x) => x.id !== res.media.id)]);
+      await onAttach({
+        id: uid("fig"),
+        mediaId: res.media.id,
+        caption: res.media.caption,
+        attribution: res.media.attribution,
+        sourceRef: res.media.sourceRef,
+        placement: res.placement,
+      });
+      flash(`${res.visionChecked ? "Vision AI" : "Online"} → ${res.placement === "stem" ? "Question exhibit" : "Explanation figure"}: ${res.reason}`);
+    } catch (e) {
+      setOnlineErr((e as Error).message);
+    } finally {
+      setAutoFinding(false);
+    }
   };
 
   const handleAttachReservoir = async (m: MediaItem) => {
@@ -170,9 +223,10 @@ export function VisualLookupDrawer({
         caption: m.caption || defaultBlindedCaption(m.kind),
         attribution: m.attribution,
         sourceRef: m.sourceRef,
+        placement: attachPlacement,
       };
       await onAttach(img);
-      flash(`Attached “${m.title}” to this question`);
+      flash(`Attached “${m.title}” to ${attachPlacement === "stem" ? "Question" : "Explanation"}`);
     } finally {
       setBusyId(null);
     }
@@ -194,8 +248,9 @@ export function VisualLookupDrawer({
           caption: saved.caption,
           attribution: saved.attribution,
           sourceRef: saved.sourceRef,
+          placement: attachPlacement,
         });
-        flash("Saved to Reservoir & attached to question");
+        flash(`Saved to Reservoir & attached to ${attachPlacement === "stem" ? "Question" : "Explanation"}`);
       } else {
         flash("Saved to Media Reservoir");
       }
@@ -208,7 +263,7 @@ export function VisualLookupDrawer({
 
   return (
     <aside
-      className="fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[410px] lg:shrink-0 lg:border-l lg:border-ex-border"
+      className="pt-safe pb-safe fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[410px] lg:shrink-0 lg:border-l lg:border-ex-border lg:p-0"
       aria-label="Visuals and Media Reservoir lookup"
     >
       <div className="flex items-center justify-between bg-ex-bar px-3 py-2 text-ex-bar-text">
@@ -246,6 +301,39 @@ export function VisualLookupDrawer({
                 Search Online (Free)
               </button>
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-ex-muted">Attach new images to:</span>
+              <div className="inline-flex overflow-hidden rounded border border-ex-border" role="radiogroup" aria-label="Attach image placement">
+                {(["stem", "explanation"] as const).map((pl) => (
+                  <button
+                    key={pl}
+                    type="button"
+                    role="radio"
+                    aria-checked={attachPlacement === pl}
+                    onClick={() => setAttachPlacement(pl)}
+                    className={`px-2 py-0.5 font-medium ${attachPlacement === pl ? "bg-ex-nav-active text-white" : "bg-ex-panel text-ex-muted hover:text-ex-text"}`}
+                  >
+                    {pl === "stem" ? "Question" : "Explanation"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {reveal && tab === "online" && (
+              <button
+                type="button"
+                disabled={autoFinding}
+                onClick={() => void handleAutoFindWithAi()}
+                className="w-full rounded-md border border-ex-nav-active/50 bg-ex-nav-active/10 px-2.5 py-1.5 text-xs font-semibold text-ex-nav-active hover:bg-ex-nav-active/15 disabled:opacity-50"
+              >
+                {autoFinding
+                  ? "Searching & checking with Vision AI…"
+                  : imageAiConfig()
+                    ? "✨ Auto-find & verify with Vision AI (stem vs explanation)"
+                    : "✨ Auto-find best matching online image"}
+              </button>
+            )}
 
             {!reveal && (
               <p className="rounded bg-ex-panel px-2.5 py-1.5 text-[11px] text-ex-muted">

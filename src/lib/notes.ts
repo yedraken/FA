@@ -1,7 +1,7 @@
 // Notes, saved tutor insights and flashcards. Flashcards are reviewed in the same FSRS deck as missed questions.
 
 import { deleteOne, getAll, getByIndex, getOne, putOne } from "./db/qbankDb";
-import type { Flashcard, FlashcardTier, Note, OrganSystem, Question, SourceRef, SrsCard } from "./types";
+import type { Flashcard, FlashcardDeck, FlashcardTier, Note, OrganSystem, Question, SourceRef, SrsCard } from "./types";
 import { uid } from "./util/id";
 import { newCard } from "./srs/fsrs";
 
@@ -16,17 +16,26 @@ export function titleFrom(text: string, fallback = "Note"): string {
   return first.length > 80 ? `${first.slice(0, 77)}…` : first;
 }
 
-export async function createNote(input: { text: string; title?: string; source: Note["source"]; q?: Question; starred?: boolean }): Promise<Note> {
+export async function createNote(input: {
+  text: string;
+  title?: string;
+  source: Note["source"];
+  q?: Question;
+  questionId?: string;
+  system?: OrganSystem;
+  topic?: string;
+  starred?: boolean;
+}): Promise<Note> {
   const now = Date.now();
   const note: Note = {
     id: uid("note"),
-    title: input.title?.trim() || titleFrom(input.text, input.q?.sourceFact.title ?? "Note"),
+    title: input.title?.trim() || titleFrom(input.text, input.topic ?? input.q?.sourceFact.title ?? "Note"),
     text: input.text.trim(),
     source: input.source,
     starred: input.starred ?? false,
-    questionId: input.q?.id,
-    system: input.q?.system,
-    topic: input.q?.sourceFact.title,
+    questionId: input.questionId ?? input.q?.id,
+    system: input.system ?? input.q?.system,
+    topic: input.topic ?? input.q?.sourceFact.title,
     createdAt: now,
     updatedAt: now,
     flashcardIds: [],
@@ -60,6 +69,7 @@ export interface DraftedCard {
   front: string;
   back: string;
   tier?: FlashcardTier;
+  deck?: FlashcardDeck;
   context?: string;
 }
 
@@ -137,17 +147,19 @@ export function quickDraftQuestionFlashcards(q: Question, missedChoiceId?: strin
 
 /** Saves flashcards and schedules each as a new FSRS card. */
 export async function addFlashcards(
-  cards: { front: string; back: string; tier?: FlashcardTier; context?: string }[],
-  from: { note?: Note; questionId?: string; topic?: string; system?: OrganSystem; sourceRef?: SourceRef },
+  cards: { front: string; back: string; tier?: FlashcardTier; deck?: FlashcardDeck; context?: string }[],
+  from: { note?: Note; questionId?: string; topic?: string; system?: OrganSystem; sourceRef?: SourceRef; deck?: FlashcardDeck },
 ): Promise<Flashcard[]> {
   const now = Date.now();
   const out: Flashcard[] = [];
   for (const c of cards) {
+    const deck = c.deck ?? from.deck;
     const fc: Flashcard = {
       id: uid("fc"),
       front: c.front.trim(),
       back: c.back.trim(),
       tier: c.tier ?? "key_fact",
+      ...(deck ? { deck } : {}),
       ...(c.context?.trim() ? { context: c.context.trim() } : {}),
       ...(from.system ?? from.note?.system ? { system: from.system ?? from.note?.system } : {}),
       ...(from.sourceRef ? { sourceRef: from.sourceRef } : {}),

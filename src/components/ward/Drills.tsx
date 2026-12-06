@@ -8,7 +8,8 @@ import { useEffect, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { Markdown } from "@/components/ui/Markdown";
 import { hasKey } from "@/lib/ai/client";
-import { examOf, type Exam, type OrganSystem, type Question } from "@/lib/types";
+import { addFlashcards, createNote } from "@/lib/notes";
+import { FLASHCARD_DECKS, examOf, type Exam, type FlashcardDeck, type OrganSystem, type Question } from "@/lib/types";
 import { uid } from "@/lib/util/id";
 import { matchTopicToDdx } from "@/lib/ward/ddxCatalog";
 import { SCT_LABELS, brier, posttest, sctItemCredit, sctScore, thresholdDecision } from "@/lib/ward/scoring";
@@ -74,6 +75,102 @@ export async function referenceSchemaFor(s: DrillSubject): Promise<SyndromeDdxSc
   const byComplaint = matchTopicToDdx((s.vignette ?? "").slice(0, 600), cat, 5).find((m) => m.kind === "complaint");
   if (byComplaint) return byComplaint.schema;
   return matchTopicToDdx(s.answer || s.topic, cat, 3)[0]?.schema;
+}
+
+function DrillCaptureBar({
+  subject,
+  theme,
+  noteTitle,
+  noteText,
+  defaultFront,
+  defaultBack,
+  defaultDeck = "clinical_pearls",
+}: {
+  subject: DrillSubject;
+  theme: WardTheme;
+  noteTitle: string;
+  noteText: string;
+  defaultFront: string;
+  defaultBack: string;
+  defaultDeck?: FlashcardDeck;
+}) {
+  const T = wardTheme(theme);
+  const [open, setOpen] = useState(false);
+  const [front, setFront] = useState(defaultFront);
+  const [back, setBack] = useState(defaultBack);
+  const [deck, setDeck] = useState<FlashcardDeck>(defaultDeck);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFront(defaultFront);
+    setBack(defaultBack);
+  }, [defaultFront, defaultBack]);
+
+  const showToast = (m: string) => {
+    setToast(m);
+    setTimeout(() => setToast((cur) => (cur === m ? null : cur)), 3200);
+  };
+
+  const saveNote = async () => {
+    await createNote({
+      title: noteTitle,
+      text: noteText,
+      source: "ward",
+      system: subject.system,
+      topic: subject.topic,
+      questionId: subject.questionId,
+    });
+    showToast("Saved to Notes (Ward)");
+  };
+
+  const saveCard = async () => {
+    if (!front.trim() || !back.trim()) return;
+    await addFlashcards(
+      [{ front: front.trim(), back: back.trim(), tier: "key_fact", deck, context: `Ward drill · ${subject.topic}` }],
+      { topic: subject.topic, system: subject.system, questionId: subject.questionId, deck },
+    );
+    const meta = FLASHCARD_DECKS.find((d) => d.id === deck);
+    setOpen(false);
+    showToast(`Added card to ${meta?.label ?? "Review"}`);
+  };
+
+  return (
+    <div className={`space-y-2 border-t ${T.border} pt-2`}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button type="button" className={T.btn} onClick={() => void saveNote()}>
+          ☆ Save to Notes
+        </button>
+        <button type="button" className={T.btn} onClick={() => setOpen((v) => !v)}>
+          {open ? "Close card maker" : "+ Make flashcard"}
+        </button>
+        {toast && <span className="text-xs font-medium text-emerald-600">✓ {toast}</span>}
+      </div>
+      {open && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className={T.muted}>Deck:</span>
+            <select
+              aria-label="Flashcard deck"
+              value={deck}
+              onChange={(e) => setDeck(e.target.value as FlashcardDeck)}
+              className={`rounded border ${T.border} bg-transparent px-2 py-1 text-xs font-medium`}
+            >
+              {FLASHCARD_DECKS.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.icon} {d.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <textarea className={`${T.input} min-h-12`} value={front} onChange={(e) => setFront(e.target.value)} onKeyDown={(e) => e.stopPropagation()} placeholder="Front (question / clinical cue)" />
+          <textarea className={`${T.input} min-h-14`} value={back} onChange={(e) => setBack(e.target.value)} onKeyDown={(e) => e.stopPropagation()} placeholder="Back (clinical pearl / insight)" />
+          <button type="button" className={T.accentBtn} disabled={!front.trim() || !back.trim()} onClick={() => void saveCard()}>
+            Save flashcard
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -167,6 +264,15 @@ export function BlankPageDrill({ subject, theme = "app", stage = "post", onDone 
               <p className="mt-1">{schema.buckets.mustNotMiss.map((e) => e.diagnosis).join(" · ")}</p>
             </details>
           )}
+          <DrillCaptureBar
+            subject={subject}
+            theme={theme}
+            noteTitle={`A&P synthesis: ${subject.topic}`}
+            noteText={`**Problem representation:** ${result.problemRepresentation || "—"}\n\n**Score:** ${result.grade.score}/100${result.grade.missed.length ? `\n\n**Missed must-not-miss:** ${result.grade.missed.join(", ")}` : ""}\n\n${result.grade.feedback}`}
+            defaultFront={`Clinical synthesis (${subject.topic}): what must-not-miss diagnoses & bedside plan decide this presentation?`}
+            defaultBack={result.grade.missed.length ? `Must-not-miss: ${result.grade.missed.join(", ")}. ${result.grade.feedback.slice(0, 320)}` : result.grade.feedback.slice(0, 360)}
+            defaultDeck="clinical_pearls"
+          />
         </div>
       )}
     </div>
@@ -265,6 +371,17 @@ export function SctDrill({ subject, theme = "app" }: { subject: DrillSubject; th
               </>
             )}
           </div>
+          {done && set.items.length > 0 && (
+            <DrillCaptureBar
+              subject={subject}
+              theme={theme}
+              noteTitle={`SCT reasoning: ${subject.topic}`}
+              noteText={`${set.vignette}\n\n${set.items.map((it) => `- **${it.hypothesis}** + *${it.newInfo}*: ${it.rationale}`).join("\n")}`}
+              defaultFront={`If thinking of ${set.items[0].hypothesis} and you find ${set.items[0].newInfo}, how does your probability shift?`}
+              defaultBack={set.items[0].rationale}
+              defaultDeck="clinical_pearls"
+            />
+          )}
         </>
       )}
     </div>
@@ -399,6 +516,15 @@ export function BayesDrill({ subject, theme = "app" }: { subject: DrillSubject; 
                 </div>
               </div>
               <Markdown text={d.explanation} />
+              <DrillCaptureBar
+                subject={subject}
+                theme={theme}
+                noteTitle={`Bayes odds: ${d.condition} (${d.test})`}
+                noteText={`**${d.test}** for **${d.condition}**: LR+ ≈ ${d.lrPositive}, LR− ≈ ${d.lrNegative}.\n\n${d.explanation}`}
+                defaultFront={`How strongly does ${d.test} shift probability for ${d.condition} (LR+ / LR−)?`}
+                defaultBack={`LR+ ≈ ${d.lrPositive}, LR− ≈ ${d.lrNegative}. ${d.explanation}`}
+                defaultDeck="clinical_pearls"
+              />
               <button type="button" className={T.btn} onClick={() => void make()} disabled={busy}>
                 {busy ? "Writing…" : "Another drill"}
               </button>

@@ -5,8 +5,8 @@
 import { useEffect, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { hasKey } from "@/lib/ai/client";
-import { addFlashcards } from "@/lib/notes";
-import type { Exam, OrganSystem } from "@/lib/types";
+import { addFlashcards, createNote } from "@/lib/notes";
+import { FLASHCARD_DECKS, type Exam, type FlashcardDeck, type OrganSystem } from "@/lib/types";
 import { curatedLinksFor, slug, type DdxMatch } from "@/lib/ward/ddxCatalog";
 import { getBridge } from "@/lib/ward/store";
 import { wardHref } from "@/lib/ward/links";
@@ -37,6 +37,7 @@ export function ClinicalChainPanel({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const [deck, setDeck] = useState<FlashcardDeck>("ward_dominoes");
   const [toast, setToast] = useState<string | null>(null);
   const curated = curatedLinksFor(topic);
 
@@ -91,20 +92,44 @@ export function ClinicalChainPanel({
     window.location.href = wardHref({ topic, q: questionId, ddx: p.ddx, link: p.linkId, chain: bridge?.id, mode: p.mode ?? "disclosure", modifier: p.linkId ? "causal_domino" : "realistic" });
   };
 
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500);
+  };
+
   const makeCards = async () => {
     const links = [...(bridge?.downstreamChains ?? curated), ...(bridge?.upstreamTriggers ?? [])];
     if (!links.length) return;
     const made = await addFlashcards(
       links.map((l) => ({
         tier: "causal_chain" as const,
+        deck,
         front: `Why can ${l.fromTopic} lead to ${l.toCondition}, and when do you suspect it at the bedside?`,
         back: `${l.mechanismHop}.${l.labOrExamTrap ? ` Trap: ${l.labOrExamTrap}` : ""} Trigger: ${l.wardActionTrigger}`,
         context: `Causal domino · ${topic}`,
       })),
-      { topic, system, questionId },
+      { topic, system, questionId, deck },
     );
-    setToast(`Added ${made.length} domino card(s) to Review`);
-    setTimeout(() => setToast(null), 3500);
+    const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deck);
+    showToast(`Added ${made.length} domino card(s) to ${deckMeta?.label ?? "Review"}`);
+  };
+
+  const savePearlsToNotes = async () => {
+    const lines = [
+      ...chains.map((l) => `- **${l.fromTopic} → ${l.toCondition}:** ${l.mechanismHop}. *Trigger:* ${l.wardActionTrigger}`),
+      ...(bridge?.wardPearls ?? []).map((p) => `- ${p}`),
+    ];
+    if (!lines.length) return;
+    await createNote({
+      title: `Ward dominoes: ${topic}`,
+      text: lines.join("\n"),
+      source: "ward",
+      system,
+      topic,
+      questionId,
+      starred: true,
+    });
+    showToast("Saved clinical dominoes & pearls to Notes");
   };
 
   return (
@@ -195,9 +220,26 @@ export function ClinicalChainPanel({
       </section>
 
       <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Flashcard deck"
+          value={deck}
+          onChange={(e) => setDeck(e.target.value as FlashcardDeck)}
+          className={`rounded border ${T.border} bg-transparent px-2 py-1 text-xs font-medium`}
+        >
+          {FLASHCARD_DECKS.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.icon} {d.label}
+            </option>
+          ))}
+        </select>
         <button type="button" className={T.btn} disabled={!chains.length} onClick={() => void makeCards()}>
           Make domino flashcards
         </button>
+        {(chains.length > 0 || (bridge?.wardPearls.length ?? 0) > 0) && (
+          <button type="button" className={T.btn} onClick={() => void savePearlsToNotes()}>
+            ☆ Save to Notes
+          </button>
+        )}
         <button type="button" className={T.btn} onClick={() => launch({})}>
           🏥 Simulate on the ward
         </button>

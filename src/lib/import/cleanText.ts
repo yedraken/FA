@@ -19,10 +19,14 @@ export function stripFormatting(text: string): string {
     .replace(/[ \t]+$/gm, "");
 }
 
+const MD_TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+
 /** True for lines that are leftovers of toolbar icons / page chrome rather than question content. */
 export function isJunkLine(line: string): boolean {
   const l = line.trim();
   if (!l) return false;
+  if (/^```/.test(l)) return false; // fenced code / flowchart markers
+  if (MD_TABLE_SEP.test(l) || (/^\|/.test(l) && /\|$/.test(l) && l.split("|").length >= 3)) return false; // real Markdown table rows
   if (OPTION_LINE.test(l)) return false;
   if (/^\d{1,3}\s*[.):\-–=]?\s*\(?[A-J]\)?$/.test(l)) return false; // answer-key row "12. C"
   if (/^[A-Z][a-z]{2}\s+\d{1,2},\s*\d{4}\s+\d{1,2}:\d{2}/.test(l)) return true; // print timestamp "Apr 01, 2021 11:58 PM EDT"
@@ -89,19 +93,39 @@ export function stripMarginLineNumbers(text: string): string {
  * OCR / layout extractors sometimes collapse a whole screenshot page into one line or fake table rows:
  * "ee 10 11 12 … 27 Item 2 of 40 a V Mark Question id: 1355 Next … Biochemists working for…".
  * Put item headers and question ids back on their own lines, drop inline runs of margin numbers,
- * and flatten "| cell | cell |" rows.
+ * and flatten collapsed OCR pipe rows (while keeping genuine Markdown tables intact).
  */
 export function unflattenOcr(text: string): string {
-  return text
-    .split("\n")
-    .map((l) => {
+  const rawLines = text.split("\n");
+  // Identify genuine Markdown table blocks (contiguous pipe lines containing a | --- | separator without OCR chrome)
+  const realTableLines = new Set<number>();
+  let idx = 0;
+  while (idx < rawLines.length) {
+    if (/^\s*\|/.test(rawLines[idx])) {
+      let end = idx;
+      while (end < rawLines.length && /^\s*\|/.test(rawLines[end])) end++;
+      const block = rawLines.slice(idx, end);
+      const hasSep = block.some((b) => MD_TABLE_SEP.test(b));
+      const hasCollapsedChrome = block.some((b) => /\bitem\s*\d+\s*of\s*\d+\b|\bquestion\s*(?:id|1d|ld|w)\b/i.test(b));
+      if (hasSep && block.length >= 2 && !hasCollapsedChrome) {
+        for (let k = idx; k < end; k++) realTableLines.add(k);
+      }
+      idx = end;
+    } else {
+      idx++;
+    }
+  }
+
+  return rawLines
+    .map((l, i) => {
+      if (realTableLines.has(i)) return l;
       let x = l;
       if (/^\s*\|/.test(x)) x = x.replace(/\|\s*-{3,}\s*/g, " ").replace(/\|/g, " ");
       // 5+ consecutive counting numbers inside a line = a margin column read sideways
       x = x.replace(/(?:^|\s)((?:\d{1,2}\s+(?:[^\w\s]\s+)?){4,}\d{1,2})(?=\s|$)/g, (m, run: string) => {
         const nums = run.split(/\s+/).filter((t) => /^\d+$/.test(t)).map(Number);
         let up = 0;
-        for (let i = 1; i < nums.length; i++) if (nums[i] === nums[i - 1] + 1) up++;
+        for (let k = 1; k < nums.length; k++) if (nums[k] === nums[k - 1] + 1) up++;
         return up >= nums.length - 2 ? " " : m;
       });
       return x;
@@ -119,7 +143,17 @@ export function unflattenOcr(text: string): string {
 export function cleanExtractedText(raw: string): string {
   const lines = stripFormatting(unflattenOcr(stripMarginLineNumbers(raw.replace(/\r\n?/g, "\n")))).split("\n");
   const out: string[] = [];
+  let inFence = false;
   for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      out.push(line.trim());
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
     if (isJunkLine(line)) continue;
     out.push(fixQuestionId(line));
   }

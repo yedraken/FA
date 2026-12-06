@@ -10,9 +10,9 @@ import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { getAll } from "@/lib/db/qbankDb";
 import { NOTES_CHANGED_EVENT, allNotes, createNote, deleteFlashcard, deleteNote, updateFlashcard, updateNote } from "@/lib/notes";
 import { formatInterval } from "@/lib/srs/fsrs";
-import { FLASHCARD_TIERS, type Flashcard, type FlashcardTier, type Note, type Question, type SrsCard } from "@/lib/types";
+import { FLASHCARD_DECKS, FLASHCARD_TIERS, deckOfFlashcard, type Flashcard, type FlashcardDeck, type FlashcardTier, type Note, type Question, type SrsCard } from "@/lib/types";
 
-type Filter = "all" | "starred" | "user" | "tutor" | "insight";
+type Filter = "all" | "starred" | "user" | "tutor" | "insight" | "ward";
 const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight", ward: "Ward" };
 
 export default function NotesPage() {
@@ -22,6 +22,7 @@ export default function NotesPage() {
   const [cards, setCards] = useState<Map<string, SrsCard>>(new Map());
   const [questions, setQuestions] = useState<Map<string, Question>>(new Map());
   const [filter, setFilter] = useState<Filter>("all");
+  const [deckFilter, setDeckFilter] = useState<FlashcardDeck | "all">("all");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -53,10 +54,20 @@ export default function NotesPage() {
     });
   }, [notes, filter, query]);
 
+  const deckCounts = useMemo(() => {
+    const c: Record<FlashcardDeck, number> = { qbank: 0, clinical_pearls: 0, my_insights: 0, ward_dominoes: 0 };
+    for (const f of flashcards) c[deckOfFlashcard(f)]++;
+    return c;
+  }, [flashcards]);
+
   const shownCards = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return flashcards.filter((f) => !needle || `${f.front} ${f.back} ${f.topic ?? ""}`.toLowerCase().includes(needle));
-  }, [flashcards, query]);
+    return flashcards.filter((f) => {
+      if (deckFilter !== "all" && deckOfFlashcard(f) !== deckFilter) return false;
+      if (needle && !`${f.front} ${f.back} ${f.topic ?? ""} ${f.context ?? ""}`.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+  }, [flashcards, deckFilter, query]);
 
   const startEdit = (n: Note) => {
     setEditing(n.id);
@@ -71,7 +82,7 @@ export default function NotesPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Notes & flashcards</h1>
-          <p className="mt-1 text-sm text-app-muted">Your notes, starred tutor replies and extracted insights. Turn any of them into flashcards — they&apos;re reviewed in the same FSRS deck as your missed questions.</p>
+          <p className="mt-1 text-sm text-app-muted">Your notes, ward debriefs, clinical pearls and extracted insights. Organize flashcards into separate decks — all scheduled by FSRS.</p>
         </div>
         <div className="flex gap-2">
           <button className={chip(tab === "notes")} onClick={() => setTab("notes")}>
@@ -90,6 +101,7 @@ export default function NotesPage() {
             [
               ["all", "All"],
               ["starred", "★ Starred"],
+              ["ward", "🏥 Ward"],
               ["user", "My notes"],
               ["tutor", "Tutor replies"],
               ["insight", "Insights"],
@@ -99,6 +111,18 @@ export default function NotesPage() {
               {label}
             </button>
           ))}
+        {tab === "cards" && (
+          <>
+            <button className={chip(deckFilter === "all")} onClick={() => setDeckFilter("all")}>
+              All decks ({flashcards.length})
+            </button>
+            {FLASHCARD_DECKS.map((d) => (
+              <button key={d.id} className={chip(deckFilter === d.id)} onClick={() => setDeckFilter(d.id)} title={d.hint}>
+                {d.icon} {d.short} ({deckCounts[d.id]})
+              </button>
+            ))}
+          </>
+        )}
         <input className={`${inputBase} w-72`} placeholder="Search…" value={query} onChange={(e) => setQuery(e.target.value)} />
         <span className="flex-1" />
         {tab === "cards" && (
@@ -127,7 +151,7 @@ export default function NotesPage() {
           </div>
           {shown.length === 0 ? (
             <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>
-              No notes yet. Use <strong>☆ Save insight</strong> in the tutor, or <strong>My notes</strong> under any explanation.
+              No notes yet. Use <strong>☆ Save insight</strong> in the tutor, <strong>☆ Save debrief</strong> in the Ward, or <strong>My notes</strong> under any explanation.
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-2">
@@ -170,7 +194,7 @@ export default function NotesPage() {
                       </>
                     )}
                     <div className="mt-auto flex flex-wrap items-center gap-1 pt-3 text-sm">
-                      {n.topic && <span className="mr-2 truncate text-xs text-app-muted">FA: {n.topic}</span>}
+                      {n.topic && <span className="mr-2 truncate text-xs text-app-muted">Topic: {n.topic}</span>}
                       <span className="flex-1" />
                       {(n.topic || n.title) && <ClinicalLinksButton topic={n.topic || n.title} context={n.text.slice(0, 800)} system={n.system} questionId={n.questionId} />}
                       {q && (
@@ -195,7 +219,7 @@ export default function NotesPage() {
           )}
         </>
       ) : shownCards.length === 0 ? (
-        <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>No flashcards yet. Make them from a note, or write one with “+ New flashcard”.</p>
+        <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>No flashcards in this deck yet. Make them from a note, Ward debrief, or write one with “+ New flashcard”.</p>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {shownCards.map((f) => (
@@ -208,6 +232,7 @@ export default function NotesPage() {
         open={maker.open}
         note={maker.note}
         q={maker.note?.questionId ? questions.get(maker.note.questionId) : undefined}
+        initialDeck={deckFilter !== "all" ? deckFilter : undefined}
         onClose={() => setMaker({ open: false })}
         onDone={(n) => {
           setMsg(`Added ${n} flashcard${n === 1 ? "" : "s"} to your review deck.`);
@@ -223,31 +248,47 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
   const [front, setFront] = useState(f.front);
   const [back, setBack] = useState(f.back);
   const [tier, setTier] = useState<FlashcardTier>(f.tier ?? "key_fact");
+  const [deck, setDeck] = useState<FlashcardDeck>(deckOfFlashcard(f));
   const dueIn = c ? c.due - Date.now() : 0;
   const tierMeta = FLASHCARD_TIERS.find((t) => t.id === (f.tier ?? "key_fact"));
+  const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deckOfFlashcard(f));
   return (
     <div className={`${card} p-4 text-sm`}>
       {edit ? (
         <div className="space-y-2">
-          <select
-            className={`${inputBase} w-auto py-1 text-xs font-medium`}
-            value={tier}
-            aria-label="Flashcard tier"
-            onChange={(e) => setTier(e.target.value as FlashcardTier)}
-          >
-            {FLASHCARD_TIERS.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap gap-2">
+            <select
+              className={`${inputBase} w-auto py-1 text-xs font-medium`}
+              value={deck}
+              aria-label="Flashcard deck"
+              onChange={(e) => setDeck(e.target.value as FlashcardDeck)}
+            >
+              {FLASHCARD_DECKS.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.icon} {d.label}
+                </option>
+              ))}
+            </select>
+            <select
+              className={`${inputBase} w-auto py-1 text-xs font-medium`}
+              value={tier}
+              aria-label="Flashcard tier"
+              onChange={(e) => setTier(e.target.value as FlashcardTier)}
+            >
+              {FLASHCARD_TIERS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <textarea className={`${input} min-h-16`} value={front} onChange={(e) => setFront(e.target.value)} />
           <textarea className={`${input} min-h-16`} value={back} onChange={(e) => setBack(e.target.value)} />
           <div className="flex gap-2">
             <button
               className={btn.primary}
               onClick={async () => {
-                await updateFlashcard(f, { front, back, tier });
+                await updateFlashcard(f, { front, back, tier, deck });
                 setEdit(false);
               }}
             >
@@ -261,6 +302,11 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
       ) : (
         <>
           <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs">
+            {deckMeta && (
+              <span className="rounded bg-app-bg px-1.5 py-0.5 font-semibold text-app-text">
+                {deckMeta.icon} {deckMeta.short}
+              </span>
+            )}
             <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{tierMeta?.short ?? "Key Fact"}</span>
             {f.system && <span className="text-app-muted">{f.system}</span>}
           </div>

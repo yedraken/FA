@@ -72,6 +72,30 @@ function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+const NATIVE_UA = "USMLEQBankStudio/0.2 (https://github.com/yedraken/FA; contact@usmle-studio.local)";
+
+function withNativeUa(headers: Record<string, string>): Record<string, string> {
+  const hasUa = Object.keys(headers).some((k) => k.toLowerCase() === "user-agent");
+  return hasUa ? headers : { "User-Agent": NATIVE_UA, ...headers };
+}
+
+function normalizeNativeError(err: unknown, url: string, timeoutMs: number): Error {
+  const e = err instanceof Error ? err : new Error(String(err));
+  if (e.name === "AbortError" || e.name === "TimeoutError") return e;
+  if (/timeout|timed\s*out|SocketTimeoutException|ConnectTimeoutException/i.test(e.message)) {
+    let host = url;
+    try {
+      host = new URL(url).host;
+    } catch {
+      /* ignore */
+    }
+    const te = new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s calling ${host}.`);
+    te.name = "TimeoutError";
+    return te;
+  }
+  return e;
+}
+
 export async function postJson(
   url: string,
   headers: Record<string, string>,
@@ -84,23 +108,33 @@ export async function postJson(
   const allHeaders = { "content-type": "application/json", ...headers };
 
   const native = nativeBridge();
-  if (native) return raceSignal(native.post(url, allHeaders, payload, timeoutMs), signal);
+  if (native) {
+    try {
+      return await raceSignal(native.post(url, allHeaders, payload, timeoutMs), signal);
+    } catch (e) {
+      throw normalizeNativeError(e, url, timeoutMs);
+    }
+  }
 
   const cap = capacitorHttp();
   if (cap) {
-    const r = await raceSignal(
-      cap.request({
-        url,
-        method: "POST",
-        headers: allHeaders,
-        data: body,
-        responseType: "text",
-        connectTimeout: 30_000,
-        readTimeout: Math.max(timeoutMs, 120_000),
-      }),
-      signal,
-    );
-    return { status: r.status, text: typeof r.data === "string" ? r.data : JSON.stringify(r.data) };
+    try {
+      const r = await raceSignal(
+        cap.request({
+          url,
+          method: "POST",
+          headers: allHeaders,
+          data: body,
+          responseType: "text",
+          connectTimeout: 30_000,
+          readTimeout: Math.max(15_000, timeoutMs),
+        }),
+        signal,
+      );
+      return { status: r.status, text: typeof r.data === "string" ? r.data : JSON.stringify(r.data) };
+    } catch (e) {
+      throw normalizeNativeError(e, url, timeoutMs);
+    }
   }
 
   const ac = new AbortController();
@@ -134,22 +168,32 @@ export async function postJson(
 export async function getText(url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<HttpResult> {
   if (signal?.aborted) throw abortError();
   const native = nativeBridge();
-  if (native?.get) return raceSignal(native.get(url, headers), signal);
+  if (native?.get) {
+    try {
+      return await raceSignal(native.get(url, withNativeUa(headers)), signal);
+    } catch (e) {
+      throw normalizeNativeError(e, url, 25_000);
+    }
+  }
 
   const cap = capacitorHttp();
   if (cap) {
-    const r = await raceSignal(
-      cap.request({
-        url,
-        method: "GET",
-        headers,
-        responseType: "text",
-        connectTimeout: 20_000,
-        readTimeout: 25_000,
-      }),
-      signal,
-    );
-    return { status: r.status, text: typeof r.data === "string" ? r.data : JSON.stringify(r.data) };
+    try {
+      const r = await raceSignal(
+        cap.request({
+          url,
+          method: "GET",
+          headers: withNativeUa(headers),
+          responseType: "text",
+          connectTimeout: 20_000,
+          readTimeout: 25_000,
+        }),
+        signal,
+      );
+      return { status: r.status, text: typeof r.data === "string" ? r.data : JSON.stringify(r.data) };
+    } catch (e) {
+      throw normalizeNativeError(e, url, 25_000);
+    }
   }
 
   const ac = new AbortController();
@@ -213,32 +257,42 @@ export async function fetchImageAsDataUrl(url: string, headers: Record<string, s
   if (signal?.aborted) throw abortError();
   const native = nativeBridge();
   if (native?.getDataUrl) {
-    const r = await raceSignal(native.getDataUrl(url, headers), signal);
-    if (r.status < 200 || r.status >= 300 || !r.dataUrl) throw new Error(`HTTP ${r.status} fetching image`);
-    return r.dataUrl;
+    try {
+      const r = await raceSignal(native.getDataUrl(url, withNativeUa(headers)), signal);
+      if (r.status < 200 || r.status >= 300 || !r.dataUrl) throw new Error(`HTTP ${r.status} fetching image`);
+      return r.dataUrl;
+    } catch (e) {
+      throw normalizeNativeError(e, url, 25_000);
+    }
   }
 
   const cap = capacitorHttp();
   if (cap) {
-    const r = await raceSignal(
-      cap.request({
-        url,
-        method: "GET",
-        headers,
-        responseType: "blob",
-        connectTimeout: 20_000,
-        readTimeout: 25_000,
-      }),
-      signal,
-    );
-    if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status} fetching image`);
-    const ct =
-      Object.entries(r.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1]?.split(";")[0]?.trim() ||
-      "image/png";
-    if (typeof r.data === "string") {
-      return r.data.startsWith("data:") ? r.data : `data:${ct};base64,${r.data}`;
+    try {
+      const r = await raceSignal(
+        cap.request({
+          url,
+          method: "GET",
+          headers: withNativeUa(headers),
+          responseType: "blob",
+          connectTimeout: 20_000,
+          readTimeout: 25_000,
+        }),
+        signal,
+      );
+      if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status} fetching image`);
+      const ct =
+        Object.entries(r.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1]?.split(";")[0]?.trim() ||
+        "image/png";
+      if (typeof r.data === "string") {
+        // Android Base64.DEFAULT inserts line breaks every 76 chars — strip all whitespace so data URL regexes & decoders work reliably
+        const compact = r.data.replace(/\s+/g, "");
+        return compact.startsWith("data:") ? compact : `data:${ct};base64,${compact}`;
+      }
+      throw new Error("Unexpected Capacitor binary response");
+    } catch (e) {
+      throw normalizeNativeError(e, url, 25_000);
     }
-    throw new Error("Unexpected Capacitor binary response");
   }
 
   const ac = new AbortController();

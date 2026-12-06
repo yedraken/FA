@@ -5,10 +5,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
+import { LabValuesDrawer } from "@/components/simulator/LabValuesDrawer";
 import { Markdown } from "@/components/ui/Markdown";
-import { btn, card, input } from "@/components/ui/buttons";
+import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
 import { addFlashcards, createNote } from "@/lib/notes";
+import { FLASHCARD_DECKS, type FlashcardDeck } from "@/lib/types";
+import { setLabUnits, useLabUnits } from "@/lib/units";
 import { uid } from "@/lib/util/id";
 import { matchTopicToDdx } from "@/lib/ward/ddxCatalog";
 import { EXAM_SYSTEMS, advanceClock, examineLocally, fmtClock, fmtDuration, minutesToNextEvent, placeOrder, revealedFacts } from "@/lib/ward/engine";
@@ -20,10 +23,28 @@ import { DdxSchemaView } from "./DdxSchemaView";
 
 type Tab = "ask" | "examine" | "order" | "treat" | "clock" | "commit";
 
-const ASK_CHIPS = ["When did it start, and how?", "Describe the pain/symptom — where, what's it like, does it go anywhere?", "Any other symptoms?", "Past medical history?", "What medications do you take?", "Any allergies?", "Alcohol, smoking or drugs?", "Family history?", "When did you last eat or drink?", "Anything like this before?"];
+const ASK_CHIPS = [
+  "Tell me what brought you in today — start from the beginning.",
+  "Describe the main symptom (onset, character, radiation, severity).",
+  "What makes it better or worse?",
+  "Have you had anything like this before?",
+  "What are you most worried might be going on?",
+];
+
+const ROS_CHIPS: { id: string; label: string; prompt: string }[] = [
+  { id: "general", label: "General / B-symptoms", prompt: "Systems review — General: any fever, chills, rigors, night sweats, weight loss, fatigue, or appetite change?" },
+  { id: "cardioresp", label: "Cardiorespiratory", prompt: "Systems review — Cardiorespiratory: any chest pain, shortness of breath, orthopnoea, cough, sputum, haemoptysis, palpitations, or leg swelling?" },
+  { id: "gi", label: "GI / Abdominal", prompt: "Systems review — GI: any nausea, vomiting, abdominal pain, change in bowel habit, diarrhoea, constipation, blood in stool/melaena, or jaundice?" },
+  { id: "neuro", label: "Neurological", prompt: "Systems review — Neurological: any headache, visual changes, dizziness, weakness, numbness/tingling, speech trouble, confusion, or blackouts?" },
+  { id: "gu", label: "GU / Renal", prompt: "Systems review — GU/Renal: any pain passing urine, blood in urine, frequency, flank pain, or (if relevant) pregnancy/period changes?" },
+  { id: "msk", label: "MSK / Skin", prompt: "Systems review — MSK & Skin: any rashes, bruising, bleeding, joint pain/swelling, or calf pain?" },
+  { id: "bg", label: "PMH / Meds / Social / FH", prompt: "Background review: please tell me your past medical history, regular medications (and any missed doses or OTCs), allergies, smoking/alcohol/drugs, travel/occupation, and relevant family history." },
+];
+
 const TREAT_CHIPS = ["IV crystalloid bolus 500 mL", "Oxygen to target 94–98%", "IV morphine 2 mg", "IV ondansetron 4 mg", "Start insulin infusion per protocol", "Hold anticoagulation", "Call my senior now"];
 
 export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter: WardEncounter; onChange: (e: WardEncounter) => void; onExit: () => void }) {
+  const units = useLabUnits();
   const [enc, setEnc] = useState(encounter);
   const encRef = useRef(enc);
   encRef.current = enc;
@@ -38,10 +59,22 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const [mimicsText, setMimicsText] = useState(() => (encounter.commit?.mimics ?? []).join("\n"));
   const [atlas, setAtlas] = useState<SyndromeDdxSchema | undefined>();
   const [showAtlas, setShowAtlas] = useState(false);
+  const [labsOpen, setLabsOpen] = useState(false);
+  const [deck, setDeck] = useState<FlashcardDeck>("clinical_pearls");
+  const [insightOpen, setInsightOpen] = useState(false);
+  const [insightFront, setInsightFront] = useState("");
+  const [insightBack, setInsightBack] = useState("");
+  const [insightDeck, setInsightDeck] = useState<FlashcardDeck>("my_insights");
+  const [savedTurns, setSavedTurns] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const truth = enc.truth!;
   const done = enc.status === "done";
+
+  const flashToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500);
+  };
 
   useEffect(() => {
     setEnc(encounter);
@@ -59,6 +92,10 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     setErr(null);
     setToast(null);
     setShowAtlas(false);
+    setInsightOpen(false);
+    setInsightFront("");
+    setInsightBack("");
+    setSavedTurns({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [encounter.id]);
   useEffect(() => {
@@ -138,6 +175,15 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   };
 
   const facts = useMemo(() => revealedFacts(enc), [enc]);
+  const askedRos = useMemo(() => {
+    const asked = new Set<string>();
+    const lowerTurns = enc.turns.filter((t) => t.kind === "ask").map((t) => t.input.toLowerCase());
+    for (const r of ROS_CHIPS) {
+      const needle = r.prompt.slice(0, 32).toLowerCase();
+      if (lowerTurns.some((t) => t.includes(needle) || t.includes(r.label.toLowerCase()))) asked.add(r.id);
+    }
+    return asked;
+  }, [enc.turns]);
   const nextEvent = minutesToNextEvent(enc);
   const allOrders = enc.orders ?? [];
   const pending = allOrders.filter((o) => o.readyAtMin > enc.clockMin);
@@ -151,24 +197,72 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
       .map((x) => x.trim())
       .filter(Boolean);
 
+  const saveTurnAsNote = async (t: WardTurn) => {
+    await createNote({
+      title: `Ward (${truth.title}): ${t.input.slice(0, 60)}`,
+      text: `**${t.kind.toUpperCase()} (${fmtClock(t.atMin, enc.mode)}):** ${t.input}\n\n${t.reply}${t.safety ? `\n\n> ⚠ Safety note: ${t.safety}` : ""}`,
+      source: "ward",
+      system: enc.system,
+      topic: enc.topic,
+      questionId: enc.questionId,
+    });
+    setSavedTurns((m) => ({ ...m, [t.id]: true }));
+    flashToast("Saved turn to Notes");
+  };
+
   const saveDebrief = async () => {
     if (!enc.evaluation) return;
     await createNote({
       title: `Ward: ${truth.title}`,
       text: `**Diagnosis:** ${truth.diagnosis}${truth.secondaryDiagnosis ? ` → **${truth.secondaryDiagnosis}**` : ""}\n\n${enc.evaluation.debrief}\n\n${(truth.teachingPoints ?? []).map((t) => `- ${t}`).join("\n")}`,
       source: "ward",
+      system: enc.system,
+      topic: enc.topic,
+      questionId: enc.questionId,
       starred: true,
     });
-    setToast("Debrief saved to Notes");
+    flashToast("Debrief saved to Notes (Ward)");
   };
+
   const makeCards = async () => {
     const link = truth.seededCausalLink;
     const cards = [
-      ...(link ? [{ tier: "causal_chain" as const, front: `Why can ${link.fromTopic} lead to ${link.toCondition}, and when do you suspect it at the bedside?`, back: `${link.mechanismHop}. Trigger: ${link.wardActionTrigger}`, context: `Ward case · ${truth.title}` }] : []),
-      ...(truth.teachingPoints ?? []).slice(0, 4).map((t) => ({ tier: "key_fact" as const, front: `Ward pearl (${truth.title}): ${t.split(/[—:–]/)[0].trim()}?`, back: t, context: "Ward case" })),
+      ...(link ? [{ tier: "causal_chain" as const, deck, front: `Why can ${link.fromTopic} lead to ${link.toCondition}, and when do you suspect it at the bedside?`, back: `${link.mechanismHop}. Trigger: ${link.wardActionTrigger}`, context: `Ward case · ${truth.title}` }] : []),
+      ...(truth.teachingPoints ?? []).slice(0, 4).map((t) => ({ tier: "key_fact" as const, deck, front: `Ward pearl (${truth.title}): ${t.split(/[—:–]/)[0].trim()}?`, back: t, context: "Ward case" })),
     ];
-    const made = await addFlashcards(cards, { topic: enc.topic, system: enc.system, questionId: enc.questionId });
-    setToast(`Added ${made.length} card(s) to Review`);
+    if (!cards.length) {
+      flashToast("No teaching pearls to extract — use “+ Add my insight / pearl” below");
+      return;
+    }
+    const made = await addFlashcards(cards, { topic: enc.topic, system: enc.system, questionId: enc.questionId, deck });
+    const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deck);
+    flashToast(`Added ${made.length} card(s) to ${deckMeta?.label ?? "Review"}`);
+  };
+
+  const saveCustomInsight = async (alsoNote: boolean) => {
+    const front = insightFront.trim();
+    const back = insightBack.trim();
+    if (!front || !back) return;
+    const deckMeta = FLASHCARD_DECKS.find((d) => d.id === insightDeck);
+    if (alsoNote) {
+      await createNote({
+        title: front.slice(0, 75),
+        text: `**${front}**\n\n${back}`,
+        source: insightDeck === "my_insights" ? "insight" : "ward",
+        system: enc.system,
+        topic: enc.topic,
+        questionId: enc.questionId,
+        starred: true,
+      });
+    }
+    await addFlashcards(
+      [{ front, back, tier: "key_fact", deck: insightDeck, context: `Ward insight · ${truth.title}` }],
+      { topic: enc.topic, system: enc.system, questionId: enc.questionId, deck: insightDeck },
+    );
+    setInsightFront("");
+    setInsightBack("");
+    setInsightOpen(false);
+    flashToast(`Saved to ${deckMeta?.label ?? "Review"}${alsoNote ? " & Notes" : ""}`);
   };
 
   return (
@@ -194,6 +288,24 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           </div>
         )}
         <span className="flex-1" />
+        <div className="inline-flex overflow-hidden rounded border border-app-border text-xs" role="radiogroup" aria-label="Lab unit system">
+          {(["us", "uk"] as const).map((u) => (
+            <button
+              key={u}
+              type="button"
+              role="radio"
+              aria-checked={units === u}
+              onClick={() => setLabUnits(u)}
+              className={`px-2 py-1 font-medium ${units === u ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+              title={u === "uk" ? "UK / SI reference ranges (mmol/L, g/L, µmol/L, kPa)" : "US / Conventional reference ranges (mg/dL, g/dL, mmHg)"}
+            >
+              {u === "uk" ? "UK (SI)" : "US"}
+            </button>
+          ))}
+        </div>
+        <button type="button" className={btn.secondary} onClick={() => setLabsOpen(true)} title="Reference ranges & US ↔ UK converter">
+          ⚗ Labs
+        </button>
         <span className="rounded bg-app-accent-soft px-2 py-1 text-xs font-semibold text-app-accent">{enc.mode === "trajectory_48h" ? "⏱ 48h call shift" : "🏥 Encounter"}</span>
         <span className="rounded bg-app-bg px-2 py-1 text-xs">{enc.blindModifier && !done ? "🎲 Realistic (twist hidden)" : MODIFIER_LABEL[enc.modifier]}</span>
         <button type="button" className={btn.ghost} onClick={onExit}>
@@ -242,11 +354,23 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
         <section className={`${card} flex min-h-[520px] flex-col`} aria-label="Encounter">
           <div ref={logRef} className="thin-scroll max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-4 text-sm">
             {enc.turns.map((t) => (
-              <div key={t.id} className={t.kind === "system" ? "rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2" : ""}>
+              <div key={t.id} className={t.kind === "system" ? "rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2" : "group"}>
                 {t.kind !== "system" && (
-                  <div className="text-xs text-app-muted">
-                    {fmtClock(t.atMin, enc.mode)} · {t.kind === "ask" ? "You ask" : t.kind === "examine" ? "You examine" : t.kind === "order" ? "You order" : t.kind === "treat" ? "You give / do" : t.kind === "advance" ? "⏱" : t.kind}:{" "}
-                    <span className="font-medium text-app-text">{t.input}</span>
+                  <div className="flex items-center gap-2 text-xs text-app-muted">
+                    <span className="min-w-0 flex-1">
+                      {fmtClock(t.atMin, enc.mode)} · {t.kind === "ask" ? "You ask" : t.kind === "examine" ? "You examine" : t.kind === "order" ? "You order" : t.kind === "treat" ? "You give / do" : t.kind === "advance" ? "⏱" : t.kind}:{" "}
+                      <span className="font-medium text-app-text">{t.input}</span>
+                    </span>
+                    {t.kind !== "advance" && (
+                      <button
+                        type="button"
+                        onClick={() => void saveTurnAsNote(t)}
+                        className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-app-muted opacity-70 hover:bg-app-bg hover:text-app-accent hover:opacity-100"
+                        title="Save this clinical clue to Notes"
+                      >
+                        {savedTurns[t.id] ? "★ Saved" : "☆ Note"}
+                      </button>
+                    )}
                   </div>
                 )}
                 <div className="whitespace-pre-line">{t.reply}</div>
@@ -286,6 +410,36 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               </div>
               {(tab === "ask" || tab === "treat") && (
                 <div className="space-y-2">
+                  {tab === "ask" && (
+                    <div className="rounded-lg border border-app-border/70 bg-app-bg/50 p-2">
+                      <div className="mb-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-app-muted">
+                        <span>Systems review (one-click ROS sweep)</span>
+                        <span>{askedRos.size}/{ROS_CHIPS.length} covered</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {ROS_CHIPS.map((r) => {
+                          const covered = askedRos.has(r.id);
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => void aiTurn("ask", r.prompt)}
+                              title={r.prompt}
+                              className={`rounded-full border px-2 py-0.5 text-xs font-medium transition disabled:opacity-50 ${
+                                covered
+                                  ? "border-app-good/50 bg-app-good-soft text-app-good"
+                                  : "border-app-accent/40 bg-app-accent-soft/50 text-app-accent hover:bg-app-accent-soft"
+                              }`}
+                            >
+                              {covered ? "✓ " : ""}
+                              {r.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-1">
                     {(tab === "ask" ? ASK_CHIPS : TREAT_CHIPS).map((c) => (
                       <button key={c} type="button" className="rounded-full border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50" disabled={!!busy} onClick={() => void aiTurn(tab, c)}>
@@ -465,13 +619,77 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   </ul>
                 </details>
               )}
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className={btn.secondary} onClick={() => void makeCards()}>
-                  Make flashcards
+              <div className="space-y-2 rounded-lg border border-app-border bg-app-bg/40 p-2.5">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Save &amp; turn into flashcards</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label="Flashcard deck"
+                    value={deck}
+                    onChange={(e) => setDeck(e.target.value as FlashcardDeck)}
+                    className={`${inputBase} w-auto py-1 text-xs font-medium`}
+                  >
+                    {FLASHCARD_DECKS.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.icon} {d.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" className={btn.primary} onClick={() => void makeCards()}>
+                    Make flashcards
+                  </button>
+                  <button type="button" className={btn.secondary} onClick={() => void saveDebrief()}>
+                    ☆ Save debrief
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="text-xs font-semibold text-app-accent hover:underline"
+                  onClick={() => {
+                    setInsightOpen((v) => !v);
+                    if (!insightFront) setInsightFront(`Bedside takeaway (${truth.diagnosis}): `);
+                  }}
+                >
+                  {insightOpen ? "Hide custom insight card" : "+ Add my own insight / clinical pearl"}
                 </button>
-                <button type="button" className={btn.secondary} onClick={() => void saveDebrief()}>
-                  Save debrief to Notes
-                </button>
+                {insightOpen && (
+                  <div className="space-y-2 border-t border-app-border pt-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-app-muted">Deck:</span>
+                      <select
+                        aria-label="Custom insight deck"
+                        value={insightDeck}
+                        onChange={(e) => setInsightDeck(e.target.value as FlashcardDeck)}
+                        className={`${inputBase} w-auto py-1 text-xs font-medium`}
+                      >
+                        {FLASHCARD_DECKS.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.icon} {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <textarea
+                      className={`${input} min-h-14 text-xs`}
+                      placeholder="Front — question, red flag, or clinical cue…"
+                      value={insightFront}
+                      onChange={(e) => setInsightFront(e.target.value)}
+                    />
+                    <textarea
+                      className={`${input} min-h-16 text-xs`}
+                      placeholder="Back — your own insight, pearl, or next step…"
+                      value={insightBack}
+                      onChange={(e) => setInsightBack(e.target.value)}
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <button type="button" className={btn.primary} disabled={!insightFront.trim() || !insightBack.trim()} onClick={() => void saveCustomInsight(true)}>
+                        Save card + Note
+                      </button>
+                      <button type="button" className={btn.secondary} disabled={!insightFront.trim() || !insightBack.trim()} onClick={() => void saveCustomInsight(false)}>
+                        Card only
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               {toast && <p className="text-xs text-app-good">✓ {toast}</p>}
             </>
@@ -505,10 +723,19 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   )}
                 </div>
               )}
+              {toast && <p className="text-xs text-app-good">✓ {toast}</p>}
             </>
           )}
         </section>
       </div>
+
+      {labsOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/35" onClick={() => setLabsOpen(false)}>
+          <div className="h-full" onClick={(e) => e.stopPropagation()}>
+            <LabValuesDrawer open={labsOpen} onClose={() => setLabsOpen(false)} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

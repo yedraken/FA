@@ -256,7 +256,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
     : buildChips(q, phase, mode, selected);
 
   return (
-    <aside className="fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:border-l lg:border-ex-border" aria-label="Socratic tutor">
+    <aside className="pt-safe pb-safe fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:border-l lg:border-ex-border lg:p-0" aria-label="Socratic tutor">
       <div className="flex items-center gap-2 bg-ex-bar px-3 py-2 text-ex-bar-text">
         <span className="text-sm font-semibold">Socratic Tutor</span>
         <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] uppercase tracking-wide">{phase === "pre" ? "Answer hidden" : "Debrief"}</span>

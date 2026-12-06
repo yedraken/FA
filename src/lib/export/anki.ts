@@ -1,7 +1,8 @@
 // Anki export: tab-separated notes with Anki's file headers (File → Import picks up deck, note type and tags).
 // Anki recomputes scheduling on import with its own FSRS settings; memory state cannot be imported via text.
 
-import type { Flashcard, Question, SrsCard } from "../types";
+import { runtimeName } from "../ai/transport";
+import { deckOfFlashcard, type Flashcard, type Question, type SrsCard } from "../types";
 import { formatSourceRefLabel } from "../util/sourceRef";
 
 const esc = (s: string) =>
@@ -108,6 +109,7 @@ export function buildAnkiTsv(
     const tags = [
       "usmle-qbank",
       "flashcard",
+      `deck::${deckOfFlashcard(fc)}`,
       ...(fc.tier ? [`tier::${fc.tier}`] : []),
       ...(fc.system ? [tag(fc.system)] : []),
       ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : []),
@@ -148,6 +150,20 @@ export function buildMarkdown(questions: Question[]): string {
 
 export function downloadText(filename: string, text: string, mime = "text/plain"): void {
   const blob = new Blob([text], { type: `${mime};charset=utf-8` });
+  // Android WebView often ignores <a download> on blob: URLs — prefer the native Share sheet when supported.
+  if (runtimeName() === "android-app" && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try {
+      const file = new File([blob], filename, { type: mime });
+      if (typeof navigator.canShare !== "function" || navigator.canShare({ files: [file] })) {
+        void navigator.share({ files: [file], title: filename }).catch(() => {
+          // User cancelled or share failed — ignore quietly
+        });
+        return;
+      }
+    } catch {
+      /* fall through to anchor download */
+    }
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

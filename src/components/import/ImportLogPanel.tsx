@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { btn } from "@/components/ui/buttons";
+import { downloadText } from "@/lib/export/anki";
 import { clearImportLogs, formatImportLog, useImportLogs, type LogKind, type LogLevel } from "@/lib/import/importLog";
 
 const LEVEL_STYLE: Record<LogLevel, string> = {
@@ -47,12 +48,7 @@ export function ImportLogPanel({ running, kinds = ["import"], title = "Import lo
 
   const download = () => {
     if (!run) return;
-    const blob = new Blob([formatImportLog(run)], { type: "text/plain" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${kind}-log-${new Date(run.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, "-")}.txt`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    downloadText(`${kind}-log-${new Date(run.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, "-")}.txt`, formatImportLog(run));
   };
 
   return (

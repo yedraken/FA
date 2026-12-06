@@ -494,7 +494,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {moreOpen && (
         <div className="fixed inset-0 z-40 flex items-end bg-black/40 lg:hidden" onClick={() => setMoreOpen(false)}>
           <div
-            className="pb-safe w-full rounded-t-2xl border-t border-app-border bg-app-surface p-4 shadow-2xl"
+            className="pb-safe max-h-[80dvh] w-full overflow-y-auto rounded-t-2xl border-t border-app-border bg-app-surface p-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-label="More pages"

@@ -10,6 +10,7 @@ import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
 import { getAll } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
+import { setLabUnits, useLabUnits } from "@/lib/units";
 import { buildAttempts, summarize } from "@/lib/stats";
 import { CURATED_LINKS, markdownToSchema, normTerm, parseCustomDdxList, schemaToMarkdown } from "@/lib/ward/ddxCatalog";
 import { startEncounter, type StartOptions } from "@/lib/ward/engine";
@@ -29,6 +30,7 @@ export function WardHub() {
   const router = useRouter();
   const search = useSearchParams();
   const exam = useExam();
+  const units = useLabUnits();
   const [tab, setTab] = useState<HubTab>("encounters");
   const [encs, setEncs] = useState<WardEncounter[]>([]);
   const [active, setActive] = useState<WardEncounter | null>(null);
@@ -117,12 +119,32 @@ export function WardHub() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
-      <header>
-        <h1 className="text-2xl font-bold">Ward</h1>
-        <p className="text-sm text-app-muted">
-          Clinical reasoning beyond the five options: realistic encounters that unfold over the clock, causal “dominoes” from Step 1 mechanisms to ward complications, and
-          your own DDx atlas ({catalog.length} presenting complaints) behind every case.
-        </p>
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-bold">Ward</h1>
+          <p className="text-sm text-app-muted">
+            Clinical reasoning beyond the five options: realistic encounters that unfold over the clock, causal “dominoes” from Step 1 mechanisms to ward complications, and
+            your own DDx atlas ({catalog.length} presenting complaints) behind every case.
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 text-xs">
+          <span className="text-app-muted">Lab units:</span>
+          <div className="inline-flex overflow-hidden rounded border border-app-border" role="radiogroup" aria-label="Ward lab unit system">
+            {(["us", "uk"] as const).map((u) => (
+              <button
+                key={u}
+                type="button"
+                role="radio"
+                aria-checked={units === u}
+                onClick={() => setLabUnits(u)}
+                className={`px-2.5 py-1 font-medium ${units === u ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+                title={u === "uk" ? "UK / SI reference ranges (mmol/L, g/L, µmol/L, kPa)" : "US / Conventional reference ranges (mg/dL, g/dL, mmHg)"}
+              >
+                {u === "uk" ? "UK (SI)" : "US"}
+              </button>
+            ))}
+          </div>
+        </div>
       </header>
       {err && <p className="rounded-lg bg-app-bad-soft px-3 py-2 text-sm text-app-bad">{err}</p>}
 

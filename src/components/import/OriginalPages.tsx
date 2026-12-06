@@ -95,7 +95,7 @@ export default function OriginalPages({ refs }: { refs: OriginalPageRef[] }) {
         )}
       </div>
       {big && src && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-black/80 p-4" role="dialog" aria-label={`Original ${cur.label}`} onClick={() => setBig(false)}>
+        <div className="pt-safe pb-safe fixed inset-0 z-50 flex flex-col bg-black/80 p-4" role="dialog" aria-label={`Original ${cur.label}`} onClick={() => setBig(false)}>
           <div className="mb-2 flex items-center gap-2 text-sm text-white">
             <span className="font-semibold">{cur.label}</span>
             <button type="button" className="ml-auto rounded bg-white/20 px-3 py-1" onClick={() => setBig(false)}>

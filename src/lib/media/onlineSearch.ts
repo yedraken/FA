@@ -1,9 +1,10 @@
 // Free online medical image search via Wikimedia Commons (CORS-friendly everywhere)
 // and NIH/NLM Open-i (works natively in Electron & Android; graceful fallback in browser).
 
+import { imageAiConfig } from "../ai/client";
 import { fetchImageAsDataUrl, getText } from "../ai/transport";
 import type { MediaItem, MediaKind, MediaOrigin, OrganSystem } from "../types";
-import { defaultBlindedCaption, downscaleDataUrl, newMediaId, normalizeTags, saveMedia } from "./reservoir";
+import { defaultBlindedCaption, downscaleDataUrl, newMediaId, normalizeTags, saveMedia, triageImageForQuestion } from "./reservoir";
 
 export type OnlineSearchCategory =
   | "all"
@@ -400,4 +401,205 @@ export async function findAndCacheBestOnlineMedia(
     }
   }
   return null;
+}
+
+export interface VerifiedOnlineImageResult {
+  media: MediaItem;
+  placement: "stem" | "explanation";
+  reason: string;
+  visionChecked: boolean;
+}
+
+/**
+ * Searches Wikimedia Commons + NIH Open-i for a medical figure matching a generated OR imported question,
+ * then runs a fast Vision AI triage pass (when a vision model is configured) to decide whether the image
+ * is exam-safe for the question stem, better placed in the explanation (labelled diagram/pathway), or should
+ * be rejected. Caches the accepted image locally into the Media Reservoir.
+ */
+export async function findVerifiedOnlineImageForQuestion(
+  input: {
+    imageQuery?: string;
+    title?: string;
+    fact?: string;
+    stem?: string;
+    leadIn?: string;
+    hiddenDiagnosis?: string;
+    testedConcept?: string;
+    correctText?: string;
+    system?: OrganSystem;
+  },
+  opts?: {
+    existingPool?: MediaItem[];
+    usedMediaIds?: Set<string>;
+    usedRefs?: Set<string>;
+    preferStem?: boolean;
+    allowGenericFallback?: boolean;
+    verifyWithVision?: boolean;
+    maxCheck?: number;
+    signal?: AbortSignal;
+    onStatus?: (msg: string) => void;
+  },
+): Promise<VerifiedOnlineImageResult | null> {
+  const signal = opts?.signal;
+  if (signal?.aborted) return null;
+
+  const existingPool = opts?.existingPool ?? [];
+  const usedMediaIds = opts?.usedMediaIds ?? new Set<string>();
+  const usedRefs = opts?.usedRefs ?? new Set<string>();
+  const preferStem = opts?.preferStem !== false;
+  const maxCheck = opts?.maxCheck ?? 3;
+
+  // Build search query: try structured visual suggestion first; for imported questions or explicit search, fall back to answer/title/topic.
+  let suggestion = suggestOnlineImageQuery({
+    imageQuery: input.imageQuery,
+    title: input.title || input.correctText || "",
+    fact: input.fact || input.stem?.slice(0, 350) || "",
+    hiddenDiagnosis: input.hiddenDiagnosis || input.correctText,
+    testedConcept: input.testedConcept || input.title,
+    system: input.system,
+  });
+
+  if (!suggestion && opts?.allowGenericFallback) {
+    const rawAnchor = (input.imageQuery || input.correctText || input.hiddenDiagnosis || input.testedConcept || input.title || "")
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/[^a-zA-Z0-9\s-]/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length >= 2)
+      .slice(0, 5)
+      .join(" ");
+    if (rawAnchor.length >= 3) {
+      const cue = VISUAL_CUES.find((c) => c.re.test(`${rawAnchor} ${input.stem ?? ""}`));
+      suggestion = { query: rawAnchor, category: cue?.category ?? "all" };
+    }
+  }
+  if (!suggestion || !suggestion.query) return null;
+
+  opts?.onStatus?.(`Searching Wikimedia & Open-i for “${suggestion.query}”…`);
+  const [wm, oi] = await Promise.all([
+    searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
+    searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
+  ]);
+  if (signal?.aborted) return null;
+
+  // Rank with exhibit scoring first so clean clinical images rise to the top, while still keeping diagrams as fallbacks
+  const ranked = rankOnlineHits([...wm, ...oi], suggestion.query, usedRefs, preferStem ? "exhibit" : "explanation");
+  if (!ranked.length) return null;
+
+  const hasVision = opts?.verifyWithVision !== false && !!imageAiConfig();
+  let bestExplanation: VerifiedOnlineImageResult | null = null;
+
+  for (let i = 0; i < Math.min(maxCheck, ranked.length); i++) {
+    if (signal?.aborted) return null;
+    const hit = ranked[i];
+
+    // Download & downscale candidate before saving so rejected hits never pollute the Reservoir
+    let dataUrl: string;
+    let width = hit.width ?? 640;
+    let height = hit.height ?? 480;
+    const existing = existingPool.find((m) => m.sourceRef === hit.pageUrl && !usedMediaIds.has(m.id));
+    if (existing) {
+      dataUrl = existing.dataUrl;
+      width = existing.width;
+      height = existing.height;
+    } else {
+      try {
+        let rawUrl: string;
+        try {
+          rawUrl = await fetchImageAsDataUrl(hit.thumbUrl || hit.fullUrl);
+        } catch {
+          rawUrl = await fetchImageAsDataUrl(hit.fullUrl);
+        }
+        const scaled = await downscaleDataUrl(rawUrl, 1200);
+        dataUrl = scaled.dataUrl;
+        width = scaled.width;
+        height = scaled.height;
+      } catch {
+        continue;
+      }
+    }
+    if (signal?.aborted) return null;
+
+    let placement: "stem" | "explanation" = DIAGRAM_SPOILER_RE.test(`${hit.title} ${hit.description}`) ? "explanation" : "stem";
+    let reason = placement === "explanation" ? "labelled diagram / teaching figure" : "matched clinical image";
+    let blindedCaption = defaultBlindedCaption(hit.suggestedKind);
+    let visionChecked = false;
+
+    if (hasVision) {
+      opts?.onStatus?.(`Vision AI checking candidate ${i + 1}/${Math.min(maxCheck, ranked.length)}…`);
+      try {
+        const verdict = await triageImageForQuestion(
+          dataUrl,
+          hit.title,
+          {
+            stem: input.stem,
+            leadIn: input.leadIn,
+            hiddenDiagnosis: input.hiddenDiagnosis,
+            testedConcept: input.testedConcept || input.title,
+            correctText: input.correctText,
+          },
+          signal,
+        );
+        if (signal?.aborted) return null;
+        visionChecked = true;
+        if (verdict.placement === "reject") {
+          usedRefs.add(hit.pageUrl);
+          continue;
+        }
+        placement = verdict.placement;
+        reason = verdict.reason;
+        if (verdict.blindedCaption) blindedCaption = verdict.blindedCaption;
+      } catch {
+        // Vision check errored — fall back to heuristic only if we don't have a verified hit
+        visionChecked = false;
+      }
+    }
+
+    const saveAccepted = async (): Promise<MediaItem> => {
+      if (existing) {
+        const updated = existing.usage !== (placement === "explanation" ? "teaching" : "exhibit")
+          ? await saveMedia({ ...existing, usage: placement === "explanation" ? "teaching" : "exhibit", caption: blindedCaption || existing.caption })
+          : existing;
+        usedRefs.add(hit.pageUrl);
+        return updated;
+      }
+      const item: MediaItem = {
+        id: newMediaId(),
+        title: hit.title.trim().slice(0, 120),
+        caption: (blindedCaption || defaultBlindedCaption(hit.suggestedKind)).trim().slice(0, 120),
+        description: hit.description.trim().slice(0, 400),
+        kind: hit.suggestedKind,
+        system: input.system ?? "Multisystem",
+        tags: normalizeTags([
+          ...suggestion!.query.split(/\s+/),
+          ...hit.title.split(/\s+/),
+          ...(input.hiddenDiagnosis ? input.hiddenDiagnosis.split(/\s+/) : []),
+          ...(input.correctText ? input.correctText.split(/\s+/) : []),
+        ]),
+        origin: hit.source === "wikimedia" ? "wikimedia" : "openi",
+        sourceRef: hit.pageUrl,
+        attribution: hit.attribution,
+        dataUrl,
+        width,
+        height,
+        usage: placement === "explanation" ? "teaching" : "exhibit",
+        createdAt: Date.now(),
+      };
+      usedRefs.add(hit.pageUrl);
+      return saveMedia(item);
+    };
+
+    if (placement === "stem" || !preferStem) {
+      const saved = await saveAccepted();
+      return { media: saved, placement, reason, visionChecked };
+    }
+
+    // Found a good explanation image — keep it as our fallback while checking if a later candidate is an unlabelled stem exhibit
+    if (!bestExplanation) {
+      const saved = await saveAccepted();
+      bestExplanation = { media: saved, placement: "explanation", reason, visionChecked };
+    }
+  }
+
+  return bestExplanation;
 }

@@ -66,8 +66,9 @@ import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { cropDataUrl, dedupeSimilarFigures, grayThumb, thumbsNearlyIdentical, type BBox } from "@/lib/import/figures";
 import { localOcrEnabled, localOcrStatus, setLocalOcrEnabled } from "@/lib/import/localOcr";
-import { fixQuestionWithAi } from "@/lib/import/fixQuestion";
+import { fixQuestionWithAi, type FixFocus } from "@/lib/import/fixQuestion";
 import OriginalPages, { clearOriginalCache, loadOriginal, type OriginalPageRef } from "@/components/import/OriginalPages";
+import { Markdown } from "@/components/ui/Markdown";
 import { applyAnswerKey, applyExplanations, parseAnswerKey, parseDocument, parseExplanationsText, type ParsedQuestion } from "@/lib/import/parseText";
 import {
   getImportRuntime,
@@ -78,7 +79,8 @@ import {
   useImportSession,
   type ImportSourceImage,
 } from "@/lib/jobs/jobStore";
-import { defaultBlindedCaption, newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
+import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
+import { defaultBlindedCaption, listMedia, newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import {
   extractPdfPageImages,
@@ -93,6 +95,7 @@ import {
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
 import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
+import { hasRichMarkdown } from "@/lib/util/markdown";
 import { formatSourceRefLabel } from "@/lib/util/sourceRef";
 
 type Tab = "text" | "pdf" | "images";
@@ -192,7 +195,10 @@ export default function ImportPage() {
   // Review side by side with the original page(s), and "Fix with AI"
   const [sideBySide, setSideBySide] = useState(false);
   const [origOpen, setOrigOpen] = useState<Record<string, boolean>>({});
+  const [previewOpen, setPreviewOpen] = useState<Record<string, boolean>>({});
   const [fixState, setFixState] = useState<Record<string, { busy?: boolean; note?: string; err?: string }>>({});
+  const [imgFindState, setImgFindState] = useState<Record<string, { busy?: boolean; note?: string; err?: string }>>({});
+  const [findingAllImgs, setFindingAllImgs] = useState<{ done: number; total: number } | null>(null);
   const [undoFix, setUndoFix] = useState<Record<string, DraftQuestion>>({});
   const [fixingAll, setFixingAll] = useState<{ done: number; total: number } | null>(null);
   const [figPage, setFigPage] = useState(1);
@@ -1160,8 +1166,8 @@ export default function ImportPage() {
       .map((i) => ({ key: `shot:${i}:${sources[i].dataUrl.length}`, label: sources[i].label || `Screenshot ${i + 1}`, load: async () => sources[i].dataUrl }));
   };
 
-  /** AI re-reads the original page(s) for this question and fixes it, using the explanation and options as clues. */
-  const fixWithAi = async (d: DraftQuestion) => {
+  /** AI re-reads the original page(s) for this question and fixes it (including tables & flowcharts). */
+  const fixWithAi = async (d: DraftQuestion, focus: FixFocus = "all") => {
     if (!hasKey()) {
       openSettings();
       return;
@@ -1180,7 +1186,7 @@ export default function ImportPage() {
       );
       const pages = loaded.filter((p): p is { label: string; dataUrl: string } => !!p);
       const problems = validateDraft(d);
-      const r = await fixQuestionWithAi(d, problems, pages);
+      const r = await fixQuestionWithAi(d, problems, pages, undefined, focus);
       const latest = getImportState().drafts.find((x) => x.key === d.key);
       if (!latest) return;
       setUndoFix((u) => ({ ...u, [d.key]: latest }));
@@ -1194,11 +1200,93 @@ export default function ImportPage() {
         ...(r.explanation ? { explanation: r.explanation } : {}),
         partial: false,
       }));
+      if (focus === "tables_flowcharts" || hasRichMarkdown(r.stem) || hasRichMarkdown(r.explanation ?? "")) {
+        setPreviewOpen((p) => ({ ...p, [d.key]: true }));
+      }
       const how = r.usedImages ? `read ${r.usedImages} original page(s)` : "worked from the text only (no image-reading model or no original page)";
       setFixState((s) => ({ ...s, [d.key]: { note: `AI ${how}${r.notes ? ` — ${r.notes}` : ""}` } }));
     } catch (e) {
       setFixState((s) => ({ ...s, [d.key]: { err: (e as Error).message } }));
     }
+  };
+
+  /** Optional online image search + quick Vision AI check (stem vs explanation vs reject) for an imported question. */
+  const findImageForDraft = async (d: DraftQuestion, sharedPool?: MediaItem[], sharedRefs?: Set<string>) => {
+    setImgFindState((s) => ({ ...s, [d.key]: { busy: true } }));
+    try {
+      const pool = sharedPool ?? (await listMedia().catch(() => [] as MediaItem[]));
+      const correctText = d.correct ? d.choices.find((c) => c.id === d.correct)?.text : undefined;
+      const res = await findVerifiedOnlineImageForQuestion(
+        {
+          title: d.topicHint || correctText || d.leadIn,
+          stem: d.stem,
+          leadIn: d.leadIn,
+          correctText,
+          testedConcept: d.topicHint || correctText,
+          system: d.systemHint ? coerceSystem(d.systemHint, exam) : undefined,
+        },
+        {
+          existingPool: pool,
+          usedRefs: sharedRefs ?? new Set<string>(),
+          preferStem: false,
+          allowGenericFallback: true,
+          verifyWithVision: true,
+        },
+      );
+      if (!res) {
+        setImgFindState((s) => ({
+          ...s,
+          [d.key]: { err: "No matching open-access image passed the check for this question." },
+        }));
+        return;
+      }
+      patch(d.key, (x) => ({
+        ...x,
+        figures: [
+          ...x.figures,
+          {
+            id: uid("fig"),
+            sourceIndex: -1,
+            bbox: [0, 0, 1, 1],
+            caption: res.media.caption || res.media.title,
+            dataUrl: res.media.dataUrl,
+            mediaId: res.media.id,
+            attribution: res.media.attribution,
+            sourceRef: res.media.sourceRef,
+            placement: res.placement,
+            placementSure: res.visionChecked,
+          },
+        ],
+      }));
+      const who = res.visionChecked ? "Vision AI" : "Online search";
+      const where = res.placement === "stem" ? "Question exhibit" : "Explanation figure";
+      setImgFindState((s) => ({
+        ...s,
+        [d.key]: { note: `${who} → ${where}: ${res.reason}` },
+      }));
+    } catch (e) {
+      setImgFindState((s) => ({ ...s, [d.key]: { err: (e as Error).message } }));
+    }
+  };
+
+  const findImagesForAll = async () => {
+    const list = getImportState().drafts.filter((d) => d.include && d.figures.length === 0);
+    if (!list.length) return;
+    setFindingAllImgs({ done: 0, total: list.length });
+    const pool = await listMedia().catch(() => [] as MediaItem[]);
+    const usedRefs = new Set<string>();
+    let next = 0;
+    let done = 0;
+    await Promise.all(
+      [0, 1].map(async () => {
+        while (next < list.length) {
+          const d = list[next++];
+          await findImageForDraft(d, pool, usedRefs);
+          setFindingAllImgs({ done: ++done, total: list.length });
+        }
+      }),
+    );
+    setFindingAllImgs(null);
   };
 
   const fixAllFlagged = async () => {
@@ -1483,15 +1571,29 @@ export default function ImportPage() {
                   {fixingAll ? `Fixing… ${fixingAll.done}/${fixingAll.total}` : `Fix ${withIssues} flagged with AI`}
                 </button>
               )}
+              {included.some((d) => d.figures.length === 0) && (
+                <button
+                  type="button"
+                  className={btn.secondary}
+                  disabled={!!findingAllImgs}
+                  onClick={() => void findImagesForAll()}
+                  title="Search Wikimedia & NIH Open-i for questions without figures and check each with Vision AI (stem vs explanation)"
+                >
+                  {findingAllImgs ? `Finding images… ${findingAllImgs.done}/${findingAllImgs.total}` : "🖼 Find images (AI)"}
+                </button>
+              )}
             </span>
           </div>
-          <p className="text-xs text-app-muted">Check against the original — parsing is good, not perfect. Fix wording, options and the key here; nothing is saved until you press Save.</p>
+          <p className="text-xs text-app-muted">Check against the original — parsing is good, not perfect. Fix wording, tables/flowcharts, options and the key here; nothing is saved until you press Save.</p>
 
           {shown.map((d) => {
             const issues = validateDraft(d);
             const pos = drafts.indexOf(d);
             const showOrig = origOpen[d.key] ?? sideBySide;
+            const showPreview = !!previewOpen[d.key];
+            const hasRich = hasRichMarkdown(d.stem) || hasRichMarkdown(d.explanation ?? "");
             const fx = fixState[d.key];
+            const imgFx = imgFindState[d.key];
             return (
               <article key={d.key} className={`${card} p-4 ${d.include ? "" : "opacity-55"} ${showOrig ? "lg:grid lg:grid-cols-2 lg:gap-4" : ""}`}>
                 <div className="min-w-0">
@@ -1515,15 +1617,43 @@ export default function ImportPage() {
                       {showOrig ? "Hide original" : "Original"}
                     </button>
                     <button
+                      type="button"
+                      className={btn.ghost}
+                      onClick={() => setPreviewOpen((p) => ({ ...p, [d.key]: !showPreview }))}
+                      title="Preview formatted Markdown tables and pathway flowcharts"
+                    >
+                      {showPreview ? "Hide preview" : hasRich ? "Preview ●" : "Preview"}
+                    </button>
+                    <button
+                      type="button"
                       className={btn.ghost}
                       disabled={fx?.busy}
-                      onClick={() => void fixWithAi(d)}
-                      title="The AI re-reads the original page(s) and fixes this question, using the explanation and options as clues (wording copied exactly)"
+                      onClick={() => void fixWithAi(d, "all")}
+                      title="The AI re-reads the original page(s) and fixes wording, options, key, tables and flowcharts"
                     >
                       {fx?.busy ? "Fixing…" : "Fix with AI"}
                     </button>
+                    <button
+                      type="button"
+                      className={btn.ghost}
+                      disabled={fx?.busy}
+                      onClick={() => void fixWithAi(d, "tables_flowcharts")}
+                      title="Ask AI to convert garbled lab/comparison tables into Markdown tables and pathway diagrams into ```flowchart blocks"
+                    >
+                      Tables/flowcharts (AI)
+                    </button>
+                    <button
+                      type="button"
+                      className={btn.ghost}
+                      disabled={imgFx?.busy}
+                      onClick={() => void findImageForDraft(d)}
+                      title="Search Wikimedia & NIH Open-i and quickly check with Vision AI whether an image fits the question stem or explanation"
+                    >
+                      {imgFx?.busy ? "Finding image…" : "🖼 Find image"}
+                    </button>
                     {undoFix[d.key] && !fx?.busy && (
                       <button
+                        type="button"
                         className={btn.ghost}
                         onClick={() => {
                           const prev = undoFix[d.key];
@@ -1536,18 +1666,32 @@ export default function ImportPage() {
                       </button>
                     )}
                     {pos > 0 && (
-                      <button className={btn.ghost} onClick={() => mergeUp(d.key)} title="Merge into the previous question (split across pages)">
+                      <button type="button" className={btn.ghost} onClick={() => mergeUp(d.key)} title="Merge into the previous question (split across pages)">
                         Merge ↑
                       </button>
                     )}
-                    <button className={btn.ghost} onClick={() => setDrafts((ds) => ds.filter((x) => x.key !== d.key))}>
+                    <button type="button" className={btn.ghost} onClick={() => setDrafts((ds) => ds.filter((x) => x.key !== d.key))}>
                       Delete
                     </button>
                   </span>
                 </div>
                 {fx?.note && <p className="mb-2 rounded bg-app-accent-soft/50 px-2 py-1 text-xs text-app-accent">{fx.note} — check it against the original.</p>}
                 {fx?.err && <p className="mb-2 rounded bg-app-amber-soft px-2 py-1 text-xs text-app-amber">AI fix failed: {fx.err}</p>}
+                {imgFx?.note && <p className="mb-2 rounded bg-app-good-soft px-2 py-1 text-xs text-app-good">✓ {imgFx.note}</p>}
+                {imgFx?.err && <p className="mb-2 rounded bg-app-amber-soft px-2 py-1 text-xs text-app-amber">Image search: {imgFx.err}</p>}
                 <textarea className={`${input} h-28 text-sm`} value={d.stem} onChange={(e) => patch(d.key, (x) => ({ ...x, stem: e.target.value }))} aria-label="Stem" />
+                {showPreview && (
+                  <div className="mt-2 space-y-2 rounded-lg border border-app-border bg-app-bg/50 p-3 text-sm">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Rendered preview (tables &amp; flowcharts)</div>
+                    <Markdown text={d.stem} />
+                    {d.explanation && (
+                      <div className="border-t border-app-border pt-2">
+                        <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-app-muted">Explanation preview</div>
+                        <Markdown text={d.explanation} />
+                      </div>
+                    )}
+                  </div>
+                )}
                 <input className={`${input} mt-2 text-sm font-semibold`} value={d.leadIn} onChange={(e) => patch(d.key, (x) => ({ ...x, leadIn: e.target.value }))} aria-label="Lead-in" placeholder="Lead-in question" />
                 <div className="mt-2 space-y-1">
                   {d.choices.map((c, ci) => (

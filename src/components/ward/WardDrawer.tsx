@@ -20,7 +20,7 @@ export function WardDrawer({ q, tab, onTab, locked, onClose }: { q: Question; ta
   const [seen] = useState(() => new Set<WardTab>());
   seen.add(tab);
   return (
-    <aside className="fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[460px] lg:shrink-0 lg:border-l lg:border-ex-border" aria-label="Ward drills">
+    <aside className="pt-safe pb-safe fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[460px] lg:shrink-0 lg:border-l lg:border-ex-border lg:p-0" aria-label="Ward drills">
       <div className="flex items-center gap-2 bg-ex-bar px-3 py-2 text-ex-bar-text">
         <span className="text-sm font-semibold">🏥 Ward</span>
         <span className="flex-1" />

@@ -30,6 +30,7 @@ import { blockSections, initialSectionTimers, remainingFor, sectionOfIndex, sect
 import { explainImported } from "@/lib/import/aiImport";
 import { emptyItemState, type Block, type Highlight, type ItemState, type Question, type QuestionImage, type Session } from "@/lib/types";
 import { uid } from "@/lib/util/id";
+import { isRichStemBlock, splitStemBlocks } from "@/lib/util/markdown";
 import { normalizeQuestionTags } from "@/lib/util/questionSearch";
 
 const THEME_KEY = "fa-qbank:exam-theme";
@@ -451,7 +452,7 @@ export function ExamView() {
   return (
     <div
       data-exam-theme={theme}
-      className="flex h-screen flex-col bg-ex-bg text-ex-text"
+      className="flex h-[100dvh] flex-col bg-ex-bg text-ex-text"
       style={{ "--ex-size": `${fontSize}px` } as CSSProperties}
     >
       <ExamTopBar
@@ -565,11 +566,17 @@ export function ExamView() {
           <div className={`exam-stem mx-auto px-3 py-4 sm:px-6 sm:py-6 ${q.stimulus ? "max-w-3xl" : "max-w-4xl"}`}>
             <HighlightArea highlights={item.highlights} onChange={setHighlights} enabled={highlighter}>
               {q.stem &&
-                q.stem.split(/\n\s*\n/).map((p, i) => (
-                  <p key={`${q.id}-${i}`} className="mb-4">
-                    <HL unit={`stem:${i}`} text={p} />
-                  </p>
-                ))}
+                splitStemBlocks(q.stem).map((p, i) =>
+                  isRichStemBlock(p) ? (
+                    <div key={`${q.id}-${i}`} className="mb-4">
+                      <Markdown text={p} />
+                    </div>
+                  ) : (
+                    <p key={`${q.id}-${i}`} className="mb-4">
+                      <HL unit={`stem:${i}`} text={p} />
+                    </p>
+                  ),
+                )}
               {q.images && q.images.length > 0 && <QuestionFigures images={q.images} />}
               {q.ehrTabs && q.ehrTabs.length > 0 && (
                 <div className="mb-4">
@@ -669,7 +676,7 @@ export function ExamView() {
       </div>
 
       {/* Bottom bar */}
-      <footer className="flex h-14 shrink-0 items-center gap-1 overflow-x-auto bg-ex-bar px-2 text-ex-bar-text sm:gap-2 sm:px-4">
+      <footer className="pb-safe flex min-h-14 shrink-0 items-center gap-1 overflow-x-auto bg-ex-bar px-2 py-1.5 text-ex-bar-text sm:gap-2 sm:px-4">
         <button className="rounded px-4 py-1.5 text-sm font-semibold hover:bg-white/10 disabled:opacity-40" onClick={() => go(idx - 1)} disabled={idx <= secStart}>
           ◀<span className="hidden sm:inline"> Previous</span>
         </button>

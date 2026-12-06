@@ -110,10 +110,21 @@ function cleanLines(raw: string): string[] {
     .replace(/\r\n?/g, "\n")
     .replace(/\u00a0/g, " ")
     .replace(/[\u2028\u2029]/g, "\n")
-    .split("\n")
-    .map((l) => normalizeOptionLine(normalizeCircledLetter(l)).replace(/\s+$/g, ""));
+    .split("\n");
   const out: string[] = [];
-  for (const l of lines) {
+  let inFence = false;
+  for (const rawLine of lines) {
+    const trimmedRight = rawLine.replace(/\s+$/g, "");
+    if (/^\s*```/.test(trimmedRight)) {
+      inFence = !inFence;
+      out.push(trimmedRight);
+      continue;
+    }
+    if (inFence) {
+      out.push(trimmedRight);
+      continue;
+    }
+    const l = normalizeOptionLine(normalizeCircledLetter(trimmedRight));
     const pg = l.match(/^\s*\[PDF page (\d+)\]\s*$/i);
     if (pg) {
       out.push(`@@PAGE ${pg[1]}@@`);
@@ -255,7 +266,13 @@ function findOptionsWithRe(
 ): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
   let best: { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null = null;
   const runs: { startLine: number; choices: { id: string; text: string }[] }[] = [];
+  let inFence = false;
   for (let i = 0; i < lines.length; i++) {
+    if (/^\s*```/.test(lines[i])) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || /^\s*\|/.test(lines[i])) continue;
     const m = lines[i].match(re);
     if (!m || m[2] !== "A") continue;
     const first = stripChoiceDecorations(m[3] ?? "");
@@ -263,6 +280,7 @@ function findOptionsWithRe(
     const choices: { id: string; text: string }[] = [{ id: "A", text: first.clean }];
     let j = i + 1;
     for (; j < lines.length; j++) {
+      if (/^\s*```/.test(lines[j]) || /^\s*\|/.test(lines[j])) break;
       const n = lines[j].match(re);
       const expected = LETTERS[choices.length];
       if (n && n[2] === expected) {
@@ -366,7 +384,7 @@ export function splitLeadIn(text: string): { stem: string; leadIn: string } {
   return { stem, leadIn };
 }
 
-export function tidy(text: string): string {
+function tidyProseChunk(text: string): string {
   return text
     .split("\n")
     .map((l) => l.trim())
@@ -377,6 +395,48 @@ export function tidy(text: string): string {
     .replace(/([a-z,;])\n(?=[a-z(])/g, "$1 ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+export function tidy(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [];
+  let proseBuf: string[] = [];
+  let inFence = false;
+
+  const flushProse = () => {
+    if (!proseBuf.length) return;
+    const cleaned = tidyProseChunk(proseBuf.join("\n"));
+    if (cleaned) out.push(cleaned);
+    proseBuf = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    if (/^\s*```/.test(line)) {
+      if (!inFence) {
+        flushProse();
+        inFence = true;
+        out.push(line.trim());
+      } else {
+        out.push(line.trim());
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) {
+      out.push(line.trim());
+      continue;
+    }
+    // Preserve Markdown table rows and explicit branch/arrow lines verbatim without re-joining
+    if (/^\s*\|/.test(line) || /^\s*[├└│]/.test(line)) {
+      flushProse();
+      out.push(line.trim());
+      continue;
+    }
+    proseBuf.push(line);
+  }
+  flushProse();
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function parseExplanationChunk(c: Chunk): ParsedExplanation | null {

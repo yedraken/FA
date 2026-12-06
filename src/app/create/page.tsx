@@ -24,7 +24,7 @@ import { addBusyObserver, aiParallelism, getParallelOverride, PROVIDERS, type Im
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
-import { findAndCacheBestOnlineMedia } from "@/lib/media/onlineSearch";
+import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
 import { getMedia, listMedia, rankReservoirMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
 import { canAutoLabel } from "@/lib/media/pdfFigures";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
@@ -575,21 +575,24 @@ export default function CreatePage() {
 
   // ---------- Stages 2–4 ----------
 
-  /** Finds an exhibit for a slot: Reservoir match (+ vision check) → online search. Runs ahead of the writers. */
+  type PickedSlotMedia = { stem?: MediaItem; explanation?: MediaItem };
+
+  /** Finds an exhibit or explanation figure for a slot: Reservoir match (+ vision check) → online search (+ Vision triage). */
   const pickMedia = async (
     plan: BlueprintPlan,
     index: number,
     signal: AbortSignal,
     mediaCtx: { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> },
     log?: RunLogger | null,
-  ): Promise<MediaItem | undefined> => {
+  ): Promise<PickedSlotMedia | undefined> => {
     const rt = getCreateRuntime();
     const curState = getCreateState();
     const fact = slotFact(plan, curState.facts);
     if (!fact) return undefined;
     const pinned = rt.slotMedia.get(index);
-    if (pinned) return pinned;
-    let attached: MediaItem | undefined;
+    if (pinned) return { stem: pinned };
+    let stemMedia: MediaItem | undefined;
+    let explanationMedia: MediaItem | undefined;
     if (curState.settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
       const candidates = rankReservoirMedia(
         { title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
@@ -598,12 +601,10 @@ export default function CreatePage() {
         3,
       );
       if (candidates.length) log?.info(`Slot ${index + 1}: ${candidates.length} Reservoir candidate(s) — ${candidates.map((c) => c.title).join("; ")}`);
-      // With a vision model, look at each candidate before using it: it must show this topic, must not give the
-      // answer away, and must be a clean exhibit (not a QBank screenshot). No good candidate → no image.
       for (const cand of candidates) {
         if (mediaCtx.usedIds.has(cand.id)) continue;
         if (!canAutoLabel()) {
-          attached = cand;
+          stemMedia = cand;
           break;
         }
         try {
@@ -611,50 +612,62 @@ export default function CreatePage() {
           const v = await verifyExhibitForQuestion(cand, { hiddenDiagnosis: plan.hiddenDiagnosis || fact.title, testedConcept: plan.testedConcept || fact.title });
           if (signal.aborted) return undefined;
           if (v.ok) {
-            attached = cand;
+            stemMedia = cand;
             break;
           }
-          mediaCtx.usedIds.add(cand.id); // don't offer it again in this run
+          mediaCtx.usedIds.add(cand.id);
           log?.decision(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
           pushLog(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
         } catch (e) {
           log?.warn(`Slot ${index + 1}: couldn't check “${cand.title}” (${(e as Error).message}) — not used`);
         }
       }
-      if (attached) {
-        mediaCtx.usedIds.add(attached.id);
-        if (attached.sourceRef) mediaCtx.usedRefs.add(attached.sourceRef);
-        log?.decision(`Slot ${index + 1}: attached Reservoir exhibit “${attached.title}”`);
-        pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${attached.title}”`);
+      if (stemMedia) {
+        mediaCtx.usedIds.add(stemMedia.id);
+        if (stemMedia.sourceRef) mediaCtx.usedRefs.add(stemMedia.sourceRef);
+        log?.decision(`Slot ${index + 1}: attached Reservoir exhibit “${stemMedia.title}”`);
+        pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${stemMedia.title}”`);
       }
     }
-    if (!attached && curState.settings.autoSearchOnlineImages) {
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: "Searching Wikimedia / Open-i…" } : x)));
-      const found = await findAndCacheBestOnlineMedia(
+    if (!stemMedia && curState.settings.autoSearchOnlineImages) {
+      const found = await findVerifiedOnlineImageForQuestion(
         { imageQuery: plan.imageQuery, title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
-        mediaCtx.pool,
-        mediaCtx.usedIds,
-        mediaCtx.usedRefs,
-        signal,
+        {
+          existingPool: mediaCtx.pool,
+          usedMediaIds: mediaCtx.usedIds,
+          usedRefs: mediaCtx.usedRefs,
+          preferStem: true,
+          verifyWithVision: true,
+          signal,
+          onStatus: (m) => setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: m } : x))),
+        },
       ).catch((e) => {
         log?.warn(`Slot ${index + 1}: online image search failed (${(e as Error).message})`);
         return null;
       });
       if (signal.aborted) return undefined;
       if (found) {
-        attached = found;
-        mediaCtx.usedIds.add(found.id);
-        if (!mediaCtx.pool.some((m) => m.id === found.id)) {
-          mediaCtx.pool.unshift(found);
-          setReservoirPool((prev) => (prev.some((m) => m.id === found.id) ? prev : [found, ...prev]));
+        mediaCtx.usedIds.add(found.media.id);
+        if (!mediaCtx.pool.some((m) => m.id === found.media.id)) {
+          mediaCtx.pool.unshift(found.media);
+          setReservoirPool((prev) => (prev.some((m) => m.id === found.media.id) ? prev : [found.media, ...prev]));
         }
-        log?.decision(`Slot ${index + 1}: found & cached online exhibit “${found.title}”`);
-        pushLog(`Slot ${index + 1}: found & cached online exhibit “${found.title}”`);
+        const badge = found.visionChecked ? "Vision AI" : "Online";
+        if (found.placement === "stem") {
+          stemMedia = found.media;
+          log?.decision(`Slot ${index + 1}: ${badge} → Question exhibit “${found.media.title}” (${found.reason})`);
+          pushLog(`Slot ${index + 1}: ${badge} → Question exhibit “${found.media.title}”`);
+        } else {
+          explanationMedia = found.media;
+          log?.decision(`Slot ${index + 1}: ${badge} → Explanation figure “${found.media.title}” (${found.reason})`);
+          pushLog(`Slot ${index + 1}: ${badge} → Explanation figure “${found.media.title}”`);
+        }
       }
     }
-    if (attached) rt.slotMedia.set(index, attached);
-    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: undefined, mediaTitle: attached?.title ?? x.mediaTitle } : x)));
-    return attached;
+    if (stemMedia) rt.slotMedia.set(index, stemMedia);
+    const chosenTitle = stemMedia?.title ?? (explanationMedia ? `Explanation: ${explanationMedia.title}` : undefined);
+    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: undefined, mediaTitle: chosenTitle ?? x.mediaTitle } : x)));
+    return stemMedia || explanationMedia ? { stem: stemMedia, explanation: explanationMedia } : undefined;
   };
 
   /**
@@ -662,7 +675,7 @@ export default function CreatePage() {
    * answers with a small patch), it's saved right away, and its explanation is queued for the background writer.
    * Linked sets (drug ads / abstracts) are still written whole.
    */
-  const writeSlot = async (plan: BlueprintPlan, index: number, signal: AbortSignal, mediaPromise?: Promise<MediaItem | undefined>) => {
+  const writeSlot = async (plan: BlueprintPlan, index: number, signal: AbortSignal, mediaPromise?: Promise<PickedSlotMedia | undefined>) => {
     const rt = getCreateRuntime();
     const curState = getCreateState();
     const log = genLogRef.current;
@@ -672,13 +685,29 @@ export default function CreatePage() {
       return;
     }
     let attachedMedia = rt.slotMedia.get(index);
+    let explanationMedia: MediaItem | undefined;
     if (!attachedMedia && mediaPromise) {
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "media" } : x)));
-      attachedMedia = await mediaPromise;
+      const picked = await mediaPromise;
+      attachedMedia = picked?.stem;
+      explanationMedia = picked?.explanation;
       if (signal.aborted) return;
     }
 
-    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "writing", error: undefined, mediaTitle: attachedMedia?.title, statusNote: undefined } : x)));
+    setSlots((prev) =>
+      prev.map((x, i) =>
+        i === index
+          ? {
+              ...x,
+              plan,
+              state: "writing",
+              error: undefined,
+              mediaTitle: attachedMedia?.title ?? (explanationMedia ? `Explanation: ${explanationMedia.title}` : x.mediaTitle),
+              statusNote: undefined,
+            }
+          : x,
+      ),
+    );
     const t0 = Date.now();
     try {
       const onStatus = (m: string) => {
@@ -704,7 +733,7 @@ export default function CreatePage() {
         repaired = c.gate.repaired;
         const q = qs[0];
         log?.info(
-          `Slot ${index + 1}: question ready in ${((Date.now() - t0) / 1000).toFixed(1)}s — tests “${c.plan.testedConcept}” (hidden: ${c.plan.hiddenDiagnosis || "—"}), ${q.choices.length} options, key ${q.correctChoiceId}${attachedMedia ? `, exhibit “${attachedMedia.title}”` : q.images?.length ? ", generated graph" : ""}`,
+          `Slot ${index + 1}: question ready in ${((Date.now() - t0) / 1000).toFixed(1)}s — tests “${c.plan.testedConcept}” (hidden: ${c.plan.hiddenDiagnosis || "—"}), ${q.choices.length} options, key ${q.correctChoiceId}${attachedMedia ? `, exhibit “${attachedMedia.title}”` : explanationMedia ? `, explanation figure “${explanationMedia.title}”` : q.images?.length ? ", generated graph" : ""}`,
           [
             `style ${plan.style} · format ${plan.format}${plan.angle ? ` · angle: ${plan.angle}` : ""}${plan.patientHint ? ` · patient hint: ${plan.patientHint}` : ""}`,
             `forbidden words: ${c.plan.forbiddenBuzzwords.join(", ") || "—"}`,
@@ -713,6 +742,22 @@ export default function CreatePage() {
           ].join("\n"),
         );
         if (q.qualityFlags.some((f) => f.startsWith("⚠"))) log?.warn(`Slot ${index + 1}: still has problems after the critic — ${q.qualityFlags.filter((f) => f.startsWith("⚠")).join(" ")}`);
+      }
+      if (explanationMedia && qs.length > 0) {
+        qs[0] = {
+          ...qs[0],
+          images: [
+            ...(qs[0].images ?? []),
+            {
+              id: uid("fig"),
+              mediaId: explanationMedia.id,
+              caption: explanationMedia.caption || explanationMedia.title,
+              attribution: explanationMedia.attribution,
+              sourceRef: explanationMedia.sourceRef,
+              placement: "explanation",
+            },
+          ],
+        };
       }
       if (signal.aborted) return;
       const block = getCreateState().block!;
@@ -723,7 +768,7 @@ export default function CreatePage() {
       if (pending.length)
         enqueueExplanations(pending, log, {
           firstAid: curState.settings.faExplanationFigures !== false,
-          online: !!curState.settings.onlineExplanationImages,
+          online: !!curState.settings.onlineExplanationImages && !explanationMedia,
         });
       setGeneratedMap((prev) => {
         const next = { ...prev };
@@ -877,7 +922,7 @@ export default function CreatePage() {
     // Exhibits are found in their own small pool, ahead of the writers, so image checks never hold a writer.
     const wantMedia = runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages;
     const runMedia = limiter(2);
-    const mediaPromises = new Map<number, Promise<MediaItem | undefined>>();
+    const mediaPromises = new Map<number, Promise<PickedSlotMedia | undefined>>();
     if (wantMedia) {
       plans.forEach((plan, idx) => {
         if (mediaMap.has(idx) || plan.format === "abstract") return;
@@ -1295,9 +1340,9 @@ export default function CreatePage() {
                     onChange={(e) => setSettings({ ...settings, autoSearchOnlineImages: e.target.checked })}
                   />
                   <span>
-                    <span className="font-medium">Auto-search &amp; attach free online images (Wikimedia &amp; NIH Open-i)</span>
+                    <span className="font-medium">Optional online image search + quick Vision AI check (Wikimedia &amp; NIH Open-i)</span>
                     <span className="block text-xs text-app-muted">
-                      Automatically searches open-access histology, radiology, derm, and micro images for visual items, blinds the caption, and caches matches into your Reservoir ($0 API tokens).
+                      Searches free open-access medical images, quickly checks each candidate with Vision AI, and attaches unlabelled findings to the question stem or labelled diagrams to the explanation (skipping poor matches).
                     </span>
                   </span>
                 </label>

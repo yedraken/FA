@@ -71,7 +71,7 @@ export function ExamTopBar({
 }) {
   const tool = "flex shrink-0 flex-col items-center gap-0.5 rounded px-1.5 py-1 text-[10px] hover:bg-white/10 sm:px-2.5 sm:text-[11px]";
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 bg-ex-bar px-2 text-ex-bar-text sm:gap-4 sm:px-4">
+    <header className="pt-safe flex min-h-14 shrink-0 items-center gap-2 bg-ex-bar px-2 py-1 text-ex-bar-text sm:gap-4 sm:px-4">
       <div className="shrink-0 leading-tight">
         <div className="text-sm font-semibold">
           Item {index + 1} of {total}

@@ -1,6 +1,7 @@
 // Prompts for the ward clinical-reasoning engine. Every call returns strict JSON.
 
 import { JSON_ONLY } from "./nbmeRules";
+import { unitSystemPromptHint, type LabUnitSystem } from "../../units";
 import type { CausalLink, SyndromeDdxSchema, WardModifier, WardPersona, WardTruthSheet, WardTurn } from "../../ward/types";
 
 const ACCURACY = `Medical accuracy is non-negotiable: use correct mechanisms, numbers and associations a USMLE examiner and a ward registrar would both accept. Never invent eponyms, drugs or cut-offs. Where evidence is uncertain, say so briefly.`;
@@ -109,9 +110,12 @@ const MODIFIER_RULES: Record<WardModifier, string> = {
 export const TRUTH_SHEET_SYSTEM = `You compile the hidden "truth sheet" for a realistic hospital encounter that a medical student will work up turn by turn (history, examination, orders, treatment, the clock).
 The truth sheet is fixed and complete: everything the student can find must be in it. Make the case realistic and internally consistent (vitals match severity; labs match the diagnosis and the timeline).
 - handoff: what the nurse/ED says when the student is paged (2–3 sentences).
-- history: 10–16 { topic, answer } items in the patient's voice, including pertinent negatives that matter.
+- history: 14–20 { topic, answer } items in the patient's voice, explicitly covering:
+  (a) HPI details (onset, tempo, character, radiation, triggers, relievers, severity, prior episodes);
+  (b) Structured Systems Review (ROS) covering pertinent positives AND key negatives across: Constitutional/General (fever, rigors, weight loss, night sweats, fatigue), Cardiorespiratory (chest pain, dyspnoea, orthopnoea, cough, haemoptysis, palpitations, leg swelling), GI/Abdominal (nausea, vomiting, bowel habit, melaena/haematochezia, jaundice), Neurological (headache, visual changes, weakness, numbness, confusion, syncope), GU/Renal (dysuria, haematuria, frequency, loin pain, pregnancy/LMP if relevant), MSK/Skin (rash, joint pain/swelling, bruising);
+  (c) Background (PMH, medications & adherence, allergies, smoking/alcohol/drugs/travel/occupation, family history, and the patient's main worry/ICE).
 - exam: findings by system (general, vitals-related, CVS, resp, abdomen, neuro, skin, other relevant).
-- results: { order, result, abnormal } for EVERY test a good student might order for this presentation — use the order names from the list provided where they fit; results include units and reference-style values.
+- results: { order, result, abnormal } for EVERY test a good student might order for this presentation — use the order names from the list provided where they fit; results MUST include clear units and reference ranges matching the requested unit system (UK SI or US Conventional).
 - ddx: likely, mustNotMiss (from the student's DDx list for this complaint when provided) and mimics.
 - keyActions: the 4–8 things a good intern does (tests, treatments, escalation, safety steps). dangerousActions: 2–5 tempting wrong moves.
 - clock: for a 48-hour shift give 3–4 nodes (atMin from admission, e.g. 120, 240, 720, 1440, 2880) with an event (nurse page, new result, deterioration or improvement), new findings, and expected actions. For a single encounter, 1–2 nodes.
@@ -130,12 +134,14 @@ export function truthSheetPrompt(p: {
   schema?: SyndromeDdxSchema;
   link?: CausalLink;
   orderNames: string[];
+  units?: LabUnitSystem;
 }): string {
   return [
     `Encounter type: ${p.mode === "trajectory_48h" ? "48-hour call shift (admission → overnight cross-cover → next-day recalibration)" : "single progressive-disclosure encounter (admission work-up)"}`,
     `Seed topic: ${p.topic}`,
     p.context ? `Seed material (question / fact):\n${p.context.slice(0, 2500)}` : "",
     `Level: ${p.exam === "step2ck" ? "Step 2 CK / sub-intern" : "Step 1 student on their first wards"}`,
+    `Lab units: ${unitSystemPromptHint(p.units ?? "us")}`,
     `Modifier: ${p.modifier}. ${MODIFIER_RULES[p.modifier]}`,
     p.link ? `Seeded causal link: ${p.link.fromTopic} → ${p.link.mechanismHop} → ${p.link.toCondition}. Trap: ${p.link.labOrExamTrap}. Trigger: ${p.link.wardActionTrigger}` : "",
     p.schema
@@ -153,17 +159,28 @@ export function truthSheetPrompt(p: {
 
 export const TURN_RESOLVER_SYSTEM = `You run a hospital encounter simulator. You are given a hidden truth sheet and the student's next action.
 HARD RULES (hallucination lock):
-- Only reveal facts that are in the truth sheet. If the student asks about something not in it, answer with the plausible NORMAL / negative finding that is consistent with the truth sheet (e.g. "Denies", "No", "Unremarkable") — never invent a new positive finding, test result or diagnosis.
+- Only reveal facts that are in the truth sheet. If the student asks about something not in it, answer with the plausible NORMAL / negative finding that is consistent with the truth sheet (e.g. "No fever or chills, appetite has been fine") — never invent a new positive finding, test result or diagnosis.
 - Never name the diagnosis, never hint which action is correct, never grade the student mid-encounter.
-- History questions: answer as the patient (first person, natural, brief). Examination: answer as an objective finding. Treatments: describe the immediate effect/response consistent with the case (and with the clock), and flag "safety" when the action is one of dangerousActions or clearly unsafe (one sentence, in the voice of the nurse/pharmacist querying it).
-- Keep replies ≤ 70 words.
+- COOPERATIVE, NATURAL PATIENT DISCLOSURE: Do NOT be an artificially terse or stonewalling patient!
+  • When the student asks an open question ("What brought you in?", "Tell me more", "Any other symptoms?"), volunteer the chief complaint narrative PLUS 2–3 closely associated positives/negatives from the truth sheet naturally, the way a real cooperative patient talks.
+  • When the student asks a Systems Review (ROS) question (e.g. "Cardiorespiratory systems review", "GI symptoms?", "Neurological review", "General/B-symptoms?", "Background / PMH / Meds / Social"), report ALL pertinent positives AND key pertinent negatives from the truth sheet for that entire system clearly in one helpful reply so the student doesn't have to play 20 questions!
+  • Keep clinical authenticity: only withhold subtle clues that genuinely belong to an unasked system or require specific questioning (or a framing-trap discordant clue until asked about its domain).
+- Examination: answer as an objective clinical finding. Treatments: describe the immediate effect/response consistent with the case (and with the clock), and flag "safety" when the action is one of dangerousActions or clearly unsafe (one sentence, in the voice of the nurse/pharmacist querying it).
+- Keep normal replies ≤ 85 words, and Systems Review / open background sweeps ≤ 125 words.
 Output JSON: { "reply": "", "revealed": ["short facts the student now knows"], "safety": "" }
 ${JSON_ONLY}`;
 
-export function turnPrompt(truth: WardTruthSheet, turns: WardTurn[], action: { kind: string; input: string }, clockMin: number): string {
+export function turnPrompt(
+  truth: WardTruthSheet,
+  turns: WardTurn[],
+  action: { kind: string; input: string },
+  clockMin: number,
+  units: LabUnitSystem = "us",
+): string {
   const recent = turns.slice(-8).map((t) => `[${t.kind}] ${t.input} → ${t.reply}`).join("\n");
   return [
     `Truth sheet (hidden from the student):\n${JSON.stringify({ ...truth, teachingPoints: undefined, ddx: undefined })}`,
+    `Preferred lab/clinical units: ${units === "uk" ? "UK (SI: mmol/L, g/L, µmol/L, kPa, °C)" : "US (Conventional: mg/dL, g/dL, mmHg, °C)"}`,
     `Time since admission: ${clockMin} min`,
     recent ? `Recent turns:\n${recent}` : "",
     `Student action [${action.kind}]: ${action.input}`,

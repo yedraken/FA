@@ -19,6 +19,7 @@ import {
   turnPrompt,
   wardGradePrompt,
 } from "../ai/prompts/wardPrompts";
+import { getLabUnits } from "../units";
 import type { Exam, OrganSystem, Question } from "../types";
 import { uid } from "../util/id";
 import { curatedLinksFor, matchTopicToDdx, parseDdxJson, slug, type DdxMatch } from "./ddxCatalog";
@@ -186,7 +187,7 @@ export async function compileWardEncounter(p: {
 }): Promise<WardTruthSheet> {
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: TRUTH_SHEET_SYSTEM,
-    prompt: truthSheetPrompt({ ...p, orderNames: ORDER_NAMES }),
+    prompt: truthSheetPrompt({ ...p, orderNames: ORDER_NAMES, units: getLabUnits() }),
     maxTokens: 12000,
     thinkingBudget: 0,
     signal: p.signal,
@@ -246,7 +247,7 @@ export async function compileWardEncounter(p: {
 export async function resolveWardTurn(truth: WardTruthSheet, turns: WardTurn[], action: { kind: string; input: string }, clockMin: number, signal?: AbortSignal): Promise<{ reply: string; revealed: string[]; safety?: string }> {
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
     system: TURN_RESOLVER_SYSTEM,
-    prompt: turnPrompt(truth, turns, action, clockMin),
+    prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits()),
     maxTokens: 1200,
     thinkingBudget: 0,
     signal,

@@ -281,6 +281,67 @@ Return ONLY JSON: {"showsTopic":true,"revealsAnswer":false,"cleanExhibit":true,"
   };
 }
 
+export type ImageTriagePlacement = "stem" | "explanation" | "reject";
+
+export interface ImageTriageResult {
+  placement: ImageTriagePlacement;
+  reason: string;
+  blindedCaption: string;
+}
+
+/**
+ * Quick Vision AI check for a candidate medical image (used for generated AND imported questions):
+ * decides whether it belongs in the question stem (unlabelled, exam-safe), in the answer explanation
+ * (accurate teaching diagram / labelled specimen), or should be rejected (unrelated / screenshot / bad).
+ */
+export async function triageImageForQuestion(
+  dataUrl: string,
+  imageTitle: string,
+  q: {
+    stem?: string;
+    leadIn?: string;
+    hiddenDiagnosis?: string;
+    testedConcept?: string;
+    correctText?: string;
+  },
+  signal?: AbortSignal,
+): Promise<ImageTriageResult> {
+  const cfg = imageAiConfig() ?? activeAiConfig();
+  const small = await downscaleDataUrl(dataUrl, 768);
+  const m = small.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.*)$/);
+  if (!m) return { placement: "reject", reason: "unreadable image", blindedCaption: "" };
+  const raw = await callJson<Record<string, unknown>>(cfg, {
+    system: `You quickly triage a candidate medical image for a USMLE question. Choose ONE placement:
+- "stem": the image clearly and accurately depicts the specific clinical/histology/radiology/ECG/micro/derm finding tested in this question AND does NOT spoil the answer (no printed diagnosis, enzyme name, drug name, or answer-pointing labels/text).
+- "explanation": the image accurately teaches the condition, mechanism, anatomy, pathology, or pathway for this question, BUT has labels/annotations/text that would give away the answer in the stem (or is a diagram/flowchart best shown after answering).
+- "reject": wrong diagnosis/organ, loosely related generic image, unreadable/blurry, non-medical photo, UI/QBank screenshot, or mostly text.
+Also return "blindedCaption" (short NBME-style blinded exhibit label like "Histopathologic section (H&E)" or "Chest radiograph" — NEVER name the diagnosis if placement is "stem"; for "explanation", a short descriptive title) and "reason" (<= 14 words).
+Return ONLY JSON: {"placement":"stem"|"explanation"|"reject","blindedCaption":"...","reason":"..."}`,
+    prompt: [
+      q.hiddenDiagnosis ? `Target diagnosis: ${q.hiddenDiagnosis}` : "",
+      q.correctText ? `Keyed answer: ${q.correctText}` : "",
+      q.testedConcept ? `Tested concept: ${q.testedConcept}` : "",
+      q.stem ? `Stem excerpt: ${q.stem.slice(0, 450)}` : "",
+      q.leadIn ? `Lead-in: ${q.leadIn}` : "",
+      `Candidate image title: ${imageTitle}`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    images: [{ mimeType: m[1], base64: m[2] }],
+    maxTokens: 260,
+    thinkingBudget: 0,
+    reasoningEffort: "low",
+    timeoutMs: 45_000,
+    signal,
+    label: `media:triage ${imageTitle.slice(0, 36)}`,
+  });
+  const p = String(raw.placement ?? "").toLowerCase();
+  const placement: ImageTriagePlacement = p === "stem" || p === "explanation" ? p : "reject";
+  const reason = String(raw.reason ?? "").trim().slice(0, 140) || (placement === "reject" ? "not a match" : "verified");
+  const blindedCaption = String(raw.blindedCaption ?? "").trim().slice(0, 110);
+  return { placement, reason, blindedCaption };
+}
+
 export function newMediaId(): string {
   return uid("med");
 }

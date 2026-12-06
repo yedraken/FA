@@ -526,11 +526,30 @@ export interface Note {
   flashcardIds: string[];
 }
 
+export type FlashcardDeck = "qbank" | "clinical_pearls" | "my_insights" | "ward_dominoes";
+
+export const FLASHCARD_DECKS: { id: FlashcardDeck; label: string; short: string; icon: string; hint: string }[] = [
+  { id: "qbank", label: "QBank Key Facts", short: "QBank", icon: "📘", hint: "Question bank takeaways, traps & fine details" },
+  { id: "clinical_pearls", label: "Clinical Pearls", short: "Clinical Pearls", icon: "🩺", hint: "High-yield bedside rules, ward pearls & red flags" },
+  { id: "my_insights", label: "My Insights", short: "My Insights", icon: "💡", hint: "Your own aha moments, notes & mental models" },
+  { id: "ward_dominoes", label: "Ward & Dominoes", short: "Ward Dominoes", icon: "🔗", hint: "Causal chains, ward complications & bedside triggers" },
+];
+
+export function deckOfFlashcard(fc: Pick<Flashcard, "deck" | "tier" | "context" | "noteId">): FlashcardDeck {
+  if (fc.deck) return fc.deck;
+  if (fc.tier === "causal_chain") return "ward_dominoes";
+  const ctx = (fc.context ?? "").toLowerCase();
+  if (ctx.includes("ward") || ctx.includes("pearl") || ctx.includes("drill")) return "clinical_pearls";
+  if (fc.noteId) return "my_insights";
+  return "qbank";
+}
+
 export interface Flashcard {
   id: string;
   front: string;
   back: string;
   tier?: FlashcardTier;
+  deck?: FlashcardDeck;
   context?: string;
   system?: OrganSystem;
   sourceRef?: SourceRef;

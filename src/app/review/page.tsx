@@ -21,14 +21,18 @@ import { loadDeck, recordReview, syncMistakeCards, dueCards } from "@/lib/srs/de
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
 import { summarizeSrs } from "@/lib/stats";
 import {
+  FLASHCARD_DECKS,
   FLASHCARD_TIERS,
+  deckOfFlashcard,
   type Flashcard,
+  type FlashcardDeck,
   type FlashcardTier,
   type Question,
   type ReviewLog,
   type SrsCard,
   type SrsRating,
 } from "@/lib/types";
+import { isRichStemBlock, splitStemBlocks } from "@/lib/util/markdown";
 
 const RATINGS: { r: SrsRating; label: string; cls: string }[] = [
   { r: 1, label: "Again", cls: "bg-red-600" },
@@ -44,6 +48,11 @@ function tierMetaFor(tier?: FlashcardTier) {
   return FLASHCARD_TIERS.find((t) => t.id === (tier ?? "key_fact")) ?? FLASHCARD_TIERS[1];
 }
 
+function deckMetaFor(fc: Flashcard) {
+  const id = deckOfFlashcard(fc);
+  return FLASHCARD_DECKS.find((d) => d.id === id) ?? FLASHCARD_DECKS[0];
+}
+
 export default function ReviewPage() {
   const [cards, setCards] = useState<SrsCard[]>([]);
   const [logs, setLogs] = useState<ReviewLog[]>([]);
@@ -52,6 +61,7 @@ export default function ReviewPage() {
   const [loaded, setLoaded] = useState(false);
 
   const [deckMode, setDeckMode] = useState<DeckMode>("all");
+  const [deckFilter, setDeckFilter] = useState<FlashcardDeck | "all">("all");
   const [tierFilter, setTierFilter] = useState<FlashcardTier | "all">("all");
   const [studyMode, setStudyMode] = useState<"due" | "cram">("due");
   const [cramQueue, setCramQueue] = useState<SrsCard[]>([]);
@@ -98,19 +108,21 @@ export default function ReviewPage() {
   }, [fcs]);
 
   const matchesFilter = useCallback(
-    (c: SrsCard, mode: DeckMode = deckMode, tier: FlashcardTier | "all" = tierFilter) => {
-      if (mode === "flashcards") {
-        if (!c.flashcardId) return false;
-        if (tier === "all") return true;
-        return (fcs.get(c.flashcardId)?.tier ?? "key_fact") === tier;
-      }
+    (c: SrsCard, mode: DeckMode = deckMode, tier: FlashcardTier | "all" = tierFilter, deck: FlashcardDeck | "all" = deckFilter) => {
       if (mode === "questions") return !c.flashcardId;
-      if (c.flashcardId && tier !== "all") {
-        return (fcs.get(c.flashcardId)?.tier ?? "key_fact") === tier;
+      if (mode === "flashcards" && !c.flashcardId) return false;
+      if (c.flashcardId) {
+        const fc = fcs.get(c.flashcardId);
+        if (!fc) return false;
+        if (deck !== "all" && deckOfFlashcard(fc) !== deck) return false;
+        if (tier !== "all" && (fc.tier ?? "key_fact") !== tier) return false;
+        return true;
       }
+      // Question cards: hide when the user narrowed to a specific flashcard deck
+      if (deck !== "all") return false;
       return true;
     },
-    [deckMode, tierFilter, fcs],
+    [deckMode, tierFilter, deckFilter, fcs],
   );
 
   const filteredAllCards = useMemo(() => cards.filter((c) => matchesFilter(c)), [cards, matchesFilter]);
@@ -129,15 +141,26 @@ export default function ReviewPage() {
       causal_chain: 0,
       detail: 0,
     };
+    const byDeck: Record<FlashcardDeck, number> = {
+      qbank: 0,
+      clinical_pearls: 0,
+      my_insights: 0,
+      ward_dominoes: 0,
+    };
     for (const c of flashcardCards) {
-      const t = (c.flashcardId && fcs.get(c.flashcardId)?.tier) || "key_fact";
+      const fc = c.flashcardId ? fcs.get(c.flashcardId) : undefined;
+      if (!fc) continue;
+      const t = fc.tier || "key_fact";
       byTier[t] = (byTier[t] ?? 0) + 1;
+      const d = deckOfFlashcard(fc);
+      byDeck[d] = (byDeck[d] ?? 0) + 1;
     }
     return {
       all: cards.length,
       flashcards: flashcardCards.length,
       questions: questionCards.length,
       byTier,
+      byDeck,
     };
   }, [cards, fcs]);
 
@@ -152,9 +175,9 @@ export default function ReviewPage() {
         if (c.suspended) return false;
         if (onlyNewExport && c.exportedAt) return false;
         const scopeMode: DeckMode = exportScope === "flashcards" ? "flashcards" : exportScope === "questions" ? "questions" : "all";
-        return matchesFilter(c, scopeMode, tierFilter);
+        return matchesFilter(c, scopeMode, tierFilter, exportScope === "questions" ? "all" : deckFilter);
       }),
-    [cards, onlyNewExport, exportScope, matchesFilter, tierFilter],
+    [cards, onlyNewExport, exportScope, matchesFilter, tierFilter, deckFilter],
   );
 
   const nextDue = useCallback(
@@ -434,6 +457,14 @@ export default function ReviewPage() {
             <div className={`${card} overflow-hidden`}>
               <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-bg px-5 py-2 text-xs text-app-muted">
                 <span className="rounded bg-app-surface px-1.5 py-0.5 font-semibold uppercase">{current.state}</span>
+                {(() => {
+                  const dm = deckMetaFor(fc);
+                  return (
+                    <span className="rounded bg-app-surface px-1.5 py-0.5 font-semibold text-app-text">
+                      {dm.icon} {dm.short}
+                    </span>
+                  );
+                })()}
                 {fcTier && <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{fcTier.label}</span>}
                 {fc.system && <span>{fc.system}</span>}
                 {fc.topic && <span>· {fc.topic}</span>}
@@ -509,7 +540,7 @@ export default function ReviewPage() {
               </p>
               <p className="mt-1 text-sm text-app-muted">
                 {studyMode === "cram"
-                  ? "You worked through every card in this filter. Switch tiers, restart consolidation, or return to the deck."
+                  ? "You worked through every card in this filter. Switch decks/tiers, restart consolidation, or return to the deck."
                   : "Nothing else is due in the current filter. FSRS will bring cards back right before you are likely to forget them."}
               </p>
             </div>
@@ -533,11 +564,17 @@ export default function ReviewPage() {
                   </details>
                 )}
                 {q.stem &&
-                  q.stem.split(/\n\s*\n/).map((p, i) => (
-                    <p key={i} className="mb-4">
-                      <HL unit={`r${i}`} text={p} />
-                    </p>
-                  ))}
+                  splitStemBlocks(q.stem).map((p, i) =>
+                    isRichStemBlock(p) ? (
+                      <div key={i} className="mb-4">
+                        <Markdown text={p} />
+                      </div>
+                    ) : (
+                      <p key={i} className="mb-4">
+                        <HL unit={`r${i}`} text={p} />
+                      </p>
+                    ),
+                  )}
                 {q.images && q.images.length > 0 && <QuestionFigures images={q.images} />}
                 {q.ehrTabs && (
                   <div className="mb-4">
@@ -641,39 +678,76 @@ export default function ReviewPage() {
           </div>
         </div>
 
-        {/* Deck mode & Tier filter bar */}
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Deck mode">
-            {(
-              [
-                ["all", `All (${counts.all})`],
-                ["flashcards", `Key-Fact Flashcards (${counts.flashcards})`],
-                ["questions", `Missed Vignettes (${counts.questions})`],
-              ] as const
-            ).map(([m, label]) => (
-              <button
-                key={m}
-                type="button"
-                role="tab"
-                aria-selected={deckMode === m}
-                onClick={() => setDeckMode(m)}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  deckMode === m
-                    ? "border-app-accent bg-app-accent text-white"
-                    : "border-app-border bg-app-surface text-app-muted hover:border-app-accent/40 hover:text-app-text"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+        {/* Deck mode, Flashcard Deck & Tier filter bar */}
+        <div className="space-y-2.5">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Deck mode">
+              {(
+                [
+                  ["all", `All (${counts.all})`],
+                  ["flashcards", `Flashcards (${counts.flashcards})`],
+                  ["questions", `Missed Vignettes (${counts.questions})`],
+                ] as const
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={deckMode === m}
+                  onClick={() => {
+                    setDeckMode(m);
+                    if (m === "questions") setDeckFilter("all");
+                  }}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    deckMode === m
+                      ? "border-app-accent bg-app-accent text-white"
+                      : "border-app-border bg-app-surface text-app-muted hover:border-app-accent/40 hover:text-app-text"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {deckMode !== "questions" && (
+              <div className="flex flex-wrap items-center gap-1.5" aria-label="Flashcard deck filter">
+                <button
+                  type="button"
+                  onClick={() => setDeckFilter("all")}
+                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    deckFilter === "all"
+                      ? "border-app-accent bg-app-accent text-white"
+                      : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                  }`}
+                >
+                  All decks
+                </button>
+                {FLASHCARD_DECKS.map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    title={d.hint}
+                    onClick={() => setDeckFilter(d.id)}
+                    className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      deckFilter === d.id
+                        ? "border-app-accent bg-app-accent text-white"
+                        : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                    }`}
+                  >
+                    {d.icon} {d.short} ({counts.byDeck[d.id] ?? 0})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {deckMode !== "questions" && (
             <div className="flex flex-wrap items-center gap-1.5" aria-label="Flashcard tier filter">
+              <span className="mr-1 text-xs font-medium text-app-muted">Tier:</span>
               <button
                 type="button"
                 onClick={() => setTierFilter("all")}
-                className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
                   tierFilter === "all"
                     ? "border-app-accent bg-app-accent-soft text-app-accent"
                     : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
@@ -687,7 +761,7 @@ export default function ReviewPage() {
                   type="button"
                   title={t.hint}
                   onClick={() => setTierFilter(t.id)}
-                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
                     tierFilter === t.id
                       ? "border-app-accent bg-app-accent-soft text-app-accent"
                       : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
@@ -753,8 +827,8 @@ export default function ReviewPage() {
           <h2 className="mb-1 text-base font-semibold">Export to Anki</h2>
           <p className="mb-3 text-sm text-app-muted">
             Downloads a tab-separated file Anki imports directly (File → Import) into{" "}
-            <code>{exportScope === "flashcards" ? "Step 1 QBank::Key Facts" : "Step 1 QBank::Mistakes"}</code> with tier tags (
-            <code>tier::big_picture</code>, <code>tier::key_fact</code>, <code>tier::discriminator</code>, <code>tier::detail</code>), memory hooks, and source page
+            <code>{exportScope === "flashcards" ? "Step 1 QBank::Key Facts" : "Step 1 QBank::Mistakes"}</code> with deck tags (
+            <code>deck::clinical_pearls</code>, <code>deck::my_insights</code>, <code>deck::ward_dominoes</code>, <code>deck::qbank</code>), tier tags, memory hooks, and source page
             citations.
           </p>
           <div className="flex flex-wrap items-center gap-3">
@@ -765,7 +839,7 @@ export default function ReviewPage() {
               onChange={(e) => setExportScope(e.target.value as ExportScope)}
             >
               <option value="both">Flashcards + Missed vignettes</option>
-              <option value="flashcards">Key-fact flashcards only</option>
+              <option value="flashcards">Flashcards only</option>
               <option value="questions">Missed vignettes only</option>
             </select>
             <button className={btn.secondary} onClick={() => void exportAnki()} disabled={!exportCandidates.length}>
@@ -776,13 +850,27 @@ export default function ReviewPage() {
               Only cards not exported before
             </label>
           </div>
-          {tierFilter !== "all" && exportScope !== "questions" && (
+          {(tierFilter !== "all" || deckFilter !== "all") && exportScope !== "questions" && (
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-app-muted">
-              <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
-                Tier filter active: {tierMetaFor(tierFilter).label}
-              </span>
-              <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => setTierFilter("all")}>
-                Show all tiers
+              {deckFilter !== "all" && (
+                <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
+                  Deck: {FLASHCARD_DECKS.find((d) => d.id === deckFilter)?.label}
+                </span>
+              )}
+              {tierFilter !== "all" && (
+                <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
+                  Tier: {tierMetaFor(tierFilter).label}
+                </span>
+              )}
+              <button
+                type="button"
+                className="font-medium text-app-accent hover:underline"
+                onClick={() => {
+                  setDeckFilter("all");
+                  setTierFilter("all");
+                }}
+              >
+                Clear filters
               </button>
             </div>
           )}
@@ -798,7 +886,7 @@ export default function ReviewPage() {
           {loaded && !sorted.length ? (
             <p className="px-5 py-8 text-center text-sm text-app-muted">
               {cards.length ? (
-                "No cards match the current deck mode / tier filter."
+                "No cards match the current deck / tier filter."
               ) : (
                 <>
                   No mistakes yet. Missed questions appear here automatically — try the{" "}
@@ -829,12 +917,18 @@ export default function ReviewPage() {
                     const f = c.flashcardId ? fcs.get(c.flashcardId) : undefined;
                     const qCardCount = q ? fcCountByQ.get(q.id) ?? 0 : 0;
                     const tierMeta = f ? tierMetaFor(f.tier) : undefined;
+                    const deckMeta = f ? deckMetaFor(f) : undefined;
                     const ref = f?.sourceRef ?? q?.sourceFact.ref;
                     const dueIn = c.due - Date.now();
                     return (
                       <tr key={c.id} className={c.suspended ? "opacity-50" : ""}>
                         <td className="max-w-[20rem] px-4 py-2">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {f && deckMeta && (
+                              <span className="rounded bg-app-bg px-1.5 py-0.5 text-[10px] font-semibold text-app-text">
+                                {deckMeta.icon} {deckMeta.short}
+                              </span>
+                            )}
                             {f && tierMeta && (
                               <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-app-accent">
                                 {tierMeta.short}
