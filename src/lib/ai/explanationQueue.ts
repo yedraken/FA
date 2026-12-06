@@ -8,6 +8,7 @@ import { helperAiConfig, hasKey } from "./client";
 import { writeExplanationFor } from "./pipeline";
 import { aiParallelism } from "./providers";
 import type { RunLogger } from "../import/importLog";
+import { findExplanationFigures, type ExplanationFigureOptions } from "../media/explanationFigures";
 
 export const EXPLANATION_READY_EVENT = "fa-qbank:explanation-ready";
 
@@ -15,6 +16,9 @@ interface Job {
   id: string;
   waiters: { resolve: (q: Question | undefined) => void }[];
 }
+
+/** Explanation-figure options per question (from the block's settings). */
+const figureOpts = new Map<string, ExplanationFigureOptions>();
 
 const queue: Job[] = [];
 const running = new Map<string, Job>();
@@ -54,8 +58,16 @@ async function run(job: Job) {
       const { explanationBrief: _b, explanationError: _e, ...rest } = latest;
       void _b;
       void _e;
+      // Figures for the explanation (First Aid page / online) — added after the text, never blocking it.
+      const fo = figureOpts.get(job.id);
+      let extraImages: Question["images"] = [];
+      if (fo && (fo.firstAid || fo.online)) {
+        extraImages = await findExplanationFigures({ ...latest, explanation: r.explanation }, fo, log).catch(() => []);
+      }
+      figureOpts.delete(job.id);
       result = {
         ...rest,
+        ...(extraImages?.length ? { images: [...(latest.images ?? []), ...extraImages] } : {}),
         explanation: r.explanation,
         explanationStatus: "generated",
         qualityFlags: [
@@ -94,8 +106,9 @@ function pump() {
 }
 
 /** Queue explanations for these questions (in order). */
-export function enqueueExplanations(ids: string[], logger?: RunLogger | null) {
+export function enqueueExplanations(ids: string[], logger?: RunLogger | null, figures?: ExplanationFigureOptions) {
   if (logger) log = logger;
+  if (figures) for (const id of ids) figureOpts.set(id, figures);
   for (const id of ids) {
     if (running.has(id) || queue.some((j) => j.id === id)) continue;
     queue.push({ id, waiters: [] });

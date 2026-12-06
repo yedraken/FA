@@ -76,24 +76,30 @@ export function pageSimilarity(a: string, b: string): number {
  */
 export function staleTextPages(pageTexts: { page: number; text: string }[], minRepeat = 3): number[] {
   const finger = (t: string) => t.toLowerCase().replace(/[^a-z]/g, "");
-  const groups = new Map<string, number[]>();
-  const fps: { page: number; fp: string }[] = [];
-  for (const p of pageTexts) {
-    const fp = finger(p.text);
-    if (fp.length < 300) continue; // too little text to judge
-    fps.push({ page: p.page, fp });
-    const key = fp.slice(0, 200) + "|" + fp.slice(-200);
-    groups.set(key, [...(groups.get(key) ?? []), p.page]);
-  }
+  const pages = pageTexts
+    .map((p) => ({ page: p.page, fp: finger(p.text) }))
+    .filter((p) => p.fp.length >= 300) // too little text to judge
+    .map((p) => {
+      // 8-letter pieces: insensitive to spacing, line order shifts and the odd misread character
+      const grams = new Set<string>();
+      for (let i = 0; i + 8 <= p.fp.length; i++) grams.add(p.fp.slice(i, i + 8));
+      const sample: string[] = [];
+      const step = Math.max(1, Math.floor((p.fp.length - 8) / 60));
+      for (let i = 0; i + 8 <= p.fp.length && sample.length < 60; i += step) sample.push(p.fp.slice(i, i + 8));
+      return { ...p, grams, sample };
+    });
+  const alike = (a: (typeof pages)[number], b: (typeof pages)[number]) => {
+    if (Math.abs(a.fp.length - b.fp.length) > Math.max(a.fp.length, b.fp.length) * 0.15) return false;
+    let hit = 0;
+    for (const g of a.sample) if (b.grams.has(g)) hit++;
+    return hit >= a.sample.length * 0.9;
+  };
   const stale = new Set<number>();
-  for (const pages of groups.values()) if (pages.length >= minRepeat) pages.forEach((p) => stale.add(p));
-  // near-identical (an OCR'd character or two different): compare against each group's first member
-  if (fps.length >= minRepeat) {
-    const reps = [...groups.values()].filter((g) => g.length >= 2).map((g) => fps.find((f) => f.page === g[0])!.fp);
-    for (const rep of reps) {
-      const close = fps.filter((f) => Math.abs(f.fp.length - rep.length) < rep.length * 0.05 && pageSimilarity(f.fp.replace(/(.{6})/g, "$1 "), rep.replace(/(.{6})/g, "$1 ")) >= 0.9);
-      if (close.length >= minRepeat) close.forEach((f) => stale.add(f.page));
-    }
+  for (let i = 0; i < pages.length; i++) {
+    if (stale.has(pages[i].page)) continue;
+    const group = [pages[i]];
+    for (let j = i + 1; j < pages.length; j++) if (alike(pages[i], pages[j])) group.push(pages[j]);
+    if (group.length >= minRepeat) group.forEach((g) => stale.add(g.page));
   }
   return [...stale].sort((a, b) => a - b);
 }

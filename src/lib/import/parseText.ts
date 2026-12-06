@@ -182,7 +182,10 @@ function splitQuestions(lines: string[]): Chunk[] {
     if (id) {
       // UWorld prints the Question Id at the top of each question (or at the end of the explanation).
       if (hasItemMarkers) {
-        if (cur) (cur as Chunk).externalId ??= id[1];
+        // Item numbers restart in every block ("Item 1 of 1", "Item 1 of 40"); the Question Id doesn't. A different
+        // Id under the same item number is a different question.
+        if (cur && (cur as Chunk).externalId && (cur as Chunk).externalId !== id[1]) start({ number: (cur as Chunk).number, externalId: id[1], lines: [] });
+        else if (cur) (cur as Chunk).externalId ??= id[1];
       } else if (cur && (cur as Chunk).externalId === id[1]) {
         /* repeated on the next page of the same question */
       } else if (cur && !(cur as Chunk).lines.join("").trim()) (cur as Chunk).externalId = id[1];

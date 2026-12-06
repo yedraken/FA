@@ -321,6 +321,10 @@ export interface BlockSettings {
   useReservoirImages?: boolean;
   /** Auto-search Wikimedia Commons / NIH Open-i for visual questions and cache matches to Reservoir */
   autoSearchOnlineImages?: boolean;
+  /** Add the First Aid figure from the fact's source page to each explanation (default on) */
+  faExplanationFigures?: boolean;
+  /** Also search Wikimedia / Open-i for an image to add to each explanation */
+  onlineExplanationImages?: boolean;
   generateGraphs?: boolean;
 }
 

@@ -64,3 +64,12 @@ test("a text layer stamped onto every page is detected (spacing differences igno
   assert.deepEqual(staleTextPages(pages), [1, 2, 3]);
   assert.deepEqual(staleTextPages(pages.slice(0, 2)), []);
 });
+
+test("stamped text is still caught when one engine shuffles the line order", async () => {
+  const { staleTextPages } = await import("../src/lib/import/validate");
+  const lines = ["Item 1 of 1 Question Id 21503 Mark Previous Next Full Screen Tutorial", "(Choice C) Glycogen storage diseases cause defective metabolism of glycogen in the liver and/or muscles.", "(Choice E) Niemann-Pick disease results from a deficiency of sphingomyelinase, which leads to accumulation.", "Educational objective: Hurler syndrome is a mucopolysaccharidosis caused by a deficiency of alpha-L-iduronidase.", "Block Time Remaining 00:02:05 TUTOR Suspend End Block https://t.me/USMLEWorldStep1"];
+  const a = lines.join("\\n");
+  const b = [lines[4], lines[0], ...lines.slice(1, 4)].join("\\n").replace(/ /g, "");
+  const c = [...lines.slice(1), lines[0]].join(" ");
+  assert.deepEqual(staleTextPages([{ page: 1, text: a }, { page: 2, text: b }, { page: 3, text: c }, { page: 4, text: "A 5-year-old girl is brought to the clinic due to several months of fatigue and difficulty walking. ".repeat(4) }]), [1, 2, 3]);
+});

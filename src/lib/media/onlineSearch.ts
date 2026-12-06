@@ -303,8 +303,11 @@ export function suggestOnlineImageQuery(input: {
   };
 }
 
-/** Deterministically ranks Wikimedia / Open-i hits for exam suitability (penalizing labeled diagrams). */
-export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: Set<string>): OnlineImageHit[] {
+/**
+ * Deterministically ranks Wikimedia / Open-i hits. For exhibits, labelled diagrams are penalised (they give the answer
+ * away); for explanation images they're welcome — the student only sees them after answering.
+ */
+export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: Set<string>, purpose: "exhibit" | "explanation" = "exhibit"): OnlineImageHit[] {
   const tokens = Array.from(
     new Set(
       query
@@ -323,8 +326,9 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
         if (h.title.toLowerCase().includes(t)) score += 4;
         else if (hay.includes(t)) score += 2;
       }
-      if (DIAGRAM_SPOILER_RE.test(h.title)) score -= 5;
-      if (DIAGRAM_SPOILER_RE.test(h.description)) score -= 2;
+      if (purpose === "exhibit" && DIAGRAM_SPOILER_RE.test(h.title)) score -= 5;
+      if (purpose === "exhibit" && DIAGRAM_SPOILER_RE.test(h.description)) score -= 2;
+      if (purpose === "explanation" && DIAGRAM_SPOILER_RE.test(`${h.title} ${h.description}`)) score += 2;
       if (h.suggestedKind === "histology" || h.suggestedKind === "radiology" || h.suggestedKind === "dermatology" || h.suggestedKind === "microbiology" || h.suggestedKind === "pathology") {
         score += 1.5;
       }
@@ -354,10 +358,14 @@ export async function findAndCacheBestOnlineMedia(
   usedMediaIds: Set<string>,
   usedRefs: Set<string>,
   signal?: AbortSignal,
+  purpose: "exhibit" | "explanation" = "exhibit",
 ): Promise<MediaItem | null> {
   if (signal?.aborted) return null;
-  const suggestion = suggestOnlineImageQuery(input);
-  if (!suggestion) return null;
+  const suggestion =
+    purpose === "explanation"
+      ? { query: (input.testedConcept || input.title).replace(/[^\w\s-]/g, " ").split(/\s+/).filter(Boolean).slice(0, 6).join(" "), category: "all" as OnlineSearchCategory }
+      : suggestOnlineImageQuery(input);
+  if (!suggestion || !suggestion.query) return null;
 
   const [wm, oi] = await Promise.all([
     searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
@@ -365,7 +373,7 @@ export async function findAndCacheBestOnlineMedia(
   ]);
   if (signal?.aborted) return null;
 
-  const ranked = rankOnlineHits([...wm, ...oi], suggestion.query, usedRefs);
+  const ranked = rankOnlineHits([...wm, ...oi], suggestion.query, usedRefs, purpose);
   for (const hit of ranked.slice(0, 3)) {
     if (signal?.aborted) return null;
     // Reuse already-cached Reservoir item if same pageUrl exists
@@ -385,7 +393,8 @@ export async function findAndCacheBestOnlineMedia(
         ]),
       });
       usedRefs.add(hit.pageUrl);
-      return saved;
+      // explanation images (often labelled diagrams) must never be picked later as a new question's exhibit
+      return purpose === "explanation" ? saveMedia({ ...saved, usage: "teaching" }) : saved;
     } catch {
       continue;
     }

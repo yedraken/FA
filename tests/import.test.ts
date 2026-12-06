@@ -210,3 +210,13 @@ test("one UWorld item over several screenshots (question → answered → table 
   assert.ok(!/Symptoms began approximately[\s\S]*Symptoms began approximately/.test(q.stem), "stem not repeated");
   assert.match(q.explanation ?? "", /^Masses that arise/);
 });
+
+test("same item number, different Question Id = different questions (blocks restart at Item 1)", () => {
+  const q = (item: string, id: string, stem: string, opts: string[]) => `${item}\nQuestion Id: ${id}\n${stem} Which of the following is most likely?\n${opts.map((o, i) => `${"ABCDE"[i]}. ${o}`).join("\n")}`;
+  const raw = [
+    `[PDF page 1]\n${q("Item 1 of 1", "20877", "A 27-year-old man has an anterior mediastinal mass and raised AFP.", ["Teratoma", "Bronchogenic cyst", "Lymphoma", "Nonseminomatous GCT", "Seminoma"])}`,
+    `[PDF page 2]\n${q("Item 1 of 40", "2042", "A mutation in a non-coding DNA sequence affects expression of a fetal enzyme.", ["Northern blot", "Western blot", "Southern blot", "Southwestern blot", "ELISA"])}`,
+  ].join("\n");
+  const r = parseDocument(raw);
+  assert.deepEqual(r.questions.map((x) => x.externalId), ["20877", "2042"]);
+});

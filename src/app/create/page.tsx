@@ -720,7 +720,11 @@ export default function CreatePage() {
       updateCreateState({ block: nextBlock });
       await saveBlockWithQuestions(nextBlock, qs);
       const pending = qs.filter((q) => q.explanationStatus === "pending").map((q) => q.id);
-      if (pending.length) enqueueExplanations(pending, log);
+      if (pending.length)
+        enqueueExplanations(pending, log, {
+          firstAid: curState.settings.faExplanationFigures !== false,
+          online: !!curState.settings.onlineExplanationImages,
+        });
       setGeneratedMap((prev) => {
         const next = { ...prev };
         for (const q of qs) next[q.id] = q;
@@ -1292,6 +1296,36 @@ export default function CreatePage() {
                     <span className="font-medium">Auto-search &amp; attach free online images (Wikimedia &amp; NIH Open-i)</span>
                     <span className="block text-xs text-app-muted">
                       Automatically searches open-access histology, radiology, derm, and micro images for visual items, blinds the caption, and caches matches into your Reservoir ($0 API tokens).
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={settings.faExplanationFigures !== false}
+                    onChange={(e) => setSettings({ ...settings, faExplanationFigures: e.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Add First Aid figures to explanations</span>
+                    <span className="block text-xs text-app-muted">
+                      Takes the figure from the First Aid page each fact came from (your saved crops from that page first) and shows it in the explanation
+                      after answering. With a vision model, the figure that matches the topic is picked when a page has several.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={!!settings.onlineExplanationImages}
+                    onChange={(e) => setSettings({ ...settings, onlineExplanationImages: e.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Also search online for an explanation image (Wikimedia &amp; NIH Open-i)</span>
+                    <span className="block text-xs text-app-muted">
+                      Finds a related open-licence image or diagram for each explanation (attribution kept) and saves it to your Reservoir as a teaching
+                      figure — never used as a question exhibit.
                     </span>
                   </span>
                 </label>

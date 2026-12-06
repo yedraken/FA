@@ -28,6 +28,8 @@ import {
 } from "@/lib/import/aiImport";
 import { startImportLog, type RunLogger } from "@/lib/import/importLog";
 import { assembleWithLinePointers } from "@/lib/import/linePointers";
+import { mergeSameQuestions } from "@/lib/import/sameQuestion";
+import { sortScreenshots } from "@/lib/import/screenshotOrder";
 import { cleanPages, parseWithPointerRepair, runTwoPassVision } from "@/lib/import/twoPassVision";
 import { ImportLogPanel } from "@/components/import/ImportLogPanel";
 import { assessPageText } from "@/lib/pdf/pageQuality";
@@ -219,6 +221,9 @@ export default function ImportPage() {
   ) => {
     const placementPdf = placementPdfRef.current;
     const curKeyText = getImportState().keyText;
+    // Pieces of one question can arrive from different paths (text, line pointers, page images, scrolled
+    // screenshots): merge them by Question Id / matching stem + options, ask the AI about borderline pairs, flag the rest.
+    parsed = await mergeSameQuestions(parsed, { log: logRef.current, useAi: true, signal: getImportRuntime().abortCtrl?.signal ?? undefined });
     const keyed = curKeyText.trim() ? applyAnswerKey(parsed, parseAnswerKey(curKeyText)) : parsed;
     const ds = keyed.map((p) => toDraft(p as ParsedQuestion & { partial?: boolean }));
     // Auto-crop AI-detected figures (from rendered page screenshots)
@@ -524,17 +529,39 @@ export default function ImportPage() {
           }
           return out;
         };
+        /**
+         * A screenshot PDF stores every page as ONE picture of the same size (often not the full page height, so the
+         * size check above misses it). Those pictures are the pages, not figures — figures are cut out of them by Vision.
+         */
+        const dropScreenshotPages = (list: ExtractedPdfImage[], targetPages: number[]): ExtractedPdfImage[] => {
+          const perPage = new Map<number, ExtractedPdfImage[]>();
+          for (const im of list) perPage.set(im.page, [...(perPage.get(im.page) ?? []), im]);
+          const singles = targetPages.map((p) => perPage.get(p)).filter((x): x is ExtractedPdfImage[] => x?.length === 1).map((x) => x[0]);
+          if (singles.length < Math.max(3, targetPages.length * 0.6)) return list;
+          const sizeKey = (im: ExtractedPdfImage) => `${Math.round(im.width / 4)}x${Math.round(im.height / 4)}`;
+          const counts = new Map<string, number>();
+          for (const im of singles) counts.set(sizeKey(im), (counts.get(sizeKey(im)) ?? 0) + 1);
+          const [topKey, topN] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+          if (topN < singles.length * 0.8) return list;
+          const out = list.filter((im) => !((perPage.get(im.page)?.length ?? 0) === 1 && sizeKey(im) === topKey));
+          if (out.length < list.length) log.decision(`Every page is one ${singles[0].width}×${singles[0].height} screenshot — not attaching those page pictures as figures (${list.length - out.length} skipped)`);
+          return out;
+        };
         const collectPdfImages = async (targetPages: number[]): Promise<ExtractedPdfImage[]> => {
           if (!snap.extractPdfFigs) return [];
           const tSet = new Set(targetPages);
           if (xb && xb.images.length > 0) {
             const xFiltered = await dropPageScans(
-              filterExtractedPdfImages(
-                xb.images.filter((im) => tSet.has(im.page)),
-                targetPages.length,
+              dropScreenshotPages(
+                filterExtractedPdfImages(
+                  xb.images.filter((im) => tSet.has(im.page)),
+                  targetPages.length,
+                ),
+                targetPages,
               ),
             );
-            if (xFiltered.length > 0) return xFiltered;
+            // Xberg saw the images; if they were all page screenshots there's nothing for pdf.js to find either.
+            if (xFiltered.length > 0 || xb.images.some((im) => tSet.has(im.page))) return xFiltered;
           }
           const rawImgs: ExtractedPdfImage[] = [];
           for (let i = 0; i < targetPages.length; i++) {
@@ -548,7 +575,7 @@ export default function ImportPage() {
               /* skip unreadable image objects on this page */
             }
           }
-          return dropPageScans(filterExtractedPdfImages(rawImgs, targetPages.length));
+          return dropPageScans(dropScreenshotPages(filterExtractedPdfImages(rawImgs, targetPages.length), targetPages));
         };
 
         // A text layer stamped identically onto many pages (some PDF tools do this to screenshot PDFs) looks clean but
@@ -776,11 +803,11 @@ export default function ImportPage() {
           throw new Error("Screenshots are read by your AI model — add an API key first.");
         }
         if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings.");
-        // Screenshot file names usually carry the capture time ("2020-08-09_172125", "Screenshot 2024-…"): put them
-        // back in capture order, so a screenshot with nothing to match on joins the one taken just before it.
-        const named = snap.shots.every((x) => /\d/.test(x.name ?? ""));
-        const ordered = named ? [...snap.shots].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "", undefined, { numeric: true })) : snap.shots;
-        if (named && ordered.some((x, i) => x !== snap.shots[i])) log.decision(`Screenshots put back in capture order by file name (${ordered[0].name} → ${ordered[ordered.length - 1].name})`);
+        // Put screenshots back in capture order so a screenshot with nothing to match on joins the right question:
+        // 1. names with a timestamp ("2020-08-09_172125", "Screenshot 2024-05-01 at 10.31.22") sort by name;
+        // 2. otherwise by the file's saved time (screenshots saved to disk keep their capture time);
+        // 3. otherwise the order they were added (pastes keep their paste order).
+        const ordered = sortScreenshots(snap.shots, (how) => log.decision(how));
         const imgs = ordered.map((s, i) => ({ dataUrl: s.dataUrl, label: s.name || `Screenshot ${i + 1}` }));
         if (snap.shotsInPieces ?? (snap.source === "amboss" || snap.source === "uworld")) {
           log.decision("Screenshots are “in pieces” → each screenshot becomes a fragment, then fragments are pieced together");

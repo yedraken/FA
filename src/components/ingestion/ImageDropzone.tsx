@@ -6,7 +6,13 @@ export interface PastedImage {
   id: string;
   name: string;
   dataUrl: string;
+  /** File's saved time (ms) — used to put screenshots back in capture order when names don't say */
+  lastModified?: number;
+  /** Order added (pastes/drops), the last fallback */
+  addedAt?: number;
 }
+
+let addCounter = 0;
 
 const MAX_SIDE = 2000;
 
@@ -33,7 +39,13 @@ export async function fileToImage(file: File): Promise<PastedImage> {
     c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
     out = c.toDataURL("image/png");
   }
-  return { id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, name: file.name || "screenshot.png", dataUrl: out };
+  return {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    name: file.name || "screenshot.png",
+    dataUrl: out,
+    ...(file.lastModified ? { lastModified: file.lastModified } : {}),
+    addedAt: ++addCounter,
+  };
 }
 
 export function ImageDropzone({

@@ -39,6 +39,7 @@ export interface ScreenshotFragment {
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const COMMON = new Set(["which", "following", "patient", "patients", "most", "likely", "these", "there", "their", "about", "after", "before", "other", "figure", "image", "caption", "explanation", "choice"]);
 const longest = (xs: (string | undefined)[]) => xs.filter((x): x is string => !!x && !!x.trim()).sort((a, b) => b.length - a.length)[0];
 
 function stemKey(f: ScreenshotFragment): string | undefined {
@@ -122,10 +123,39 @@ export function groupFragments(frags: ScreenshotFragment[]): ScreenshotFragment[
       const need = Math.min(choicePairs[i].size, choicePairs[j].size) >= 2 ? 2 : 1;
       if (shared >= need) union(i, j);
     }
-  // 4. a fragment with nothing to match on (e.g. only a tip box) joins the screenshot taken just before it
-  for (let i = 1; i < frags.length; i++) {
-    const f = frags[i];
-    if (f.number == null && !f.externalId && !stemKey(f) && !choicePairs[i].size) union(i - 1, i);
+  // 4. a fragment with nothing to match on (a tip box, a figure viewer, a bare image): join the question whose text
+  //    shares the most distinctive words with it (figure caption, tip); if nothing clearly matches, the screenshot
+  //    taken just before it.
+  const orphan = (i: number) => frags[i].number == null && !frags[i].externalId && !stemKey(frags[i]) && !choicePairs[i].size;
+  const words = (t: string) => new Set(norm(t).split(" ").map((w) => w.replace(/s$/, "")).filter((w) => w.length >= 5 && !COMMON.has(w)));
+  const fragText = (f: ScreenshotFragment) =>
+    [f.stem, f.leadIn, f.tip, f.explanation, f.additionalInfo, f.educationalObjective, ...(f.figures ?? []).map((g) => g.caption), ...f.choices.map((c) => `${c.text} ${c.explanation ?? ""}`)].filter(Boolean).join(" ");
+  for (let i = 0; i < frags.length; i++) {
+    if (!orphan(i)) continue;
+    const mine = words(fragText(frags[i]));
+    let best = -1;
+    let bestScore = 0;
+    let second = 0;
+    const seenRoots = new Set<number>();
+    for (let j = 0; j < frags.length; j++) {
+      if (j === i || orphan(j)) continue;
+      const r = find(j);
+      if (seenRoots.has(r)) continue;
+      seenRoots.add(r);
+      const groupWords = new Set<string>();
+      frags.forEach((g, k) => {
+        if (k !== i && !orphan(k) && find(k) === r) words(fragText(g)).forEach((w) => groupWords.add(w));
+      });
+      let sc = 0;
+      for (const w of mine) if (groupWords.has(w)) sc++;
+      if (sc > bestScore) {
+        second = bestScore;
+        bestScore = sc;
+        best = j;
+      } else if (sc > second) second = sc;
+    }
+    if (best >= 0 && bestScore >= 2 && bestScore >= second + 2) union(best, i);
+    else if (i > 0) union(i - 1, i);
   }
   const groups = new Map<number, ScreenshotFragment[]>();
   frags.forEach((f, i) => {
