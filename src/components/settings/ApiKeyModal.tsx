@@ -3,10 +3,20 @@
 import { useEffect, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { btn, input } from "@/components/ui/buttons";
-import { configFor, loadAiSettings, saveAiSettings, type AiSettings } from "@/lib/ai/client";
-import { getParallelOverride, modelSupportsVision, PROVIDERS, PROVIDER_ORDER, setParallelOverride } from "@/lib/ai/providers";
+import { configFor, imageReaderProblem, loadAiSettings, saveAiSettings, type AiSettings } from "@/lib/ai/client";
+import { aiParallelism, getParallelOverride, modelSupportsVision, PROVIDERS, PROVIDER_ORDER, setParallelOverride } from "@/lib/ai/providers";
+
+/** Cheap, fast vision models suggested when a reader provider is picked. */
+const READER_DEFAULT_MODEL: Partial<Record<Provider, string>> = {
+  gemini: "gemini-2.5-flash-lite",
+  deepseek: "deepseek-flash",
+  openai: "gpt-5-mini",
+  openrouter: "google/gemini-2.5-flash-lite",
+  mistral: "pixtral-12b-latest",
+};
 import { testConnection } from "@/lib/ai/service";
 import { runtimeName } from "@/lib/ai/transport";
+import type { Provider } from "@/lib/types";
 import { formatReport, runDiagnostics, type DiagResult } from "@/lib/diagnostics";
 
 export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -120,12 +130,90 @@ export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => v
         </div>
         <p className="-mt-2 text-xs text-app-muted">
           Any model id your account can use. Question writing benefits from the strongest model; a cheaper, faster model is fine for the tutor chat, flashcards and insights.
-          {!spec.vision
-            ? " This provider is text-only."
-            : !modelSupportsVision(p, s.models[p])
-              ? ` ⚠ The model "${s.models[p]}" can't read images${p === "deepseek" ? " — use deepseek-flash for screenshots, Vision mode and figure labelling" : ""}; image features will fall back to text.`
-              : " This model can read images (screenshots, Vision mode, figure labelling)."}
+          {s.imageReader
+            ? ""
+            : !spec.vision
+              ? " This provider is text-only — set an Image reader below for screenshots and Vision mode."
+              : !modelSupportsVision(p, s.models[p])
+                ? ` ⚠ The model "${s.models[p]}" can't read images — set an Image reader below${p === "deepseek" ? " (deepseek-flash uses the same key)" : ""}, or image features fall back to text.`
+                : " This model can read images (screenshots, Vision mode, figure labelling)."}
         </p>
+
+        <fieldset className="space-y-2 rounded-lg border border-app-border px-3 py-3 text-sm">
+          <legend className="px-1 font-medium">Image reader (optional)</legend>
+          <p className="text-xs text-app-muted">
+            A second, cheap and fast model that reads every image — screenshots, PDF pages in Vision mode, figures. It turns them into text, and your main model above
+            does the thinking (pulling out facts, piecing questions together, writing). Good pairs: <b>Gemini 2.5 Flash-Lite</b> (fast, several pages at once, has
+            a free tier) or <b>deepseek-flash</b> (very cheap, same DeepSeek key, one page at a time).
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium">Reader provider</span>
+              <select
+                className={input}
+                aria-label="Image reader provider"
+                value={s.imageReader?.provider ?? ""}
+                onChange={(e) => {
+                  const rp = e.target.value as Provider;
+                  if (!rp) return update({ imageReader: undefined });
+                  update({ imageReader: { provider: rp, model: READER_DEFAULT_MODEL[rp] ?? PROVIDERS[rp].models[0] } });
+                }}
+              >
+                <option value="">Off — main model reads images</option>
+                {PROVIDER_ORDER.filter((id) => PROVIDERS[id].vision).map((id) => (
+                  <option key={id} value={id}>
+                    {PROVIDERS[id].label}
+                    {configured(id) ? " ●" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {s.imageReader && (
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium">Reader model</span>
+                <input
+                  className={input}
+                  aria-label="Image reader model"
+                  list={`reader-models-${s.imageReader.provider}`}
+                  value={s.imageReader.model ?? ""}
+                  placeholder={READER_DEFAULT_MODEL[s.imageReader.provider] ?? "model id"}
+                  onChange={(e) => update({ imageReader: { ...s.imageReader!, model: e.target.value.trim() || undefined } })}
+                />
+                <datalist id={`reader-models-${s.imageReader.provider}`}>
+                  {[READER_DEFAULT_MODEL[s.imageReader.provider], ...PROVIDERS[s.imageReader.provider].models]
+                    .filter((m, i, a): m is string => !!m && a.indexOf(m) === i)
+                    .map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                </datalist>
+              </label>
+            )}
+          </div>
+          {s.imageReader && s.imageReader.provider !== p && PROVIDERS[s.imageReader.provider].keyRequired && (
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium">{PROVIDERS[s.imageReader.provider].label} API key (for the reader)</span>
+              <input
+                className={input}
+                type={show ? "text" : "password"}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="Image reader API key"
+                placeholder={`Paste your ${PROVIDERS[s.imageReader.provider].label} key — ${PROVIDERS[s.imageReader.provider].keyHint}`}
+                value={s.keys[s.imageReader.provider] ?? ""}
+                onChange={(e) => update({ keys: { ...s.keys, [s.imageReader!.provider]: e.target.value.trim() } })}
+              />
+            </label>
+          )}
+          {s.imageReader &&
+            (imageReaderProblem(s) ? (
+              <p className="text-xs font-medium text-app-bad">Reader not ready: {imageReaderProblem(s)}. Images go to the main model until it is.</p>
+            ) : (
+              <p className="text-xs text-app-good">
+                ✓ {PROVIDERS[s.imageReader.provider].label} ({s.imageReader.model || s.models[s.imageReader.provider]}) reads images · {spec.label} ({s.models[p]}) does the rest ·
+                up to {aiParallelism(s.imageReader.provider)} image calls at once.
+              </p>
+            ))}
+        </fieldset>
         <label className="flex flex-wrap items-center gap-2 text-sm">
           <span className="font-medium">AI calls at the same time</span>
           <select

@@ -1,8 +1,8 @@
 // Local Image Reservoir (IndexedDB "media" store), downscaling, optional AI auto-tagging,
 // and zero-token local relevance matching for question generation.
 
-import { activeAiConfig, hasKey } from "../ai/client";
-import { callJson, modelSupportsVision, PROVIDERS } from "../ai/providers";
+import { activeAiConfig, imageAiConfig } from "../ai/client";
+import { callJson, PROVIDERS } from "../ai/providers";
 import { coerceSystem } from "../ai/schemas";
 import { deleteOne, getAll, getOne, putOne } from "../db/qbankDb";
 import { ORGAN_SYSTEMS, type Exam, type MediaItem, type MediaKind, type OrganSystem } from "../types";
@@ -108,9 +108,9 @@ export async function autoTagMediaImage(
   /** What the model was unsure about */
   uncertainty: string;
 }> {
-  const cfg = activeAiConfig();
-  if (!hasKey() || !modelSupportsVision(cfg.provider, cfg.model)) {
-    throw new Error("Add a vision-capable AI key (Gemini, OpenAI, or Claude) in Settings to auto-tag images.");
+  const cfg = imageAiConfig();
+  if (!cfg) {
+    throw new Error("No AI model here can read images. In Settings pick a vision model, or set an Image reader (e.g. Gemini Flash-Lite or deepseek-flash).");
   }
   const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.*)$/);
   if (!m) throw new Error("Unsupported image format for auto-tagging.");

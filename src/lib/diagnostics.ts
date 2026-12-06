@@ -1,7 +1,7 @@
 // In-app self-test (Settings → Diagnostics). Runs the pieces every feature depends on, inside whatever runtime the
 // user has (Windows app, Android app, browser), and produces a copyable report.
 
-import { activeAiConfig, hasKey } from "./ai/client";
+import { activeAiConfig, hasKey, imageAiConfig, imageReaderProblem, loadAiSettings } from "./ai/client";
 import { callModel, modelSupportsVision, PROVIDERS } from "./ai/providers";
 import { runtimeName } from "./ai/transport";
 import { deleteOne, getOne, listPdfDocs, putOne } from "./db/qbankDb";
@@ -147,8 +147,18 @@ export async function runDiagnostics(onResult: (r: DiagResult) => void): Promise
 
   const cfg = activeAiConfig();
   const spec = PROVIDERS[cfg.provider];
-  const vision = modelSupportsVision(cfg.provider, cfg.model);
-  push({ name: "AI settings", ok: hasKey() ? true : false, detail: `${spec?.label ?? cfg.provider} · model "${cfg.model}" · ${hasKey() ? "key set" : "NO KEY"} · images: ${vision ? "yes" : "no (Vision mode, screenshots and figure labelling fall back or are unavailable)"}` });
+  const imgCfg = imageAiConfig();
+  const vision = !!imgCfg;
+  const settings = loadAiSettings();
+  const readerIssue = imageReaderProblem(settings);
+  const readerNote = settings.imageReader
+    ? readerIssue
+      ? `image reader ${PROVIDERS[settings.imageReader.provider]?.label} NOT READY (${readerIssue})`
+      : `images read by ${PROVIDERS[imgCfg!.provider].label} "${imgCfg!.model}"`
+    : modelSupportsVision(cfg.provider, cfg.model)
+      ? "main model reads images"
+      : "nothing can read images (Vision mode, screenshots and figure labelling fall back or are unavailable)";
+  push({ name: "AI settings", ok: hasKey() && !readerIssue, detail: `${spec?.label ?? cfg.provider} · model "${cfg.model}" · ${hasKey() ? "key set" : "NO KEY"} · ${readerNote}` });
   if (hasKey()) {
     push(
       await step("AI text call", async () => {
@@ -158,7 +168,7 @@ export async function runDiagnostics(onResult: (r: DiagResult) => void): Promise
     );
     if (vision) {
       push(
-        await step("AI image call", async () => {
+        await step(`AI image call (${PROVIDERS[imgCfg!.provider].label} ${imgCfg!.model})`, async () => {
           const out = await callModel(cfg, {
             system: "Answer with one word.",
             prompt: "What colour is this image?",

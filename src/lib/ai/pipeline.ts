@@ -6,7 +6,8 @@ import { examOf } from "../types";
 import { defaultBlindedCaption } from "../media/reservoir";
 import { mapLimit } from "../util/async";
 import { uid } from "../util/id";
-import { callJson, ProviderError, type ImagePart } from "./providers";
+import { aiParallelism, callJson, callModel, imageRouteFor, ProviderError, type ImagePart } from "./providers";
+import { IMAGE_READER_SYSTEM, imageReaderPrompt } from "./prompts/imageReader";
 import { EXTRACTOR_SYSTEM, extractorPrompt } from "./prompts/extractor";
 import { blueprintPrompt, blueprintSystem, itemWriterPrompt, itemWriterSystem } from "./prompts/itemWriter";
 import { criticPrompt, criticSystem } from "./prompts/critic";
@@ -40,6 +41,35 @@ function splitTextMidpoint(text: string): [string, string] | null {
   return left && right ? [left, right] : null;
 }
 
+/**
+ * Two-model flow, stage 1: the image reader (a cheap vision model) transcribes the page images to text, a couple of
+ * pages per call, in parallel up to its provider's limit. Returns null if no separate reader is set up.
+ */
+export async function transcribeWithImageReader(
+  cfg: AiConfig,
+  images: ImagePart[],
+  label?: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const reader = imageRouteFor(cfg);
+  if (!images.length || (reader.provider === cfg.provider && reader.model === cfg.model)) return null;
+  const groups: ImagePart[][] = [];
+  for (let i = 0; i < images.length; i += 2) groups.push(images.slice(i, i + 2));
+  const parts = await mapLimit(groups, Math.max(1, aiParallelism(reader.provider)), (g, gi) =>
+    callModel(reader, {
+      system: IMAGE_READER_SYSTEM,
+      prompt: imageReaderPrompt(g.length, gi * 2 + 1, label),
+      images: g,
+      maxTokens: 8000,
+      thinkingBudget: 0,
+      reasoningEffort: "low",
+      timeoutMs: 120_000,
+      signal,
+    }),
+  );
+  return parts.map((t) => t.trim()).join("\n\n");
+}
+
 export async function runExtraction(
   cfg: AiConfig,
   input: { text: string; images: ImagePart[]; chunkLabel?: string },
@@ -47,6 +77,17 @@ export async function runExtraction(
   signal?: AbortSignal,
   depth = 0,
 ): Promise<ExtractionResult> {
+  // Separate image reader set? It reads the pages; the main model extracts facts from its transcript.
+  if (depth === 0 && input.images.length) {
+    const transcript = await transcribeWithImageReader(cfg, input.images, input.chunkLabel, signal);
+    if (transcript !== null) {
+      const original = input.text.trim();
+      const text = original
+        ? `${transcript}\n\n[Text extracted automatically from the same pages — may be jumbled; trust the transcription above where they differ]\n${original.slice(0, 12000)}`
+        : transcript;
+      return runExtraction(cfg, { text, images: [], chunkLabel: input.chunkLabel }, exam, signal, depth);
+    }
+  }
   try {
     const raw = await callJson<unknown>(cfg, {
       system: exam === "step2ck" ? STEP2_EXTRACTOR_SYSTEM : EXTRACTOR_SYSTEM,

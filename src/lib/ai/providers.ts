@@ -40,7 +40,7 @@ export const PROVIDERS: Record<Provider, ProviderSpec> = {
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     keyRequired: true,
     keyHint: "aistudio.google.com → Get API key",
-    models: ["gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-2.5-pro", "gemini-2.5-flash"],
+    models: ["gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite"],
     vision: true,
     jsonMode: true,
     tokenParam: "max_tokens",
@@ -422,7 +422,26 @@ async function callGemini(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Pr
   return (cand?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("");
 }
 
+/**
+ * Image router: when the user has picked a separate "image reader" model (e.g. a cheap, fast vision model next to a
+ * text-only DeepSeek), every request that carries images is sent there instead. Registered by ai/client.ts so this
+ * module stays free of settings/localStorage.
+ */
+let imageRouter: ((cfg: AiConfig) => AiConfig | null) | null = null;
+export function setImageRouter(fn: ((cfg: AiConfig) => AiConfig | null) | null): void {
+  imageRouter = fn;
+}
+
+/** The model that would receive an image request made with `cfg` (the image reader, when one is set). */
+export function imageRouteFor(cfg: AiConfig): AiConfig {
+  return imageRouter?.(cfg) ?? cfg;
+}
+
 export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> {
+  if (o.images?.length && imageRouter) {
+    const routed = imageRouter(cfg);
+    if (routed) cfg = routed;
+  }
   const spec = PROVIDERS[cfg.provider];
   if (!spec) throw new ProviderError(`Unknown provider ${String(cfg.provider)}`, 400, "http");
   if (spec.keyRequired && !cfg.apiKey) throw new ProviderError(`No API key set for ${spec.label}. Open Settings.`, 400, "http");
@@ -612,8 +631,8 @@ export function modelSupportsVision(provider: Provider, model: string | undefine
 export function visionUnsupportedMessage(provider: Provider, model: string | undefined): string {
   const spec = PROVIDERS[provider];
   if (provider === "deepseek") {
-    return `DeepSeek model "${model}" can't read images — only deepseek-flash can. Pick deepseek-flash in Settings, or turn Vision mode off.`;
+    return `DeepSeek model "${model}" can't read images — only deepseek-flash can. In Settings set an Image reader (e.g. deepseek-flash or Gemini Flash-Lite), or turn Vision mode off.`;
   }
-  return `${spec?.label ?? provider}${model ? ` (${model})` : ""} can't read images. Pick a vision model in Settings (e.g. Gemini, GPT, Claude, deepseek-flash), or turn Vision mode off.`;
+  return `${spec?.label ?? provider}${model ? ` (${model})` : ""} can't read images. In Settings set an Image reader (e.g. Gemini Flash-Lite or deepseek-flash), or turn Vision mode off.`;
 }
 

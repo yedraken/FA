@@ -1,7 +1,7 @@
 // AI side of the importer: vision transcription, tagging, and explanations for imported questions.
 
-import { activeAiConfig, activeVision } from "../ai/client";
-import { callJson, effectiveMaxOutput, modelSupportsVision, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
+import { activeAiConfig, activeVision, imageAiConfig } from "../ai/client";
+import { callJson, effectiveMaxOutput, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
 import {
   explainImportedPrompt,
   explainImportedSystem,
@@ -60,9 +60,10 @@ export async function transcribeImagesRich(
   lean = false,
   callOpts: { busyRetries?: number } = {},
 ): Promise<VisionBatchResult> {
-  const cfg = activeAiConfig();
-  if (!modelSupportsVision(cfg.provider, cfg.model)) {
-    throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings, or use text import.`);
+  const cfg = imageAiConfig();
+  if (!cfg) {
+    const main = activeAiConfig();
+    throw new Error(`${PROVIDERS[main.provider].label} (${main.model}) can't read images. In Settings set an Image reader (e.g. Gemini Flash-Lite or deepseek-flash), or use text import.`);
   }
   let raw: { questions?: unknown[]; explanations?: unknown[] };
   try {
@@ -446,9 +447,10 @@ export async function explainImported(q: Question): Promise<{ explanation: Expla
  * fragments are pieced together into questions regardless of the order the screenshots were taken in.
  */
 export async function transcribeScreenshotFragments(images: ImagePart[], imageOffset: number, signal?: AbortSignal): Promise<ScreenshotFragment[]> {
-  const cfg = activeAiConfig();
-  if (!modelSupportsVision(cfg.provider, cfg.model)) {
-    throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings.`);
+  const cfg = imageAiConfig();
+  if (!cfg) {
+    const main = activeAiConfig();
+    throw new Error(`${PROVIDERS[main.provider].label} (${main.model}) can't read images. In Settings set an Image reader (e.g. Gemini Flash-Lite or deepseek-flash), or use text import.`);
   }
   let raw: { fragments?: unknown[] };
   try {

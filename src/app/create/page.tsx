@@ -11,12 +11,12 @@ import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePic
 import { MediaPickerModal } from "@/components/media/MediaPickerModal";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
-import { hasKey, useAiSettings } from "@/lib/ai/client";
+import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
 import { blueprint as runBlueprintStage, directBlueprint, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
 import { slotFact } from "@/lib/ai/schemas";
 import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
-import { modelSupportsVision, PROVIDERS, type ImagePart } from "@/lib/ai/providers";
+import { PROVIDERS, type ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
@@ -358,7 +358,7 @@ export default function CreatePage() {
         const hasSelectableText = rawPdfText.replace(/\[PDF page \d+\]/g, "").trim().length > 0;
         // Model-aware: e.g. DeepSeek only reads images on deepseek-flash. A text-only model falls back to page text
         // instead of failing every call.
-        const providerSupportsVision = modelSupportsVision(ai.provider, ai.models[ai.provider]);
+        const providerSupportsVision = activeVision();
         const useVision = providerSupportsVision && (pdfPick.vision || !hasSelectableText);
         // Smart mix: pages whose extracted text is jumbled or missing (and not already fixed by AI or by you)
         // are read from their image; clean pages stay as cheap text.

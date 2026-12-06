@@ -10,8 +10,8 @@ import { MediaPickerModal, type PickedFigure } from "@/components/media/MediaPic
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
-import { activeAiConfig, hasKey } from "@/lib/ai/client";
-import { aiParallelism, isBusyError, type ImagePart } from "@/lib/ai/providers";
+import { activeAiConfig, hasKey, imageParallelism } from "@/lib/ai/client";
+import { isBusyError, type ImagePart } from "@/lib/ai/providers";
 import { coerceSystem } from "@/lib/ai/schemas";
 import { putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
@@ -522,7 +522,7 @@ export default function ImportPage() {
           let fatal: Error | null = null;
           // Adaptive pool: start at the provider's safe limit (DeepSeek 1, Gemini 3 …); on "busy"/429 drop to one call
           // at a time, cool down, and retry the batch instead of failing it.
-          let limit = Math.max(1, Math.min(aiParallelism(activeAiConfig().provider), batches.length));
+          let limit = Math.max(1, Math.min(imageParallelism(), batches.length));
           let running = 0;
           let coolUntil = 0;
           const pending = batches.map((_, i) => i);

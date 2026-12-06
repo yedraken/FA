@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { AiConfig, Provider } from "../types";
-import { DEFAULT_MODELS, modelSupportsVision, PROVIDERS } from "./providers";
+import { aiParallelism, DEFAULT_MODELS, modelSupportsVision, PROVIDERS, setImageRouter } from "./providers";
 
 export interface AiSettings {
   provider: Provider;
@@ -11,6 +11,11 @@ export interface AiSettings {
   baseUrls: Partial<Record<Provider, string>>;
   /** Optional cheaper/faster model for the Socratic tutor chat (same provider) */
   tutorModel?: string;
+  /**
+   * Optional separate model that reads every image (screenshots, PDF pages in Vision mode, figure labelling). Can be a
+   * different provider from the main one — e.g. Gemini Flash-Lite reads, DeepSeek writes. Uses that provider's saved key.
+   */
+  imageReader?: { provider: Provider; model?: string };
 }
 
 const KEY = "fa-qbank:ai-settings";
@@ -42,6 +47,7 @@ export function loadAiSettings(): AiSettings {
     keys: { ...(parsed.keys ?? {}) },
     baseUrls: { ...(parsed.baseUrls ?? {}) },
     tutorModel: parsed.tutorModel || undefined,
+    imageReader: parsed.imageReader?.provider && PROVIDERS[parsed.imageReader.provider] ? parsed.imageReader : undefined,
   };
   cacheRaw = raw;
   return cache;
@@ -94,9 +100,52 @@ export function hasKey(s: AiSettings = loadAiSettings()): boolean {
   return !!s.models[s.provider];
 }
 
-/** True when the active provider AND model can read images (screenshots, Vision mode, figure labelling). */
-export function activeVision(): boolean {
-  const cfg = activeAiConfig();
-  return modelSupportsVision(cfg.provider, cfg.model);
+/** Why the chosen image reader can't be used (missing key, text-only model…), or null when it is ready / not set. */
+export function imageReaderProblem(s: AiSettings = loadAiSettings()): string | null {
+  const r = s.imageReader;
+  if (!r) return null;
+  const spec = PROVIDERS[r.provider];
+  const model = r.model || s.models[r.provider];
+  if (!spec) return "unknown provider";
+  if (spec.keyRequired && !s.keys[r.provider]) return `add a ${spec.label} API key`;
+  if (r.provider === "custom" && !s.baseUrls.custom) return "set the custom endpoint URL";
+  if (!model) return "pick a model";
+  if (!modelSupportsVision(r.provider, model)) return `"${model}" can't read images`;
+  return null;
 }
+
+/** The separate image-reader model, when one is set up and usable. */
+export function imageReaderConfig(s: AiSettings = loadAiSettings()): AiConfig | null {
+  const r = s.imageReader;
+  if (!r || imageReaderProblem(s)) return null;
+  return configFor(s, r.provider, r.model || s.models[r.provider]);
+}
+
+/** The model that will actually read images: the image reader if set, else the main model if it can see, else null. */
+export function imageAiConfig(s: AiSettings = loadAiSettings()): AiConfig | null {
+  const reader = imageReaderConfig(s);
+  if (reader) return reader;
+  const main = activeAiConfig(s);
+  return hasKey(s) && modelSupportsVision(main.provider, main.model) ? main : null;
+}
+
+/** True when a separate reader handles images while a different model does the text work. */
+export function usesSeparateImageReader(s: AiSettings = loadAiSettings()): boolean {
+  const r = imageReaderConfig(s);
+  const main = activeAiConfig(s);
+  return !!r && (r.provider !== main.provider || r.model !== main.model);
+}
+
+/** Parallel calls allowed for image work (the reader's provider limits apply, not the main provider's). */
+export function imageParallelism(): number {
+  return aiParallelism((imageAiConfig() ?? activeAiConfig()).provider);
+}
+
+/** True when something can read images (screenshots, Vision mode, figure labelling, page reading). */
+export function activeVision(): boolean {
+  return !!imageAiConfig();
+}
+
+// Every request carrying images goes to the image reader when one is set.
+setImageRouter(() => imageReaderConfig());
 
