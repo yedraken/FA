@@ -260,6 +260,11 @@ export interface MediaItem {
   createdAt: number;
   /** The AI labeller wasn't confident (or no AI was available) — shown in the "Needs your label" queue */
   needsLabel?: boolean;
+  /**
+   * "teaching": a diagram/table from an answer explanation (labels, arrows, the answer marked) — fine for review,
+   * never auto-attached to a new question's stem. "exhibit" (default): something a question can show.
+   */
+  usage?: "exhibit" | "teaching";
   /** Why the labeller was unsure, shown next to the figure */
   labelNote?: string;
   /** Fingerprint of an image extracted from a PDF, to avoid adding the same figure twice */

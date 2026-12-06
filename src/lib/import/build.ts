@@ -136,6 +136,8 @@ export function buildImported(
               ...(d.systemHint ? [d.systemHint] : []),
             ]),
             origin: qRef?.docId ? "fa_pdf" : "upload",
+            // Explanation figures label/annotate the answer — keep them for review, never as a new question's exhibit.
+            usage: f.placement === "explanation" ? "teaching" : "exhibit",
             sourceRef: figLabel,
             ...(qRef?.docId
               ? {

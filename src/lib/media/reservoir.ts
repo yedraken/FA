@@ -188,47 +188,96 @@ export interface ReservoirMatchQuery {
  * Matches a blueprint slot / fact to the best unused MediaItem in the user's local Reservoir
  * using zero API tokens. Returns null when no item clears a strict relevance threshold.
  */
-export function matchReservoirMedia(
-  query: ReservoirMatchQuery,
-  pool: MediaItem[],
-  usedIds: Set<string>,
-): MediaItem | null {
-  if (!pool.length) return null;
-  const qText = [query.hiddenDiagnosis, query.testedConcept, query.title, query.fact].filter(Boolean).join(" ");
-  const qTokens = tokenizeMedicalText(qText);
-  if (!qTokens.length) return null;
-  const qLower = qText.toLowerCase();
+// Words that appear in almost every medical text — a match on these says nothing about the image.
+const GENERIC = new Set(
+  `metabolism metabolic deficiency deficient disease diseases disorder disorders syndrome enzyme enzymes genetic genetics gene pathway
+  pathways cell cells cellular patient patients chronic acute normal abnormal increased decreased increase decrease elevated level levels
+  type types figure diagram exhibit clinical finding findings feature features cause causes caused associated presentation present
+  presents treatment therapy risk factor factors result results effect effects function functions activity protein proteins defect
+  defects mutation mutations inherited inheritance autosomal recessive dominant storage lysosomal infant child children adult adults
+  image images study studies test tests laboratory serum plasma urine blood tissue organ system systems mechanism mechanisms`.split(/\s+/),
+);
 
-  let best: { item: MediaItem; score: number } | null = null;
+/**
+ * Ranks unused Reservoir items for a question (zero tokens). Strict: an item only qualifies if a SPECIFIC term of
+ * the hidden diagnosis / tested concept (not generic words like "metabolism" or "deficiency") appears in its title
+ * or a tag. Teaching figures from answer explanations and unlabelled items are never offered.
+ */
+export function rankReservoirMedia(query: ReservoirMatchQuery, pool: MediaItem[], usedIds: Set<string>, limit = 3): MediaItem[] {
+  if (!pool.length) return [];
+  // The diagnosis / concept is what the picture must show; fall back to the topic title when there isn't one.
+  const core = [query.hiddenDiagnosis, query.testedConcept].filter(Boolean).join(" ") || query.title;
+  const coreTokens = tokenizeMedicalText(core).filter((t) => !GENERIC.has(t));
+  const allTokens = tokenizeMedicalText([core, query.title, query.fact].filter(Boolean).join(" ")).filter((t) => !GENERIC.has(t));
+  if (!allTokens.length) return [];
+  const coreLower = core.toLowerCase();
+  const scored: { item: MediaItem; score: number }[] = [];
   for (const item of pool) {
-    if (usedIds.has(item.id)) continue;
-    let score = 0;
-
-    // Exact multi-word tag hits are strong signals
-    for (const tag of item.tags) {
-      const tl = tag.toLowerCase();
-      if (tl.length >= 3 && qLower.includes(tl)) {
-        score += tl.includes(" ") ? 7 : 4;
-      }
-    }
-
+    if (usedIds.has(item.id) || item.usage === "teaching" || item.needsLabel) continue;
     const titleTokens = new Set(tokenizeMedicalText(item.title));
     const descTokens = new Set(tokenizeMedicalText(item.description));
-    for (const qt of qTokens) {
-      if (titleTokens.has(qt)) score += 3;
-      else if (descTokens.has(qt)) score += 1.5;
+    let score = 0;
+    let specific = false;
+    for (const tag of item.tags) {
+      const tl = tag.toLowerCase();
+      if (tl.length < 4 || GENERIC.has(tl)) continue;
+      if (coreLower.includes(tl)) {
+        score += tl.includes(" ") ? 8 : 5;
+        specific = true;
+      }
     }
-
-    if (score > 0 && query.system && item.system.toLowerCase() === query.system.toLowerCase()) {
-      score += 1.5;
+    for (const t of coreTokens) {
+      if (titleTokens.has(t)) {
+        score += 4;
+        specific = true;
+      } else if (descTokens.has(t)) score += 1.5;
     }
-
-    if (score >= 4.5 && (!best || score > best.score)) {
-      best = { item, score };
-    }
+    for (const t of allTokens) if (!coreTokens.includes(t) && titleTokens.has(t)) score += 1;
+    if (!specific) continue;
+    if (query.system && item.system.toLowerCase() === query.system.toLowerCase()) score += 1.5;
+    if (score >= 6) scored.push({ item, score });
   }
+  return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);
+}
 
-  return best?.item ?? null;
+/** Best single match (see rankReservoirMedia). */
+export function matchReservoirMedia(query: ReservoirMatchQuery, pool: MediaItem[], usedIds: Set<string>): MediaItem | null {
+  return rankReservoirMedia(query, pool, usedIds, 1)[0] ?? null;
+}
+
+/**
+ * Vision check before an exhibit goes into a new question: does it actually show this diagnosis, does it give the
+ * answer away (printed diagnosis, labelled/blocked enzyme, arrows naming the answer), and is it a clean exhibit
+ * rather than a screenshot of a QBank screen?
+ */
+export async function verifyExhibitForQuestion(
+  media: MediaItem,
+  q: { hiddenDiagnosis?: string; testedConcept?: string; leadIn?: string },
+): Promise<{ ok: boolean; reason: string }> {
+  const cfg = activeAiConfig();
+  const small = await downscaleDataUrl(media.dataUrl, 900);
+  const m = small.dataUrl.match(/^data:(image\/[a-z+]+);base64,(.*)$/);
+  if (!m) return { ok: false, reason: "unreadable image" };
+  const raw = await callJson<Record<string, unknown>>(cfg, {
+    system: `You check whether an image can be shown as the exhibit of a NEW USMLE question. Answer strictly.
+- "showsTopic": true only if the image itself depicts findings/content specific to the hidden diagnosis or tested concept given (not just the same organ system or a loosely related pathway).
+- "revealsAnswer": true if the image would give the answer away: the diagnosis, the deficient enzyme/blocked step, the drug or the answer written, highlighted, crossed out or pointed to on it (explanation-style teaching diagrams usually do).
+- "cleanExhibit": false if it is a screenshot of an app/QBank screen (toolbars, "Item 3 of 40", timers, margin line numbers, "Exhibit Display" window), a whole page, or mostly text.
+Return ONLY JSON: {"showsTopic":true,"revealsAnswer":false,"cleanExhibit":true,"reason":"short"}`,
+    prompt: `Hidden diagnosis: ${q.hiddenDiagnosis || "?"}\nTested concept: ${q.testedConcept || "?"}\nImage title in the library: ${media.title}`,
+    images: [{ mimeType: m[1], base64: m[2] }],
+    maxTokens: 300,
+    reasoningEffort: "low",
+    timeoutMs: 60_000,
+  });
+  const showsTopic = raw.showsTopic === true;
+  const revealsAnswer = raw.revealsAnswer === true;
+  const clean = raw.cleanExhibit !== false;
+  const reason = String(raw.reason ?? "").slice(0, 160);
+  return {
+    ok: showsTopic && !revealsAnswer && clean,
+    reason: !showsTopic ? `doesn't show ${q.hiddenDiagnosis ?? "the topic"}` : revealsAnswer ? "gives the answer away" : !clean ? "app screenshot / not a clean exhibit" : reason,
+  };
 }
 
 export function newMediaId(): string {

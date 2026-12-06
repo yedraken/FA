@@ -21,7 +21,8 @@ import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { findAndCacheBestOnlineMedia } from "@/lib/media/onlineSearch";
-import { getMedia, listMedia, matchReservoirMedia } from "@/lib/media/reservoir";
+import { getMedia, listMedia, rankReservoirMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
+import { canAutoLabel } from "@/lib/media/pdfFigures";
 import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
@@ -552,7 +553,7 @@ export default function CreatePage() {
     let attachedMedia = rt.slotMedia.get(index);
     if (!attachedMedia && mediaCtx) {
       if (curState.settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
-        const match = matchReservoirMedia(
+        const candidates = rankReservoirMedia(
           {
             title: fact.title,
             fact: fact.fact,
@@ -562,7 +563,30 @@ export default function CreatePage() {
           },
           mediaCtx.pool,
           mediaCtx.usedIds,
+          3,
         );
+        // With a vision model, look at each candidate before using it: it must show this diagnosis, must not give the
+        // answer away, and must be a clean exhibit (not a QBank screenshot). No good candidate → no image.
+        let match: MediaItem | null = null;
+        for (const cand of candidates) {
+          if (!canAutoLabel()) {
+            match = cand;
+            break;
+          }
+          try {
+            setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "media", statusNote: `Checking exhibit “${cand.title}”…` } : x)));
+            const v = await verifyExhibitForQuestion(cand, { hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept });
+            if (signal.aborted) return;
+            if (v.ok) {
+              match = cand;
+              break;
+            }
+            mediaCtx.usedIds.add(cand.id); // don't offer it again in this run
+            pushLog(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
+          } catch {
+            /* verification failed (network/limits) — don't risk a wrong or spoiler image */
+          }
+        }
         if (match) {
           attachedMedia = match;
           mediaCtx.usedIds.add(match.id);

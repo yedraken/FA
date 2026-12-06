@@ -530,6 +530,11 @@ export default function MediaStudioPage() {
                         ⚠ Needs label
                       </span>
                     )}
+                    {m.usage === "teaching" && (
+                      <span className="absolute bottom-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white" title="Not used as an exhibit in new questions">
+                        Teaching only
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-1 flex-col gap-2 border-t border-app-border p-3.5">
                     <div>
@@ -1023,6 +1028,20 @@ export default function MediaStudioPage() {
             <label className="block">
               <span className="mb-1 block font-medium">Matching tags</span>
               <input className={input} value={editTags} onChange={(e) => setEditTags(e.target.value)} />
+            </label>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={editing.usage === "teaching"}
+                onChange={(e) => setEditing({ ...editing, usage: e.target.checked ? "teaching" : "exhibit" })}
+              />
+              <span>
+                <span className="font-medium">Teaching figure — don&apos;t use as a question exhibit</span>
+                <span className="block text-xs text-app-muted">
+                  For explanation diagrams, labelled pathways and tables that would give the answer away, and screenshots of QBank screens.
+                </span>
+              </span>
             </label>
             <label className="block">
               <span className="mb-1 block font-medium">Visual description</span>
