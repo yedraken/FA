@@ -122,6 +122,9 @@ For every attached screenshot return one fragment with its 0-based "imageIndex" 
 - "additionalInfo": text under an "ADDITIONAL INFORMATION" heading.
 - "educationalObjective": if shown.
 - "figures": images that belong to the question or explanation (ECG, imaging, histology, photos, diagrams) — NOT avatars, icons, logos, buttons — as {"bbox":[x0,y0,x1,y1] normalised 0–1 on that screenshot,"caption":"blinded label like 'Chest radiograph'","placement":"stem" or "explanation"}.
+Full-screen image viewer (dark overlay, an image with a "CAPTION" side panel): return ONE figure tightly around the image itself (legend included, caption panel excluded) with "caption" = the caption panel's title and placement "explanation"; do NOT transcribe the caption panel's text anywhere. The sidebar is hidden behind the overlay there, so leave "number" empty unless it is clearly readable.
+A screenshot that is just an image with no app around it: return one figure covering the whole image, placement "explanation".
+Small image thumbnails inside an explanation are figures too (placement "explanation").
 Ignore app chrome: search bar, sidebar list text, timers, "KEY INFO / LABS / ATTENDING TIP / ANSWER STATISTICS / FOLDER / FEEDBACK" tabs, "SHOW ANSWER", "RESET QUESTION", "PREVIOUS/NEXT/SKIP", "SEE ANALYSIS", glossary underlines and highlights.
 Copy text EXACTLY as shown, character for character — do not summarise, reword, fix or complete cut-off sentences.
 ${JSON_ONLY}

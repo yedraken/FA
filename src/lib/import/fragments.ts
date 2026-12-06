@@ -160,8 +160,16 @@ export function composeExplanation(parts: {
 
 /** Merges each group of fragments into one question. */
 export function mergeFragments(all: ScreenshotFragment[]): ParsedQuestion[] {
-  // Screenshots with nothing question-related (a toolbar, a cropped button) are ignored.
-  const frags = all.filter((f) => f.stem?.trim() || f.leadIn?.trim() || f.choices.length || f.explanation?.trim() || f.tip?.trim() || f.additionalInfo?.trim());
+  // Screenshots with nothing question-related (a toolbar, a cropped button) are ignored. A screenshot that only shows
+  // a figure (the app's full-screen image viewer, or the bare image) is kept: it joins the screenshot taken before it.
+  // Figures from screenshots without any question text are explanation figures — never shown before answering.
+  const frags = all
+    .filter((f) => f.stem?.trim() || f.leadIn?.trim() || f.choices.length || f.explanation?.trim() || f.tip?.trim() || f.additionalInfo?.trim() || f.figures?.length)
+    .map((f) =>
+      !f.stem?.trim() && !f.leadIn?.trim() && f.figures?.length
+        ? { ...f, figures: f.figures.map((fig) => ({ ...fig, placement: "explanation" as const })) }
+        : f,
+    );
   return groupFragments(frags).map((g) => {
     const byLetter = new Map<string, FragmentChoice>();
     const votes = new Map<string, number>();

@@ -39,3 +39,65 @@ export async function cropDataUrl(src: string, box: BBox): Promise<{ dataUrl: st
   const isPng = src.startsWith("data:image/png");
   return { dataUrl: canvas.toDataURL(isPng ? "image/png" : "image/jpeg", 0.9), width: canvas.width, height: canvas.height };
 }
+
+/** 64-bit average hash of an 8×8 grayscale thumbnail (values 0–255, row-major). */
+export function averageHash(gray: ArrayLike<number>): bigint {
+  let sum = 0;
+  for (let i = 0; i < 64; i++) sum += gray[i];
+  const avg = sum / 64;
+  let h = 0n;
+  for (let i = 0; i < 64; i++) if (gray[i] > avg) h |= 1n << BigInt(i);
+  return h;
+}
+
+export function hammingDistance(a: bigint, b: bigint): number {
+  let x = a ^ b;
+  let n = 0;
+  while (x) {
+    n += Number(x & 1n);
+    x >>= 1n;
+  }
+  return n;
+}
+
+async function hashOf(dataUrl: string): Promise<bigint | null> {
+  try {
+    const img = await loadImage(dataUrl);
+    const c = document.createElement("canvas");
+    c.width = 8;
+    c.height = 8;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, 8, 8);
+    const d = ctx.getImageData(0, 0, 8, 8).data;
+    const gray = new Array(64);
+    for (let i = 0; i < 64; i++) gray[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    return averageHash(gray);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Drops figures that are the same picture as a bigger one (a figure screenshotted in the app's viewer, saved as a
+ * file, and shown as a thumbnail). Keeps the largest copy. Returns the indices to keep.
+ */
+export async function dedupeSimilarFigures(figs: { dataUrl?: string; width?: number; height?: number }[], maxDistance = 10): Promise<number[]> {
+  const items = await Promise.all(
+    figs.map(async (f, i) => ({ i, area: (f.width ?? 0) * (f.height ?? 0), hash: f.dataUrl ? await hashOf(f.dataUrl) : null })),
+  );
+  const order = [...items].sort((a, b) => b.area - a.area);
+  const kept: typeof items = [];
+  for (const it of order) {
+    if (it.hash != null && kept.some((k) => k.hash != null && hammingDistance(k.hash, it.hash!) <= maxDistance)) continue;
+    kept.push(it);
+  }
+  // A tiny thumbnail (an explanation's preview of a figure) is dropped when the question already has a figure many
+  // times bigger — that's the full-size version. A thumbnail that is the only copy stays.
+  const isThumb = (i: number) => Math.max(figs[i].width ?? 0, figs[i].height ?? 0) > 0 && Math.max(figs[i].width ?? 0, figs[i].height ?? 0) < 220;
+  const biggest = Math.max(0, ...kept.map((k) => k.area));
+  return kept
+    .filter((k) => !(isThumb(k.i) && biggest >= k.area * 6))
+    .map((k) => k.i)
+    .sort((a, b) => a - b);
+}

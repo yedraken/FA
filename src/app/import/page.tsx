@@ -62,7 +62,7 @@ function compactPages(pages: number[]): string {
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
 import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { cropDataUrl, type BBox } from "@/lib/import/figures";
+import { cropDataUrl, dedupeSimilarFigures, type BBox } from "@/lib/import/figures";
 import { applyAnswerKey, applyExplanations, parseAnswerKey, parseDocument, parseExplanationsText, type ParsedQuestion } from "@/lib/import/parseText";
 import {
   getImportRuntime,
@@ -230,6 +230,15 @@ export default function ImportPage() {
           Object.assign(f, await cropDataUrl(src.dataUrl, f.bbox));
         } catch {
           /* leave uncropped; flagged in review */
+        }
+      }
+      // The same picture captured several times (viewer screenshot, saved file, thumbnail) → keep the largest copy.
+      if (d.figures.filter((f) => f.dataUrl).length > 1) {
+        const keep = new Set(await dedupeSimilarFigures(d.figures));
+        const dropped = d.figures.length - keep.size;
+        if (dropped) {
+          d.figures = d.figures.filter((_, i) => keep.has(i));
+          logRef.current?.info(`Q${d.number ?? "?"}: ${dropped} duplicate copy/copies of the same figure dropped (kept the largest)`);
         }
       }
     }
@@ -767,7 +776,12 @@ export default function ImportPage() {
           throw new Error("Screenshots are read by your AI model — add an API key first.");
         }
         if (!visionAvailable()) throw new Error("The selected model can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings.");
-        const imgs = snap.shots.map((s, i) => ({ dataUrl: s.dataUrl, label: s.name || `Screenshot ${i + 1}` }));
+        // Screenshot file names usually carry the capture time ("2020-08-09_172125", "Screenshot 2024-…"): put them
+        // back in capture order, so a screenshot with nothing to match on joins the one taken just before it.
+        const named = snap.shots.every((x) => /\d/.test(x.name ?? ""));
+        const ordered = named ? [...snap.shots].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "", undefined, { numeric: true })) : snap.shots;
+        if (named && ordered.some((x, i) => x !== snap.shots[i])) log.decision(`Screenshots put back in capture order by file name (${ordered[0].name} → ${ordered[ordered.length - 1].name})`);
+        const imgs = ordered.map((s, i) => ({ dataUrl: s.dataUrl, label: s.name || `Screenshot ${i + 1}` }));
         if (snap.shotsInPieces ?? (snap.source === "amboss" || snap.source === "uworld")) {
           log.decision("Screenshots are “in pieces” → each screenshot becomes a fragment, then fragments are pieced together");
           // Web QBank screenshots: any order, one question spread over several shots → fragments → questions.
