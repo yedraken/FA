@@ -45,6 +45,14 @@ export function PdfRangePicker({
     void refreshDocs();
   }, [refreshDocs]);
 
+  // Nothing chosen yet (or the chosen PDF was deleted) → pick the most recently added PDF so there's no
+  // silent "Choose a PDF…" step before anything works.
+  useEffect(() => {
+    if (!docs.length) return;
+    if (!value.docId || !docs.some((d) => d.id === value.docId)) onChange({ ...value, docId: docs[0].id, pages: [] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docs, value.docId]);
+
   const doc = docs.find((d) => d.id === value.docId) ?? null;
   const offset = doc?.pageOffset ?? 0;
   const pagesKey = `${value.docId ?? ""}|${value.pages.join(",")}`;
