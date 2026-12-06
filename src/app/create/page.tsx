@@ -11,12 +11,16 @@ import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePic
 import { MediaPickerModal } from "@/components/media/MediaPickerModal";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
-import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
-import { blueprint as runBlueprintStage, directBlueprint, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
+import { activeAiConfig, activeVision, hasKey, helperAiConfig, imageAiConfig, useAiSettings } from "@/lib/ai/client";
+import { detachExplanationLog, enqueueExplanations, explanationQueueStats, explanationsDrained } from "@/lib/ai/explanationQueue";
+import { writeCoreItem } from "@/lib/ai/pipeline";
+import { ImportLogPanel } from "@/components/import/ImportLogPanel";
+import { startImportLog, type RunLogger } from "@/lib/import/importLog";
+import { directBlueprint, extract as runExtract, extractionChunkSize, topicPlan, write as writeOne } from "@/lib/ai/service";
 import { slotFact } from "@/lib/ai/schemas";
 import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
-import { PROVIDERS, type ImagePart } from "@/lib/ai/providers";
+import { aiParallelism, PROVIDERS, type ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
@@ -98,6 +102,9 @@ function granLabel(v: number) {
   if (v >= 40 && v <= 60) return "Balanced";
   return `${100 - v}% big / ${v}% niche`;
 }
+
+/** The current generation run's log (module-level: generation keeps running if you leave the page). */
+const genLogRef: { current: RunLogger | null } = { current: null };
 
 export default function CreatePage() {
   const router = useRouter();
@@ -439,6 +446,16 @@ export default function CreatePage() {
       jobs.push({ text: "", images: images.slice(i, i + 2).map((im) => dataUrlToPart(im.dataUrl)), label: `screenshots ${i + 1}–${Math.min(images.length, i + 2)}` });
     }
     if (!jobs.length) return;
+    const helperCfg = helperAiConfig();
+    const xlog = startImportLog(`Extract facts — ${jobs.length} chunk(s)${pdfPick.pages.length ? `, PDF pages ${pdfPick.pages.length}` : ""}`, "extract");
+    {
+      const reader = imageAiConfig();
+      const imgJobs = jobs.filter((j) => j.images.length).length;
+      xlog.info(
+        `Facts by ${helperCfg.provider}/${helperCfg.model}${imgJobs ? ` · page images read by ${reader ? `${reader.provider}/${reader.model}` : "nothing"}` : ""} · ${Math.max(1, Math.min(4, aiParallelism(helperCfg.provider)))} at a time`,
+        jobs.map((j) => `${j.label}: ${j.text.length} chars${j.images.length ? ` + ${j.images.length} image(s)` : ""}`).join("\n"),
+      );
+    }
 
     const savedSourceText = [pastedText, pdfText, ...visionTexts].filter(Boolean).join("\n\n");
     const firstSnippetLabel = snippets.find((x) => x.text.trim())?.label?.trim();
@@ -455,10 +472,11 @@ export default function CreatePage() {
     });
     const errors: string[] = [];
     let completed = 0;
-    const results = await mapLimit(jobs, 2, async (job) => {
+    const results = await mapLimit(jobs, Math.max(1, Math.min(4, aiParallelism(helperCfg.provider))), async (job) => {
       if (ctrl.signal.aborted) return null;
       try {
         const res = await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam, ctrl.signal);
+        xlog.info(`${job.label}: ${res.facts.length} fact(s)`, res.facts.map((f) => `[${f.kind}] ${f.title}`).join("\n"));
         const fallbackLabel = getCreateState().sourceTitle || firstSnippetLabel || res.sourceTitle || job.label || "Imported material";
         return {
           ...res,
@@ -472,6 +490,7 @@ export default function CreatePage() {
       } catch (e) {
         if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
           errors.push(`${job.label || "Extraction"}: ${(e as Error).message}`);
+          xlog.error(`${job.label || "Extraction"} failed: ${(e as Error).message}`);
         }
         return null;
       } finally {
@@ -492,7 +511,15 @@ export default function CreatePage() {
     if (rt.extractAbortCtrl === ctrl) rt.extractAbortCtrl = null;
     setExtracting(null);
     setExtractErrors(errors);
-    if (ctrl.signal.aborted) return;
+    if (ctrl.signal.aborted) {
+      xlog.end("cancelled");
+      return;
+    }
+    {
+      const okN = results.filter(Boolean).length;
+      const factN = results.reduce((n, r) => n + (r?.facts.length ?? 0), 0);
+      xlog.end(okN ? "done" : "error", `${factN} fact(s) from ${okN}/${jobs.length} chunk(s)${errors.length ? `, ${errors.length} failed` : ""}`);
+    }
     const ok = results.filter((r): r is NonNullable<typeof r> => !!r);
     if (!ok.length) {
       upsertBackgroundJob({
@@ -538,132 +565,159 @@ export default function CreatePage() {
   }, [phase, genStartedAt]);
 
   // ---------- Stages 2–4 ----------
-  const writeSlot = async (
+
+  /** Finds an exhibit for a slot: Reservoir match (+ vision check) → online search. Runs ahead of the writers. */
+  const pickMedia = async (
     plan: BlueprintPlan,
     index: number,
     signal: AbortSignal,
-    mediaCtx?: { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> },
-  ) => {
+    mediaCtx: { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> },
+    log?: RunLogger | null,
+  ): Promise<MediaItem | undefined> => {
     const rt = getCreateRuntime();
     const curState = getCreateState();
+    const fact = slotFact(plan, curState.facts);
+    if (!fact) return undefined;
+    const pinned = rt.slotMedia.get(index);
+    if (pinned) return pinned;
+    let attached: MediaItem | undefined;
+    if (curState.settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
+      const candidates = rankReservoirMedia(
+        { title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
+        mediaCtx.pool,
+        mediaCtx.usedIds,
+        3,
+      );
+      if (candidates.length) log?.info(`Slot ${index + 1}: ${candidates.length} Reservoir candidate(s) — ${candidates.map((c) => c.title).join("; ")}`);
+      // With a vision model, look at each candidate before using it: it must show this topic, must not give the
+      // answer away, and must be a clean exhibit (not a QBank screenshot). No good candidate → no image.
+      for (const cand of candidates) {
+        if (mediaCtx.usedIds.has(cand.id)) continue;
+        if (!canAutoLabel()) {
+          attached = cand;
+          break;
+        }
+        try {
+          setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: `Checking exhibit “${cand.title}”…` } : x)));
+          const v = await verifyExhibitForQuestion(cand, { hiddenDiagnosis: plan.hiddenDiagnosis || fact.title, testedConcept: plan.testedConcept || fact.title });
+          if (signal.aborted) return undefined;
+          if (v.ok) {
+            attached = cand;
+            break;
+          }
+          mediaCtx.usedIds.add(cand.id); // don't offer it again in this run
+          log?.decision(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
+          pushLog(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
+        } catch (e) {
+          log?.warn(`Slot ${index + 1}: couldn't check “${cand.title}” (${(e as Error).message}) — not used`);
+        }
+      }
+      if (attached) {
+        mediaCtx.usedIds.add(attached.id);
+        if (attached.sourceRef) mediaCtx.usedRefs.add(attached.sourceRef);
+        log?.decision(`Slot ${index + 1}: attached Reservoir exhibit “${attached.title}”`);
+        pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${attached.title}”`);
+      }
+    }
+    if (!attached && curState.settings.autoSearchOnlineImages) {
+      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: "Searching Wikimedia / Open-i…" } : x)));
+      const found = await findAndCacheBestOnlineMedia(
+        { imageQuery: plan.imageQuery, title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
+        mediaCtx.pool,
+        mediaCtx.usedIds,
+        mediaCtx.usedRefs,
+        signal,
+      ).catch((e) => {
+        log?.warn(`Slot ${index + 1}: online image search failed (${(e as Error).message})`);
+        return null;
+      });
+      if (signal.aborted) return undefined;
+      if (found) {
+        attached = found;
+        mediaCtx.usedIds.add(found.id);
+        if (!mediaCtx.pool.some((m) => m.id === found.id)) {
+          mediaCtx.pool.unshift(found);
+          setReservoirPool((prev) => (prev.some((m) => m.id === found.id) ? prev : [found, ...prev]));
+        }
+        log?.decision(`Slot ${index + 1}: found & cached online exhibit “${found.title}”`);
+        pushLog(`Slot ${index + 1}: found & cached online exhibit “${found.title}”`);
+      }
+    }
+    if (attached) rt.slotMedia.set(index, attached);
+    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: undefined, mediaTitle: attached?.title ?? x.mediaTitle } : x)));
+    return attached;
+  };
+
+  /**
+   * Question first: the writer plans inline and writes only the playable item, the gate checks it (the critic
+   * answers with a small patch), it's saved right away, and its explanation is queued for the background writer.
+   * Linked sets (drug ads / abstracts) are still written whole.
+   */
+  const writeSlot = async (plan: BlueprintPlan, index: number, signal: AbortSignal, mediaPromise?: Promise<MediaItem | undefined>) => {
+    const rt = getCreateRuntime();
+    const curState = getCreateState();
+    const log = genLogRef.current;
     const fact = slotFact(plan, curState.facts);
     if (!fact) {
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "error", error: "Fact no longer exists" } : x)));
       return;
     }
-
     let attachedMedia = rt.slotMedia.get(index);
-    if (!attachedMedia && mediaCtx) {
-      if (curState.settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
-        const candidates = rankReservoirMedia(
-          {
-            title: fact.title,
-            fact: fact.fact,
-            hiddenDiagnosis: plan.hiddenDiagnosis,
-            testedConcept: plan.testedConcept,
-            system: fact.system,
-          },
-          mediaCtx.pool,
-          mediaCtx.usedIds,
-          3,
-        );
-        // With a vision model, look at each candidate before using it: it must show this diagnosis, must not give the
-        // answer away, and must be a clean exhibit (not a QBank screenshot). No good candidate → no image.
-        let match: MediaItem | null = null;
-        for (const cand of candidates) {
-          if (!canAutoLabel()) {
-            match = cand;
-            break;
-          }
-          try {
-            setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "media", statusNote: `Checking exhibit “${cand.title}”…` } : x)));
-            const v = await verifyExhibitForQuestion(cand, { hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept });
-            if (signal.aborted) return;
-            if (v.ok) {
-              match = cand;
-              break;
-            }
-            mediaCtx.usedIds.add(cand.id); // don't offer it again in this run
-            pushLog(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
-          } catch {
-            /* verification failed (network/limits) — don't risk a wrong or spoiler image */
-          }
-        }
-        if (match) {
-          attachedMedia = match;
-          mediaCtx.usedIds.add(match.id);
-          if (match.sourceRef) mediaCtx.usedRefs.add(match.sourceRef);
-          rt.slotMedia.set(index, match);
-          pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${match.title}”`);
-        }
-      }
-      if (!attachedMedia && curState.settings.autoSearchOnlineImages) {
-        setSlots((prev) =>
-          prev.map((x, i) => (i === index ? { ...x, plan, state: "media", statusNote: "Searching Wikimedia / Open-i…" } : x)),
-        );
-        const found = await findAndCacheBestOnlineMedia(
-          {
-            imageQuery: plan.imageQuery,
-            title: fact.title,
-            fact: fact.fact,
-            hiddenDiagnosis: plan.hiddenDiagnosis,
-            testedConcept: plan.testedConcept,
-            system: fact.system,
-          },
-          mediaCtx.pool,
-          mediaCtx.usedIds,
-          mediaCtx.usedRefs,
-          signal,
-        );
-        if (signal.aborted) return;
-        if (found) {
-          attachedMedia = found;
-          mediaCtx.usedIds.add(found.id);
-          if (!mediaCtx.pool.some((m) => m.id === found.id)) {
-            mediaCtx.pool.unshift(found);
-            setReservoirPool((prev) => (prev.some((m) => m.id === found.id) ? prev : [found, ...prev]));
-          }
-          rt.slotMedia.set(index, found);
-          pushLog(`Slot ${index + 1}: found & cached online exhibit “${found.title}”`);
-        }
-      }
+    if (!attachedMedia && mediaPromise) {
+      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "media" } : x)));
+      attachedMedia = await mediaPromise;
+      if (signal.aborted) return;
     }
 
-    setSlots((prev) =>
-      prev.map((x, i) =>
-        i === index
-          ? { ...x, plan, state: "writing", error: undefined, mediaTitle: attachedMedia?.title, statusNote: undefined }
-          : x,
-      ),
-    );
+    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "writing", error: undefined, mediaTitle: attachedMedia?.title, statusNote: undefined } : x)));
+    const t0 = Date.now();
     try {
-      const r = await writeOne(plan, fact, curState.settings.llmReview, {
-        attachedMedia,
-        allowGraphs: curState.settings.generateGraphs !== false,
-        signal,
-        onStatus: (m) => {
-          pushLog(`Slot ${index + 1}: ${m}`);
-          setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: m } : x)));
-        },
-      });
+      const onStatus = (m: string) => {
+        pushLog(`Slot ${index + 1}: ${m}`);
+        setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: m } : x)));
+      };
+      let qs: Question[];
+      let repaired = false;
+      if (plan.format === "abstract") {
+        const r = await writeOne(plan, fact, curState.settings.llmReview, { attachedMedia, allowGraphs: curState.settings.generateGraphs !== false, signal, onStatus });
+        qs = r.questions.map((x) => ({ ...x, blockId: getCreateState().block!.id }));
+        repaired = r.repaired;
+        log?.info(`Slot ${index + 1}: linked set of ${qs.length} question(s) written (with explanations)`);
+      } else {
+        const c = await writeCoreItem(activeAiConfig(), plan, fact, {
+          llmReview: curState.settings.llmReview,
+          attachedMedia,
+          allowGraphs: curState.settings.generateGraphs !== false,
+          signal,
+          onStatus,
+        });
+        qs = [{ ...c.question, blockId: getCreateState().block!.id }];
+        repaired = c.gate.repaired;
+        const q = qs[0];
+        log?.info(
+          `Slot ${index + 1}: question ready in ${((Date.now() - t0) / 1000).toFixed(1)}s — tests “${c.plan.testedConcept}” (hidden: ${c.plan.hiddenDiagnosis || "—"}), ${q.choices.length} options, key ${q.correctChoiceId}${attachedMedia ? `, exhibit “${attachedMedia.title}”` : q.images?.length ? ", generated graph" : ""}`,
+          [
+            `style ${plan.style} · format ${plan.format}${plan.angle ? ` · angle: ${plan.angle}` : ""}${plan.patientHint ? ` · patient hint: ${plan.patientHint}` : ""}`,
+            `forbidden words: ${c.plan.forbiddenBuzzwords.join(", ") || "—"}`,
+            c.gate.criticRan ? `critic: ${c.gate.repaired ? "fixed it" : "passed it"}${c.gate.criticProblems.length ? ` — ${c.gate.criticProblems.join("; ")}` : ""}` : "critic: not needed",
+            q.qualityFlags.length ? `flags: ${q.qualityFlags.join(" | ")}` : "flags: none",
+          ].join("\n"),
+        );
+        if (q.qualityFlags.some((f) => f.startsWith("⚠"))) log?.warn(`Slot ${index + 1}: still has problems after the critic — ${q.qualityFlags.filter((f) => f.startsWith("⚠")).join(" ")}`);
+      }
       if (signal.aborted) return;
       const block = getCreateState().block!;
-      const qs: Question[] = r.questions.map((x) => ({ ...x, blockId: block.id }));
       const nextBlock: Block = { ...block, questionIds: [...block.questionIds, ...qs.map((q) => q.id)] };
       updateCreateState({ block: nextBlock });
       await saveBlockWithQuestions(nextBlock, qs);
+      const pending = qs.filter((q) => q.explanationStatus === "pending").map((q) => q.id);
+      if (pending.length) enqueueExplanations(pending, log);
       setGeneratedMap((prev) => {
         const next = { ...prev };
         for (const q of qs) next[q.id] = q;
         return next;
       });
-      setSlots((prev) =>
-        prev.map((x, i) =>
-          i === index
-            ? { ...x, plan, state: "done", questionIds: qs.map((q) => q.id), repaired: r.repaired, statusNote: undefined }
-            : x,
-        ),
-      );
+      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "done", questionIds: qs.map((q) => q.id), repaired, statusNote: undefined } : x)));
       const after = getCreateState();
       const readyNow = after.slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
       upsertBackgroundJob({
@@ -681,6 +735,7 @@ export default function CreatePage() {
       if (signal.aborted || (e as Error).name === "AbortError") return;
       const msg = (e as Error).message;
       pushLog(`Slot ${index + 1} failed: ${msg}`);
+      log?.error(`Slot ${index + 1} failed: ${msg}`);
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "error", error: msg, statusNote: undefined } : x)));
     }
   };
@@ -703,8 +758,9 @@ export default function CreatePage() {
     const selectedFacts = facts.filter((f) => f.selected);
     const runSettings: BlockSettings = { ...settings, exam };
 
-    // Immediately pre-allocate skeleton slots so Step 4 shows live progress from millisecond 0!
-    const skeletonPlans = directBlueprint(selectedFacts, runSettings);
+    // Slots (fact, style, format, patient hint, angle) are assigned by the app — no planning call. The writer plans
+    // each item inline as the first part of its reply.
+    const plans = directBlueprint(selectedFacts, runSettings);
     const block: Block = {
       id: uid("blk"),
       title: blockTitle.trim() || sourceTitle || "Untitled block",
@@ -718,22 +774,48 @@ export default function CreatePage() {
     updateCreateState({ block });
     await saveBlockWithQuestions(block, []);
 
+    const main = activeAiConfig();
+    const helper = helperAiConfig();
+    const reader = imageAiConfig();
+    const MAX_WRITERS = Math.max(1, Math.min(4, aiParallelism(main.provider)));
+    const log = startImportLog(`${plans.length} question(s) — ${block.title}`, "generate");
+    genLogRef.current = log;
+    log.info(
+      `Models: writer & critic ${main.provider}/${main.model} · explanations ${helper.provider}/${helper.model} · images ${reader ? `${reader.provider}/${reader.model}` : "none"}`,
+      {
+        exam,
+        count: plans.length,
+        uworldPercent: runSettings.uworldPercent,
+        nichePercent: runSettings.nichePercent,
+        formats: runSettings.formats,
+        criticOnEveryItem: runSettings.llmReview,
+        reservoirImages: runSettings.useReservoirImages !== false,
+        onlineImages: !!runSettings.autoSearchOnlineImages,
+        graphs: runSettings.generateGraphs !== false,
+        writersAtOnce: MAX_WRITERS,
+      },
+    );
+    log.info(
+      `Slots assigned (no AI): ${plans.length} from ${selectedFacts.length} fact(s)`,
+      plans.map((p) => `#${p.slot} ${p.style}/${p.format}/${p.granularity}${p.task ? `/${p.task}` : ""} · ${slotFact(p, selectedFacts)?.title.slice(0, 60) ?? "?"}${p.angle ? ` · angle: ${p.angle}` : ""}`).join("\n"),
+    );
+
     upsertBackgroundJob({
       id: "create",
       kind: "create",
       title: `Generating ${block.title}`,
-      detail: runSettings.fastMode ? `0/${skeletonPlans.length} Qs (fast mode)…` : `Planning blueprint for ${skeletonPlans.length} Qs…`,
+      detail: `0/${plans.length} Qs…`,
       status: "running",
       href: "/create/",
       done: 0,
-      total: skeletonPlans.length,
+      total: plans.length,
     });
 
     const mediaMap = new Map<number, MediaItem>();
     const usedIds = new Set<string>();
     const usedRefs = new Set<string>();
     pinnedMedia.forEach((m, idx) => {
-      if (idx < skeletonPlans.length) {
+      if (idx < plans.length) {
         mediaMap.set(idx, m);
         usedIds.add(m.id);
         if (m.sourceRef) usedRefs.add(m.sourceRef);
@@ -742,84 +824,73 @@ export default function CreatePage() {
     rt.slotMedia = mediaMap;
     const mediaCtx = { pool: [...reservoirPool], usedIds, usedRefs };
 
-    const initialSlots: SlotStatus[] = skeletonPlans.map((plan, idx) => ({
-      plan,
-      state: runSettings.fastMode ? "queued" : "planning",
-      mediaTitle: mediaMap.get(idx)?.title,
-    }));
-    setSlots(initialSlots);
+    setSlots(plans.map((plan, idx) => ({ plan, state: "queued", mediaTitle: mediaMap.get(idx)?.title })));
 
-    // Bounded worker semaphore (4 concurrent writers) so batches stream straight into writing!
-    const MAX_WRITERS = 4;
-    let activeWriters = 0;
-    const queue: (() => void)[] = [];
-    const runLimited = <T,>(fn: () => Promise<T>): Promise<T> =>
-      new Promise<T>((resolve, reject) => {
-        const launch = () => {
-          activeWriters++;
-          fn()
-            .then(resolve, reject)
-            .finally(() => {
-              activeWriters--;
-              queue.shift()?.();
-            });
-        };
-        if (activeWriters < MAX_WRITERS) launch();
-        else queue.push(launch);
+    // Small semaphore helper
+    const limiter = (max: number) => {
+      let active = 0;
+      const q: (() => void)[] = [];
+      return <T,>(fn: () => Promise<T>): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const launch = () => {
+            active++;
+            fn()
+              .then(resolve, reject)
+              .finally(() => {
+                active--;
+                q.shift()?.();
+              });
+          };
+          if (active < max) launch();
+          else q.push(launch);
+        });
+    };
+    const runWriter = limiter(MAX_WRITERS);
+    // Exhibits are found in their own small pool, ahead of the writers, so image checks never hold a writer.
+    const wantMedia = runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages;
+    const runMedia = limiter(2);
+    const mediaPromises = new Map<number, Promise<MediaItem | undefined>>();
+    if (wantMedia) {
+      plans.forEach((plan, idx) => {
+        if (mediaMap.has(idx) || plan.format === "abstract") return;
+        mediaPromises.set(idx, runMedia(() => (ctrl.signal.aborted ? Promise.resolve(undefined) : pickMedia(plan, idx, ctrl.signal, mediaCtx, log))));
       });
+    }
 
     try {
-      if (runSettings.fastMode) {
-        setPhase("writing");
-        pushLog(`Fast 1-pass mode: writing ${skeletonPlans.length} items directly (concurrency ${MAX_WRITERS})…`);
-        await Promise.all(
-          skeletonPlans.map((plan, idx) =>
-            runLimited(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, mediaCtx))),
-          ),
-        );
-      } else {
-        setPhase("blueprint");
-        pushLog(`Planning blueprint for ${skeletonPlans.length} items (items start writing as soon as each batch finishes)…`);
-        const writePromises: Promise<void>[] = [];
-        await runBlueprintStage(selectedFacts, runSettings, ctrl.signal, {
-          onStatus: (m) => pushLog(m),
-          onBatch: (plannedBatch, doneB, totalB) => {
-            setBpProgress({ done: doneB, total: totalB });
-            setPhase("writing");
-            for (const p of plannedBatch) {
-              const idx = Math.max(0, Math.min(skeletonPlans.length - 1, p.slot - 1));
-              setSlots((prev) => prev.map((x, i) => (i === idx ? { ...x, plan: p, state: "queued" } : x)));
-              writePromises.push(
-                runLimited(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(p, idx, ctrl.signal, mediaCtx))),
-              );
-            }
-          },
-        });
-        if (!ctrl.signal.aborted) {
-          pushLog("All blueprint batches planned — finishing remaining questions…");
-          await Promise.all(writePromises);
-        }
-      }
+      setPhase("writing");
+      pushLog(`Writing ${plans.length} question(s), ${MAX_WRITERS} at a time — explanations follow in the background…`);
+      await Promise.all(plans.map((plan, idx) => runWriter(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, mediaPromises.get(idx))))));
+      const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
+      const failedN = getCreateState().slots.filter((s) => s.state === "error").length;
       if (!ctrl.signal.aborted) {
-        pushLog("Block generation complete.");
-        const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
+        pushLog("All questions written — you can start the block. Explanations are still being written in the background.");
+        log.step(`Questions ready: ${finalReady}${failedN ? `, ${failedN} slot(s) failed` : ""} in ${((Date.now() - now) / 1000).toFixed(1)}s — explanations continue in the background`);
         upsertBackgroundJob({
           id: "create",
           kind: "create",
           title: `Ready: ${block.title}`,
-          detail: `${finalReady} question(s) generated — click to view`,
+          detail: `${finalReady} question(s) ready — explanations being written`,
           status: "done",
           href: "/create/",
           done: finalReady,
-          total: skeletonPlans.length,
+          total: plans.length,
         });
       }
       setPhase("done");
+      if (!ctrl.signal.aborted) {
+        await explanationsDrained();
+        const st = explanationQueueStats();
+        detachExplanationLog(log);
+        log.end("done", `${finalReady} question(s) in ${((Date.now() - now) / 1000).toFixed(1)}s including explanations${st.failed ? ` · ${st.failed} explanation(s) failed (they retry when you open the question)` : ""}`);
+      } else log.end("cancelled");
     } catch (e) {
       if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
         const msg = (e as Error).message;
         setGenError(msg);
         pushLog(`Error: ${msg}`);
+        log.error(msg);
+        log.end("error", msg);
         upsertBackgroundJob({ id: "create", kind: "create", title: "Generation error", detail: msg, status: "error", href: "/create/" });
       }
       setPhase(getCreateState().block ? "done" : "idle");
@@ -839,7 +910,7 @@ export default function CreatePage() {
     const ctrl = new AbortController();
     getCreateRuntime().abortCtrl = ctrl;
     setPhase("writing");
-    await mapLimit(failedIdx, 3, (idx) => writeSlot(getCreateState().slots[idx].plan, idx, ctrl.signal));
+    await mapLimit(failedIdx, Math.max(1, Math.min(3, aiParallelism(activeAiConfig().provider))), (idx) => writeSlot(getCreateState().slots[idx].plan, idx, ctrl.signal));
     setPhase("done");
   };
 
@@ -994,6 +1065,9 @@ export default function CreatePage() {
             ))}
           </ul>
         )}
+        <div className="mt-3">
+          <ImportLogPanel running={!!extracting || phase === "writing"} kinds={["generate", "extract"]} title="Generation log" />
+        </div>
       </section>
 
       {/* Step 2 */}
@@ -1143,26 +1217,17 @@ export default function CreatePage() {
               </fieldset>
               <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/40 p-3 text-sm">
                 <span className="block font-semibold text-app-text">Speed &amp; Quality</span>
-                <label className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={!!settings.fastMode}
-                    onChange={(e) => setSettings({ ...settings, fastMode: e.target.checked })}
-                  />
-                  <span>
-                    <span className="font-medium">Fast 1-pass mode (skip separate blueprint step)</span>
-                    <span className="block text-xs text-app-muted">
-                      Starts writing items immediately with 4 parallel workers (~2× faster, ideal for fast/flash models).
-                    </span>
-                  </span>
-                </label>
+                <p className="text-xs text-app-muted">
+                  Each question is planned and written in one call and is playable as soon as it passes the checks; its explanation is written in the
+                  background while you take the block.
+                </p>
                 <label className="flex items-start gap-2">
                   <input type="checkbox" className="mt-0.5" checked={settings.llmReview} onChange={(e) => setSettings({ ...settings, llmReview: e.target.checked })} />
                   <span>
-                    <span className="font-medium">Extra AI critic pass on every item</span>
+                    <span className="font-medium">AI critic reviews every item (recommended)</span>
                     <span className="block text-xs text-app-muted">
-                      Automated NBME checks + AI repair on hard issues always run. Enable this for a second AI pass on clean items too (≈2× tokens &amp; time).
+                      Automated NBME checks + AI repair on hard issues always run. With this on, the critic also reviews clean items for medical accuracy — it
+                      only returns what it changes, so a pass costs a few seconds.
                     </span>
                   </span>
                 </label>

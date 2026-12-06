@@ -77,7 +77,7 @@ export function findBuzzwordLeaks(item: DraftItem, forbidden: string[]): string[
 
 export function checkItem(
   item: DraftItem,
-  opts: { format: ItemFormat; style: ItemStyle; forbidden: string[]; exam?: Exam; task?: PhysicianTask },
+  opts: { format: ItemFormat; style: ItemStyle; forbidden: string[]; exam?: Exam; task?: PhysicianTask; skipExplanation?: boolean },
 ): QualityReport {
   const hard: string[] = [];
   const soft: string[] = [];
@@ -131,11 +131,8 @@ export function checkItem(
     }
   }
 
-  // Explanation coverage
-  const covered = new Set(item.explanation.choiceBreakdown.map((b) => b.choiceId));
-  const missing = ids.filter((id) => !covered.has(id));
-  if (missing.length) hard.push(`Explanation is missing the choice-by-choice breakdown for ${missing.join(", ")}.`);
-  if (!item.explanation.educationalObjective.trim()) hard.push("Missing Educational Objective.");
+  // Explanation coverage (skipped for question-first items: the explanation is written and checked later)
+  if (!opts.skipExplanation) hard.push(...explanationProblems(item.explanation, ids));
 
   // Buzzwords
   const leaks = findBuzzwordLeaks(item, opts.forbidden);
@@ -169,6 +166,28 @@ export function checkItem(
   }
 
   return { hard, soft };
+}
+
+/** Missing pieces of an explanation (breakdown for every option, educational objective). */
+export function explanationProblems(ex: Explanation, ids: string[]): string[] {
+  const out: string[] = [];
+  const covered = new Set(ex.choiceBreakdown.map((b) => b.choiceId));
+  const missing = ids.filter((id) => !covered.has(id));
+  if (missing.length) out.push(`Explanation is missing the choice-by-choice breakdown for ${missing.join(", ")}.`);
+  if (!ex.educationalObjective.trim()) out.push("Missing Educational Objective.");
+  return out;
+}
+
+/**
+ * Words the stem must not contain: the planner's list plus the hidden diagnosis itself (a planner often leaves the
+ * diagnosis name off its own list). Management/prevention/ethics items may legitimately name the condition.
+ */
+export function forbiddenTerms(plan: { forbiddenBuzzwords?: string[]; hiddenDiagnosis?: string; exam?: Exam; task?: PhysicianTask }): string[] {
+  const out = [...(plan.forbiddenBuzzwords ?? [])];
+  const dx = (plan.hiddenDiagnosis ?? "").trim();
+  const namingOk = plan.exam === "step2ck" && plan.task && plan.task !== "diagnosis";
+  if (dx && !namingOk && dx.length >= 5 && dx.split(/\s+/).length <= 6 && !/[(),;:]/.test(dx)) out.push(dx);
+  return out;
 }
 
 // ---------- Option ordering + label remapping ----------

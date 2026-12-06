@@ -17,6 +17,7 @@ import { VisualLookupDrawer } from "@/components/simulator/VisualLookupDrawer";
 import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
 import { similar } from "@/lib/ai/service";
+import { ensureExplanation, EXPLANATION_READY_EVENT } from "@/lib/ai/explanationQueue";
 import { DEMO_BLOCK } from "@/lib/data/demoBlock";
 import { DEMO_BLOCKS } from "@/lib/data/demoBlocks";
 import { Markdown } from "@/components/ui/Markdown";
@@ -320,6 +321,17 @@ export function ExamView() {
       openSettings();
       return;
     }
+    if (q.explanationStatus === "pending") {
+      // generated question whose background explanation failed: run it again now
+      setExplainState({ busy: true });
+      const cleared: Question = { ...q, explanationError: undefined };
+      await putOne("questions", cleared);
+      setQuestions((qs) => qs.map((x) => (x.id === q.id ? cleared : x)));
+      const updated = await ensureExplanation(q.id);
+      if (updated) setQuestions((qs) => qs.map((x) => (x.id === updated.id ? updated : x)));
+      setExplainState({ busy: false, ...(updated?.explanationError ? { error: updated.explanationError } : {}) });
+      return;
+    }
     setExplainState({ busy: true });
     try {
       const { explanation, keyNote } = await explainImported(q);
@@ -331,6 +343,20 @@ export function ExamView() {
       setExplainState({ busy: false, error: (e as Error).message });
     }
   };
+
+  // Question-first blocks: explanations arrive in the background. Pick them up as they're saved, and move the
+  // question on screen to the front of the queue (or start it, if the app was closed while it was pending).
+  useEffect(() => {
+    const onReady = (e: Event) => {
+      const updated = (e as CustomEvent<Question>).detail;
+      if (updated?.id) setQuestions((qs) => (qs.some((x) => x.id === updated.id) ? qs.map((x) => (x.id === updated.id ? { ...x, ...updated } : x)) : qs));
+    };
+    window.addEventListener(EXPLANATION_READY_EVENT, onReady);
+    return () => window.removeEventListener(EXPLANATION_READY_EVENT, onReady);
+  }, []);
+  useEffect(() => {
+    if (q?.explanationStatus === "pending" && !q.explanationError) void ensureExplanation(q.id);
+  }, [q?.id, q?.explanationStatus, q?.explanationError]);
 
   const attachFigureToQuestion = async (img: QuestionImage) => {
     if (!q) return;

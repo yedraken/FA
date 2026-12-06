@@ -2,7 +2,7 @@
 
 import type { BlockSettings, Exam, ExtractedFact, FlashcardTier, MediaItem, Question } from "../types";
 import { allocateSlots } from "./blueprint";
-import { activeAiConfig, tutorAiConfig } from "./client";
+import { activeAiConfig, helperAiConfig, tutorAiConfig } from "./client";
 import {
   buildDirectPlans,
   runBlueprint,
@@ -55,7 +55,7 @@ export async function testConnection(cfg: AiConfig): Promise<{ ok: boolean; ms: 
 }
 
 export function extractionChunkSize(): number {
-  const cfg = activeAiConfig();
+  const cfg = helperAiConfig();
   return effectiveMaxOutput(PROVIDERS[cfg.provider], cfg.model) < 12000 ? 4000 : 6000;
 }
 
@@ -64,7 +64,7 @@ export function extract(
   exam: Exam = "step1",
   signal?: AbortSignal,
 ): Promise<ExtractionResult> {
-  return runExtraction(activeAiConfig(), input, exam, signal);
+  return runExtraction(helperAiConfig(), input, exam, signal);
 }
 
 export function topicPlan(topic: string, exam: Exam, discipline?: string, signal?: AbortSignal): Promise<ExtractionResult> {

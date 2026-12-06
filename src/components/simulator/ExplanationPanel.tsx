@@ -50,7 +50,8 @@ export function ExplanationPanel({
   const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId);
   const ex = q.explanation;
   const imported = isImported(q);
-  const hasAiExplanation = !imported || q.explanationStatus === "generated";
+  const pending = q.explanationStatus === "pending";
+  const hasAiExplanation = !pending && (!imported || q.explanationStatus === "generated");
   const qTags = q.tags ?? [];
 
   return (
@@ -106,7 +107,23 @@ export function ExplanationPanel({
             <QuestionFigures images={q.images} show="explanation" />
           </div>
         )}
-        {imported && !hasAiExplanation && onExplain && (
+        {pending && (
+          <div className="flex flex-wrap items-center gap-3 rounded-md border border-dashed border-ex-border px-4 py-3 text-sm" role="status">
+            {q.explanationError ? (
+              <>
+                <span className="flex-1 text-red-600">The explanation couldn&apos;t be written: {q.explanationError}</span>
+                {onExplain && (
+                  <button className="rounded bg-ex-bar px-3 py-1.5 font-semibold text-ex-bar-text disabled:opacity-50" onClick={onExplain} disabled={explainState?.busy}>
+                    {explainState?.busy ? "Writing…" : "Try again"}
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="flex-1 animate-pulse">The explanation is being written — it appears here in a few seconds.</span>
+            )}
+          </div>
+        )}
+        {imported && !hasAiExplanation && !pending && onExplain && (
           <div className="flex flex-wrap items-center gap-3 rounded-md border border-dashed border-ex-border px-4 py-3 text-sm">
             <span className="flex-1">
               {q.sourceExplanation ? "Want the full UWorld-style breakdown (every option, comparison table)?" : "This imported question has no explanation yet."}

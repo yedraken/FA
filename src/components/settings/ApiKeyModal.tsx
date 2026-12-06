@@ -3,10 +3,20 @@
 import { useEffect, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { btn, input } from "@/components/ui/buttons";
-import { configFor, imageReaderProblem, loadAiSettings, saveAiSettings, type AiSettings } from "@/lib/ai/client";
+import { configFor, helperProblem, imageReaderProblem, loadAiSettings, saveAiSettings, type AiSettings } from "@/lib/ai/client";
 import { aiParallelism, getParallelOverride, modelSupportsVision, PROVIDERS, PROVIDER_ORDER, setParallelOverride } from "@/lib/ai/providers";
 
 /** Cheap, fast vision models suggested when a reader provider is picked. */
+const HELPER_DEFAULT_MODEL: Partial<Record<Provider, string>> = {
+  gemini: "gemini-2.5-flash",
+  deepseek: "deepseek-flash",
+  openai: "gpt-5-mini",
+  anthropic: "claude-haiku-5-5",
+  openrouter: "google/gemini-2.5-flash",
+  groq: "llama-3.3-70b-versatile",
+  xai: "grok-3-mini",
+};
+
 const READER_DEFAULT_MODEL: Partial<Record<Provider, string>> = {
   gemini: "gemini-2.5-flash-lite",
   deepseek: "deepseek-flash",
@@ -211,6 +221,81 @@ export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => v
               <p className="text-xs text-app-good">
                 ✓ {PROVIDERS[s.imageReader.provider].label} ({s.imageReader.model || s.models[s.imageReader.provider]}) reads images · {spec.label} ({s.models[p]}) does the rest ·
                 up to {aiParallelism(s.imageReader.provider)} image calls at once.
+              </p>
+            ))}
+        </fieldset>
+
+        <fieldset className="space-y-2 rounded-lg border border-app-border px-3 py-3 text-sm">
+          <legend className="px-1 font-medium">Fast helper model (optional)</legend>
+          <p className="text-xs text-app-muted">
+            A cheaper, faster model for support work: pulling facts out of First Aid pages and writing explanations in the background. Writing the
+            questions and the AI critic always use your main model above.
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium">Helper provider</span>
+              <select
+                className={input}
+                aria-label="Helper provider"
+                value={s.helper?.provider ?? ""}
+                onChange={(e) => {
+                  const hp = e.target.value as Provider;
+                  if (!hp) return update({ helper: undefined });
+                  update({ helper: { provider: hp, model: HELPER_DEFAULT_MODEL[hp] ?? PROVIDERS[hp].models[0] } });
+                }}
+              >
+                <option value="">Off — main model does everything</option>
+                {PROVIDER_ORDER.map((id) => (
+                  <option key={id} value={id}>
+                    {PROVIDERS[id].label}
+                    {configured(id) ? " ●" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {s.helper && (
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium">Helper model</span>
+                <input
+                  className={input}
+                  aria-label="Helper model"
+                  list={`helper-models-${s.helper.provider}`}
+                  value={s.helper.model ?? ""}
+                  placeholder={HELPER_DEFAULT_MODEL[s.helper.provider] ?? "model id"}
+                  onChange={(e) => update({ helper: { ...s.helper!, model: e.target.value.trim() || undefined } })}
+                />
+                <datalist id={`helper-models-${s.helper.provider}`}>
+                  {[HELPER_DEFAULT_MODEL[s.helper.provider], ...PROVIDERS[s.helper.provider].models]
+                    .filter((m, i, a): m is string => !!m && a.indexOf(m) === i)
+                    .map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                </datalist>
+              </label>
+            )}
+          </div>
+          {s.helper && s.helper.provider !== p && s.helper.provider !== s.imageReader?.provider && PROVIDERS[s.helper.provider].keyRequired && (
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium">{PROVIDERS[s.helper.provider].label} API key (for the helper)</span>
+              <input
+                className={input}
+                type={show ? "text" : "password"}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="Helper API key"
+                placeholder={`Paste your ${PROVIDERS[s.helper.provider].label} key — ${PROVIDERS[s.helper.provider].keyHint}`}
+                value={s.keys[s.helper.provider] ?? ""}
+                onChange={(e) => update({ keys: { ...s.keys, [s.helper!.provider]: e.target.value.trim() } })}
+              />
+            </label>
+          )}
+          {s.helper &&
+            (helperProblem(s) ? (
+              <p className="text-xs font-medium text-app-bad">Helper not ready: {helperProblem(s)}. The main model is used until it is.</p>
+            ) : (
+              <p className="text-xs text-app-good">
+                ✓ {PROVIDERS[s.helper.provider].label} ({s.helper.model || s.models[s.helper.provider]}) extracts facts and writes explanations · {spec.label} ({s.models[p]}) writes and
+                checks the questions.
               </p>
             ))}
         </fieldset>

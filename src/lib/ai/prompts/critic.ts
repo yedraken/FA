@@ -31,21 +31,39 @@ Review the item against every rule above and fix it. Check, in order:
 ${exam === "step2ck" ? STEP2_CHECKS : STEP1_CHECKS}
 Also fix every problem listed under "Automated checks".
 
-Return JSON: { "verdict": "pass" | "fixed", "problems": ["short description of each problem you found"], "item": <the complete item in the same shape as the input, corrected> }
-If nothing needed changing, return verdict "pass" and the item unchanged.
+Return ONLY what changes — never re-type unchanged parts:
+{ "verdict": "pass" | "fixed", "problems": ["short description of each problem you found"], "patch": null | { …only the top-level fields you changed… } }
+- Nothing to fix → {"verdict":"pass","problems":[],"patch":null}.
+- Fixing → "patch" holds the corrected top-level fields in full (e.g. the whole "choices" array if any option changed, the whole "stem" if the stem changed, "correctChoiceId" if the key changed). Fields you leave out stay as they are.
+- Allowed patch fields: stem, ehrTabs, arrowHeaders, leadIn, choices, correctChoiceId, preserveOrder, figureSpec, explanation.
+- If you change the options or the key and the item has an explanation, include the corrected "explanation" too.
 ${JSON_ONLY}`;
 }
 
 /** Kept for callers that predate Step 2 CK support. */
 export const CRITIC_SYSTEM = criticSystem("step1");
 
-export function criticPrompt(item: DraftItem, issues: string[], format: string, style: string, task?: PhysicianTask, pivot?: string): string {
+export function criticPrompt(
+  item: DraftItem,
+  issues: string[],
+  format: string,
+  style: string,
+  task?: PhysicianTask,
+  pivot?: string,
+  context?: { hiddenDiagnosis?: string; testedConcept?: string; proof?: string },
+): string {
+  const hasExplanation = !!(item.explanation.walkthrough || item.explanation.choiceBreakdown.length);
+  const shown = hasExplanation ? item : { ...item, explanation: undefined };
   return [
     `Format: ${format}. Style: ${style}.`,
     task ? taskLine(task) : "",
     pivot ? `Required clinical pivot: ${pivot}` : "",
+    context?.hiddenDiagnosis ? `Intended hidden diagnosis: ${context.hiddenDiagnosis}` : "",
+    context?.testedConcept ? `Intended tested concept: ${context.testedConcept}` : "",
+    context?.proof ? `Writer's proof of the key:\n${context.proof}` : "",
+    hasExplanation ? "" : "This item has no explanation yet (it is written later) — review only the question part; skip the explanation checks.",
     issues.length ? `Automated checks found:\n${issues.map((i) => `- ${i}`).join("\n")}` : "Automated checks found no rule violations; review for accuracy and quality.",
-    `Item:\n${JSON.stringify(item, null, 2)}`,
+    `Item:\n${JSON.stringify(shown, null, 1)}`,
   ]
     .filter(Boolean)
     .join("\n\n");

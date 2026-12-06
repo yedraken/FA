@@ -15,8 +15,12 @@ export interface LogEntry {
   detail?: string;
 }
 
+export type LogKind = "import" | "generate" | "extract";
+
 export interface LogRun {
   id: string;
+  /** Which log this run belongs to (older runs without it are imports) */
+  kind?: LogKind;
   title: string;
   startedAt: number;
   endedAt?: number;
@@ -93,8 +97,8 @@ export function useImportLogs(): LogRun[] {
   );
 }
 
-export function clearImportLogs() {
-  runs = [];
+export function clearImportLogs(kind?: LogKind) {
+  runs = kind ? load().filter((r) => (r.kind ?? "import") !== kind) : [];
   persist(true);
   changed();
 }
@@ -120,16 +124,27 @@ function describeCall(r: CallRecord): string {
   return `${r.label} → ${r.provider}/${r.model}${r.routed ? " (image reader)" : ""} · ${r.images ? `${r.images} image(s) + ` : ""}${kb(r.promptChars)} chars in → ${kb(r.outputChars)} out · ${(r.ms / 1000).toFixed(1)}s${r.literal ? " · literal" : ""}${r.ok ? "" : ` · FAILED: ${r.error}`}`;
 }
 
-let active: RunLogger | null = null;
+const active = new Map<LogKind, RunLogger>();
+/** AI calls are attributed to a run by their label prefix. */
+const LABEL_PREFIX: Record<LogKind, string> = { import: "import:", generate: "gen:", extract: "facts:" };
 
-/** Start logging a new import run. Every AI call made while it is active is logged too. */
-export function startImportLog(title: string): RunLogger {
-  active?.end("cancelled", "Replaced by a new run");
+/**
+ * Start logging a new run (an import, or a question-generation run). Every AI call made while it is active, whose
+ * label belongs to that kind, is logged too. A new run replaces a running one of the same kind only.
+ */
+export function startImportLog(title: string, kind: LogKind = "import"): RunLogger {
+  active.get(kind)?.end("cancelled", "Replaced by a new run");
   const t0 = Date.now();
-  const run: LogRun = { id: `log_${t0.toString(36)}`, title, startedAt: t0, entries: [], aiCalls: 0, aiMs: 0, aiChars: 0 };
+  const run: LogRun = { id: `log_${t0.toString(36)}_${kind}`, kind, title, startedAt: t0, entries: [], aiCalls: 0, aiMs: 0, aiChars: 0 };
   const list = load();
   list.unshift(run);
-  if (list.length > MAX_RUNS) list.length = MAX_RUNS;
+  // keep the newest MAX_RUNS of each kind
+  const counts: Record<string, number> = {};
+  for (let i = 0; i < list.length; i++) {
+    const k = list[i].kind ?? "import";
+    counts[k] = (counts[k] ?? 0) + 1;
+    if (counts[k] > MAX_RUNS) list.splice(i--, 1);
+  }
   let ended = false;
   const add = (level: LogLevel, msg: string, detail?: unknown) => {
     if (ended) return;
@@ -142,6 +157,7 @@ export function startImportLog(title: string): RunLogger {
     changed();
   };
   const unsubscribe = addCallObserver((r) => {
+    if (!r.label.startsWith(LABEL_PREFIX[kind])) return;
     run.aiCalls++;
     run.aiMs += r.ms;
     run.aiChars += r.outputChars;
@@ -162,12 +178,12 @@ export function startImportLog(title: string): RunLogger {
       run.endedAt = Date.now();
       run.outcome = outcome;
       run.summary = summary;
-      if (active === logger) active = null;
+      if (active.get(kind) === logger) active.delete(kind);
       persist(true);
       changed();
     },
   };
-  active = logger;
+  active.set(kind, logger);
   add("step", `Started: ${title}`);
   return logger;
 }
@@ -176,7 +192,7 @@ export function startImportLog(title: string): RunLogger {
 export function formatImportLog(run: LogRun): string {
   const ts = (ms: number) => `+${(ms / 1000).toFixed(1).padStart(6)}s`;
   const head = [
-    `USMLE QBank Studio — import log`,
+    `USMLE QBank Studio — ${run.kind === "generate" ? "question generation" : run.kind === "extract" ? "fact extraction" : "import"} log`,
     `${run.title}`,
     `Started ${new Date(run.startedAt).toLocaleString()}${run.endedAt ? ` · took ${((run.endedAt - run.startedAt) / 1000).toFixed(1)}s` : " · still running"}${run.outcome ? ` · ${run.outcome}` : ""}`,
     `AI calls: ${run.aiCalls} · ${(run.aiMs / 1000).toFixed(1)}s of AI time · ${run.aiChars} chars returned`,

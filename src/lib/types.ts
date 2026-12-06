@@ -202,8 +202,15 @@ export interface Question {
   images?: QuestionImage[];
   /** The source's own explanation, verbatim (e.g. UWorld) */
   sourceExplanation?: string;
-  /** none = imported without explanation (AI one can be written on demand) */
-  explanationStatus?: "generated" | "official" | "none";
+  /**
+   * none = imported without explanation (AI one can be written on demand);
+   * pending = generated question whose explanation is still being written in the background.
+   */
+  explanationStatus?: "generated" | "official" | "none" | "pending";
+  /** What the background explanation writer needs (removed once the explanation is written) */
+  explanationBrief?: { testedConcept?: string; hiddenDiagnosis?: string; proof?: string; factTitle?: string; fact?: string; task?: string };
+  /** Last error from the background explanation writer */
+  explanationError?: string;
   /** Set when the AI explanation writer thinks the imported key may be wrong (key is never changed) */
   keyNote?: string;
   /** User-defined and auto-imported tags for topic filtering and custom block building */

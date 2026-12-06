@@ -37,7 +37,66 @@ export function allocateSlots(
   settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "formats" | "exam" | "step2">,
   seed = Date.now(),
 ): BlueprintSlot[] {
-  return settings.exam === "step2ck" ? allocateStep2(facts, settings, seed) : allocateStep1(facts, settings, seed);
+  const slots = settings.exam === "step2ck" ? allocateStep2(facts, settings, seed) : allocateStep1(facts, settings, seed);
+  return addVariety(slots, mulberry32(seed ^ 0x5bd1e995), settings.exam === "step2ck");
+}
+
+// ---------- Variety (no AI) ----------
+// A soft patient/setting suggestion per slot so a block doesn't open every stem the same way, and a distinct
+// lead-in angle whenever one fact is used more than once.
+
+const PATIENTS = [
+  "a newborn or infant brought in by a parent",
+  "a toddler or school-age child brought to the pediatric clinic",
+  "an adolescent seen at a school or sports physical",
+  "a woman in her 20s at an outpatient clinic",
+  "a man in his 30s in the emergency department",
+  "a pregnant woman at a prenatal visit",
+  "a woman in her 40s referred to a specialist",
+  "a man in his 50s with a long-term condition at a follow-up visit",
+  "a woman in her 60s admitted to the hospital",
+  "a man in his 70s brought from a nursing facility",
+  "a patient at a rural clinic or after recent travel",
+  "a hospitalised patient on day 3 after surgery or a procedure",
+];
+
+const ANGLES_STEP1 = [
+  "the underlying mechanism at the molecular or cellular level",
+  "the most likely finding (lab, histology, imaging or physical sign)",
+  "the treatment or the drug's mechanism of action",
+  "an adverse effect, complication or contraindication",
+  "the cause, risk factor, organism or genetics (inheritance / embryologic origin)",
+  "a physiological consequence or compensation (perturbation)",
+];
+
+const ANGLES_STEP2 = [
+  "the most likely diagnosis among close mimics",
+  "the best initial or most accurate test",
+  "the most appropriate next step in management now",
+  "a complication or what would change the management",
+  "prevention, screening or counselling",
+];
+
+export function addVariety<T extends BlueprintSlot>(slots: T[], rnd: () => number, step2 = false): T[] {
+  const patients = shuffle(PATIENTS, rnd);
+  const angles = step2 ? ANGLES_STEP2 : ANGLES_STEP1;
+  // Step 2 CK slots already differ by physician task, so a repeat only counts within the same task.
+  const keyOf = (sl: BlueprintSlot) => (step2 ? `${sl.factId}|${sl.task ?? ""}` : sl.factId);
+  const perKey = new Map<string, number>();
+  for (const sl of slots) perKey.set(keyOf(sl), (perKey.get(keyOf(sl)) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  const start = new Map<string, number>();
+  return slots.map((sl, i) => {
+    const out: T = { ...sl, patientHint: patients[i % patients.length] };
+    const key = keyOf(sl);
+    if ((perKey.get(key) ?? 0) > 1) {
+      if (!start.has(key)) start.set(key, Math.floor(rnd() * angles.length));
+      const k = seen.get(key) ?? 0;
+      seen.set(key, k + 1);
+      out.angle = angles[(start.get(key)! + k) % angles.length];
+    }
+    return out;
+  });
 }
 
 function allocateStep1(

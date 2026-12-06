@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { btn } from "@/components/ui/buttons";
-import { clearImportLogs, formatImportLog, useImportLogs, type LogLevel } from "@/lib/import/importLog";
+import { clearImportLogs, formatImportLog, useImportLogs, type LogKind, type LogLevel } from "@/lib/import/importLog";
 
 const LEVEL_STYLE: Record<LogLevel, string> = {
   step: "text-app-text font-medium",
@@ -15,8 +15,11 @@ const LEVEL_STYLE: Record<LogLevel, string> = {
 const LEVEL_TAG: Record<LogLevel, string> = { step: "STEP", info: "info", decision: "DECIDE", ai: "AI", warn: "WARN", error: "ERROR" };
 
 /** Collapsible, live view of the import log with copy / download and the last few runs. */
-export function ImportLogPanel({ running }: { running: boolean }) {
-  const runs = useImportLogs();
+export function ImportLogPanel({ running, kinds = ["import"], title = "Import log" }: { running: boolean; kinds?: LogKind[]; title?: string }) {
+  const allRuns = useImportLogs();
+  const kindKey = kinds.join(",");
+  const runs = useMemo(() => allRuns.filter((r) => kindKey.split(",").includes(r.kind ?? "import")), [allRuns, kindKey]);
+  const kind = kinds[0];
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState(0);
   const [filter, setFilter] = useState<"all" | "ai" | "problems">("all");
@@ -47,7 +50,7 @@ export function ImportLogPanel({ running }: { running: boolean }) {
     const blob = new Blob([formatImportLog(run)], { type: "text/plain" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `import-log-${new Date(run.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, "-")}.txt`;
+    a.download = `${kind}-log-${new Date(run.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, "-")}.txt`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
@@ -55,7 +58,7 @@ export function ImportLogPanel({ running }: { running: boolean }) {
   return (
     <details className="w-full rounded-lg border border-app-border text-sm" open={open} onToggle={(e: { currentTarget: HTMLDetailsElement }) => setOpen(e.currentTarget.open)}>
       <summary className="cursor-pointer select-none px-3 py-2 font-medium">
-        Import log
+        {title}
         {run && (
           <span className="ml-2 text-xs font-normal text-app-muted">
             {run.outcome ? run.outcome : "running…"} · {run.entries.length} entries · {run.aiCalls} AI call(s)
@@ -106,7 +109,7 @@ export function ImportLogPanel({ running }: { running: boolean }) {
               <button type="button" className={btn.ghost} onClick={download}>
                 Download .txt
               </button>
-              <button type="button" className={btn.ghost} onClick={() => clearImportLogs()} disabled={running}>
+              <button type="button" className={btn.ghost} onClick={() => kinds.forEach((k) => clearImportLogs(k))} disabled={running}>
                 Clear
               </button>
             </span>

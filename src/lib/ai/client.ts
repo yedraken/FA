@@ -16,6 +16,11 @@ export interface AiSettings {
    * different provider from the main one — e.g. Gemini Flash-Lite reads, DeepSeek writes. Uses that provider's saved key.
    */
   imageReader?: { provider: Provider; model?: string };
+  /**
+   * Optional cheaper/faster model for support work: pulling facts out of First Aid pages and writing explanations
+   * in the background. Question writing and the critic always use the main model.
+   */
+  helper?: { provider: Provider; model?: string };
 }
 
 const KEY = "fa-qbank:ai-settings";
@@ -48,6 +53,7 @@ export function loadAiSettings(): AiSettings {
     baseUrls: { ...(parsed.baseUrls ?? {}) },
     tutorModel: parsed.tutorModel || undefined,
     imageReader: parsed.imageReader?.provider && PROVIDERS[parsed.imageReader.provider] ? parsed.imageReader : undefined,
+    helper: parsed.helper?.provider && PROVIDERS[parsed.helper.provider] ? parsed.helper : undefined,
   };
   cacheRaw = raw;
   return cache;
@@ -144,6 +150,26 @@ export function imageParallelism(): number {
 /** True when something can read images (screenshots, Vision mode, figure labelling, page reading). */
 export function activeVision(): boolean {
   return !!imageAiConfig();
+}
+
+/** Why the chosen helper model can't be used, or null when it is ready / not set. */
+export function helperProblem(s: AiSettings = loadAiSettings()): string | null {
+  const h = s.helper;
+  if (!h) return null;
+  const spec = PROVIDERS[h.provider];
+  const model = h.model || s.models[h.provider];
+  if (!spec) return "unknown provider";
+  if (spec.keyRequired && !s.keys[h.provider]) return `add a ${spec.label} API key`;
+  if (h.provider === "custom" && !s.baseUrls.custom) return "set the custom endpoint URL";
+  if (!model) return "pick a model";
+  return null;
+}
+
+/** Model for support work (fact extraction, background explanations): the helper if set and ready, else the main model. */
+export function helperAiConfig(s: AiSettings = loadAiSettings()): AiConfig {
+  const h = s.helper;
+  if (h && !helperProblem(s)) return configFor(s, h.provider, h.model || s.models[h.provider]);
+  return activeAiConfig(s);
 }
 
 // Every request carrying images goes to the image reader when one is set.

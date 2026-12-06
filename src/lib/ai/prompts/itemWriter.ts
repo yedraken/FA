@@ -33,10 +33,10 @@ export const FORMAT_SPECS: Record<ItemFormat, string> = {
 const STEP2_EHR =
   'Modern Step 2 CK tabbed chart: leave "stem" as one short orienting sentence and put the case in "ehrTabs" — e.g. "ED Triage / H&P" (text), "Vital Sign Trend" (table with 2–4 timed rows that shows the trajectory), "Labs & Imaging" (table with units, no flags; imaging as text), "Home Medications" (text). 3–4 tabs.';
 
-function styleSpec(exam: Exam | undefined, style: ItemStyle): string {
+export function styleSpec(exam: Exam | undefined, style: ItemStyle): string {
   return exam === "step2ck" ? STEP2_STYLE_SPECS[style] : STYLE_SPECS[style];
 }
-function formatSpec(exam: Exam | undefined, format: ItemFormat): string {
+export function formatSpec(exam: Exam | undefined, format: ItemFormat): string {
   return exam === "step2ck" && format === "ehr" ? STEP2_EHR : FORMAT_SPECS[format];
 }
 
@@ -119,7 +119,7 @@ export function itemWriterSystem(exam: Exam | undefined): string {
 }
 
 
-const GRAPH_SPEC_GUIDE = `Optional visual exhibit ("figureSpec"): ONLY include "figureSpec" when a quantitative plot, hemodynamic loop, ECG, action potential, autonomic tracing, compliance/spirogram, JVP, PK curve, or pedigree genuinely makes the item stronger (omit entirely otherwise, or when an exhibit is already attached). Keep it tiny — use one of these parametric shapes:
+export const GRAPH_SPEC_GUIDE = `Optional visual exhibit ("figureSpec"): ONLY include "figureSpec" when a quantitative plot, hemodynamic loop, ECG, action potential, autonomic tracing, compliance/spirogram, JVP, PK curve, or pedigree genuinely makes the item stronger (omit entirely otherwise, or when an exhibit is already attached). Keep it tiny — use one of these parametric shapes:
 - {"kind":"xy_curves","caption":"...","xLabel":"...","yLabel":"...","xRange":[min,max],"yRange":[min,max],"logX":false,"series":[{"label":"A","fn":"sigmoid|michaelis|lineweaver|starling|linear","params":{"yMax":100,"k50":27},"dashed":false}]}
 - {"kind":"pv_loop","caption":"Left ventricular pressure-volume loop","showEspvr":true,"labelValveEvents":false,"loops":[{"label":"Baseline","preset":"normal","dashed":true},{"label":"Patient","preset":"increased_afterload|decreased_contractility|aortic_stenosis|aortic_regurgitation|mitral_regurgitation|mitral_stenosis|increased_preload|increased_contractility"}]}
 - {"kind":"flow_volume","caption":"Spirometry flow-volume loop","pattern":"obstructive|restrictive|fixed_upper_airway|variable_extrathoracic|variable_intrathoracic","showNormalRef":true}

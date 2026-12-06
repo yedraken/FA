@@ -354,7 +354,9 @@ async function callAnthropic(cfg: AiConfig, spec: ProviderSpec, o: CallOptions):
     {
       model: cfg.model,
       max_tokens: Math.min(o.maxTokens ?? 16000, maxCap),
-      system: o.system,
+      // Long, repeated system prompts (the NBME rules sent with every question) are cached by Anthropic: later calls
+      // read them at a fraction of the cost and latency. Short prompts are below the cache minimum, so sent plain.
+      system: o.system.length > 4000 ? [{ type: "text", text: o.system, cache_control: { type: "ephemeral" } }] : o.system,
       messages,
       ...(o.literal && !rejectsTemperature(cfg) ? { temperature: 0 } : {}),
     },

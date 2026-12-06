@@ -180,6 +180,10 @@ export interface BlueprintSlot {
   syntheticFact?: ExtractedFact;
   /** Flip-the-pivot drills: the one variable that changes */
   pivot?: string;
+  /** What the lead-in should target, so two slots on one fact test different angles (assigned by the app) */
+  angle?: string;
+  /** Soft patient/setting suggestion so a block doesn't start every stem the same way (assigned by the app) */
+  patientHint?: string;
 }
 
 export interface BlueprintPlan extends BlueprintSlot {

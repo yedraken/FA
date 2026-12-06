@@ -269,6 +269,7 @@ Return ONLY JSON: {"showsTopic":true,"revealsAnswer":false,"cleanExhibit":true,"
     maxTokens: 300,
     reasoningEffort: "low",
     timeoutMs: 60_000,
+    label: `gen:exhibit-check ${media.title.slice(0, 40)}`,
   });
   const showsTopic = raw.showsTopic === true;
   const revealsAnswer = raw.revealsAnswer === true;

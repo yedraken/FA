@@ -9,10 +9,11 @@ import { uid } from "../util/id";
 import { aiParallelism, callJson, callModel, imageRouteFor, ProviderError, type ImagePart } from "./providers";
 import { IMAGE_READER_SYSTEM, imageReaderPrompt } from "./prompts/imageReader";
 import { EXTRACTOR_SYSTEM, extractorPrompt } from "./prompts/extractor";
-import { blueprintPrompt, blueprintSystem, itemWriterPrompt, itemWriterSystem } from "./prompts/itemWriter";
+import { blueprintPrompt, blueprintSystem, formatSpec, styleSpec } from "./prompts/itemWriter";
+import { coreWriterPrompt, coreWriterSystem, explanationWriterPrompt, explanationWriterSystem } from "./prompts/coreWriter";
 import { criticPrompt, criticSystem } from "./prompts/critic";
 import { STEP2_EXTRACTOR_SYSTEM, setWriterSystem, taskLine, topicPlannerPrompt, topicPlannerSystem } from "./prompts/step2Prompts";
-import { checkItem, sortAndRelabel, type DraftItem } from "./quality";
+import { checkItem, explanationProblems, forbiddenTerms, sortAndRelabel, type DraftItem } from "./quality";
 import {
   coerceSystem,
   mergeFacts,
@@ -65,6 +66,7 @@ export async function transcribeWithImageReader(
       reasoningEffort: "low",
       timeoutMs: 120_000,
       signal,
+      label: `facts:read-images ${label ?? ""}`.trim(),
     }),
   );
   return parts.map((t) => t.trim()).join("\n\n");
@@ -98,6 +100,7 @@ export async function runExtraction(
       reasoningEffort: "low",
       timeoutMs: 150_000,
       signal,
+      label: `facts:extract ${input.chunkLabel ?? ""}`.trim(),
     });
     return normalizeExtraction(raw, exam);
   } catch (e) {
@@ -130,6 +133,7 @@ export async function runTopicPlan(cfg: AiConfig, topic: string, exam: Exam, dis
     thinkingBudget: 1024,
     reasoningEffort: "low",
     signal,
+    label: "facts:topic-plan",
   });
   const out = normalizeExtraction(raw, exam);
   return { ...out, facts: out.facts.map((f) => ({ ...f, sourceLabel: "Topic mode" })) };
@@ -188,6 +192,7 @@ export async function runBlueprint(
         thinkingBudget: 1024,
         reasoningEffort: "low",
         signal,
+        label: `gen:blueprint ${batch.length} slot(s)`,
         onStatus: (m) => opts?.onStatus?.(`Blueprint ${batchIdx + 1}/${totalBatches}: ${m}`),
       });
       return normalizeBlueprint(raw, batch);
@@ -203,7 +208,7 @@ export async function runBlueprint(
     }
   };
 
-  const results = await mapLimit(batches, 3, async (batch, idx) => {
+  const results = await mapLimit(batches, Math.max(1, Math.min(3, aiParallelism(cfg.provider))), async (batch, idx) => {
     const planned = await planBatch(batch, idx);
     doneBatches += 1;
     opts?.onStatus?.(`Blueprint batch ${doneBatches}/${totalBatches} ready (${planned.length} slot${planned.length === 1 ? "" : "s"})`);
@@ -279,42 +284,89 @@ function finalize(
   };
 }
 
-async function critique(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, hard: string[], signal?: AbortSignal): Promise<{ item?: DraftItem; verdict?: string }> {
+/** Merges a critic patch (only the changed top-level fields) into the draft and re-validates it. */
+export function applyCriticPatch(draft: DraftItem, patch: unknown, format: ItemFormat): DraftItem | null {
+  if (!patch || typeof patch !== "object") return null;
+  const allowed = ["stem", "ehrTabs", "arrowHeaders", "leadIn", "choices", "correctChoiceId", "preserveOrder", "figureSpec", "explanation"];
+  const p = patch as Record<string, unknown>;
+  const keys = Object.keys(p).filter((k) => allowed.includes(k));
+  if (!keys.length) return null;
+  const base = JSON.parse(JSON.stringify(draft)) as Record<string, unknown>;
+  for (const k of keys) {
+    if (k === "explanation" && p.explanation && typeof p.explanation === "object") base.explanation = { ...(base.explanation as object), ...(p.explanation as object) };
+    else base[k] = p[k];
+  }
+  const merged = normalizeDraftItem(base, format);
+  return { ...merged, meta: draft.meta, figureSpec: merged.figureSpec ?? draft.figureSpec };
+}
+
+async function critique(
+  cfg: AiConfig,
+  draft: DraftItem,
+  plan: BlueprintPlan,
+  hard: string[],
+  signal?: AbortSignal,
+  context?: { proof?: string },
+): Promise<{ item?: DraftItem; verdict?: string; problems?: string[] }> {
   try {
-    const reviewed = await callJson<{ verdict?: string; item?: unknown }>(cfg, {
+    const reviewed = await callJson<{ verdict?: string; problems?: unknown; patch?: unknown; item?: unknown }>(cfg, {
       system: criticSystem(plan.exam),
-      prompt: criticPrompt(draft, hard, plan.format, plan.style, plan.task, plan.pivot),
-      maxTokens: 16000,
+      prompt: criticPrompt(draft, hard, plan.format, plan.style, plan.task, plan.pivot, {
+        hiddenDiagnosis: plan.hiddenDiagnosis,
+        testedConcept: plan.testedConcept,
+        proof: context?.proof,
+      }),
+      maxTokens: 8000,
       thinkingBudget: 1024,
       reasoningEffort: "low",
       signal,
+      label: "gen:critic",
     });
-    if (!reviewed.item) return {};
-    const item = normalizeDraftItem(reviewed.item, plan.format);
-    return {
-      item: {
-        ...item,
-        meta: item.meta?.discipline || item.meta?.system ? item.meta : draft.meta,
-        figureSpec: item.figureSpec ?? draft.figureSpec,
-      },
-      verdict: reviewed.verdict,
-    };
+    const problems = Array.isArray(reviewed.problems) ? reviewed.problems.map(String).filter(Boolean) : [];
+    if (reviewed.patch) {
+      const item = applyCriticPatch(draft, reviewed.patch, plan.format);
+      return { item: item ?? undefined, verdict: reviewed.verdict, problems };
+    }
+    if (reviewed.item) {
+      // older full-item answer
+      const item = normalizeDraftItem(reviewed.item, plan.format);
+      return { item: { ...item, meta: item.meta?.discipline || item.meta?.system ? item.meta : draft.meta, figureSpec: item.figureSpec ?? draft.figureSpec }, verdict: reviewed.verdict, problems };
+    }
+    return { verdict: reviewed.verdict ?? "pass", problems };
   } catch (e) {
     if (signal?.aborted || (e as Error)?.name === "AbortError") throw e;
     return {}; // Critic failure is non-fatal: keep the draft and surface its flags.
   }
 }
 
-/** Automated checks → (critic review / repair) for a single draft. */
-async function gate(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, llmReview: boolean, signal?: AbortSignal): Promise<{ draft: DraftItem; flags: string[]; repaired: boolean }> {
-  const checkOpts = { format: plan.format, style: plan.style, forbidden: plan.forbiddenBuzzwords, exam: plan.exam, task: plan.task };
+export interface GateResult {
+  draft: DraftItem;
+  flags: string[];
+  repaired: boolean;
+  criticRan: boolean;
+  criticProblems: string[];
+}
+
+/** Automated checks → (critic review / repair) for a single draft. The critic's fix is kept only if not worse. */
+async function gate(
+  cfg: AiConfig,
+  draft: DraftItem,
+  plan: BlueprintPlan,
+  llmReview: boolean,
+  signal?: AbortSignal,
+  opts: { core?: boolean; proof?: string } = {},
+): Promise<GateResult> {
+  const checkOpts = { format: plan.format, style: plan.style, forbidden: forbiddenTerms(plan), exam: plan.exam, task: plan.task, skipExplanation: opts.core };
   let report = checkItem(draft, checkOpts);
   let repaired = false;
+  let criticRan = false;
+  let criticProblems: string[] = [];
   if (report.hard.length || llmReview) {
-    const { item, verdict } = await critique(cfg, draft, plan, report.hard, signal);
+    criticRan = true;
+    const { item, verdict, problems } = await critique(cfg, draft, plan, report.hard, signal, { proof: opts.proof });
+    criticProblems = problems ?? [];
     if (item) {
       const candidateReport = checkItem(item, checkOpts);
-      // Keep the repair only if it did not make things worse.
       if (candidateReport.hard.length <= report.hard.length) {
         repaired = verdict !== "pass";
         draft = item;
@@ -322,29 +374,144 @@ async function gate(cfg: AiConfig, draft: DraftItem, plan: BlueprintPlan, llmRev
       }
     }
   }
-  return { draft, flags: [...report.hard.map((h) => `⚠ ${h}`), ...report.soft], repaired };
+  return { draft, flags: [...report.hard.map((h) => `⚠ ${h}`), ...report.soft], repaired, criticRan, criticProblems };
 }
 
-/** Stage 3 + 4 for one blueprint slot. Linked sets return 2–3 questions. */
-export async function writeItem(
+/** The plan the writer put first in its reply, merged over the slot's plan (the app's slot fields win). */
+export function mergeInlinePlan(plan: BlueprintPlan, raw: unknown): BlueprintPlan {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const p = r.plan && typeof r.plan === "object" ? (r.plan as Record<string, unknown>) : {};
+  const s = (x: unknown) => (typeof x === "string" ? x.trim() : "");
+  const words = Array.isArray(p.forbiddenBuzzwords) ? p.forbiddenBuzzwords.map(s).filter(Boolean) : [];
+  const iq = s(p.imageQuery);
+  return {
+    ...plan,
+    testedConcept: s(p.testedConcept) || plan.testedConcept,
+    hiddenDiagnosis: s(p.hiddenDiagnosis) || plan.hiddenDiagnosis,
+    clinicalDisguise: s(p.clinicalDisguise) || plan.clinicalDisguise,
+    forbiddenBuzzwords: [...new Set([...plan.forbiddenBuzzwords, ...words])].slice(0, 30),
+    answerCategory: s(p.answerCategory) || plan.answerCategory,
+    ...(iq && !/^(null|none)$/i.test(iq) ? { imageQuery: iq.slice(0, 80) } : {}),
+  };
+}
+
+export interface CoreWritten {
+  question: Omit<Question, "blockId">;
+  plan: BlueprintPlan;
+  gate: GateResult;
+}
+
+/**
+ * Question-first: one call writes the inline plan + the playable item + a proof; the gate checks it (critic answers
+ * with a small patch); the question is finalised with its explanation marked "pending".
+ */
+export async function writeCoreItem(
   cfg: AiConfig,
   plan: BlueprintPlan,
   fact: ExtractedFact,
   opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void },
-): Promise<WrittenItem> {
-  if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
+): Promise<CoreWritten> {
   const allowGraphs = opts.allowGraphs ?? true;
   const raw = await callJson<unknown>(cfg, {
-    system: itemWriterSystem(plan.exam),
-    prompt: itemWriterPrompt(plan, fact, { attachedMedia: opts.attachedMedia, allowGraphs }),
-    maxTokens: 16000,
-    thinkingBudget: 2048,
+    system: coreWriterSystem(plan.exam),
+    prompt: coreWriterPrompt(plan, fact, { style: styleSpec(plan.exam, plan.style), format: formatSpec(plan.exam, plan.format) }, { attachedMedia: opts.attachedMedia, allowGraphs }),
+    maxTokens: 8000,
+    thinkingBudget: 1024,
     reasoningEffort: "medium",
     signal: opts.signal,
     onStatus: opts.onStatus,
+    label: `gen:write slot ${plan.slot}`,
   });
-  const g = await gate(cfg, normalizeDraftItem(raw, plan.format), plan, opts.llmReview, opts.signal);
-  return { questions: [finalize(g.draft, plan, fact, g.flags, opts.attachedMedia, allowGraphs)], repaired: g.repaired };
+  const fullPlan = mergeInlinePlan(plan, raw);
+  const proof = typeof (raw as Record<string, unknown>)?.proof === "string" ? String((raw as Record<string, unknown>).proof).slice(0, 2000) : undefined;
+  opts.onStatus?.("Checking…");
+  const g = await gate(cfg, normalizeDraftItem(raw, plan.format), fullPlan, opts.llmReview, opts.signal, { core: true, proof });
+  const q = finalize(g.draft, fullPlan, fact, g.flags, opts.attachedMedia, allowGraphs);
+  const step2 = fullPlan.exam === "step2ck";
+  return {
+    plan: fullPlan,
+    gate: g,
+    question: {
+      ...q,
+      explanation: { walkthrough: "", comparisonTable: "", choiceBreakdown: [], educationalObjective: "", faFactTag: fullPlan.testedConcept || fact.title },
+      explanationStatus: "pending",
+      explanationBrief: {
+        testedConcept: fullPlan.testedConcept,
+        hiddenDiagnosis: fullPlan.hiddenDiagnosis,
+        proof,
+        factTitle: fact.title,
+        fact: fact.fact.slice(0, 1200),
+        ...(step2 && fullPlan.task ? { task: fullPlan.task } : {}),
+      },
+    },
+  };
+}
+
+/**
+ * Writes the explanation for a finished question (options already sorted and lettered). Checks that every option is
+ * covered; one retry if not. Returns the updated question (status "generated").
+ */
+export async function writeExplanationFor(
+  cfg: AiConfig,
+  q: Question | Omit<Question, "blockId">,
+  signal?: AbortSignal,
+): Promise<{ explanation: Question["explanation"]; problems: string[]; keyConcern?: string }> {
+  const exam = examOf(q as Question);
+  const stemText = q.stem || q.ehrTabs?.map((t) => `${t.label}:\n${t.text ?? (t.table ?? []).map((r) => r.join(" | ")).join("\n")}`).join("\n\n") || "";
+  let last: { explanation: Question["explanation"]; problems: string[]; keyConcern?: string } | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const raw: Record<string, unknown> = await callJson<Record<string, unknown>>(cfg, {
+      system: explanationWriterSystem(exam),
+      prompt:
+        explanationWriterPrompt({
+          stem: stemText,
+          leadIn: q.leadIn,
+          choices: q.choices,
+          arrowHeaders: q.arrowHeaders,
+          correctChoiceId: q.correctChoiceId,
+          brief: q.explanationBrief,
+        }) + (attempt && last ? `\n\nYour previous answer had problems: ${last.problems.join(" ")} Fix them.` : ""),
+      maxTokens: 8000,
+      thinkingBudget: 512,
+      reasoningEffort: "low",
+      timeoutMs: 120_000,
+      signal,
+      label: `gen:explain ${q.id}`,
+    });
+    const asItem = normalizeDraftItem({ leadIn: q.leadIn, choices: q.choices, correctChoiceId: q.correctChoiceId, explanation: raw }, q.format);
+    const ex = { ...asItem.explanation, faFactTag: asItem.explanation.faFactTag || q.explanation.faFactTag };
+    const problems = explanationProblems(ex, q.choices.map((c) => c.id));
+    const concern: string | undefined = typeof raw.keyConcern === "string" && raw.keyConcern.trim() ? raw.keyConcern.trim() : undefined;
+    last = { explanation: ex, problems, keyConcern: concern };
+    if (!problems.length) break;
+  }
+  return last!;
+}
+
+/** Stage 3 + 4 for one blueprint slot (question + explanation in one go). Linked sets return 2–3 questions. */
+export async function writeItem(
+  cfg: AiConfig,
+  plan: BlueprintPlan,
+  fact: ExtractedFact,
+  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void; explanationCfg?: AiConfig },
+): Promise<WrittenItem> {
+  if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
+  const core = await writeCoreItem(cfg, plan, fact, opts);
+  opts.onStatus?.("Writing the explanation…");
+  const ex = await writeExplanationFor(opts.explanationCfg ?? cfg, core.question, opts.signal);
+  const { explanationBrief: _b, ...rest } = core.question;
+  void _b;
+  return {
+    questions: [
+      {
+        ...rest,
+        explanation: ex.explanation,
+        explanationStatus: "generated",
+        qualityFlags: [...(rest.qualityFlags ?? []), ...ex.problems.map((p) => `⚠ ${p}`), ...(ex.keyConcern ? [`⚠ Explanation writer questions the key: ${ex.keyConcern}`] : [])],
+      },
+    ],
+    repaired: core.gate.repaired,
+  };
 }
 
 async function writeSet(
@@ -369,6 +536,7 @@ async function writeSet(
     reasoningEffort: "medium",
     signal: opts.signal,
     onStatus: opts.onStatus,
+    label: `gen:linked-set slot ${plan.slot}`,
   });
   const set = normalizeDraftSet(raw);
   const setId = uid("set");
@@ -448,7 +616,7 @@ export async function runSimilar(
   const plans = await runBlueprint(cfg, slots, [fact], notes, opts.signal);
   const items: WrittenItem[] = [];
   const errors: string[] = [];
-  await mapLimit(plans, 2, async (plan) => {
+  await mapLimit(plans, Math.max(1, Math.min(4, aiParallelism(cfg.provider))), async (plan) => {
     try {
       const w = await writeItem(cfg, plan, slotFact(plan, [fact]) ?? fact, { llmReview: opts.llmReview, signal: opts.signal });
       items.push(w);
