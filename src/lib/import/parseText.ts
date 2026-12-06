@@ -2,6 +2,7 @@
 // Splits numbered questions, A–J options, answers and explanations, and strips page furniture.
 
 import { LETTERS } from "../util/id";
+import { buildVocabulary, cleanExtractedText, deglueText } from "./cleanText";
 
 export interface ParsedFigure {
   /** Index of the source image (screenshot / rasterised page) the figure is cropped from */
@@ -635,10 +636,18 @@ export function extractEmbeddedKey(raw: string): Record<number, string> {
  * and stitches everything cleanly onto the questions.
  */
 export function parseDocument(
-  raw: string,
+  rawInput: string,
   extraKey = "",
-  extraExplanations = "",
-): { questions: ParsedQuestion[]; keyCount: number; explanationCount: number } {
+  extraExplanationsInput = "",
+): { questions: ParsedQuestion[]; keyCount: number; explanationCount: number; unresolvedGlued: string[] } {
+  // Clean extractor output first (markdown/HTML, icon junk, watermarks, OCR'd ids) and re-space glued words
+  // using the vocabulary of the whole document (questions + explanations).
+  const vocab = buildVocabulary(cleanExtractedText(`${rawInput}\n${extraExplanationsInput}`));
+  const cleanedQ = deglueText(cleanExtractedText(rawInput), vocab);
+  const cleanedE = deglueText(cleanExtractedText(extraExplanationsInput), vocab);
+  const raw = cleanedQ.text;
+  const extraExplanations = cleanedE.text;
+  const unresolvedGlued = [...new Set([...cleanedQ.unresolved, ...cleanedE.unresolved])];
   let body = raw;
   let key: Record<number, string> = {};
   const explanations: ParsedExplanation[] = [];
@@ -673,5 +682,5 @@ export function parseDocument(
   if (Object.keys(key).length) questions = applyAnswerKey(questions, key);
 
   const explanationCount = questions.filter((q) => !!(q.explanation && q.explanation.trim().length > 20)).length;
-  return { questions, keyCount: Object.keys(key).length, explanationCount };
+  return { questions, keyCount: Object.keys(key).length, explanationCount, unresolvedGlued };
 }

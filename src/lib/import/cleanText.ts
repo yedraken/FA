@@ -1,0 +1,188 @@
+// Cleans text pulled out of question-bank PDFs before parsing: markdown/HTML from extractors,
+// icon-font junk from printed web pages (toolbar buttons read as "r n", "<", "L J"), watermark URLs,
+// OCR-mangled "Question Id" lines, and words glued together because the PDF had no space characters.
+
+const OPTION_LINE = /^\s*\(?[A-J]\s*[.):]/;
+const UI_GLUED = /\b(end\s*block|suspend|lab\s*values|full\s*screen|text\s*zoom|reverse\s*colou?r|previous|next|mark|tutor|timed|calculator|notes|feedback|settings|tutorial)\b/gi;
+
+/** Removes markdown/HTML formatting that extractors add (keeps the words). */
+export function stripFormatting(text: string): string {
+  return text
+    .replace(/<\/?(sup|sub)[^>]*>/gi, " ") // superscripts/subscripts are separate words in these prints
+    .replace(/<\/?(b|i|u|em|strong|span|br|p|div)[^>]*>/gi, (m) => (/^<br/i.test(m) ? "\n" : ""))
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/\*\*|__/g, "")
+    .replace(/(^|\s)\*(\S[^*\n]*\S|\S)\*(?=\s|$)/g, "$1$2")
+    .replace(/\\([<>!*_#[\]()`|.\-+])/g, "$1")
+    .replace(/[-]/g, "") // icon-font glyphs (Font Awesome etc.)
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+$/gm, "");
+}
+
+/** True for lines that are leftovers of toolbar icons / page chrome rather than question content. */
+export function isJunkLine(line: string): boolean {
+  const l = line.trim();
+  if (!l) return false;
+  if (OPTION_LINE.test(l)) return false;
+  if (/^\d{1,3}\s*[.):\-–=]?\s*\(?[A-J]\)?$/.test(l)) return false; // answer-key row "12. C"
+  const compact = l.replace(/\s+/g, "");
+  if (/^(https?:\/\/|www\.)\S+$/i.test(compact) || /\bt\.me\/|telegram|@usmle/i.test(compact)) return true; // watermarks
+  const alnum = (l.match(/[A-Za-z0-9]/g) ?? []).length;
+  if (alnum <= 2) {
+    // "r n", "<", "L J", "© i", "=*", a stray "O" — but keep "pH", "IV", "K+" and a bare option letter "A".
+    if (/[^\w\s%+.\/-]/.test(l) || /\s/.test(l) || l.length === 0) return true;
+    if (/^[A-Za-z]{1,2}[+-]$/.test(l)) return false; // ions: K+, Cl-
+    if (alnum === 1 && !/^[A-J]$/.test(l)) return true;
+    return /^[^A-Za-z0-9]/.test(l);
+  }
+  if (l.length <= 6 && /[^\w\s%.,/-]/.test(l) && !/^\d/.test(l)) return true; // "CEA)", "i§!"
+  // a row made only of app buttons ("Suspend EndBlock", "P' Mark")
+  const rest = l.replace(UI_GLUED, "").replace(/[^A-Za-z0-9]/g, "");
+  if (rest.length <= 2 && rest.length < alnum) return true;
+  return false;
+}
+
+/** Normalises OCR variants of "Question Id: 12345" ("Question W:", "Question 1d", "QuestionId"). */
+function fixQuestionId(line: string): string {
+  return line.replace(/^\s*question\s*(?:id|1d|ld|i\.d\.?|w|lD|1D|Io|i0)\s*[:;#.]?\s*(\d{3,8})\b/i, "Question Id: $1");
+}
+
+export function cleanExtractedText(raw: string): string {
+  const lines = stripFormatting(raw.replace(/\r\n?/g, "\n")).split("\n");
+  const out: string[] = [];
+  for (const line of lines) {
+    if (isJunkLine(line)) continue;
+    out.push(fixQuestionId(line));
+  }
+  return out
+    .join("\n")
+    .replace(/ +\n/g, "\n")
+    .replace(/\n+[ \t]*([,.;:])(?=\s)/g, "$1") // ", which…" pushed onto its own line
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/ +([,.;:!?)])/g, "$1") // "sphingomyelinase ," → "sphingomyelinase,"
+    .trim();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Glued words ("Glycogenstoragediseasescausedefective…")
+
+/** A token that is probably several words without spaces. */
+export function isGluedToken(t: string): boolean {
+  if (t.length < 16 || /:\/\/|www\./i.test(t)) return false;
+  const letters = (t.match(/[A-Za-z]/g) ?? []).length;
+  return letters / t.length > 0.85 && /[a-z]{14,}/.test(t);
+}
+
+// Short, very common words that may not appear spaced elsewhere in a small document.
+const COMMON = `a an the of and or in on at to by for with from as is are was were be been being can may might will would should
+not no nor but if than then that this these those which who whom whose what when where why how it its into onto over under
+due both each either other such only also most more less least very there their they them he she his her him patient patients
+cause causes caused causing result results resulting lead leads leading include includes including occur occurs seen
+use used increase increased decrease decreased deficiency disease diseases syndrome feature features finding findings
+treatment therapy risk associated characterized presentation present presents typically usually commonly often`.split(/\s+/);
+
+/** Builds a vocabulary (word → count) from correctly spaced words in the same document. */
+export function buildVocabulary(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const w of text.toLowerCase().match(/[a-z]+(?:-[a-z]+)*/g) ?? []) {
+    if (w.length > 30) continue;
+    counts.set(w, (counts.get(w) ?? 0) + 1);
+  }
+  // Short words are trusted as-is; long ones only if they aren't themselves glued runs of short words
+  // ("glycogenintheliverand" must not become a "word").
+  const base = new Map<string, number>();
+  for (const [w, c] of counts) if (w.length < 12) base.set(w, c);
+  for (const w of COMMON) base.set(w, (base.get(w) ?? 0) + 3);
+  const vocab = new Map(base);
+  for (const [w, c] of counts) {
+    if (w.length < 12) continue;
+    if (c >= 2 || !segmentGlued(w, base)) vocab.set(w, c);
+  }
+  return vocab;
+}
+
+/**
+ * Splits a glued token into known words (dynamic programming: fewest words, then most frequent).
+ * Returns null unless the WHOLE token is covered by known words — never guesses.
+ */
+export function segmentGlued(token: string, vocab: Map<string, number>): string | null {
+  const m = token.match(/^([^A-Za-z]*)([A-Za-z][A-Za-z'-]*[A-Za-z])([^A-Za-z]*)$/);
+  if (!m) return null;
+  const [, pre, core, post] = m;
+  const s = core.toLowerCase();
+  const n = s.length;
+  type Cell = { words: number; score: number; prev: number } | null;
+  const best: Cell[] = new Array(n + 1).fill(null);
+  best[0] = { words: 0, score: 0, prev: -1 };
+  for (let i = 1; i <= n; i++) {
+    for (let j = Math.max(0, i - 22); j < i; j++) {
+      if (!best[j]) continue;
+      const w = s.slice(j, i);
+      const c = vocab.get(w);
+      if (!c) continue;
+      if (w.length === 1 && w !== "a") continue;
+      const cand = { words: best[j]!.words + 1, score: best[j]!.score + Math.log(1 + c), prev: j };
+      const cur = best[i];
+      if (!cur || cand.words < cur.words || (cand.words === cur.words && cand.score > cur.score)) best[i] = cand;
+    }
+  }
+  if (!best[n] || best[n]!.words < 2) return null;
+  const cuts: number[] = [];
+  for (let i = n; i > 0; i = best[i]!.prev) cuts.unshift(i);
+  let at = 0;
+  const words = cuts.map((c) => {
+    const w = core.slice(at, c); // keep original capitalisation
+    at = c;
+    return w;
+  });
+  return pre + words.join(" ") + post;
+}
+
+/** Re-spaces glued words using the document's own vocabulary. Returns the text and the tokens it couldn't fix. */
+export function deglueText(text: string, vocab: Map<string, number>): { text: string; unresolved: string[] } {
+  const unresolved = new Set<string>();
+  const known = (w: string) => (vocab.get(w.toLowerCase().replace(/[^a-z-]/g, "")) ?? 0) >= 2;
+  // Shorter runs ("deficiencyof", "lacticacidosis,") are only split on lines that clearly have glued words,
+  // so an uncommon real word in normal text is never broken up.
+  const fixed = text.split("\n").map((line) => {
+    const lineIsGlued = line.split(/\s+/).some(isGluedToken);
+    if (!lineIsGlued) return line;
+    return line.replace(/\S+/g, (tok) => {
+      if (isGluedToken(tok)) return fixToken(tok);
+      const core = tok.replace(/[^A-Za-z]/g, "");
+      if (core.length >= 8 && !known(tok)) return segmentGlued(tok, vocab) ?? tok;
+      return tok;
+    });
+  }).join("\n");
+  return { text: fixed, unresolved: [...unresolved] };
+
+  function fixToken(tok: string): string {
+    // "glycogenintheliverand/or", "musclefatigue/cramping": split around slashes, fix each side
+    const parts = tok.split("/");
+    let ok = true;
+    const out = parts.map((part) => {
+      const core = part.toLowerCase().replace(/[^a-z-]/g, "");
+      if (core.length < 8 || vocab.has(core)) return part;
+      const seg = segmentGlued(part, vocab);
+      if (seg) return seg;
+      if (/[a-z]{12,}/.test(part)) ok = false;
+      return part;
+    });
+    if (!ok) unresolved.add(tok);
+    return out.join("/");
+  }
+}
+
+/** Applies AI-supplied fixes, accepting only those that keep exactly the same letters. */
+export function applySpacingFixes(text: string, fixes: Record<string, string>): string {
+  const safe = Object.entries(fixes).filter(([k, v]) => typeof v === "string" && v.replace(/\s+/g, "") === k.replace(/\s+/g, "") && v.includes(" "));
+  if (!safe.length) return text;
+  const map = new Map(safe);
+  return text.replace(/\S+/g, (tok) => map.get(tok) ?? tok);
+}
+
+/** Full local clean-up for an extracted question document. */
+export function prepareExtractedText(raw: string): { text: string; unresolved: string[] } {
+  const cleaned = cleanExtractedText(raw);
+  return deglueText(cleaned, buildVocabulary(cleaned));
+}

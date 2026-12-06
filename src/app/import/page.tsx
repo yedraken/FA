@@ -20,6 +20,9 @@ import {
   explainImported,
   mergeAcrossBoundary,
   smartAssembleFromXberg,
+  repairSpacingWithAi,
+  applySpacingToQuestions,
+  gluedTokensIn,
   tagQuestions,
   transcribeImagesRich,
   transcribeScreenshotFragments,
@@ -27,6 +30,20 @@ import {
   type AssembledQuestion,
 } from "@/lib/import/aiImport";
 import { mergeFragments, type ScreenshotFragment } from "@/lib/import/fragments";
+import { buildVocabulary, cleanExtractedText, deglueText, isGluedToken } from "@/lib/import/cleanText";
+
+/** "3, 4, 5, 9" → "3–5, 9" */
+function compactPages(pages: number[]): string {
+  const ps = [...new Set(pages)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < ps.length; i++) {
+    let j = i;
+    while (j + 1 < ps.length && ps[j + 1] === ps[j] + 1) j++;
+    out.push(j > i ? `${ps[i]}–${ps[j]}` : String(ps[i]));
+    i = j;
+  }
+  return out.join(", ");
+}
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
 import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -72,6 +89,7 @@ export default function ImportPage() {
   const exam = useExam();
   const st = useImportSession();
   const {
+    importNote,
     source,
     form,
     tab,
@@ -120,6 +138,7 @@ export default function ImportPage() {
     updateImportState((p) => ({ ...p, drafts: typeof v === "function" ? v(p.drafts) : v }));
   const setBusy = (v: string | null) => updateImportState({ busy: v });
   const setErr = (v: string | null) => updateImportState({ err: v });
+  const setImportNote = (v: string | null) => updateImportState({ importNote: v });
   const setPdfSourceRef = (v: SourceRef | undefined) => updateImportState({ pdfSourceRef: v });
   const setPdfPageOffset = (v: number) => updateImportState({ pdfPageOffset: v });
   const setExtractPdfFigs = (v: boolean) => updateImportState({ extractPdfFigs: v });
@@ -332,11 +351,19 @@ export default function ImportPage() {
 
     const snap = getImportState();
     setErr(null);
+    setImportNote(null);
     setExtractedFigCount(0);
     setStitchedExpCount(0);
     const setStatus = (m: string) => {
       setBusy(m);
       reportImportJob(m, "running");
+    };
+    /** Words still glued after the free local pass → one small, letter-checked AI call (if a key is set). */
+    const respace = async <T extends ParsedQuestion>(qs: T[]): Promise<T[]> => {
+      const tokens = gluedTokensIn(qs);
+      if (!tokens.length || !hasKey() || ctrl.signal.aborted) return qs;
+      const fixes = await repairSpacingWithAi(tokens, setStatus, ctrl.signal);
+      return applySpacingToQuestions(qs, fixes);
     };
     setStatus("Reading…");
     try {
@@ -369,8 +396,10 @@ export default function ImportPage() {
 
         // Single fast Xberg pass (on PC desktop / local xberg serve): extracts BOTH text AND native embedded images across all pages!
         setStatus("Checking Xberg fast PDF engine…");
+        // Plain text for question parsing — markdown output adds **bold**, <sup> and headings that get in the way.
         const xb = await extractPdfWithXberg(doc.blob, doc.name, {
           extractImages: snap.extractPdfFigs,
+          outputFormat: "plain",
         });
         if (ctrl.signal.aborted) return;
 
@@ -420,6 +449,7 @@ export default function ImportPage() {
           const imgs: SourceImage[] = [];
           const allQs: (ParsedQuestion & { partial?: boolean })[] = [];
           const allExps: ParsedExplanation[] = [];
+          const visionFailed: number[] = [];
           for (let i = 0; i < allWantedPages.length; i += 2) {
             if (ctrl.signal.aborted) return;
             const pagesBatch = allWantedPages.slice(i, i + 2);
@@ -436,13 +466,22 @@ export default function ImportPage() {
               })
               .filter(Boolean)
               .join("\n\n");
-            const batchRes = await transcribeImagesRich(
-              imgs.slice(offset).map((x) => toPart(x.dataUrl)),
-              offset,
-              pagesBatch[0],
-              xbergHint || undefined,
-              ctrl.signal,
-            );
+            let batchRes: Awaited<ReturnType<typeof transcribeImagesRich>>;
+            try {
+              batchRes = await transcribeImagesRich(
+                imgs.slice(offset).map((x) => toPart(x.dataUrl)),
+                offset,
+                pagesBatch[0],
+                xbergHint || undefined,
+                ctrl.signal,
+              );
+            } catch (e) {
+              if (ctrl.signal.aborted) return;
+              // One bad batch (output limit, timeout, refusal) shouldn't throw away the rest of a big PDF.
+              if (i === 0 && /key|401|403|vision|can't read images/i.test((e as Error).message)) throw e;
+              visionFailed.push(...pagesBatch);
+              continue;
+            }
             for (const q of batchRes.questions) {
               q.sourcePage ??= pagesBatch[0];
               q.endPage ??= pagesBatch[pagesBatch.length - 1];
@@ -455,6 +494,11 @@ export default function ImportPage() {
             allExps.push(...batchRes.explanations);
           }
           if (ctrl.signal.aborted) return;
+          if (visionFailed.length) {
+            setImportNote(
+              `Vision couldn't read page(s) ${compactPages(visionFailed)} (output limit, timeout or API error) — everything else was imported. Re-run just those pages, or switch to a model with a larger output limit.`,
+            );
+          }
           const merged = applyExplanations(mergeAcrossBoundary(allQs), allExps) as (ParsedQuestion & { partial?: boolean })[];
           // Also grab any native Xberg embedded images for pages where Vision didn't return a cropped figure
           const visionCoveredPages = new Set(merged.flatMap((q) => (q.figures?.length ? [q.sourcePage, q.endPage] : [])).filter((x): x is number => x != null));
@@ -473,11 +517,24 @@ export default function ImportPage() {
         } else {
           // Ensure every wanted page has text (using Xberg → IndexedDB → pdf.js)
           const pageRows: { page: number; text: string }[] = [];
+          const gluedCount = (t: string) => t.split(/\s+/).filter(isGluedToken).length;
+          let swapped = 0;
           for (const p of allWantedPages) {
-            const pageText = byPage.get(p) ?? (await getPageText(pdf, p));
+            let pageText = byPage.get(p) ?? (await getPageText(pdf, p));
+            // PDFs printed from web pages often have no space characters; one engine may recover the gaps
+            // between words better than the other — keep whichever has fewer glued words.
+            const g = gluedCount(pageText);
+            if (g >= 3) {
+              const alt = await getPageText(pdf, p).catch(() => "");
+              if (alt && gluedCount(alt) < g / 2 && alt.replace(/\s/g, "").length > pageText.replace(/\s/g, "").length * 0.6) {
+                pageText = alt;
+                swapped++;
+              }
+            }
             byPage.set(p, pageText);
             pageRows.push({ page: p, text: pageText });
           }
+          if (swapped) setStatus(`Recovered word spacing on ${swapped} page(s) with the built-in PDF reader…`);
           const qParts = snap.pick.pages.map((p) => `[PDF page ${p}]\n${byPage.get(p) ?? ""}`);
           const expParts = expPages.map((p) => `[PDF page ${p}]\n${byPage.get(p) ?? ""}`);
           const raw = qParts.join("\n");
@@ -522,16 +579,29 @@ export default function ImportPage() {
           } else if (snap.useAiAssemble && hasKey()) {
             // Xberg + AI Smart Piece-Together: stitches stems, later-page explanations & exact images cleanly!
             const extractedImages = await collectPdfImages(allWantedPages);
-            const assembled = await smartAssembleFromXberg(pageRows, extractedImages, setStatus, ctrl.signal);
+            // Clean the text first (markdown/HTML, icon junk, watermarks, glued words) so the AI works on real words
+            const vocab = buildVocabulary(cleanExtractedText(pageRows.map((r) => r.text).join("\n")));
+            const cleanRows = pageRows.map((r) => ({ page: r.page, text: deglueText(cleanExtractedText(r.text), vocab).text }));
+            const assembled = await smartAssembleFromXberg(cleanRows, extractedImages, setStatus, ctrl.signal);
             if (ctrl.signal.aborted) return;
-            await finishParse(assembled.questions, [], { docName: doc.name, images: extractedImages });
+            let qs = assembled.questions as (ParsedQuestion & { partial?: boolean })[];
+            if (assembled.failedPages.length) {
+              // Pages the AI couldn't finish (output limit / errors) fall back to the free local parser.
+              const fp = new Set(assembled.failedPages);
+              const local = parseDocument(cleanRows.filter((r) => fp.has(r.page)).map((r) => `[PDF page ${r.page}]\n${r.text}`).join("\n"), snap.keyText);
+              qs = [...qs, ...local.questions].sort((a, b) => (a.sourcePage ?? 0) - (b.sourcePage ?? 0));
+              setImportNote(
+                `The AI couldn't finish page(s) ${compactPages(assembled.failedPages)} (too long for your model's output limit or an API error) — those were parsed locally instead. Check them, or re-run just those pages with Vision mode or a model with a bigger output limit (Gemini, Claude).`,
+              );
+            }
+            await finishParse(await respace(qs), [], { docName: doc.name, images: extractedImages });
           } else {
             const { questions } = parseDocument(raw, snap.keyText, expRaw);
             if (!questions.length && hasKey() && visionAvailable()) {
               await runPdfVision("Auto-switching to Vision mode for");
             } else {
               const extractedImages = questions.length > 0 ? await collectPdfImages(allWantedPages) : [];
-              await finishParse(questions, [], { docName: doc.name, images: extractedImages });
+              await finishParse(await respace(questions), [], { docName: doc.name, images: extractedImages });
             }
           }
         }
@@ -953,6 +1023,7 @@ export default function ImportPage() {
             </button>
           )}
           {err && <span className="text-sm text-app-bad">{err}</span>}
+          {importNote && <span className="w-full rounded-lg bg-app-amber-soft px-3 py-2 text-sm text-app-amber">{importNote}</span>}
         </div>
       </section>
 

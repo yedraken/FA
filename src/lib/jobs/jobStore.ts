@@ -96,6 +96,8 @@ export interface ImportSessionState {
   drafts: DraftQuestion[];
   busy: string | null;
   err: string | null;
+  /** Non-fatal note about the last import (pages that failed and were skipped or parsed locally) */
+  importNote?: string | null;
   pdfSourceRef?: SourceRef;
   pdfPageOffset: number;
   extractPdfFigs: boolean;
@@ -175,6 +177,7 @@ function initialImportState(): ImportSessionState {
     drafts: [],
     busy: null,
     err: null,
+    importNote: null,
     pdfSourceRef: undefined,
     pdfPageOffset: 0,
     extractPdfFigs: true,

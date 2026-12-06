@@ -1,7 +1,7 @@
 // AI side of the importer: vision transcription, tagging, and explanations for imported questions.
 
 import { activeAiConfig } from "../ai/client";
-import { callJson, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
+import { callJson, effectiveMaxOutput, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
 import {
   explainImportedPrompt,
   explainImportedSystem,
@@ -19,6 +19,7 @@ import type { Exam, Explanation, PhysicianTask, Question } from "../types";
 import { LETTERS } from "../util/id";
 import { clampBox } from "./figures";
 import type { ScreenshotFragment } from "./fragments";
+import { applySpacingFixes, isGluedToken } from "./cleanText";
 import { applyExplanations, inferKeyFromExplanation, type ParsedExplanation, type ParsedQuestion } from "./parseText";
 
 const str = (x: unknown) => (typeof x === "string" ? x : x == null ? "" : String(x));
@@ -47,12 +48,16 @@ function parseRawFigures(rawFigs: unknown, imageCount: number, imageOffset: numb
 }
 
 /** Transcribes a batch of ≤4 images (plus optional Xberg text hint), capturing both questions AND later-page explanations. */
+const LEAN_NOTE =
+  "\n\nThis page is too long to transcribe in full within your output limit: transcribe every stem, lead-in, option and answer key completely, but cut each explanation after about 1,200 characters and end it with \" […]\".";
+
 export async function transcribeImagesRich(
   images: ImagePart[],
   imageOffset: number,
   firstPage?: number,
   xbergHintText?: string,
   signal?: AbortSignal,
+  lean = false,
 ): Promise<VisionBatchResult> {
   const cfg = activeAiConfig();
   if (!PROVIDERS[cfg.provider].vision) {
@@ -62,7 +67,7 @@ export async function transcribeImagesRich(
   try {
     raw = await callJson<{ questions?: unknown[]; explanations?: unknown[] }>(cfg, {
       system: VISION_IMPORT_SYSTEM,
-      prompt: visionImportPrompt(images.length, firstPage, xbergHintText),
+      prompt: visionImportPrompt(images.length, firstPage, xbergHintText) + (lean ? LEAN_NOTE : ""),
       images,
       maxTokens: 20000,
       thinkingBudget: 1024,
@@ -85,6 +90,11 @@ export async function transcribeImagesRich(
         questions: mergeAcrossBoundary([...left.questions, ...right.questions]),
         explanations: [...left.explanations, ...right.explanations],
       };
+    }
+    // One page whose transcription is longer than the model can write (long UWorld explanations, small
+    // output caps like DeepSeek's 8k): keep the question complete and shorten only the explanations.
+    if (images.length === 1 && !lean && e instanceof ProviderError && e.code === "output_limit") {
+      return transcribeImagesRich(images, imageOffset, firstPage, xbergHintText, signal, true);
     }
     throw e;
   }
@@ -184,9 +194,12 @@ export async function smartAssembleFromXberg(
   images: { page: number; width: number; height: number }[],
   onStatus?: (msg: string) => void,
   signal?: AbortSignal,
-): Promise<{ questions: AssembledQuestion[]; explanations: ParsedExplanation[] }> {
+): Promise<{ questions: AssembledQuestion[]; explanations: ParsedExplanation[]; failedPages: number[] }> {
   const cfg = activeAiConfig();
-  const MAX_CHARS = 18_000;
+  // The model writes back roughly as much as it reads (verbatim stems + explanations, JSON-escaped), so
+  // size chunks to the model's output cap: ~8k-token models (DeepSeek, Groq…) get ~13k characters.
+  const spec = PROVIDERS[cfg.provider];
+  const MAX_CHARS = Math.max(5_000, Math.min(18_000, Math.round((spec ? effectiveMaxOutput(spec, cfg.model) : 16000) * 1.6)));
   const batches: { pages: { page: number; text: string }[]; text: string }[] = [];
   let curPages: { page: number; text: string }[] = [];
   let curLen = 0;
@@ -206,6 +219,7 @@ export async function smartAssembleFromXberg(
 
   const allQuestions: AssembledQuestion[] = [];
   const allExplanations: ParsedExplanation[] = [];
+  const failedPages: number[] = [];
   const laterExpImages: { number?: number; externalId?: string; indices: number[] }[] = [];
 
   for (let b = 0; b < batches.length; b++) {
@@ -215,16 +229,42 @@ export async function smartAssembleFromXberg(
     const batchImgs = images
       .map((im, idx) => ({ idx, ...im }))
       .filter((im) => pageSet.has(im.page));
-    onStatus?.(`AI piecing together Xberg pages ${batch.pages[0].page}–${batch.pages[batch.pages.length - 1].page} (chunk ${b + 1}/${batches.length})…`);
-    const raw = await callJson<{ questions?: unknown[]; explanations?: unknown[] }>(cfg, {
-      system: XBERG_ASSEMBLE_SYSTEM,
-      prompt: xbergAssemblePrompt(batch.text, batchImgs),
-      maxTokens: 16000,
-      thinkingBudget: 1024,
-      reasoningEffort: "low",
-      timeoutMs: 150_000,
-      signal,
-    });
+    onStatus?.(`AI piecing together pages ${batch.pages[0].page}–${batch.pages[batch.pages.length - 1].page} (chunk ${b + 1}/${batches.length})…`);
+    // Too much output for one call → split the chunk in half (down to single pages); a single page that still
+    // overflows or errors is handed back for the local parser instead of failing the whole import.
+    const callChunk = async (chunkPages: { page: number; text: string }[]): Promise<{ questions?: unknown[]; explanations?: unknown[] }> => {
+      const set = new Set(chunkPages.map((p) => p.page));
+      try {
+        return await callJson<{ questions?: unknown[]; explanations?: unknown[] }>(cfg, {
+          system: XBERG_ASSEMBLE_SYSTEM,
+          prompt: xbergAssemblePrompt(
+            chunkPages.map((x) => `[PDF page ${x.page}]\n${x.text}`).join("\n\n"),
+            batchImgs.filter((im) => set.has(im.page)),
+          ),
+          maxTokens: 16000,
+          thinkingBudget: 1024,
+          reasoningEffort: "low",
+          timeoutMs: 150_000,
+          signal,
+        });
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        const splittable = e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout" || e.code === "parse");
+        if (splittable && chunkPages.length > 1) {
+          const mid = Math.ceil(chunkPages.length / 2);
+          onStatus?.(`Chunk too long for the model's output limit — splitting pages ${chunkPages[0].page}–${chunkPages[chunkPages.length - 1].page}…`);
+          const a = await callChunk(chunkPages.slice(0, mid));
+          const c = await callChunk(chunkPages.slice(mid));
+          return { questions: [...(a.questions ?? []), ...(c.questions ?? [])], explanations: [...(a.explanations ?? []), ...(c.explanations ?? [])] };
+        }
+        if (e instanceof ProviderError && e.code !== "http") {
+          failedPages.push(...chunkPages.map((p) => p.page));
+          return {};
+        }
+        throw e;
+      }
+    };
+    const raw = await callChunk(batch.pages);
     for (const r of raw.questions ?? []) {
       const o = (r ?? {}) as Record<string, unknown>;
       const choices = (Array.isArray(o.choices) ? o.choices : [])
@@ -302,7 +342,7 @@ export async function smartAssembleFromXberg(
     q.matchedImageIndices = [...new Set([...(q.matchedImageIndices ?? []), ...e.indices])];
     q.explanationImageIndices = [...new Set([...(q.explanationImageIndices ?? []), ...e.indices])];
   }
-  return { questions: stitched, explanations: allExplanations };
+  return { questions: stitched, explanations: allExplanations, failedPages };
 }
 
 /** Merges a question cut at a page/screenshot boundary into the previous one. */
@@ -463,3 +503,64 @@ export async function transcribeScreenshotFragments(images: ImagePart[], imageOf
   return out;
 }
 
+
+const SPACING_SYSTEM = `You restore missing spaces in words that a PDF extractor glued together (medical question-bank text).
+For each input token, return the same characters with spaces inserted between the words — never change, add, remove or reorder letters, digits or punctuation, and keep capitalisation. If a token is already one real word (e.g. "hepatosplenomegaly", "mucopolysaccharidosis"), return it unchanged.
+Return ONLY JSON: {"fixed": {"<token>": "<token with spaces>"}}`;
+
+/**
+ * Re-spaces glued words the local pass couldn't resolve. Output is small (only the tokens) and every answer is
+ * checked to contain exactly the same characters, so the AI can't change the content.
+ */
+export async function repairSpacingWithAi(tokens: string[], onStatus?: (m: string) => void, signal?: AbortSignal): Promise<Record<string, string>> {
+  const cfg = activeAiConfig();
+  const fixes: Record<string, string> = {};
+  const list = [...new Set(tokens)].filter((t) => t.length <= 200);
+  for (let i = 0; i < list.length; i += 80) {
+    if (signal?.aborted) break;
+    const batch = list.slice(i, i + 80);
+    onStatus?.(`Restoring missing spaces in glued words (${Math.min(i + 80, list.length)}/${list.length})…`);
+    try {
+      const raw = await callJson<{ fixed?: Record<string, unknown> }>(cfg, {
+        system: SPACING_SYSTEM,
+        prompt: JSON.stringify(batch),
+        maxTokens: 6000,
+        reasoningEffort: "low",
+        timeoutMs: 90_000,
+        signal,
+      });
+      for (const [k, v] of Object.entries(raw.fixed ?? {})) {
+        if (typeof v === "string" && batch.includes(k) && v.replace(/\s+/g, "") === k.replace(/\s+/g, "") && v.includes(" ")) fixes[k] = v;
+      }
+    } catch (e) {
+      if (signal?.aborted) break;
+      /* spacing is a nicety — keep going without it */
+    }
+  }
+  return fixes;
+}
+
+/** Applies spacing fixes to every text field of parsed questions. */
+export function applySpacingToQuestions<T extends ParsedQuestion>(qs: T[], fixes: Record<string, string>): T[] {
+  if (!Object.keys(fixes).length) return qs;
+  const fix = (t?: string) => (t ? applySpacingFixes(t, fixes) : t);
+  return qs.map((q) => ({
+    ...q,
+    stem: fix(q.stem) ?? "",
+    leadIn: fix(q.leadIn) ?? "",
+    choices: q.choices.map((c) => ({ ...c, text: fix(c.text) ?? "" })),
+    explanation: fix(q.explanation),
+    educationalObjective: fix(q.educationalObjective),
+  }));
+}
+
+/** Glued tokens still left in parsed questions (after the local pass). */
+export function gluedTokensIn(qs: ParsedQuestion[]): string[] {
+  const out = new Set<string>();
+  for (const q of qs) {
+    for (const t of [q.stem, q.leadIn, q.explanation, q.educationalObjective, ...q.choices.map((c) => c.text)]) {
+      for (const tok of (t ?? "").split(/\s+/)) if (isGluedToken(tok)) out.add(tok);
+    }
+  }
+  return [...out];
+}
