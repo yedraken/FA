@@ -31,6 +31,9 @@ export function isJunkLine(line: string): boolean {
   const compact = l.replace(/\s+/g, "");
   if (/^(https?:\/\/|www\.)\S+$/i.test(compact) || /\bt\.me\/|telegram|@usmle/i.test(compact)) return true; // watermarks
   const alnum = (l.match(/[A-Za-z0-9]/g) ?? []).length;
+  // a row of single characters / symbols ("L J © i =*") — icons read as letters; key rows "1 C 2 D" have digits
+  const toks = l.split(/\s+/);
+  if (toks.length >= 3 && toks.every((t) => t.length <= 2) && !/\d/.test(l)) return true;
   if (alnum <= 2) {
     // "r n", "<", "L J", "© i", "=*", a stray "O" — but keep "pH", "IV", "K+" and a bare option letter "A".
     if (/[^\w\s%+.\/-]/.test(l) || /\s/.test(l) || l.length === 0) return true;
@@ -77,8 +80,39 @@ export function stripMarginLineNumbers(text: string): string {
     .join("");
 }
 
+/**
+ * OCR / layout extractors sometimes collapse a whole screenshot page into one line or fake table rows:
+ * "ee 10 11 12 … 27 Item 2 of 40 a V Mark Question id: 1355 Next … Biochemists working for…".
+ * Put item headers and question ids back on their own lines, drop inline runs of margin numbers,
+ * and flatten "| cell | cell |" rows.
+ */
+export function unflattenOcr(text: string): string {
+  return text
+    .split("\n")
+    .map((l) => {
+      let x = l;
+      if (/^\s*\|/.test(x)) x = x.replace(/\|\s*-{3,}\s*/g, " ").replace(/\|/g, " ");
+      // 5+ consecutive counting numbers inside a line = a margin column read sideways
+      x = x.replace(/(?:^|\s)((?:\d{1,2}\s+(?:[^\w\s]\s+)?){4,}\d{1,2})(?=\s|$)/g, (m, run: string) => {
+        const nums = run.split(/\s+/).filter((t) => /^\d+$/.test(t)).map(Number);
+        let up = 0;
+        for (let i = 1; i < nums.length; i++) if (nums[i] === nums[i - 1] + 1) up++;
+        return up >= nums.length - 2 ? " " : m;
+      });
+      return x;
+    })
+    .join("\n")
+    .replace(/[ \t]+(?=item\s*\d{1,3}\s*of\s*\d{1,3}\b)/gi, "\n")
+    .replace(/\bitem\s*(\d{1,3})\s*of\s*(\d{1,3})\b/gi, "Item $1 of $2")
+    .replace(/(Item \d{1,3} of \d{1,3})(?:[ \t]+[^\w\s]{0,2}\w{0,2}[^\w\s]{0,2})+[ \t]*$/gm, "$1") // "Item 1 of 1 r n —"
+    .replace(/[ \t]+(?=question\s*(?:id|1d|ld|w)\s*[:;#.]?\s*\d{3,8}\b)/gi, "\n")
+    .replace(/(\bquestion\s*(?:id|1d|ld|w)\s*[:;#.]?\s*\d{3,8})[ \t]+/gi, "$1\n")
+    .replace(/\(\s*choices?\s*([A-J](?:\s*(?:,|and|&)\s*[A-J])*)\s*\)/gi, (_m, l: string) => `(Choice${/[,&]|and/i.test(l) ? "s" : ""} ${l.replace(/\s+/g, " ").trim()})`)
+    .replace(/\beducational\s*objective\b/gi, "Educational objective");
+}
+
 export function cleanExtractedText(raw: string): string {
-  const lines = stripFormatting(stripMarginLineNumbers(raw.replace(/\r\n?/g, "\n"))).split("\n");
+  const lines = stripFormatting(unflattenOcr(stripMarginLineNumbers(raw.replace(/\r\n?/g, "\n")))).split("\n");
   const out: string[] = [];
   for (const line of lines) {
     if (isJunkLine(line)) continue;

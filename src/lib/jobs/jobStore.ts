@@ -90,6 +90,8 @@ export interface ImportSessionState {
   expText: string;
   /** Use Xberg + AI Smart Piece-Together (combines fast Rust text/images with AI stitching) */
   useAiAssemble: boolean;
+  /** Fast text parse first; only pages whose questions don't make sense are re-read with Vision */
+  autoFixPages: boolean;
   shots: PastedImage[];
   keyText: string;
   sources: ImportSourceImage[];
@@ -171,6 +173,7 @@ function initialImportState(): ImportSessionState {
     expPagesText: "",
     expText: "",
     useAiAssemble: false,
+    autoFixPages: true,
     shots: [],
     keyText: "",
     sources: [],

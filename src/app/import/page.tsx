@@ -30,6 +30,10 @@ import {
   type AssembledQuestion,
 } from "@/lib/import/aiImport";
 import { mergeFragments, type ScreenshotFragment } from "@/lib/import/fragments";
+import { auditQuestion, looksLikeQuestionPage, pageSimilarity } from "@/lib/import/validate";
+
+/** Vision calls run at the same time — big PDFs finish several times faster. */
+const VISION_PARALLEL = 3;
 import { buildVocabulary, cleanExtractedText, deglueText, isGluedToken } from "@/lib/import/cleanText";
 
 /** Question numbers missing from 1…highest found (only when most questions carry numbers). */
@@ -101,6 +105,7 @@ export default function ImportPage() {
   const st = useImportSession();
   const {
     importNote,
+    autoFixPages,
     source,
     form,
     tab,
@@ -432,13 +437,37 @@ export default function ImportPage() {
 
         const pdf = await openPdf(doc.id, doc.blob);
         placementPdfRef.current = pdf;
+        /**
+         * A screenshot/scanned PDF stores each page as one big image — that's the page, not a figure. Drop images that
+         * cover most of the page height (position from pdf.js; Xberg images borrow it by matching size).
+         */
+        const pdfjsSpans = new Map<number, ExtractedPdfImage[]>();
+        const dropPageScans = async (list: ExtractedPdfImage[]): Promise<ExtractedPdfImage[]> => {
+          const out: ExtractedPdfImage[] = [];
+          for (const im of list) {
+            let top = im.yTop;
+            let bottom = im.yBottom;
+            if (top == null || bottom == null) {
+              if (!pdfjsSpans.has(im.page)) pdfjsSpans.set(im.page, await extractPdfPageImages(pdf, im.page).catch(() => []));
+              const twin = pdfjsSpans.get(im.page)!.find((o) => Math.abs(o.width - im.width) <= 2 && Math.abs(o.height - im.height) <= 2);
+              top = twin?.yTop;
+              bottom = twin?.yBottom;
+            }
+            if (top != null && bottom != null && bottom - top > 0.75) continue;
+            if (top == null && im.width * im.height >= 1_500_000 && list.filter((o) => o.page === im.page).length === 1) continue;
+            out.push(im);
+          }
+          return out;
+        };
         const collectPdfImages = async (targetPages: number[]): Promise<ExtractedPdfImage[]> => {
           if (!snap.extractPdfFigs) return [];
           const tSet = new Set(targetPages);
           if (xb && xb.images.length > 0) {
-            const xFiltered = filterExtractedPdfImages(
-              xb.images.filter((im) => tSet.has(im.page)),
-              targetPages.length,
+            const xFiltered = await dropPageScans(
+              filterExtractedPdfImages(
+                xb.images.filter((im) => tSet.has(im.page)),
+                targetPages.length,
+              ),
             );
             if (xFiltered.length > 0) return xFiltered;
           }
@@ -454,10 +483,18 @@ export default function ImportPage() {
               /* skip unreadable image objects on this page */
             }
           }
-          return filterExtractedPdfImages(rawImgs, targetPages.length);
+          return dropPageScans(filterExtractedPdfImages(rawImgs, targetPages.length));
         };
 
-        const runPdfVision = async (statusPrefix = "Reading") => {
+        /**
+         * Reads pages with Vision: several calls in parallel, near-duplicate pages (the same item screenshotted
+         * while scrolling) skipped, failures skipped and reported. With returnOnly the caller merges the result.
+         */
+        const runPdfVision = async (
+          statusPrefix = "Reading",
+          pagesToRead: number[] = allWantedPages,
+          opts: { returnOnly?: boolean } = {},
+        ): Promise<{ merged: (ParsedQuestion & { partial?: boolean })[]; imgs: SourceImage[]; failed: number[]; skipped: number } | undefined> => {
           if (!hasKey()) {
             openSettings();
             throw new Error("Add an API key to read scanned or complex PDF pages with Vision mode.");
@@ -465,70 +502,122 @@ export default function ImportPage() {
           if (!visionAvailable()) {
             throw new Error("The selected provider can't read images. Pick a vision provider (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings, or turn off “Vision mode”.");
           }
-          const imgs: SourceImage[] = [];
-          const allQs: (ParsedQuestion & { partial?: boolean })[] = [];
-          const allExps: ParsedExplanation[] = [];
-          const visionFailed: number[] = [];
-          for (let i = 0; i < allWantedPages.length; i += 2) {
-            if (ctrl.signal.aborted) return;
-            const pagesBatch = allWantedPages.slice(i, i + 2);
-            setStatus(`${statusPrefix} pages ${pagesBatch[0]}–${pagesBatch[pagesBatch.length - 1]} with Vision (${Math.min(i + 2, allWantedPages.length)}/${allWantedPages.length})…`);
-            const offset = imgs.length;
-            for (const p of pagesBatch) {
-              imgs.push({ dataUrl: `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, label: `Page ${p}` });
-            }
-            // Supply Xberg-extracted text as a precision hint alongside the page images!
-            const xbergHint = pagesBatch
-              .map((p) => {
-                const txt = byPage.get(p)?.trim();
-                return txt ? `[PDF page ${p}]\n${txt}` : "";
-              })
-              .filter(Boolean)
-              .join("\n\n");
-            let batchRes: Awaited<ReturnType<typeof transcribeImagesRich>>;
-            try {
-              batchRes = await transcribeImagesRich(
-                imgs.slice(offset).map((x) => toPart(x.dataUrl)),
-                offset,
-                pagesBatch[0],
-                xbergHint || undefined,
-                ctrl.signal,
-              );
-            } catch (e) {
-              if (ctrl.signal.aborted) return;
-              // One bad batch (output limit, timeout, refusal) shouldn't throw away the rest of a big PDF.
-              if (i === 0 && /key|401|403|vision|can't read images/i.test((e as Error).message)) throw e;
-              visionFailed.push(...pagesBatch);
+          // Skip pages whose text is almost the same as a page already queued (same item, slightly scrolled).
+          const queue: number[] = [];
+          const keptTexts: string[] = [];
+          let skipped = 0;
+          for (const p of pagesToRead) {
+            const t = cleanExtractedText(byPage.get(p) ?? "");
+            if (t.length >= 200 && keptTexts.some((k) => pageSimilarity(k, t) >= 0.85)) {
+              skipped++;
               continue;
             }
-            for (const q of batchRes.questions) {
-              q.sourcePage ??= pagesBatch[0];
-              q.endPage ??= pagesBatch[pagesBatch.length - 1];
-            }
-            for (const e of batchRes.explanations) {
-              e.sourcePage ??= pagesBatch[0];
-              e.endPage ??= pagesBatch[pagesBatch.length - 1];
-            }
-            allQs.push(...batchRes.questions);
-            allExps.push(...batchRes.explanations);
+            queue.push(p);
+            if (t.length >= 200) keptTexts.push(t);
           }
-          if (ctrl.signal.aborted) return;
+          const imgs: SourceImage[] = new Array(queue.length);
+          const batches: number[][] = [];
+          for (let i = 0; i < queue.length; i += 2) batches.push(queue.slice(i, i + 2));
+          const results: ({ questions: (ParsedQuestion & { partial?: boolean })[]; explanations: ParsedExplanation[] } | null)[] = new Array(batches.length).fill(null);
+          const visionFailed: number[] = [];
+          let done = 0;
+          let fatal: Error | null = null;
+          let next = 0;
+          const worker = async () => {
+            while (next < batches.length && !ctrl.signal.aborted && !fatal) {
+              const b = next++;
+              const pagesBatch = batches[b];
+              const offset = b * 2;
+              for (let k = 0; k < pagesBatch.length; k++) {
+                imgs[offset + k] = { dataUrl: `data:image/png;base64,${await renderPagePng(pdf, pagesBatch[k], 1500)}`, label: `Page ${pagesBatch[k]}` };
+              }
+              const xbergHint = pagesBatch
+                .map((p) => {
+                  const txt = cleanExtractedText(byPage.get(p) ?? "").trim();
+                  return txt ? `[PDF page ${p}]\n${txt}` : "";
+                })
+                .filter(Boolean)
+                .join("\n\n");
+              try {
+                const r = await transcribeImagesRich(
+                  pagesBatch.map((_, k) => toPart(imgs[offset + k].dataUrl)),
+                  offset,
+                  pagesBatch[0],
+                  xbergHint || undefined,
+                  ctrl.signal,
+                );
+                for (const q of r.questions) {
+                  q.sourcePage ??= pagesBatch[0];
+                  q.endPage ??= pagesBatch[pagesBatch.length - 1];
+                }
+                for (const e of r.explanations) {
+                  e.sourcePage ??= pagesBatch[0];
+                  e.endPage ??= pagesBatch[pagesBatch.length - 1];
+                }
+                results[b] = r as { questions: (ParsedQuestion & { partial?: boolean })[]; explanations: ParsedExplanation[] };
+              } catch (e) {
+                if (ctrl.signal.aborted) return;
+                // A wrong key / no-vision model fails every call — stop; anything else: skip this batch and report it.
+                if (/key|401|403|can't read images/i.test((e as Error).message)) {
+                  fatal = e as Error;
+                  return;
+                }
+                visionFailed.push(...pagesBatch);
+              }
+              done++;
+              setStatus(`${statusPrefix} with Vision — ${done}/${batches.length} batch(es) done (${queue.length} page(s)${skipped ? `, ${skipped} duplicate page(s) skipped` : ""})…`);
+            }
+          };
+          setStatus(`${statusPrefix} ${queue.length} page(s) with Vision${skipped ? ` (${skipped} duplicate page(s) skipped)` : ""}…`);
+          await Promise.all(Array.from({ length: Math.min(VISION_PARALLEL, batches.length) }, worker));
+          if (fatal) throw fatal;
+          if (ctrl.signal.aborted) return undefined;
+          const allQs = results.flatMap((r) => r?.questions ?? []);
+          const allExps = results.flatMap((r) => r?.explanations ?? []);
           if (visionFailed.length) {
             setImportNote(
               `Vision couldn't read page(s) ${compactPages(visionFailed)} (output limit, timeout or API error) — everything else was imported. Re-run just those pages, or switch to a model with a larger output limit.`,
             );
           }
           const merged = applyExplanations(mergeAcrossBoundary(allQs), allExps) as (ParsedQuestion & { partial?: boolean })[];
-          // Also grab any native Xberg embedded images for pages where Vision didn't return a cropped figure
+          const filledImgs = Array.from(imgs, (x) => x ?? { dataUrl: "", label: "" });
+          if (opts.returnOnly) return { merged, imgs: filledImgs, failed: visionFailed, skipped };
+          // Also grab any native embedded images for pages where Vision didn't return a cropped figure
           const visionCoveredPages = new Set(merged.flatMap((q) => (q.figures?.length ? [q.sourcePage, q.endPage] : [])).filter((x): x is number => x != null));
-          const xbergExtras =
-            xb && xb.images.length > 0 && snap.extractPdfFigs
-              ? filterExtractedPdfImages(
-                  xb.images.filter((im) => wantedSet.has(im.page) && !visionCoveredPages.has(im.page)),
-                  allWantedPages.length,
-                )
-              : [];
-          await finishParse(merged, imgs, xbergExtras.length ? { docName: doc.name, images: xbergExtras } : undefined);
+          const extras = (await collectPdfImages(allWantedPages)).filter((im) => !visionCoveredPages.has(im.page));
+          await finishParse(await respace(merged), filledImgs, extras.length ? { docName: doc.name, images: extras } : undefined);
+          return { merged, imgs: filledImgs, failed: visionFailed, skipped };
+        };
+
+        /**
+         * Fast path + targeted repair: keep every question the free parser got right, re-read with Vision only the
+         * pages whose questions fail the sense check, plus question-looking pages that produced no question.
+         */
+        const parseThenRepair = async (questions: (ParsedQuestion & { partial?: boolean })[]): Promise<boolean> => {
+          if (!snap.autoFixPages || !hasKey() || !visionAvailable()) return false;
+          const inRange = (q: ParsedQuestion, p: number) => q.sourcePage != null && p >= q.sourcePage && p <= (q.endPage ?? q.sourcePage);
+          const good = questions.filter((q) => auditQuestion(q).ok);
+          const bad = questions.filter((q) => !auditQuestion(q).ok);
+          const badPages = new Set<number>();
+          for (const q of bad) for (let p = q.sourcePage ?? 0; p <= (q.endPage ?? q.sourcePage ?? 0); p++) if (wantedSet.has(p)) badPages.add(p);
+          for (const p of snap.pick.pages) {
+            if (questions.some((q) => inRange(q, p))) continue;
+            if (looksLikeQuestionPage(cleanExtractedText(byPage.get(p) ?? ""))) badPages.add(p);
+          }
+          if (!questions.length && !badPages.size) for (const p of snap.pick.pages) badPages.add(p);
+          if (!badPages.size) return false;
+          const pages = [...badPages].sort((a, b) => a - b);
+          const v = await runPdfVision(`${good.length} question(s) parsed instantly — fixing`, pages, { returnOnly: true });
+          if (!v) return true;
+          const keep = good.filter((q) => !pages.some((p) => inRange(q, p)));
+          const combined = [...keep, ...v.merged].sort((a, b) => (a.sourcePage ?? 0) - (b.sourcePage ?? 0) || (a.number ?? 0) - (b.number ?? 0));
+          const extras = (await collectPdfImages(allWantedPages)).filter((im) => !badPages.has(im.page));
+          const prev = getImportState().importNote;
+          setImportNote(
+            `${prev ? prev + " " : ""}${keep.length} question(s) came straight from the text; ${pages.length} page(s) didn't make sense as questions and were re-read with Vision${v.skipped ? ` (${v.skipped} duplicate page(s) skipped)` : ""}.`,
+          );
+          await finishParse(await respace(combined), v.imgs, extras.length ? { docName: doc.name, images: extras } : undefined);
+          return true;
         };
 
         if (snap.pick.vision) {
@@ -561,10 +650,14 @@ export default function ImportPage() {
           const allTextLen = pageRows.map((r) => r.text).join("").replace(/\s/g, "").length;
           const sparseText = allTextLen < 50 * allWantedPages.length * 0.2;
 
-          if (sparseText) {
-            // Try local Xberg OCR before falling back to AI Vision
+          if (sparseText && hasKey() && visionAvailable()) {
+            // Scanned / screenshot PDF: OCR text is a guess and figures can't be cut out of it — read the pages
+            // with Vision (in parallel, duplicate pages skipped) and crop figures from the page images.
+            await runPdfVision("Scanned PDF — reading");
+          } else if (sparseText) {
+            // No vision model: try local Xberg OCR
             setStatus("Sparse text detected — trying local Xberg OCR…");
-            const xbOcr = await extractPdfWithXberg(doc.blob, doc.name, { ocr: true, extractImages: snap.extractPdfFigs });
+            const xbOcr = await extractPdfWithXberg(doc.blob, doc.name, { ocr: true, extractImages: snap.extractPdfFigs, outputFormat: "plain" });
             if (xbOcr && xbOcr.pages.length > 0) {
               const ocrMap = new Map(xbOcr.pages.map((x) => [x.page, x.text]));
               const ocrQ = snap.pick.pages.map((p) => `[PDF page ${p}]\n${ocrMap.get(p) ?? ""}`).join("\n");
@@ -616,7 +709,9 @@ export default function ImportPage() {
             await finishParse(await respace(qs), [], { docName: doc.name, images: extractedImages });
           } else {
             const { questions } = parseDocument(raw, snap.keyText, expRaw);
-            if (!questions.length && hasKey() && visionAvailable()) {
+            if (await parseThenRepair(questions)) {
+              /* done: good questions kept, broken pages re-read with Vision */
+            } else if (!questions.length && hasKey() && visionAvailable()) {
               await runPdfVision("Auto-switching to Vision mode for");
             } else {
               const extractedImages = questions.length > 0 ? await collectPdfImages(allWantedPages) : [];
@@ -962,6 +1057,20 @@ export default function ImportPage() {
                 </span>
               </label>
 
+              {!pick.vision && (
+                <label className="flex items-start gap-2 rounded-lg border border-app-accent/40 bg-app-accent-soft/40 px-3 py-2 text-sm">
+                  <input type="checkbox" className="mt-0.5" checked={autoFixPages} onChange={(e) => updateImportState({ autoFixPages: e.target.checked })} />
+                  <span>
+                    <span className="font-medium">Fast parse + fix broken pages with Vision</span>{" "}
+                    <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">Recommended</span>
+                    <span className="mt-0.5 block text-xs text-app-muted">
+                      Reads the PDF text instantly, checks every question makes sense (real stem, lead-in, normal options, no garbage), and sends only the pages
+                      that fail — or look like questions but didn&apos;t parse — to your vision model, several at a time, skipping repeated pages. Scanned /
+                      screenshot PDFs go straight to Vision. Figures and explanation tables are cropped from the page, not re-typed.
+                    </span>
+                  </span>
+                </label>
+              )}
               {!pick.vision && (
                 <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
                   <input
