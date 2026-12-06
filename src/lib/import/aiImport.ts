@@ -1,7 +1,7 @@
 // AI side of the importer: vision transcription, tagging, and explanations for imported questions.
 
-import { activeAiConfig } from "../ai/client";
-import { callJson, effectiveMaxOutput, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
+import { activeAiConfig, activeVision } from "../ai/client";
+import { callJson, effectiveMaxOutput, modelSupportsVision, ProviderError, PROVIDERS, type ImagePart } from "../ai/providers";
 import {
   explainImportedPrompt,
   explainImportedSystem,
@@ -25,7 +25,7 @@ import { applyExplanations, inferKeyFromExplanation, type ParsedExplanation, typ
 const str = (x: unknown) => (typeof x === "string" ? x : x == null ? "" : String(x));
 
 export function visionAvailable(): boolean {
-  return PROVIDERS[activeAiConfig().provider].vision;
+  return activeVision();
 }
 
 export interface VisionBatchResult {
@@ -61,7 +61,7 @@ export async function transcribeImagesRich(
   callOpts: { busyRetries?: number } = {},
 ): Promise<VisionBatchResult> {
   const cfg = activeAiConfig();
-  if (!PROVIDERS[cfg.provider].vision) {
+  if (!modelSupportsVision(cfg.provider, cfg.model)) {
     throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings, or use text import.`);
   }
   let raw: { questions?: unknown[]; explanations?: unknown[] };
@@ -447,7 +447,7 @@ export async function explainImported(q: Question): Promise<{ explanation: Expla
  */
 export async function transcribeScreenshotFragments(images: ImagePart[], imageOffset: number, signal?: AbortSignal): Promise<ScreenshotFragment[]> {
   const cfg = activeAiConfig();
-  if (!PROVIDERS[cfg.provider].vision) {
+  if (!modelSupportsVision(cfg.provider, cfg.model)) {
     throw new Error(`${PROVIDERS[cfg.provider].label} can't read images. Pick a vision model (Gemini, OpenAI, Anthropic, DeepSeek…) in Settings.`);
   }
   let raw: { fragments?: unknown[] };

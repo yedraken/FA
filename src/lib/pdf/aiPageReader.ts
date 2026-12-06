@@ -1,8 +1,8 @@
 // Re-reads PDF pages whose extracted text is poor with the vision model, and keeps track of what still
 // needs a human check. The original extraction is always kept so any change can be undone.
 
-import { activeAiConfig, hasKey } from "../ai/client";
-import { callJson, PROVIDERS } from "../ai/providers";
+import { activeAiConfig, activeVision, hasKey } from "../ai/client";
+import { callJson } from "../ai/providers";
 import { PAGE_READER_SYSTEM, pageReaderPrompt } from "../ai/prompts/pageReader";
 import { putOne } from "../db/qbankDb";
 import type { PdfPageText } from "../types";
@@ -14,7 +14,7 @@ import { getPageText, openPdf, renderPagePng } from "./pdfProcessor";
 export const PAGE_READ_CONFIDENCE = 0.7;
 
 export function canReadPagesWithAi(): boolean {
-  return hasKey() && !!PROVIDERS[activeAiConfig().provider]?.vision;
+  return hasKey() && activeVision();
 }
 
 async function currentRecord(docId: string, page: number): Promise<PdfPageText> {

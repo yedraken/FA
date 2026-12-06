@@ -427,8 +427,8 @@ export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> 
   if (!spec) throw new ProviderError(`Unknown provider ${String(cfg.provider)}`, 400, "http");
   if (spec.keyRequired && !cfg.apiKey) throw new ProviderError(`No API key set for ${spec.label}. Open Settings.`, 400, "http");
   if (!cfg.model) throw new ProviderError("No model selected. Open Settings.", 400, "http");
-  if (o.images?.length && !spec.vision) {
-    throw new ProviderError(`${spec.label} can't read images. Switch to Gemini, OpenAI or Claude for screenshots / Vision mode, or turn Vision mode off.`, 400, "http");
+  if (o.images?.length && !modelSupportsVision(cfg.provider, cfg.model)) {
+    throw new ProviderError(visionUnsupportedMessage(cfg.provider, cfg.model), 400, "http");
   }
 
   const maxCap = effectiveMaxOutput(spec, cfg.model);
@@ -592,5 +592,28 @@ export function setParallelOverride(v: number | null): void {
 /** True for errors that mean "slow down" rather than "this request is broken". */
 export function isBusyError(e: unknown): boolean {
   return e instanceof ProviderError && (e.code === "rate_limit" || e.status === 503 || e.status === 529 || /busy|overloaded|rate limit|too many requests|concurren/i.test(e.message));
+}
+
+/**
+ * Whether this provider + model can read images. Some providers only accept images on specific models:
+ * DeepSeek only on deepseek-flash (V4.1 Flash) / *-vision-*; deepseek-chat and deepseek-reasoner reject images
+ * with 400 "This model does not support image".
+ */
+export function modelSupportsVision(provider: Provider, model: string | undefined): boolean {
+  const spec = PROVIDERS[provider];
+  if (!spec?.vision) return false;
+  const m = (model ?? "").toLowerCase();
+  if (provider === "deepseek") return /flash|vision|vl/.test(m);
+  if (provider === "groq") return /vision|llama-4|scout|maverick/.test(m);
+  if (provider === "mistral") return /pixtral|mistral-(medium|small)-(2|3)|vision/.test(m) || !m;
+  return true;
+}
+
+export function visionUnsupportedMessage(provider: Provider, model: string | undefined): string {
+  const spec = PROVIDERS[provider];
+  if (provider === "deepseek") {
+    return `DeepSeek model "${model}" can't read images — only deepseek-flash can. Pick deepseek-flash in Settings, or turn Vision mode off.`;
+  }
+  return `${spec?.label ?? provider}${model ? ` (${model})` : ""} can't read images. Pick a vision model in Settings (e.g. Gemini, GPT, Claude, deepseek-flash), or turn Vision mode off.`;
 }
 

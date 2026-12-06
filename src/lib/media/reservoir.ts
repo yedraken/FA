@@ -2,7 +2,7 @@
 // and zero-token local relevance matching for question generation.
 
 import { activeAiConfig, hasKey } from "../ai/client";
-import { callJson, PROVIDERS } from "../ai/providers";
+import { callJson, modelSupportsVision, PROVIDERS } from "../ai/providers";
 import { coerceSystem } from "../ai/schemas";
 import { deleteOne, getAll, getOne, putOne } from "../db/qbankDb";
 import { ORGAN_SYSTEMS, type Exam, type MediaItem, type MediaKind, type OrganSystem } from "../types";
@@ -109,7 +109,7 @@ export async function autoTagMediaImage(
   uncertainty: string;
 }> {
   const cfg = activeAiConfig();
-  if (!hasKey() || !PROVIDERS[cfg.provider].vision) {
+  if (!hasKey() || !modelSupportsVision(cfg.provider, cfg.model)) {
     throw new Error("Add a vision-capable AI key (Gemini, OpenAI, or Claude) in Settings to auto-tag images.");
   }
   const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.*)$/);

@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { AiConfig, Provider } from "../types";
-import { DEFAULT_MODELS, PROVIDERS } from "./providers";
+import { DEFAULT_MODELS, modelSupportsVision, PROVIDERS } from "./providers";
 
 export interface AiSettings {
   provider: Provider;
@@ -93,3 +93,10 @@ export function hasKey(s: AiSettings = loadAiSettings()): boolean {
   if (spec.id === "custom" && !s.baseUrls.custom) return false;
   return !!s.models[s.provider];
 }
+
+/** True when the active provider AND model can read images (screenshots, Vision mode, figure labelling). */
+export function activeVision(): boolean {
+  const cfg = activeAiConfig();
+  return modelSupportsVision(cfg.provider, cfg.model);
+}
+

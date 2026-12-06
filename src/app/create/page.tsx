@@ -16,7 +16,7 @@ import { blueprint as runBlueprintStage, directBlueprint, extract as runExtract,
 import { slotFact } from "@/lib/ai/schemas";
 import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
-import { PROVIDERS, type ImagePart } from "@/lib/ai/providers";
+import { modelSupportsVision, PROVIDERS, type ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
@@ -356,7 +356,9 @@ export default function CreatePage() {
         }
         const rawPdfText = pageTexts.map((pt) => `[PDF page ${pt.page}]\n${pt.text}`).join("\n\n");
         const hasSelectableText = rawPdfText.replace(/\[PDF page \d+\]/g, "").trim().length > 0;
-        const providerSupportsVision = PROVIDERS[ai.provider].vision;
+        // Model-aware: e.g. DeepSeek only reads images on deepseek-flash. A text-only model falls back to page text
+        // instead of failing every call.
+        const providerSupportsVision = modelSupportsVision(ai.provider, ai.models[ai.provider]);
         const useVision = providerSupportsVision && (pdfPick.vision || !hasSelectableText);
         // Smart mix: pages whose extracted text is jumbled or missing (and not already fixed by AI or by you)
         // are read from their image; clean pages stay as cheap text.

@@ -4,9 +4,10 @@ import { useEffect, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { btn, input } from "@/components/ui/buttons";
 import { configFor, loadAiSettings, saveAiSettings, type AiSettings } from "@/lib/ai/client";
-import { getParallelOverride, PROVIDERS, PROVIDER_ORDER, setParallelOverride } from "@/lib/ai/providers";
+import { getParallelOverride, modelSupportsVision, PROVIDERS, PROVIDER_ORDER, setParallelOverride } from "@/lib/ai/providers";
 import { testConnection } from "@/lib/ai/service";
 import { runtimeName } from "@/lib/ai/transport";
+import { formatReport, runDiagnostics, type DiagResult } from "@/lib/diagnostics";
 
 export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [s, setS] = useState<AiSettings>(() => loadAiSettings());
@@ -15,6 +16,8 @@ export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => v
   const [status, setStatus] = useState<{ kind: "idle" | "testing" | "ok" | "err"; msg?: string }>({ kind: "idle" });
   const [runtime, setRuntime] = useState("browser");
   const [parallel, setParallel] = useState<number | null>(() => getParallelOverride());
+  const [diag, setDiag] = useState<{ running: boolean; results: DiagResult[] }>({ running: false, results: [] });
+  const [diagCopied, setDiagCopied] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -117,7 +120,11 @@ export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => v
         </div>
         <p className="-mt-2 text-xs text-app-muted">
           Any model id your account can use. Question writing benefits from the strongest model; a cheaper, faster model is fine for the tutor chat, flashcards and insights.
-          {spec.vision ? "" : " This provider is text-only."}
+          {!spec.vision
+            ? " This provider is text-only."
+            : !modelSupportsVision(p, s.models[p])
+              ? ` ⚠ The model "${s.models[p]}" can't read images${p === "deepseek" ? " — use deepseek-flash for screenshots, Vision mode and figure labelling" : ""}; image features will fall back to text.`
+              : " This model can read images (screenshots, Vision mode, figure labelling)."}
         </p>
         <label className="flex flex-wrap items-center gap-2 text-sm">
           <span className="font-medium">AI calls at the same time</span>
@@ -161,6 +168,52 @@ export function ApiKeyModal({ open, onClose }: { open: boolean; onClose: () => v
             Running in a web browser: Gemini, OpenAI, Claude and OpenRouter work directly. Some providers block browser requests (CORS) — the Windows and Android apps don&apos;t have that limit.
           </p>
         )}
+
+        <details className="rounded-lg border border-app-border px-3 py-2 text-sm">
+          <summary className="cursor-pointer font-medium">Diagnostics — check PDFs, crop, storage and AI on this device</summary>
+          <p className="mt-1 text-xs text-app-muted">
+            Runs every building block (PDF engine, page → image, crop, storage, your First Aid PDF, Xberg, an AI text call and an AI image call) and gives a report you
+            can copy. Save your settings first so the AI check uses them.
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={btn.secondary}
+              disabled={diag.running}
+              onClick={async () => {
+                setDiag({ running: true, results: [] });
+                const all = await runDiagnostics((r) => setDiag((d) => ({ ...d, results: [...d.results, r] })));
+                setDiag({ running: false, results: all });
+              }}
+            >
+              {diag.running ? "Running…" : "Run diagnostics"}
+            </button>
+            {diag.results.length > 0 && !diag.running && (
+              <button
+                type="button"
+                className={btn.ghost}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(formatReport(diag.results)).then(
+                    () => setDiagCopied(true),
+                    () => setDiagCopied(false),
+                  );
+                }}
+              >
+                {diagCopied ? "✓ Copied" : "Copy report"}
+              </button>
+            )}
+          </div>
+          {diag.results.length > 0 && (
+            <ul className="mt-2 space-y-1 text-xs">
+              {diag.results.map((r, i) => (
+                <li key={i} className={r.ok === false ? "text-app-bad" : r.ok ? "text-app-text" : "text-app-muted"}>
+                  <span className="font-semibold">{r.ok === null ? "•" : r.ok ? "✓" : "✗"} {r.name}</span>
+                  {r.ms != null ? <span className="text-app-muted"> ({r.ms} ms)</span> : null}: {r.detail}
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
 
         <div className="flex justify-end gap-2 border-t border-app-border pt-4">
           <button className={btn.secondary} onClick={onClose}>

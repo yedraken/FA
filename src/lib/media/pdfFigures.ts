@@ -2,8 +2,7 @@
 // at any time — indexed or not — and labels them with the vision model for the Reservoir.
 // Figures the model is unsure about are kept, flagged "Needs your label", so nothing is silently lost.
 
-import { activeAiConfig, hasKey } from "../ai/client";
-import { PROVIDERS } from "../ai/providers";
+import { activeVision, hasKey } from "../ai/client";
 import { getPageTexts, getPdfDoc, printedPage } from "../pdf/pdfLibrary";
 import { extractPdfPageImages, filterExtractedPdfImages, getPageText, openPdf, type ExtractedPdfImage } from "../pdf/pdfProcessor";
 import { extractPdfWithXberg } from "../pdf/xbergClient";
@@ -102,7 +101,7 @@ export async function findPdfFigures(
 }
 
 export function canAutoLabel(): boolean {
-  return hasKey() && !!PROVIDERS[activeAiConfig().provider]?.vision;
+  return hasKey() && activeVision();
 }
 
 /** Labels one candidate with the vision model, using the page's text as context. */

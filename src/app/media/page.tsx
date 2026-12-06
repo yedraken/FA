@@ -135,7 +135,8 @@ export default function MediaStudioPage() {
       const b64 = await renderPagePng(pdf, clamped, 1500);
       setPageDataUrl(`data:image/png;base64,${b64}`);
     } catch (e) {
-      setCropMsg((e as Error).message);
+      setPageDataUrl(null);
+      setCropMsg((e as Error).message || String(e));
     } finally {
       setRenderingPage(false);
     }
@@ -798,8 +799,12 @@ export default function MediaStudioPage() {
                   ) : null}
                 </div>
                 <div className="rounded-xl border border-app-border bg-white p-2">
-                  {renderingPage || !pageDataUrl ? (
+                  {renderingPage ? (
                     <div className="grid h-96 place-items-center text-sm text-app-muted">Rendering PDF page…</div>
+                  ) : !pageDataUrl ? (
+                    <div className="grid h-96 place-items-center p-6 text-center text-sm text-app-bad">
+                      {cropMsg ? `Couldn't draw this PDF page: ${cropMsg}` : "No page image."} Run Settings → Diagnostics and send me the report.
+                    </div>
                   ) : (
                     <CropEditor key={`${docId}-${pageNum}`} src={pageDataUrl} box={cropBox} onChange={setCropBox} />
                   )}
@@ -867,7 +872,7 @@ export default function MediaStudioPage() {
                 <button type="button" className={`${btn.primary} w-full`} disabled={!cropBox || cropBusy} onClick={() => void saveCropToReservoir()}>
                   Save crop to Reservoir
                 </button>
-                {cropMsg && <p className="text-xs font-medium text-app-good">{cropMsg}</p>}
+                {cropMsg && <p className={`text-xs font-medium ${/^Saved/.test(cropMsg) ? "text-app-good" : "text-app-bad"}`}>{cropMsg}</p>}
               </div>
             </div>
           )}
