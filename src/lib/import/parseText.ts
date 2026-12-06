@@ -29,6 +29,8 @@ export interface ParsedQuestion {
   /** PDF page range where a later-page explanation for this question appears (for attaching explanation images) */
   explanationPage?: number;
   explanationEndPage?: number;
+  /** Screenshots (indexes into the import's images) this question was pieced together from */
+  sourceImages?: number[];
   /** PDF page holding the last answer option — figures below the options on this page belong to the explanation */
   optionsPage?: number;
   /** Last answer option's text, used to find where the options end on the page */

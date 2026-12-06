@@ -66,6 +66,8 @@ import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { cropDataUrl, dedupeSimilarFigures, grayThumb, thumbsNearlyIdentical, type BBox } from "@/lib/import/figures";
 import { localOcrEnabled, localOcrStatus, setLocalOcrEnabled } from "@/lib/import/localOcr";
+import { fixQuestionWithAi } from "@/lib/import/fixQuestion";
+import OriginalPages, { loadOriginal, type OriginalPageRef } from "@/components/import/OriginalPages";
 import { applyAnswerKey, applyExplanations, parseAnswerKey, parseDocument, parseExplanationsText, type ParsedQuestion } from "@/lib/import/parseText";
 import {
   getImportRuntime,
@@ -187,6 +189,12 @@ export default function ImportPage() {
   const [pickerDraft, setPickerDraft] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<BBox | undefined>();
   const [onlyIssues, setOnlyIssues] = useState(false);
+  // Review side by side with the original page(s), and "Fix with AI"
+  const [sideBySide, setSideBySide] = useState(false);
+  const [origOpen, setOrigOpen] = useState<Record<string, boolean>>({});
+  const [fixState, setFixState] = useState<Record<string, { busy?: boolean; note?: string; err?: string }>>({});
+  const [undoFix, setUndoFix] = useState<Record<string, DraftQuestion>>({});
+  const [fixingAll, setFixingAll] = useState<{ done: number; total: number } | null>(null);
   const [figPage, setFigPage] = useState(1);
   // On-device OCR (Windows app only): null = not available here
   const [localOcr, setLocalOcr] = useState<{ on: boolean; note: string } | null>(null);
@@ -949,6 +957,9 @@ export default function ImportPage() {
         correct: b.correct ?? a.correct,
         explanation: [a.explanation, b.explanation].filter(Boolean).join("\n\n") || undefined,
         figures: [...a.figures, ...b.figures],
+        sourcePage: a.sourcePage ?? b.sourcePage,
+        endPage: Math.max(a.endPage ?? a.sourcePage ?? 0, b.endPage ?? b.sourcePage ?? 0) || undefined,
+        sourceImages: a.sourceImages || b.sourceImages ? [...new Set([...(a.sourceImages ?? []), ...(b.sourceImages ?? [])])] : undefined,
         partial: false,
       };
       return [...ds.slice(0, i - 1), merged, ...ds.slice(i + 1)];
@@ -1116,6 +1127,88 @@ export default function ImportPage() {
   };
 
   const shown = useMemo(() => (onlyIssues ? drafts.filter((d) => validateDraft(d).length) : drafts), [drafts, onlyIssues]);
+
+  /** The original page(s) a question came from: PDF pages (question, then explanation) or its screenshots. */
+  const originalsFor = (d: DraftQuestion): OriginalPageRef[] => {
+    const range = (a?: number, b?: number) => (a == null ? [] : Array.from({ length: Math.min(6, Math.max(1, (b ?? a) - a + 1)) }, (_, i) => a + i));
+    if (tab === "pdf" && pick.docId) {
+      const docId = pick.docId;
+      const qp = range(d.sourcePage, d.endPage);
+      const ep = range(d.explanationPage, d.explanationEndPage).filter((p) => !qp.includes(p));
+      const figPages = d.figures.map((f) => f.pdfPage).filter((p): p is number => p != null && !qp.includes(p) && !ep.includes(p));
+      return [...qp.map((p) => ({ p, kind: "" })), ...ep.map((p) => ({ p, kind: " (explanation)" })), ...[...new Set(figPages)].map((p) => ({ p, kind: " (figure)" }))]
+        .slice(0, 8)
+        .map(({ p, kind }) => ({
+          key: `pdf:${docId}:${p}`,
+          label: `p. ${p}${kind}`,
+          load: async () => {
+            const doc = await getPdfDoc(docId);
+            if (!doc) throw new Error("the PDF isn't in your library any more");
+            const pdf = await openPdf(doc.id, doc.blob);
+            return `data:image/png;base64,${await renderPagePng(pdf, p, 1300)}`;
+          },
+        }));
+    }
+    const idx = d.sourceImages?.length
+      ? d.sourceImages
+      : d.sourcePage != null
+        ? range(d.sourcePage, d.endPage).map((p) => p - 1)
+        : [...new Set(d.figures.map((f) => f.sourceIndex).filter((i) => i >= 0))];
+    return idx
+      .filter((i) => sources[i])
+      .slice(0, 8)
+      .map((i) => ({ key: `shot:${i}:${sources[i].dataUrl.length}`, label: sources[i].label || `Screenshot ${i + 1}`, load: async () => sources[i].dataUrl }));
+  };
+
+  /** AI re-reads the original page(s) for this question and fixes it, using the explanation and options as clues. */
+  const fixWithAi = async (d: DraftQuestion) => {
+    if (!hasKey()) {
+      openSettings();
+      return;
+    }
+    setFixState((s) => ({ ...s, [d.key]: { busy: true } }));
+    try {
+      const refs = originalsFor(d);
+      const pages = await Promise.all(refs.slice(0, 5).map(async (r) => ({ label: r.label, dataUrl: await loadOriginal(r) })));
+      const problems = validateDraft(d);
+      const r = await fixQuestionWithAi(d, problems, pages);
+      const latest = getImportState().drafts.find((x) => x.key === d.key);
+      if (!latest) return;
+      setUndoFix((u) => ({ ...u, [d.key]: latest }));
+      patch(d.key, (x) => ({
+        ...x,
+        stem: r.stem,
+        leadIn: r.leadIn,
+        choices: r.choices,
+        correct: r.correct,
+        keySource: r.keyFrom === "explanation" ? "inferred-from-explanation" : r.keyFrom === "unchanged" ? x.keySource : undefined,
+        ...(r.explanation ? { explanation: r.explanation } : {}),
+        partial: false,
+      }));
+      const how = r.usedImages ? `read ${r.usedImages} original page(s)` : "worked from the text only (no image-reading model or no original page)";
+      setFixState((s) => ({ ...s, [d.key]: { note: `AI ${how}${r.notes ? ` — ${r.notes}` : ""}` } }));
+    } catch (e) {
+      setFixState((s) => ({ ...s, [d.key]: { err: (e as Error).message } }));
+    }
+  };
+
+  const fixAllFlagged = async () => {
+    const list = getImportState().drafts.filter((d) => d.include && validateDraft(d).length);
+    if (!list.length) return;
+    setFixingAll({ done: 0, total: list.length });
+    let next = 0;
+    let done = 0;
+    await Promise.all(
+      [0, 1, 2].map(async () => {
+        while (next < list.length) {
+          const d = list[next++];
+          await fixWithAi(d);
+          setFixingAll({ done: ++done, total: list.length });
+        }
+      }),
+    );
+    setFixingAll(null);
+  };
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -1353,17 +1446,30 @@ export default function ImportPage() {
               {stitchedExpCount > 0 ? ` · ${stitchedExpCount} with explanations` : ""}
               {extractedFigCount > 0 ? ` · ${extractedFigCount} PDF figure(s) extracted` : ""}
             </span>
-            <label className="ml-auto flex items-center gap-1.5 text-sm">
-              <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} /> Show only questions with issues
-            </label>
+            <span className="ml-auto flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 text-sm">
+                <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} /> Show only questions with issues
+              </label>
+              <label className="flex items-center gap-1.5 text-sm">
+                <input type="checkbox" checked={sideBySide} onChange={(e) => setSideBySide(e.target.checked)} /> Original pages side by side
+              </label>
+              {withIssues > 0 && (
+                <button type="button" className={btn.secondary} disabled={!!fixingAll} onClick={() => void fixAllFlagged()} title="The AI re-reads the original page(s) of every flagged question and fixes it">
+                  {fixingAll ? `Fixing… ${fixingAll.done}/${fixingAll.total}` : `Fix ${withIssues} flagged with AI`}
+                </button>
+              )}
+            </span>
           </div>
           <p className="text-xs text-app-muted">Check against the original — parsing is good, not perfect. Fix wording, options and the key here; nothing is saved until you press Save.</p>
 
           {shown.map((d) => {
             const issues = validateDraft(d);
             const pos = drafts.indexOf(d);
+            const showOrig = origOpen[d.key] ?? sideBySide;
+            const fx = fixState[d.key];
             return (
-              <article key={d.key} className={`${card} p-4 ${d.include ? "" : "opacity-55"}`}>
+              <article key={d.key} className={`${card} p-4 ${d.include ? "" : "opacity-55"} ${showOrig ? "lg:grid lg:grid-cols-2 lg:gap-4" : ""}`}>
+                <div className="min-w-0">
                 <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
                   <label className="flex items-center gap-1.5 font-semibold">
                     <input type="checkbox" checked={d.include} onChange={(e) => patch(d.key, (x) => ({ ...x, include: e.target.checked }))} />
@@ -1379,7 +1485,31 @@ export default function ImportPage() {
                     </span>
                   ))}
                   {!issues.length && <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] text-app-good">Looks good</span>}
-                  <span className="ml-auto flex gap-1">
+                  <span className="ml-auto flex flex-wrap gap-1">
+                    <button className={btn.ghost} onClick={() => setOrigOpen((o) => ({ ...o, [d.key]: !showOrig }))} title="Show the page(s) this question came from next to it">
+                      {showOrig ? "Hide original" : "Original"}
+                    </button>
+                    <button
+                      className={btn.ghost}
+                      disabled={fx?.busy}
+                      onClick={() => void fixWithAi(d)}
+                      title="The AI re-reads the original page(s) and fixes this question, using the explanation and options as clues (wording copied exactly)"
+                    >
+                      {fx?.busy ? "Fixing…" : "Fix with AI"}
+                    </button>
+                    {undoFix[d.key] && !fx?.busy && (
+                      <button
+                        className={btn.ghost}
+                        onClick={() => {
+                          const prev = undoFix[d.key];
+                          patch(d.key, () => prev);
+                          setUndoFix(({ [d.key]: _drop, ...rest }) => rest);
+                          setFixState(({ [d.key]: _gone, ...rest }) => rest);
+                        }}
+                      >
+                        Undo AI fix
+                      </button>
+                    )}
                     {pos > 0 && (
                       <button className={btn.ghost} onClick={() => mergeUp(d.key)} title="Merge into the previous question (split across pages)">
                         Merge ↑
@@ -1390,6 +1520,8 @@ export default function ImportPage() {
                     </button>
                   </span>
                 </div>
+                {fx?.note && <p className="mb-2 rounded bg-app-accent-soft/50 px-2 py-1 text-xs text-app-accent">{fx.note} — check it against the original.</p>}
+                {fx?.err && <p className="mb-2 rounded bg-app-amber-soft px-2 py-1 text-xs text-app-amber">AI fix failed: {fx.err}</p>}
                 <textarea className={`${input} h-28 text-sm`} value={d.stem} onChange={(e) => patch(d.key, (x) => ({ ...x, stem: e.target.value }))} aria-label="Stem" />
                 <input className={`${input} mt-2 text-sm font-semibold`} value={d.leadIn} onChange={(e) => patch(d.key, (x) => ({ ...x, leadIn: e.target.value }))} aria-label="Lead-in" placeholder="Lead-in question" />
                 <div className="mt-2 space-y-1">
@@ -1497,6 +1629,12 @@ export default function ImportPage() {
                   <summary className="cursor-pointer text-app-muted">{d.explanation ? "Source explanation (kept verbatim)" : "Add source explanation (optional)"}</summary>
                   <textarea className={`${input} mt-2 h-28 text-sm`} value={d.explanation ?? ""} onChange={(e) => patch(d.key, (x) => ({ ...x, explanation: e.target.value || undefined }))} />
                 </details>
+                </div>
+                {showOrig && (
+                  <div className="mt-3 min-w-0 lg:sticky lg:top-2 lg:mt-0 lg:self-start">
+                    <OriginalPages refs={originalsFor(d)} />
+                  </div>
+                )}
               </article>
             );
           })}

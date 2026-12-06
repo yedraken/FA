@@ -90,6 +90,7 @@ export function mergePair(a: Q, b: Q): Q {
     endPage: maxDef(p.endPage, o.endPage, p.sourcePage, o.sourcePage),
     explanationPage: minDef(p.explanationPage, o.explanationPage),
     explanationEndPage: maxDef(p.explanationEndPage, o.explanationEndPage),
+    ...(p.sourceImages || o.sourceImages ? { sourceImages: [...new Set([...(p.sourceImages ?? []), ...(o.sourceImages ?? [])])].sort((a, b) => a - b) } : {}),
     ...(figs.length ? { figures: figs } : {}),
     matchedImageIndices: [...new Set([...(p.matchedImageIndices ?? []), ...(o.matchedImageIndices ?? [])])],
     explanationImageIndices: [...new Set([...(p.explanationImageIndices ?? []), ...(o.explanationImageIndices ?? [])])],

@@ -245,6 +245,7 @@ export function mergeFragments(all: ScreenshotFragment[]): ParsedQuestion[] {
       explanation: explanation || undefined,
       educationalObjective: longest(g.map((f) => f.educationalObjective)),
       figures: g.flatMap((f) => f.figures ?? []),
+      sourceImages: [...new Set(g.map((f) => f.imageIndex))].sort((a, b) => a - b),
       warnings,
     } satisfies ParsedQuestion;
   });
