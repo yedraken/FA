@@ -234,10 +234,27 @@ export interface CallRecord {
   routed: boolean;
 }
 const callObservers = new Set<(r: CallRecord) => void>();
+const busyObservers = new Set<(e: { provider: Provider; label: string }) => void>();
+/** Told whenever a provider answers "busy / rate limited" (before the call retries). Returns an unsubscribe function. */
+export function addBusyObserver(fn: (e: { provider: Provider; label: string }) => void): () => void {
+  busyObservers.add(fn);
+  return () => busyObservers.delete(fn);
+}
 /** Watch every AI call (returns an unsubscribe function). */
 export function addCallObserver(fn: (r: CallRecord) => void): () => void {
   callObservers.add(fn);
   return () => callObservers.delete(fn);
+}
+
+/**
+ * DeepSeek thinking for one call: off for copy/format work (literal, or thinking budget 0), "low" for reasoning work
+ * (writing, checking, extracting), "high" only when asked for. deepseek-reasoner always thinks.
+ */
+export function deepseekThinking(model: string, o: Pick<CallOptions, "literal" | "thinkingBudget" | "reasoningEffort">): { enabled: boolean; effort?: "low" | "high" } {
+  if (/reasoner|r1/i.test(model)) return { enabled: true, effort: o.reasoningEffort === "high" ? "high" : "low" };
+  if (o.literal || o.thinkingBudget === 0) return { enabled: false };
+  if (!o.reasoningEffort && o.thinkingBudget == null) return { enabled: false };
+  return { enabled: true, effort: o.reasoningEffort === "high" ? "high" : "low" };
 }
 
 /** Models that refuse a temperature other than the default. */
@@ -391,12 +408,16 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
   const maxCap = effectiveMaxOutput(spec, cfg.model);
   const useEffort = spec.id === "openai" && /^(gpt-5|o[134])(?:\b|[-.])/i.test(cfg.model) && !!o.reasoningEffort;
   const useTemp = !!o.literal && !rejectsTemperature(cfg);
-  const buildBody = (withEffort: boolean, withTemp: boolean) => ({
+  // DeepSeek V4 models think by default at HIGH effort, and the thinking counts against max_tokens — calls took a
+  // minute and ran out of tokens. Copying / formatting jobs switch it off; reasoning jobs use "low" with room for it.
+  const ds = spec.id === "deepseek" ? deepseekThinking(cfg.model, o) : null;
+  const buildBody = (withEffort: boolean, withTemp: boolean, withThinking = true) => ({
     model: cfg.model,
-    [spec.tokenParam]: Math.min(o.maxTokens ?? 16000, maxCap),
+    [spec.tokenParam]: ds && withThinking && ds.enabled ? Math.min((o.maxTokens ?? 16000) + 16000, 64000) : Math.min(o.maxTokens ?? 16000, maxCap),
     ...(o.json && spec.jsonMode ? { response_format: { type: "json_object" } } : {}),
     ...(withEffort && o.reasoningEffort ? { reasoning_effort: o.reasoningEffort } : {}),
-    ...(withTemp ? { temperature: 0 } : {}),
+    ...(ds && withThinking ? (ds.enabled ? { thinking: { type: "enabled" }, reasoning_effort: ds.effort } : { thinking: { type: "disabled" } }) : {}),
+    ...(withTemp && !(ds && withThinking && ds.enabled) ? { temperature: 0 } : {}),
     messages,
   });
 
@@ -405,8 +426,8 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
   try {
     data = (await send(`${base}/chat/completions`, headers, buildBody(useEffort, useTemp), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
   } catch (e) {
-    if ((useEffort || useTemp) && e instanceof ProviderError && e.status === 400 && /reasoning_effort|temperature|Unsupported (parameter|value)|Invalid/i.test(e.message)) {
-      data = (await send(`${base}/chat/completions`, headers, buildBody(false, false), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+    if ((useEffort || useTemp || ds) && e instanceof ProviderError && e.status === 400 && /reasoning_effort|temperature|thinking|Unsupported (parameter|value)|Invalid|unknown/i.test(e.message)) {
+      data = (await send(`${base}/chat/completions`, headers, buildBody(false, false, false), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
     } else {
       throw e;
     }
@@ -577,6 +598,13 @@ async function callModelInner(cfg: AiConfig, o: CallOptions): Promise<string> {
         if (isTransient && e.code !== "output_limit" && transientAttempt < maxTries) {
           // Rate limits / "server busy" need real breathing room (DeepSeek, Groq…); other hiccups retry quickly.
           const delay = busy ? [4000, 10000, 20000][transientAttempt] : (o.retryDelayMs ?? 1200) * (transientAttempt + 1);
+          if (busy) busyObservers.forEach((fn) => {
+            try {
+              fn({ provider: cfg.provider, label: o.label ?? "ai" });
+            } catch {
+              /* ignore */
+            }
+          });
           transientAttempt++;
           o.onStatus?.(`${busy ? "The AI provider is busy / rate limiting" : e.code === "timeout" ? "Timed out" : "Temporary error"} — retrying in ${(delay / 1000).toFixed(0)}s (attempt ${transientAttempt}/${busy ? 3 : 2})…`);
           await sleepAbortable(delay, o.signal);

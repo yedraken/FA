@@ -411,6 +411,8 @@ export interface PdfDoc {
   addedAt: number;
   /** Pages whose text has been extracted & indexed */
   indexedPages: number;
+  /** Which engine extracted the stored page text (shown in logs) */
+  textEngine?: "xberg" | "pdfjs";
   /** Printed page number = PDF page index + offset (First Aid front matter) */
   pageOffset: number;
   blob: Blob;

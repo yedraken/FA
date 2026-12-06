@@ -74,7 +74,7 @@ export async function indexPdf(
       if (xb && xb.pages.length > 0) {
         const byPage = new Map(xb.pages.map((p) => [p.page, p.text]));
         const BATCH = 100;
-        let current: PdfDoc = { ...doc, indexedPages: 0 };
+        let current: PdfDoc = { ...doc, indexedPages: 0, textEngine: "xberg" };
         for (let start = 1; start <= doc.pageCount; start += BATCH) {
           const end = Math.min(doc.pageCount, start + BATCH - 1);
           const pages: PdfPageText[] = [];
@@ -115,7 +115,7 @@ export async function indexPdf(
     opts?.onEngine?.({ engine: "pdfjs" });
     const pdf = await openPdf(doc.id, doc.blob);
     const BATCH = 20;
-    let current = doc;
+    let current: PdfDoc = { ...doc, textEngine: doc.indexedPages > 0 ? doc.textEngine : "pdfjs" };
     for (let start = doc.indexedPages + 1; start <= doc.pageCount; start += BATCH) {
       const end = Math.min(doc.pageCount, start + BATCH - 1);
       const pages: PdfPageText[] = [];

@@ -27,8 +27,16 @@ function emit(q: Question) {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(EXPLANATION_READY_EVENT, { detail: q }));
 }
 
+let cap: number | null = null;
+/** While questions are still being written, explanations are kept to 1 at a time so they don't slow the writers. */
+export function setExplanationCap(n: number | null) {
+  cap = n;
+  pump();
+}
+
 function limit(): number {
-  return Math.max(1, Math.min(3, aiParallelism(helperAiConfig().provider)));
+  const base = Math.max(1, Math.min(3, aiParallelism(helperAiConfig().provider)));
+  return cap != null ? Math.min(base, cap) : base;
 }
 
 async function run(job: Job) {

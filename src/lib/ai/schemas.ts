@@ -271,14 +271,23 @@ export function normalizeDraftItem(raw: unknown, format: ItemFormat): DraftItem 
     .filter((b) => b.choiceId && b.text);
 
   const correct = str(r.correctChoiceId ?? r.correct_choice_id ?? r.answer).trim().toUpperCase().slice(0, 1);
-  const leadIn = str(r.leadIn ?? r.lead_in ?? r.question).trim();
+  let stemText = str(r.stem).trim();
+  let leadIn = str(r.leadIn ?? r.lead_in ?? r.leadin ?? r.question ?? r.questionText).trim();
+  if (!leadIn) {
+    // Some models put the question sentence at the end of the stem instead of in "leadIn".
+    const m = stemText.match(/(?:^|\n|(?<=[.!]\s))([^\n.!?]*\?)\s*$/);
+    if (m) {
+      leadIn = m[1].trim();
+      stemText = stemText.slice(0, stemText.length - m[0].length).trim();
+    }
+  }
   if (!leadIn) throw new SchemaError("Item is missing a lead-in question.");
 
   const figureSpec = normalizeGraphSpec(r.figureSpec ?? r.figure_spec ?? r.graphSpec) ?? undefined;
 
   return {
     meta: { discipline: coerceDiscipline(r.discipline), system: str(r.system) || undefined },
-    stem: str(r.stem).trim(),
+    stem: stemText,
     ehrTabs: normalizeTabs(r.ehrTabs ?? r.ehr_tabs),
     arrowHeaders: format === "arrow" ? arr(r.arrowHeaders ?? r.arrow_headers).map((h) => str(h)).filter(Boolean) : undefined,
     ...(figureSpec ? { figureSpec } : {}),

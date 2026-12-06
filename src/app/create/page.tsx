@@ -12,7 +12,7 @@ import { MediaPickerModal } from "@/components/media/MediaPickerModal";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { activeAiConfig, activeVision, hasKey, helperAiConfig, imageAiConfig, useAiSettings } from "@/lib/ai/client";
-import { detachExplanationLog, enqueueExplanations, explanationQueueStats, explanationsDrained } from "@/lib/ai/explanationQueue";
+import { detachExplanationLog, enqueueExplanations, explanationQueueStats, explanationsDrained, setExplanationCap } from "@/lib/ai/explanationQueue";
 import { writeCoreItem } from "@/lib/ai/pipeline";
 import { ImportLogPanel } from "@/components/import/ImportLogPanel";
 import { startImportLog, type RunLogger } from "@/lib/import/importLog";
@@ -20,7 +20,7 @@ import { directBlueprint, extract as runExtract, extractionChunkSize, topicPlan,
 import { slotFact } from "@/lib/ai/schemas";
 import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
-import { aiParallelism, PROVIDERS, type ImagePart } from "@/lib/ai/providers";
+import { addBusyObserver, aiParallelism, getParallelOverride, PROVIDERS, type ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
@@ -339,6 +339,7 @@ export default function CreatePage() {
     let pdfText = "";
     const visionTexts: string[] = [];
     let pdfMetaForText: PdfEnrichContext | undefined;
+    const pdfNotes: string[] = [];
 
     if (pdfPick.docId && pdfPick.pages.length) {
       const doc = await getPdfDoc(pdfPick.docId);
@@ -378,6 +379,14 @@ export default function CreatePage() {
             : [];
         const visionPages = useVision ? pdfPick.pages : weakPages;
         const textPages = pdfPick.pages.filter((p) => !visionPages.includes(p));
+        pdfNotes.push(
+          `PDF "${doc.name}": page text from ${doc.textEngine === "xberg" ? "Xberg" : doc.textEngine === "pdfjs" ? "pdf.js (Xberg wasn't available when this PDF was indexed — re-index it in the PDF library to use Xberg)" : "the PDF library"}`,
+          ...pdfPick.pages.map((p) => {
+            const rec = pageTexts.find((pt) => pt.page === p);
+            const qual = rec ? pageQualityOf(rec) : null;
+            return `  p.${p}: ${rec ? `${rec.text.length} chars, quality ${qual?.quality}${rec.textSource && rec.textSource !== "extracted" ? ` (fixed by ${rec.textSource})` : ""}` : "no text"} → ${visionPages.includes(p) ? `sent as an IMAGE${useVision ? (pdfPick.vision ? " (Vision mode on)" : " (no text)") : " (text quality not good)"}` : "sent as text"}`;
+          }),
+        );
 
         if (visionPages.length) {
           const pdf = await openPdf(doc.id, doc.blob);
@@ -453,7 +462,7 @@ export default function CreatePage() {
       const imgJobs = jobs.filter((j) => j.images.length).length;
       xlog.info(
         `Facts by ${helperCfg.provider}/${helperCfg.model}${imgJobs ? ` · page images read by ${reader ? `${reader.provider}/${reader.model}` : "nothing"}` : ""} · ${Math.max(1, Math.min(4, aiParallelism(helperCfg.provider)))} at a time`,
-        jobs.map((j) => `${j.label}: ${j.text.length} chars${j.images.length ? ` + ${j.images.length} image(s)` : ""}`).join("\n"),
+        [...pdfNotes, ...jobs.map((j) => `${j.label}: ${j.text.length} chars${j.images.length ? ` + ${j.images.length} image(s)` : ""}`)].join("\n"),
       );
     }
 
@@ -777,7 +786,10 @@ export default function CreatePage() {
     const main = activeAiConfig();
     const helper = helperAiConfig();
     const reader = imageAiConfig();
-    const MAX_WRITERS = Math.max(1, Math.min(4, aiParallelism(main.provider)));
+    // Writers: your Settings override if you set one; otherwise start at 3 (even for providers whose safe default is
+    // 1, like DeepSeek) and drop to 1 at a time the moment the provider says it's busy.
+    const parallelOverride = getParallelOverride();
+    const MAX_WRITERS = parallelOverride ?? Math.max(1, Math.min(4, Math.max(3, aiParallelism(main.provider))));
     const log = startImportLog(`${plans.length} question(s) — ${block.title}`, "generate");
     genLogRef.current = log;
     log.info(
@@ -826,26 +838,37 @@ export default function CreatePage() {
 
     setSlots(plans.map((plan, idx) => ({ plan, state: "queued", mediaTitle: mediaMap.get(idx)?.title })));
 
-    // Small semaphore helper
-    const limiter = (max: number) => {
+    // Small semaphore helper whose limit can be lowered while running
+    const limiter = (initial: number) => {
+      const state = { max: initial };
       let active = 0;
       const q: (() => void)[] = [];
-      return <T,>(fn: () => Promise<T>): Promise<T> =>
+      const next = () => {
+        while (active < state.max && q.length) q.shift()!();
+      };
+      const run = <T,>(fn: () => Promise<T>): Promise<T> =>
         new Promise<T>((resolve, reject) => {
-          const launch = () => {
+          q.push(() => {
             active++;
             fn()
               .then(resolve, reject)
               .finally(() => {
                 active--;
-                q.shift()?.();
+                next();
               });
-          };
-          if (active < max) launch();
-          else q.push(launch);
+          });
+          next();
         });
+      return Object.assign(run, { state });
     };
     const runWriter = limiter(MAX_WRITERS);
+    const offBusy = addBusyObserver((e) => {
+      if (!e.label.startsWith("gen:") || runWriter.state.max <= 1) return;
+      runWriter.state.max = 1;
+      log.warn(`${e.provider} says it's busy — writing 1 question at a time from now on`);
+      pushLog(`${e.provider} is busy — dropping to 1 question at a time`);
+    });
+    setExplanationCap(1);
     // Exhibits are found in their own small pool, ahead of the writers, so image checks never hold a writer.
     const wantMedia = runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages;
     const runMedia = limiter(2);
@@ -878,6 +901,8 @@ export default function CreatePage() {
         });
       }
       setPhase("done");
+      offBusy();
+      setExplanationCap(null);
       if (!ctrl.signal.aborted) {
         await explanationsDrained();
         const st = explanationQueueStats();
@@ -885,6 +910,8 @@ export default function CreatePage() {
         log.end("done", `${finalReady} question(s) in ${((Date.now() - now) / 1000).toFixed(1)}s including explanations${st.failed ? ` · ${st.failed} explanation(s) failed (they retry when you open the question)` : ""}`);
       } else log.end("cancelled");
     } catch (e) {
+      offBusy();
+      setExplanationCap(null);
       if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
         const msg = (e as Error).message;
         setGenError(msg);

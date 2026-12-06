@@ -21,6 +21,7 @@ import {
   normalizeDraftItem,
   normalizeDraftSet,
   normalizeExtraction,
+  SchemaError,
   slotFact,
   type BlueprintPlan,
   type BlueprintSlot,
@@ -412,20 +413,39 @@ export async function writeCoreItem(
   opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void },
 ): Promise<CoreWritten> {
   const allowGraphs = opts.allowGraphs ?? true;
-  const raw = await callJson<unknown>(cfg, {
-    system: coreWriterSystem(plan.exam),
-    prompt: coreWriterPrompt(plan, fact, { style: styleSpec(plan.exam, plan.style), format: formatSpec(plan.exam, plan.format) }, { attachedMedia: opts.attachedMedia, allowGraphs }),
-    maxTokens: 8000,
-    thinkingBudget: 1024,
-    reasoningEffort: "medium",
-    signal: opts.signal,
-    onStatus: opts.onStatus,
-    label: `gen:write slot ${plan.slot}`,
-  });
+  const basePrompt = coreWriterPrompt(plan, fact, { style: styleSpec(plan.exam, plan.style), format: formatSpec(plan.exam, plan.format) }, { attachedMedia: opts.attachedMedia, allowGraphs });
+  let raw: unknown;
+  let draft: DraftItem | null = null;
+  let lastErr: unknown;
+  // One retry when the reply is unusable (no lead-in/options, cut off): say what went wrong and ask for a tighter item.
+  for (let attempt = 0; attempt < 2 && !draft; attempt++) {
+    try {
+      raw = await callJson<unknown>(cfg, {
+        system: coreWriterSystem(plan.exam),
+        prompt:
+          attempt === 0
+            ? basePrompt
+            : `${basePrompt}\n\nYour previous reply was unusable (${(lastErr as Error)?.message ?? "invalid"}). Return the complete JSON with "plan", "stem", "leadIn" (a question ending in "?"), "choices" and "correctChoiceId". Keep "plan" and "proof" short.`,
+        maxTokens: 8000,
+        thinkingBudget: 1024,
+        reasoningEffort: "medium",
+        signal: opts.signal,
+        onStatus: opts.onStatus,
+        label: `gen:write slot ${plan.slot}${attempt ? " (retry)" : ""}`,
+      });
+      draft = normalizeDraftItem(raw, plan.format);
+    } catch (e) {
+      if (opts.signal?.aborted) throw e;
+      const retryable = e instanceof SchemaError || (e instanceof ProviderError && (e.code === "output_limit" || e.code === "parse"));
+      if (!retryable || attempt === 1) throw e;
+      lastErr = e;
+      opts.onStatus?.(`Reply unusable (${(e as Error).message}) — retrying once…`);
+    }
+  }
   const fullPlan = mergeInlinePlan(plan, raw);
   const proof = typeof (raw as Record<string, unknown>)?.proof === "string" ? String((raw as Record<string, unknown>).proof).slice(0, 2000) : undefined;
   opts.onStatus?.("Checking…");
-  const g = await gate(cfg, normalizeDraftItem(raw, plan.format), fullPlan, opts.llmReview, opts.signal, { core: true, proof });
+  const g = await gate(cfg, draft!, fullPlan, opts.llmReview, opts.signal, { core: true, proof });
   const q = finalize(g.draft, fullPlan, fact, g.flags, opts.attachedMedia, allowGraphs);
   const step2 = fullPlan.exam === "step2ck";
   return {
@@ -472,8 +492,8 @@ export async function writeExplanationFor(
           brief: q.explanationBrief,
         }) + (attempt && last ? `\n\nYour previous answer had problems: ${last.problems.join(" ")} Fix them.` : ""),
       maxTokens: 8000,
-      thinkingBudget: 512,
-      reasoningEffort: "low",
+      // formatting against a fixed key + the writer's proof: no long thinking needed (DeepSeek: thinking off)
+      thinkingBudget: 0,
       timeoutMs: 120_000,
       signal,
       label: `gen:explain ${q.id}`,
