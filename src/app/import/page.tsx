@@ -194,8 +194,12 @@ export default function ImportPage() {
     let live = true;
     void localOcrStatus().then((s) => {
       if (!live) return;
-      if (s.available) setLocalOcr({ on: localOcrEnabled(), note: `Windows OCR ready${s.lang ? ` (${s.lang})` : ""}` });
-      else if (s.reason && !/only in the Windows app|only on Windows/.test(s.reason)) setLocalOcr({ on: false, note: `Windows OCR unavailable: ${s.reason}` });
+      if (s.available)
+        setLocalOcr({
+          on: localOcrEnabled(),
+          note: `${s.name} ready${s.lang ? ` (${s.lang})` : ""}${s.engine === "tesseract" ? " — first use takes a few seconds to load" : ""}${s.reason ? ` · ${s.reason}` : ""}`,
+        });
+      else setLocalOcr({ on: false, note: `On-device OCR unavailable: ${s.reason ?? "unknown"}` });
     });
     return () => {
       live = false;
@@ -1230,10 +1234,11 @@ export default function ImportPage() {
                     }}
                   />
                   <span>
-                    <span className="font-medium">Read page pictures on this PC first (Windows OCR)</span>
+                    <span className="font-medium">Read page pictures on this device first (OCR)</span>
                     <span className="mt-0.5 block text-xs text-app-muted">
-                      Free and fast for big screenshot / scanned PDFs: every page is read on your PC, and only pages with answer choices (for the ✓ key and
-                      struck-through choices) or pages that don&apos;t make sense go to your vision model. Figures between the text are cut out too.{" "}
+                      Free, no API cost, for big screenshot / scanned PDFs and screenshots: every page is read on this device (Windows OCR on PC, Tesseract
+                      elsewhere), the AI works on that text, and only pages with answer choices (for the ✓ key and struck-through choices), pages OCR
+                      wasn&apos;t sure about, or pages that don&apos;t make sense go to your vision model. Figures between the text are cut out too.{" "}
                       <span className="italic">{localOcr.note}.</span>
                     </span>
                   </span>

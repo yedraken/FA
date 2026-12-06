@@ -1,8 +1,11 @@
-// On-device OCR (Windows app: the OCR engine built into Windows) for page images. Free and fast, so it reads
-// every page first; the vision model is then only needed where on-device OCR can't be trusted:
-//   - pages with answer choices (the ✓ key mark and struck-through choices only show in the picture),
-//   - pages OCR couldn't read, and pages whose text still doesn't parse.
-// Figures on OCR-read pages are found locally too: blocks of picture (not text) between the text lines.
+// On-device OCR for page images: OCR first (free, no API), the AI then works on the TEXT, and the vision model is
+// only the fallback. Engines, best first:
+//   - Windows app: the OCR engine built into Windows (fast, nothing to download);
+//   - everywhere else (Android, browser — and Windows if its OCR isn't set up): Tesseract, bundled in the app,
+//     running in background workers.
+// The vision model is still used where OCR can't be trusted: pages with answer choices (the ✓ key mark and
+// struck-through choices are only in the picture), pages OCR couldn't read or read with low confidence, and pages
+// whose text still doesn't parse. Figures on OCR-read pages are found locally: blocks of picture between the text.
 
 import type { BBox } from "./figures";
 
@@ -21,6 +24,20 @@ export interface LocalOcrPage {
   width: number;
   height: number;
   lines: OcrLine[];
+  /** average confidence 0–100 (Tesseract only) */
+  confidence?: number;
+}
+
+export type OcrEngine = "windows" | "tesseract" | "test";
+
+export interface LocalOcrStatus {
+  available: boolean;
+  engine?: OcrEngine;
+  /** human-readable engine name for logs and the import screen */
+  name?: string;
+  lang?: string;
+  maxDim: number;
+  reason?: string;
 }
 
 interface OcrBridge {
@@ -28,27 +45,42 @@ interface OcrBridge {
   ocrImages?: (images: { id: string; dataUrl: string }[]) => Promise<({ id: string; error: string } | ({ id: string } & LocalOcrPage))[]>;
 }
 
-function bridge(): OcrBridge | undefined {
-  const g = globalThis as { faNative?: OcrBridge; __faLocalOcr?: OcrBridge };
-  if (g.faNative?.ocrImages) return g.faNative;
-  return g.__faLocalOcr;
+function nativeBridge(): OcrBridge | undefined {
+  const g = globalThis as { faNative?: OcrBridge };
+  return g.faNative?.ocrImages ? g.faNative : undefined;
+}
+function testBridge(): OcrBridge | undefined {
+  return (globalThis as { __faLocalOcr?: OcrBridge }).__faLocalOcr;
 }
 
-let statusCache: Promise<{ available: boolean; lang?: string; maxDim: number; reason?: string }> | null = null;
+const tesseractPossible = () => typeof Worker !== "undefined" && typeof WebAssembly === "object" && typeof document !== "undefined";
 
-/** Is on-device OCR available here? (Checked once.) */
-export function localOcrStatus(): Promise<{ available: boolean; lang?: string; maxDim: number; reason?: string }> {
-  const b = bridge();
-  if (!b?.ocrStatus) return Promise.resolve({ available: false, maxDim: 0, reason: "only in the Windows app" });
-  statusCache ??= b
-    .ocrStatus()
-    .then((s) => ({ ...s, maxDim: s.maxDim || 2600 }))
-    .catch((e: Error) => ({ available: false, maxDim: 0, reason: e.message }));
+let statusCache: Promise<LocalOcrStatus> | null = null;
+
+/** Which on-device OCR engine is available here (checked once). */
+export function localOcrStatus(): Promise<LocalOcrStatus> {
+  statusCache ??= (async (): Promise<LocalOcrStatus> => {
+    const t = testBridge();
+    if (t?.ocrStatus) {
+      const s = await t.ocrStatus().catch((e: Error) => ({ available: false, reason: e.message }));
+      if (s.available) return { ...s, engine: "test", name: "Windows OCR", maxDim: ("maxDim" in s && s.maxDim) || 2600 };
+    }
+    let windowsReason = "";
+    const b = nativeBridge();
+    if (b?.ocrStatus) {
+      const s = await b.ocrStatus().catch((e: Error) => ({ available: false, reason: e.message, lang: undefined, maxDim: 0 }));
+      if (s.available) return { available: true, engine: "windows", name: "Windows OCR", lang: s.lang, maxDim: s.maxDim || 2600 };
+      windowsReason = s.reason ?? "unavailable";
+    }
+    if (tesseractPossible())
+      return { available: true, engine: "tesseract", name: "Tesseract (in-app)", lang: "eng", maxDim: 2400, ...(windowsReason ? { reason: `Windows OCR: ${windowsReason}` } : {}) };
+    return { available: false, maxDim: 0, reason: windowsReason || "this device can't run OCR" };
+  })();
   return statusCache;
 }
 
 const OCR_PREF_KEY = "fa_import_local_ocr";
-/** User preference (Import → options): read pages on this PC first. Default on. */
+/** User preference (Import → options): read pages on this device first. Default on. */
 export function localOcrEnabled(): boolean {
   try {
     return localStorage.getItem(OCR_PREF_KEY) !== "0";
@@ -82,19 +114,151 @@ async function shrinkTo(dataUrl: string, maxDim: number): Promise<{ dataUrl: str
   return { dataUrl: c.toDataURL("image/png"), scale: s };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Tesseract (in-app). The engine, its worker and the English data are copied into /tesseract at build time
+// (scripts/copy-tesseract.mjs), so it works offline; if they're missing it loads them from the jsDelivr CDN once.
+
+interface TessLine {
+  text: string;
+  confidence: number;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+  words?: unknown[];
+}
+interface TessWorker {
+  recognize: (
+    image: string,
+    options?: Record<string, unknown>,
+    output?: Record<string, boolean>,
+  ) => Promise<{ data: { blocks?: { paragraphs?: { lines?: TessLine[] }[] }[] | null; confidence?: number } }>;
+  terminate: () => Promise<unknown>;
+}
+
+let tessPool: Promise<TessWorker[]> | null = null;
+let tessIdle: ReturnType<typeof setTimeout> | null = null;
+
+function tessWorkerCount(): number {
+  const cores = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4;
+  const phone = typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  return Math.max(1, Math.min(phone ? 2 : 4, cores - 1));
+}
+
+async function localTessAssets(): Promise<Record<string, string | boolean> | null> {
+  const base = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/tesseract`;
+  try {
+    // GET, not HEAD: some app file servers (Android WebView asset loader, app:// in the Windows app) only answer GET
+    const r = await fetch(`${base}/worker.min.js`);
+    if (!r.ok || /html/.test(r.headers.get("content-type") ?? "")) return null;
+    return { workerPath: `${base}/worker.min.js`, corePath: `${base}/core`, langPath: `${base}/lang`, workerBlobURL: false, gzip: true, cacheMethod: "none" };
+  } catch {
+    return null;
+  }
+}
+
+function startTesseract(): Promise<TessWorker[]> {
+  tessPool ??= (async () => {
+    const mod = (await import("tesseract.js")) as unknown as { createWorker: (lang: string, oem: number, opts: Record<string, unknown>) => Promise<TessWorker> };
+    const paths = (await localTessAssets()) ?? {};
+    const n = tessWorkerCount();
+    // OEM 1 = LSTM only (the small, accurate model)
+    // bundled files are read straight from the app; the CDN fallback is cached in the browser's storage after first use
+    const workers = await Promise.all(Array.from({ length: n }, () => mod.createWorker("eng", 1, paths)));
+    return workers;
+  })().catch((e) => {
+    tessPool = null;
+    throw e;
+  });
+  return tessPool;
+}
+
+/** Frees the Tesseract workers (memory) a while after the last use. */
+function scheduleTessShutdown() {
+  if (tessIdle) clearTimeout(tessIdle);
+  tessIdle = setTimeout(() => {
+    const p = tessPool;
+    tessPool = null;
+    void p?.then((ws) => Promise.all(ws.map((w) => w.terminate().catch(() => {})))).catch(() => {});
+  }, 90_000);
+}
+
+async function tesseractRecognize(
+  images: { id: string; dataUrl: string }[],
+  maxDim: number,
+  opts: { signal?: AbortSignal; onProgress?: (done: number) => void },
+): Promise<Map<string, LocalOcrPage | Error>> {
+  const out = new Map<string, LocalOcrPage | Error>();
+  let workers: TessWorker[];
+  try {
+    workers = await startTesseract();
+  } catch (e) {
+    for (const im of images) out.set(im.id, new Error(`Tesseract didn't start: ${(e as Error).message}`));
+    return out;
+  }
+  if (tessIdle) clearTimeout(tessIdle);
+  let next = 0;
+  let done = 0;
+  await Promise.all(
+    workers.map(async (w) => {
+      while (next < images.length && !opts.signal?.aborted) {
+        const im = images[next++];
+        try {
+          const { dataUrl, scale } = await shrinkTo(im.dataUrl, maxDim).catch(() => ({ dataUrl: im.dataUrl, scale: 1 }));
+          const size = await imageSize(im.dataUrl);
+          const { data } = await w.recognize(dataUrl, {}, { blocks: true, text: false });
+          const k = 1 / scale;
+          const lines: OcrLine[] = [];
+          let confSum = 0;
+          let confN = 0;
+          for (const b of data.blocks ?? [])
+            for (const p of b.paragraphs ?? [])
+              for (const l of p.lines ?? []) {
+                const t = l.text.replace(/\s+/g, " ").trim();
+                if (!t || l.confidence < 20) continue;
+                lines.push({ t, x: l.bbox.x0 * k, y: l.bbox.y0 * k, w: (l.bbox.x1 - l.bbox.x0) * k, h: (l.bbox.y1 - l.bbox.y0) * k, n: l.words?.length ?? t.split(" ").length });
+                confSum += l.confidence * t.length;
+                confN += t.length;
+              }
+          out.set(im.id, { width: size.w, height: size.h, lines, confidence: confN ? confSum / confN : 0 });
+        } catch (e) {
+          out.set(im.id, e as Error);
+        }
+        opts.onProgress?.(++done);
+      }
+    }),
+  );
+  scheduleTessShutdown();
+  return out;
+}
+
+async function imageSize(dataUrl: string): Promise<{ w: number; h: number }> {
+  const img = await new Promise<HTMLImageElement>((res, rej) => {
+    const i = new Image();
+    i.onload = () => res(i);
+    i.onerror = () => rej(new Error("image didn't load"));
+    i.src = dataUrl;
+  });
+  return { w: img.naturalWidth, h: img.naturalHeight };
+}
+
+// ---------------------------------------------------------------------------------------------
+
 /**
  * Reads page images on this device. Returns one entry per input (an Error for pages it couldn't read).
- * Batches of 12 images per OCR process, 3 processes at once.
+ * Windows OCR: batches of 12 images per OCR process, 3 processes at once. Tesseract: 2–4 background workers.
  */
 export async function recognizePages(
   images: { id: string; dataUrl: string }[],
   opts: { signal?: AbortSignal; onProgress?: (done: number) => void } = {},
 ): Promise<Map<string, LocalOcrPage | Error>> {
   const out = new Map<string, LocalOcrPage | Error>();
-  const b = bridge();
   const st = await localOcrStatus();
-  if (!b?.ocrImages || !st.available) {
-    for (const im of images) out.set(im.id, new Error(`on-device OCR unavailable (${st.reason ?? "no bridge"})`));
+  if (!st.available) {
+    for (const im of images) out.set(im.id, new Error(`on-device OCR unavailable (${st.reason ?? "no engine"})`));
+    return out;
+  }
+  if (st.engine === "tesseract") return tesseractRecognize(images, st.maxDim, opts);
+  const b = st.engine === "test" ? testBridge() : nativeBridge();
+  if (!b?.ocrImages) {
+    for (const im of images) out.set(im.id, new Error("on-device OCR bridge missing"));
     return out;
   }
   const batches: { id: string; dataUrl: string }[][] = [];

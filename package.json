@@ -4,7 +4,7 @@
   "private": true,
   "description": "Local-first USMLE Step 1 & Step 2 CK question creator, exam simulator and Socratic tutor.",
   "scripts": {
-    "postinstall": "node scripts/copy-pdf-worker.mjs",
+    "postinstall": "node scripts/copy-pdf-worker.mjs && node scripts/copy-tesseract.mjs",
     "dev": "next dev",
     "build": "next build",
     "preview": "npx serve out",
@@ -34,6 +34,8 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tailwindcss": "^4.1.0",
+    "tesseract.js": "^7.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   },

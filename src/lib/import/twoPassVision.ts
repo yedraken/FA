@@ -271,6 +271,8 @@ export async function runTwoPassVision(
   if (opts.localOcr) {
     const st = await localOcrStatus();
     if (!st.available) log?.info(`On-device OCR not used (${st.reason ?? "unavailable"}) — the vision model reads every page`);
+    else if (st.engine === "tesseract" && pages.length < 8 && reader)
+      log?.info(`Only ${pages.length} page(s) — the vision model reads them directly (starting Tesseract would take longer than it saves)`);
     else {
       const t0 = Date.now();
       for (let i = 0; i < pages.length; i++) {
@@ -280,11 +282,12 @@ export async function runTwoPassVision(
       }
       const res = await recognizePages(
         images.map((im, i) => ({ id: String(i), dataUrl: im.dataUrl })),
-        { signal: opts.signal, onProgress: (d) => opts.onStatus?.(`${prefix} on this PC (Windows OCR) — ${d}/${pages.length} page(s)…`) },
+        { signal: opts.signal, onProgress: (d) => opts.onStatus?.(`${prefix} on this device (${st.name}) — ${d}/${pages.length} page(s)…`) },
       );
       visionIdx = [];
       const choicePages: number[] = [];
       const unreadable: number[] = [];
+      const unsure: number[] = [];
       let carried: "stem" | "explanation" | undefined;
       const boxesBy = new Map<number, { box: BBox; placement?: "stem" | "explanation" }[]>();
       // the app's frame (toolbars, question list) is the same on every screenshot — learn it so it's never a "figure"
@@ -300,6 +303,12 @@ export async function runTwoPassVision(
         localPages.set(i, r);
         const start = carried;
         carried = placementAtEnd(r, carried);
+        // OCR not sure of what it read (blurry, small or odd text) → the vision model reads it instead
+        if (r.confidence != null && r.confidence < 60 && reader) {
+          unsure.push(pages[i].page);
+          visionIdx.push(i);
+          continue;
+        }
         if (hasAnswerChoices(r) && reader) {
           choicePages.push(pages[i].page);
           visionIdx.push(i);
@@ -334,14 +343,14 @@ export async function runTwoPassVision(
         }
       }
       log?.decision(
-        `On-device OCR (Windows${st.lang ? `, ${st.lang}` : ""}) read ${pages.length - unreadable.length}/${pages.length} page(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s — ` +
+        `On-device OCR (${st.name}${st.lang ? `, ${st.lang}` : ""}) read ${pages.length - unreadable.length}/${pages.length} page(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s — ` +
           (reader
-            ? `${localIdx.size} page(s) used as read; ${choicePages.length} page(s) with answer choices${unreadable.length ? ` and ${unreadable.length} it couldn't read` : ""} go to the vision model (for the ✓ key and struck-through choices)`
+            ? `${localIdx.size} page(s) used as read; ${choicePages.length} page(s) with answer choices${unsure.length ? `, ${unsure.length} it wasn't sure about` : ""}${unreadable.length ? ` and ${unreadable.length} it couldn't read` : ""} go to the vision model (for the ✓ key and struck-through choices)`
             : `no vision model, so every page is used as read (set an Image reader for the answer key marks)`) +
           (figCount ? `; ${figCount} figure(s) found between the text` : "") +
           (chrome ? "; the app's frame (toolbars, side panels) learnt from the pages and ignored" : "") +
           (repeated.size ? `; ignored ${repeated.size} block(s) repeated on many pages` : ""),
-        [choicePages.length ? `vision: ${choicePages.join(", ")}` : "", unreadable.length ? `unreadable: ${unreadable.join(", ")}` : ""].filter(Boolean).join("\n") || undefined,
+        [choicePages.length ? `vision: ${choicePages.join(", ")}` : "", unsure.length ? `low OCR confidence: ${unsure.join(", ")}` : "", unreadable.length ? `unreadable: ${unreadable.join(", ")}` : ""].filter(Boolean).join("\n") || undefined,
       );
       if (!reader) for (const [i, r] of localPages) if (!localIdx.has(i)) ocr.set(pages[i].page, ocrPageText(r));
     }
