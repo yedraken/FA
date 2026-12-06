@@ -120,6 +120,7 @@ test("backup v6 merges ward stores; v5 backups load with empty ward data", () =>
 });
 
 import { advanceClock, examineLocally, fmtClock, minutesToNextEvent, placeOrder, revealedFacts } from "../src/lib/ward/engine";
+import { findResult } from "../src/lib/ward/orderCatalog";
 import type { WardTruthSheet } from "../src/lib/ward/types";
 
 const truth = {
@@ -151,4 +152,49 @@ test("encounter engine: exam by system, orders with turnaround, the clock and ti
   assert.equal(again.turns.filter((t) => /Nurse page/.test(t.reply)).length, 1, "a page fires once");
   assert.equal(fmtClock(0, "trajectory_48h"), "Day 1 · 18:00");
   assert.equal(fmtClock(390, "trajectory_48h"), "Day 2 · 00:30");
+});
+
+test("regressions: DDx abbreviation precision, orderCatalog matching, scoring clamp, co-occurring clock events", () => {
+  // Lowercase prose words like "mg", "all", "men", "ten", "hit" must not trigger medical abbreviations
+  const prose = "A 30-year-old man hit his shin ten days ago; all patients received 500 mg paracetamol and could dress normally.";
+  const falseHits = matchTopicToDdx(prose, atlas, 30);
+  assert.ok(!falseHits.some((m) => m.entry && /myasthenia gravis|lymphoblastic|multiple endocrine|toxic epidermal|heparin/i.test(m.entry.diagnosis)), "prose words shouldn't false-match abbreviations");
+  // Short standalone lowercase query ("dka") still works
+  assert.ok(matchTopicToDdx("dka", atlas, 30).some((m) => m.schema.id === "ddx_acute-abdominal-pain"));
+
+  // Order result matching must not confuse unrelated tests sharing generic words ("blood", "urine", "abdomen")
+  const results = [
+    { order: "Full blood count", result: "Hb 8.2 g/dL", abnormal: true },
+    { order: "Urinalysis (dipstick + microscopy)", result: "3+ ketones", abnormal: true },
+    { order: "Ultrasound abdomen (RUQ / renal)", result: "Gallstones", abnormal: true },
+  ];
+  assert.equal(findResult(results, "Blood cultures ×2", ["cultures"]), undefined);
+  assert.equal(findResult(results, "Urine culture"), undefined);
+  assert.equal(findResult(results, "CT abdomen/pelvis (contrast)", ["ct abdomen"]), undefined);
+  assert.equal(findResult(results, "Full blood count", ["cbc", "fbc"])?.result, "Hb 8.2 g/dL");
+
+  // Empty diagnoses don't match; mustNotMissCatch never goes negative
+  assert.equal(sameDiagnosis("", ""), false);
+  const stats = summarizeWardStats([
+    {
+      ...enc0,
+      status: "done",
+      truth: { ...truth, ddx: { likely: [], mustNotMiss: ["PE"], mimics: [] } },
+      evaluation: { score: 50, diagnosisCorrect: false, missedMustNotMiss: ["PE", "MI", "Dissection"], efficiency: 50, safetyIssues: [], strengths: [], improvements: [], debrief: "" },
+    },
+  ]);
+  assert.equal(stats.mustNotMissCatch, 0);
+
+  // Two clock events at the same timestamp both fire once
+  const dualTruth = {
+    ...truth,
+    exam: [{ system: "---", finding: "Noise" }, ...truth.exam],
+    clock: [
+      { atMin: 60, label: "Nurse", event: "Hypotension", findings: ["BP 80/50"], expectedActions: [] },
+      { atMin: 60, label: "Lab", event: "Critical potassium", findings: ["K 6.8"], expectedActions: [] },
+    ],
+  } as unknown as WardTruthSheet;
+  assert.equal(examineLocally(dualTruth, "Respiratory"), "Unremarkable.");
+  const after = advanceClock({ ...enc0, truth: dualTruth }, 60);
+  assert.equal(after.turns.filter((t) => t.kind === "system").length, 2);
 });

@@ -86,6 +86,8 @@ export function getImportLogs(): LogRun[] {
   return snapshot;
 }
 
+const EMPTY_LOGS: LogRun[] = [];
+
 export function useImportLogs(): LogRun[] {
   return useSyncExternalStore(
     (cb) => {
@@ -93,7 +95,7 @@ export function useImportLogs(): LogRun[] {
       return () => window.removeEventListener(EVENT, cb);
     },
     getImportLogs,
-    () => [],
+    () => EMPTY_LOGS,
   );
 }
 

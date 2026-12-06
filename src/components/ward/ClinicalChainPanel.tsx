@@ -60,14 +60,31 @@ export function ClinicalChainPanel({
   };
 
   useEffect(() => {
+    let alive = true;
     setBridge(null);
     setMatches(null);
     setOpen(null);
-    void ddxMatchesFor(topic, context).then(setMatches);
+    setErr(null);
+    void ddxMatchesFor(topic, context)
+      .then((m) => {
+        if (alive) setMatches(m);
+      })
+      .catch((e: Error) => {
+        if (alive) {
+          setMatches([]);
+          setErr(`Couldn't load DDx atlas: ${e.message}`);
+        }
+      });
     // cached bridges show instantly; new ones are only built when asked (they cost an AI call)
-    void getBridge(`chain_${slug(topic)}`).then((b) => b && setBridge(b));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [topic]);
+    void getBridge(`chain_${slug(topic)}`)
+      .then((b) => {
+        if (alive && b) setBridge(b);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [topic, context]);
 
   const chains: CausalLink[] = bridge ? bridge.downstreamChains : curated;
   const launch = (p: { linkId?: string; ddx?: string; mode?: "disclosure" | "trajectory_48h" }) => {

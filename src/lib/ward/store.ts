@@ -2,7 +2,8 @@
 // bridges and encounters. Browser-only.
 
 import { deleteOne, getAll, getByIndex, getOne, putOne } from "../db/qbankDb";
-import { expandCompact, mergeCatalog, type CompactSchema } from "./ddxCatalog";
+import { DDX_ATLAS_SEED } from "../data/ddxAtlasData";
+import { expandCompact, mergeCatalog } from "./ddxCatalog";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "./types";
 
 export const WARD_CHANGED_EVENT = "fa-qbank:ward-changed";
@@ -10,10 +11,10 @@ const changed = () => {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(WARD_CHANGED_EVENT));
 };
 
-let seed: Promise<SyndromeDdxSchema[]> | null = null;
-/** The built-in atlas (158 presenting complaints), loaded on first use. */
-export function loadSeedCatalog(): Promise<SyndromeDdxSchema[]> {
-  seed ??= import("../data/ddxAtlas.json").then((m) => ((m.default ?? m) as unknown as CompactSchema[]).map(expandCompact));
+let seed: SyndromeDdxSchema[] | null = null;
+/** The built-in atlas (158 presenting complaints), expanded once on first use. */
+export async function loadSeedCatalog(): Promise<SyndromeDdxSchema[]> {
+  seed ??= DDX_ATLAS_SEED.map(expandCompact);
   return seed;
 }
 

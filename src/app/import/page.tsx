@@ -67,7 +67,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { cropDataUrl, dedupeSimilarFigures, grayThumb, thumbsNearlyIdentical, type BBox } from "@/lib/import/figures";
 import { localOcrEnabled, localOcrStatus, setLocalOcrEnabled } from "@/lib/import/localOcr";
 import { fixQuestionWithAi } from "@/lib/import/fixQuestion";
-import OriginalPages, { loadOriginal, type OriginalPageRef } from "@/components/import/OriginalPages";
+import OriginalPages, { clearOriginalCache, loadOriginal, type OriginalPageRef } from "@/components/import/OriginalPages";
 import { applyAnswerKey, applyExplanations, parseAnswerKey, parseDocument, parseExplanationsText, type ParsedQuestion } from "@/lib/import/parseText";
 import {
   getImportRuntime,
@@ -951,7 +951,7 @@ export default function ImportPage() {
       const b = ds[i];
       const merged: DraftQuestion = {
         ...a,
-        stem: [a.stem, a.leadIn, b.stem].filter(Boolean).join("\n\n"),
+        stem: [a.stem, b.leadIn.trim() ? a.leadIn : "", b.stem].filter(Boolean).join("\n\n"),
         leadIn: b.leadIn || a.leadIn,
         choices: b.choices.length ? b.choices : a.choices,
         correct: b.correct ?? a.correct,
@@ -1168,8 +1168,17 @@ export default function ImportPage() {
     }
     setFixState((s) => ({ ...s, [d.key]: { busy: true } }));
     try {
-      const refs = originalsFor(d);
-      const pages = await Promise.all(refs.slice(0, 5).map(async (r) => ({ label: r.label, dataUrl: await loadOriginal(r) })));
+      const refs = imageAiConfig() ? originalsFor(d).slice(0, 5) : [];
+      const loaded = await Promise.all(
+        refs.map(async (r) => {
+          try {
+            return { label: r.label, dataUrl: await loadOriginal(r) };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const pages = loaded.filter((p): p is { label: string; dataUrl: string } => !!p);
       const problems = validateDraft(d);
       const r = await fixQuestionWithAi(d, problems, pages);
       const latest = getImportState().drafts.find((x) => x.key === d.key);
@@ -1193,6 +1202,10 @@ export default function ImportPage() {
   };
 
   const fixAllFlagged = async () => {
+    if (!hasKey()) {
+      openSettings();
+      return;
+    }
     const list = getImportState().drafts.filter((d) => d.include && validateDraft(d).length);
     if (!list.length) return;
     setFixingAll({ done: 0, total: list.length });
@@ -1225,7 +1238,19 @@ export default function ImportPage() {
           </p>
         </div>
         {(drafts.length > 0 || saved) && !busy && (
-          <button type="button" className={btn.ghost} onClick={resetImportSession}>
+          <button
+            type="button"
+            className={btn.ghost}
+            onClick={() => {
+              resetImportSession();
+              clearOriginalCache();
+              setOrigOpen({});
+              setFixState({});
+              setUndoFix({});
+              setSideBySide(false);
+              setOnlyIssues(false);
+            }}
+          >
             New import
           </button>
         )}

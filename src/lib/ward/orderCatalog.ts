@@ -66,20 +66,86 @@ export const ORDER_NAMES = ORDER_CATALOG.map((o) => o.label);
 
 const n = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/ae/g, "e").trim();
 
+const GENERIC_ORDER_WORDS = new Set([
+  "blood",
+  "urine",
+  "serum",
+  "plasma",
+  "arterial",
+  "venous",
+  "capillary",
+  "level",
+  "levels",
+  "test",
+  "tests",
+  "screen",
+  "panel",
+  "count",
+  "function",
+  "scan",
+  "ultrasound",
+  "chest",
+  "abdomen",
+  "abdominal",
+  "pelvis",
+  "renal",
+  "liver",
+  "cardiac",
+  "repeat",
+  "culture",
+  "cultures",
+  "diagnostic",
+  "point",
+  "care",
+  "fluid",
+  "full",
+  "lead",
+  "free",
+  "high",
+  "normal",
+  "acute",
+  "total",
+  "random",
+  "dipstick",
+  "microscopy",
+  "contrast",
+  "bedside",
+  "formal",
+  "sensitivity",
+]);
+
 /** The truth-sheet result for an order (by label, alias or loose word match); undefined = not in the sheet. */
 export function findResult<T extends { order: string }>(results: T[], label: string, aka: string[] = []): T | undefined {
-  const keys = [label, ...aka].map(n);
+  const keys = [label, ...aka].map(n).filter(Boolean);
+  if (!keys.length) return undefined;
   return (
-    results.find((r) => keys.includes(n(r.order))) ??
-    results.find((r) => keys.some((k) => n(r.order).includes(k) || k.includes(n(r.order)))) ??
     results.find((r) => {
-      const rw = new Set(n(r.order).split(" ").filter((w) => w.length > 3));
-      return keys.some((k) => k.split(" ").filter((w) => w.length > 3).some((w) => rw.has(w)));
+      const ro = n(r.order);
+      return ro.length > 0 && keys.includes(ro);
+    }) ??
+    results.find((r) => {
+      const ro = n(r.order);
+      return ro.length > 0 && keys.some((k) => ro.includes(k) || k.includes(ro));
+    }) ??
+    results.find((r) => {
+      const rw = new Set(
+        n(r.order)
+          .split(" ")
+          .filter((w) => w.length > 3 && !GENERIC_ORDER_WORDS.has(w)),
+      );
+      if (!rw.size) return false;
+      return keys.some((k) =>
+        k
+          .split(" ")
+          .filter((w) => w.length > 3 && !GENERIC_ORDER_WORDS.has(w))
+          .some((w) => rw.has(w)),
+      );
     })
   );
 }
 
 export function orderDef(labelOrId: string): OrderDef | undefined {
   const k = n(labelOrId);
+  if (!k) return undefined;
   return ORDER_CATALOG.find((o) => o.id === labelOrId || n(o.label) === k || (o.aka ?? []).some((a) => n(a) === k));
 }

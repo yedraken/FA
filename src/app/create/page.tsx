@@ -872,6 +872,7 @@ export default function CreatePage() {
       log.warn(`${e.provider} says it's busy — writing 1 question at a time from now on`);
       pushLog(`${e.provider} is busy — dropping to 1 question at a time`);
     });
+    const failedExplBefore = explanationQueueStats().failed;
     setExplanationCap(1);
     // Exhibits are found in their own small pool, ahead of the writers, so image checks never hold a writer.
     const wantMedia = runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages;
@@ -910,8 +911,9 @@ export default function CreatePage() {
       if (!ctrl.signal.aborted) {
         await explanationsDrained();
         const st = explanationQueueStats();
+        const runFailed = Math.max(0, st.failed - failedExplBefore);
         detachExplanationLog(log);
-        log.end("done", `${finalReady} question(s) in ${((Date.now() - now) / 1000).toFixed(1)}s including explanations${st.failed ? ` · ${st.failed} explanation(s) failed (they retry when you open the question)` : ""}`);
+        log.end("done", `${finalReady} question(s) in ${((Date.now() - now) / 1000).toFixed(1)}s including explanations${runFailed ? ` · ${runFailed} explanation(s) failed (they retry when you open the question)` : ""}`);
       } else log.end("cancelled");
     } catch (e) {
       offBusy();

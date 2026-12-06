@@ -25,12 +25,17 @@ const TREAT_CHIPS = ["IV crystalloid bolus 500 mL", "Oxygen to target 94–98%",
 
 export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter: WardEncounter; onChange: (e: WardEncounter) => void; onExit: () => void }) {
   const [enc, setEnc] = useState(encounter);
+  const encRef = useRef(enc);
+  encRef.current = enc;
   const [tab, setTab] = useState<Tab>("ask");
   const [text, setText] = useState("");
   const [orderQ, setOrderQ] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [commit, setCommit] = useState<WardCommit>(encounter.commit ?? { problemRepresentation: "", likely: [], mustNotMiss: [], mimics: [], plan: "" });
+  const [likelyText, setLikelyText] = useState(() => (encounter.commit?.likely ?? []).join("\n"));
+  const [mnmText, setMnmText] = useState(() => (encounter.commit?.mustNotMiss ?? []).join("\n"));
+  const [mimicsText, setMimicsText] = useState(() => (encounter.commit?.mimics ?? []).join("\n"));
   const [atlas, setAtlas] = useState<SyndromeDdxSchema | undefined>();
   const [showAtlas, setShowAtlas] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -38,7 +43,24 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const truth = enc.truth!;
   const done = enc.status === "done";
 
-  useEffect(() => setEnc(encounter), [encounter]);
+  useEffect(() => {
+    setEnc(encounter);
+    encRef.current = encounter;
+  }, [encounter]);
+  useEffect(() => {
+    const c = encounter.commit ?? { problemRepresentation: "", likely: [], mustNotMiss: [], mimics: [], plan: "" };
+    setCommit(c);
+    setLikelyText(c.likely.join("\n"));
+    setMnmText(c.mustNotMiss.join("\n"));
+    setMimicsText(c.mimics.join("\n"));
+    setTab("ask");
+    setText("");
+    setOrderQ("");
+    setErr(null);
+    setToast(null);
+    setShowAtlas(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [encounter.id]);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
   }, [enc.turns.length]);
@@ -47,8 +69,10 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   }, [truth.seededDdxId, truth.chiefComplaint]);
 
   const save = async (next: WardEncounter) => {
+    encRef.current = next;
     setEnc(next);
     const saved = await putEncounter(next);
+    encRef.current = saved;
     onChange(saved);
   };
 
@@ -59,10 +83,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     setBusy(kind);
     setErr(null);
     try {
-      const r = await resolveWardTurn(truth, enc.turns, { kind, input: t }, enc.clockMin);
-      const turn: WardTurn = { id: uid("t"), atMin: enc.clockMin, kind, input: t, reply: r.reply, revealed: r.revealed, ...(r.safety ? { safety: r.safety } : {}) };
+      const snap = encRef.current;
+      const r = await resolveWardTurn(truth, snap.turns, { kind, input: t }, snap.clockMin);
+      const cur = encRef.current;
+      const turn: WardTurn = { id: uid("t"), atMin: cur.clockMin, kind, input: t, reply: r.reply, revealed: r.revealed, ...(r.safety ? { safety: r.safety } : {}) };
       // each action takes a little time on the ward
-      await save(advanceClock({ ...enc, turns: [...enc.turns, turn] }, kind === "treat" ? 10 : 2, true));
+      await save(advanceClock({ ...cur, turns: [...cur.turns, turn] }, kind === "treat" ? 10 : 2, true));
       setText("");
     } catch (e) {
       setErr((e as Error).message);
@@ -72,26 +98,38 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   };
 
   const examine = async (system: string) => {
+    if (busy) return;
+    const cur = encRef.current;
     const finding = examineLocally(truth, system);
-    const turn: WardTurn = { id: uid("t"), atMin: enc.clockMin, kind: "examine", input: system, reply: finding, ...(/unremarkable/i.test(finding) ? {} : { revealed: [`${system}: ${finding}`] }) };
-    await save(advanceClock({ ...enc, turns: [...enc.turns, turn] }, 2, true));
+    const turn: WardTurn = { id: uid("t"), atMin: cur.clockMin, kind: "examine", input: system, reply: finding, ...(/unremarkable/i.test(finding) ? {} : { revealed: [`${system}: ${finding}`] }) };
+    await save(advanceClock({ ...cur, turns: [...cur.turns, turn] }, 2, true));
   };
 
   const order = async (label: string) => {
-    if (!label.trim()) return;
-    await save(placeOrder(enc, label.trim()));
+    if (!label.trim() || busy) return;
+    await save(placeOrder(encRef.current, label.trim()));
     setOrderQ("");
   };
 
-  const wait = async (min: number) => save(advanceClock(enc, min));
+  const wait = async (min: number) => {
+    if (busy) return;
+    await save(advanceClock(encRef.current, min));
+  };
 
   const finish = async () => {
     if (!hasKey()) return openSettings();
     setBusy("commit");
     setErr(null);
     try {
-      const evaluation = await gradeWardEncounter(truth, enc.turns, enc.orders, commit);
-      await save({ ...enc, commit, evaluation, status: "done" });
+      const cur = encRef.current;
+      const finalCommit: WardCommit = {
+        ...commit,
+        likely: toList(likelyText),
+        mustNotMiss: toList(mnmText),
+        mimics: toList(mimicsText),
+      };
+      const evaluation = await gradeWardEncounter(truth, cur.turns, cur.orders, finalCommit);
+      await save({ ...cur, commit: finalCommit, evaluation, status: "done" });
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -101,11 +139,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
 
   const facts = useMemo(() => revealedFacts(enc), [enc]);
   const nextEvent = minutesToNextEvent(enc);
-  const pending = enc.orders.filter((o) => o.readyAtMin > enc.clockMin);
-  const results = enc.orders.filter((o) => o.readyAtMin <= enc.clockMin);
-  const cats = [...new Set(ORDER_CATALOG.map((o) => o.category))] as OrderCategory[];
-  const filteredOrders = orderQ.trim() ? ORDER_CATALOG.filter((o) => `${o.label} ${(o.aka ?? []).join(" ")}`.toLowerCase().includes(orderQ.toLowerCase())) : ORDER_CATALOG;
-  const listField = (v: string[]) => v.join("\n");
+  const allOrders = enc.orders ?? [];
+  const pending = allOrders.filter((o) => o.readyAtMin > enc.clockMin);
+  const results = allOrders.filter((o) => o.readyAtMin <= enc.clockMin);
+  const diagnosticOrders = useMemo(() => ORDER_CATALOG.filter((o) => o.category !== "Treatment" && o.category !== "Escalation"), []);
+  const cats = useMemo(() => [...new Set(diagnosticOrders.map((o) => o.category))] as OrderCategory[], [diagnosticOrders]);
+  const filteredOrders = orderQ.trim() ? diagnosticOrders.filter((o) => `${o.label} ${(o.aka ?? []).join(" ")}`.toLowerCase().includes(orderQ.toLowerCase())) : diagnosticOrders;
   const toList = (s: string) =>
     s
       .split(/\n|;/)
@@ -116,7 +155,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     if (!enc.evaluation) return;
     await createNote({
       title: `Ward: ${truth.title}`,
-      text: `**Diagnosis:** ${truth.diagnosis}${truth.secondaryDiagnosis ? ` → **${truth.secondaryDiagnosis}**` : ""}\n\n${enc.evaluation.debrief}\n\n${truth.teachingPoints.map((t) => `- ${t}`).join("\n")}`,
+      text: `**Diagnosis:** ${truth.diagnosis}${truth.secondaryDiagnosis ? ` → **${truth.secondaryDiagnosis}**` : ""}\n\n${enc.evaluation.debrief}\n\n${(truth.teachingPoints ?? []).map((t) => `- ${t}`).join("\n")}`,
       source: "ward",
       starred: true,
     });
@@ -126,7 +165,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     const link = truth.seededCausalLink;
     const cards = [
       ...(link ? [{ tier: "causal_chain" as const, front: `Why can ${link.fromTopic} lead to ${link.toCondition}, and when do you suspect it at the bedside?`, back: `${link.mechanismHop}. Trigger: ${link.wardActionTrigger}`, context: `Ward case · ${truth.title}` }] : []),
-      ...truth.teachingPoints.slice(0, 4).map((t) => ({ tier: "key_fact" as const, front: `Ward pearl (${truth.title}): ${t.split(/[—:–]/)[0].trim()}?`, back: t, context: "Ward case" })),
+      ...(truth.teachingPoints ?? []).slice(0, 4).map((t) => ({ tier: "key_fact" as const, front: `Ward pearl (${truth.title}): ${t.split(/[—:–]/)[0].trim()}?`, back: t, context: "Ward case" })),
     ];
     const made = await addFlashcards(cards, { topic: enc.topic, system: enc.system, questionId: enc.questionId });
     setToast(`Added ${made.length} card(s) to Review`);
@@ -144,14 +183,16 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           </div>
         </div>
         <span className="rounded bg-app-bg px-2 py-1 font-mono text-sm tabular-nums">{fmtClock(enc.clockMin, enc.mode)}</span>
-        <div className="flex flex-wrap gap-1.5 text-xs">
-          <span className="rounded bg-app-bg px-2 py-1">HR {truth.vitals.hr}</span>
-          <span className="rounded bg-app-bg px-2 py-1">BP {truth.vitals.bp}</span>
-          <span className="rounded bg-app-bg px-2 py-1">RR {truth.vitals.rr}</span>
-          <span className="rounded bg-app-bg px-2 py-1">SpO₂ {truth.vitals.spo2}%</span>
-          <span className="rounded bg-app-bg px-2 py-1">T {truth.vitals.temp}°C</span>
-          {truth.vitals.gcs != null && <span className="rounded bg-app-bg px-2 py-1">GCS {truth.vitals.gcs}</span>}
-        </div>
+        {truth.vitals && (
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            <span className="rounded bg-app-bg px-2 py-1">HR {truth.vitals.hr}</span>
+            <span className="rounded bg-app-bg px-2 py-1">BP {truth.vitals.bp}</span>
+            <span className="rounded bg-app-bg px-2 py-1">RR {truth.vitals.rr}</span>
+            <span className="rounded bg-app-bg px-2 py-1">SpO₂ {truth.vitals.spo2}%</span>
+            <span className="rounded bg-app-bg px-2 py-1">T {truth.vitals.temp}°C</span>
+            {truth.vitals.gcs != null && <span className="rounded bg-app-bg px-2 py-1">GCS {truth.vitals.gcs}</span>}
+          </div>
+        )}
         <span className="flex-1" />
         <span className="rounded bg-app-accent-soft px-2 py-1 text-xs font-semibold text-app-accent">{enc.mode === "trajectory_48h" ? "⏱ 48h call shift" : "🏥 Encounter"}</span>
         <span className="rounded bg-app-bg px-2 py-1 text-xs">{enc.blindModifier && !done ? "🎲 Realistic (twist hidden)" : MODIFIER_LABEL[enc.modifier]}</span>
@@ -228,7 +269,17 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     ["commit", "✅ Commit & debrief"],
                   ] as [Tab, string][]
                 ).map(([id, l]) => (
-                  <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`rounded px-2.5 py-1 text-xs font-medium ${tab === id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`}>
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === id}
+                    onClick={() => {
+                      setTab(id);
+                      setText("");
+                    }}
+                    className={`rounded px-2.5 py-1 text-xs font-medium ${tab === id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`}
+                  >
                     {l}
                   </button>
                 ))}
@@ -260,7 +311,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 <div className="space-y-2">
                   <div className="flex flex-wrap gap-1">
                     {EXAM_SYSTEMS.map((s) => (
-                      <button key={s} type="button" className={btn.secondary} onClick={() => void examine(s)}>
+                      <button key={s} type="button" className={btn.secondary} disabled={!!busy} onClick={() => void examine(s)}>
                         {s}
                       </button>
                     ))}
@@ -289,20 +340,20 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     }}
                   >
                     <input className={input} value={orderQ} onChange={(e) => setOrderQ(e.target.value)} placeholder="Search orders, or type any test and press Enter" />
-                    <button type="submit" className={btn.primary} disabled={!orderQ.trim()}>
+                    <button type="submit" className={btn.primary} disabled={!!busy || !orderQ.trim()}>
                       Order
                     </button>
                   </form>
                   <div className="thin-scroll max-h-48 space-y-1.5 overflow-y-auto">
                     {cats.map((c) => {
-                      const list = filteredOrders.filter((o) => o.category === c && o.category !== "Treatment" && o.category !== "Escalation");
+                      const list = filteredOrders.filter((o) => o.category === c);
                       if (!list.length) return null;
                       return (
                         <div key={c}>
                           <div className="text-[11px] font-bold uppercase text-app-muted">{c}</div>
                           <div className="flex flex-wrap gap-1">
                             {list.map((o) => (
-                              <button key={o.id} type="button" className="rounded border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg" onClick={() => void order(o.label)} title={`~${fmtDuration(o.turnaroundMin)}`}>
+                              <button key={o.id} type="button" disabled={!!busy} className="rounded border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50" onClick={() => void order(o.label)} title={`~${fmtDuration(o.turnaroundMin)}`}>
                                 {o.label}
                               </button>
                             ))}
@@ -316,12 +367,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               {tab === "clock" && (
                 <div className="flex flex-wrap items-center gap-2">
                   {[15, 30, 60, 240].map((m) => (
-                    <button key={m} type="button" className={btn.secondary} onClick={() => void wait(m)}>
+                    <button key={m} type="button" className={btn.secondary} disabled={!!busy} onClick={() => void wait(m)}>
                       Wait {fmtDuration(m)}
                     </button>
                   ))}
                   {nextEvent != null && (
-                    <button type="button" className={btn.primary} onClick={() => void wait(nextEvent)}>
+                    <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void wait(nextEvent)}>
                       Skip to next event ({fmtDuration(nextEvent)})
                     </button>
                   )}
@@ -332,12 +383,36 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 <div className="space-y-2 text-sm">
                   <textarea className={`${input} min-h-14`} placeholder="One-line problem representation" value={commit.problemRepresentation} onChange={(e) => setCommit({ ...commit, problemRepresentation: e.target.value })} />
                   <div className="grid gap-2 sm:grid-cols-3">
-                    <textarea className={`${input} min-h-20`} placeholder="Likely (one per line)" value={listField(commit.likely)} onChange={(e) => setCommit({ ...commit, likely: toList(e.target.value) })} />
-                    <textarea className={`${input} min-h-20`} placeholder="⚑ Must not miss" value={listField(commit.mustNotMiss)} onChange={(e) => setCommit({ ...commit, mustNotMiss: toList(e.target.value) })} />
-                    <textarea className={`${input} min-h-20`} placeholder="Mimics" value={listField(commit.mimics)} onChange={(e) => setCommit({ ...commit, mimics: toList(e.target.value) })} />
+                    <textarea
+                      className={`${input} min-h-20`}
+                      placeholder="Likely (one per line)"
+                      value={likelyText}
+                      onChange={(e) => {
+                        setLikelyText(e.target.value);
+                        setCommit((c) => ({ ...c, likely: toList(e.target.value) }));
+                      }}
+                    />
+                    <textarea
+                      className={`${input} min-h-20`}
+                      placeholder="⚑ Must not miss"
+                      value={mnmText}
+                      onChange={(e) => {
+                        setMnmText(e.target.value);
+                        setCommit((c) => ({ ...c, mustNotMiss: toList(e.target.value) }));
+                      }}
+                    />
+                    <textarea
+                      className={`${input} min-h-20`}
+                      placeholder="Mimics"
+                      value={mimicsText}
+                      onChange={(e) => {
+                        setMimicsText(e.target.value);
+                        setCommit((c) => ({ ...c, mimics: toList(e.target.value) }));
+                      }}
+                    />
                   </div>
                   <textarea className={`${input} min-h-16`} placeholder="Assessment & plan" value={commit.plan} onChange={(e) => setCommit({ ...commit, plan: e.target.value })} />
-                  <button type="button" className={btn.primary} disabled={busy === "commit" || !commit.likely.length} onClick={() => void finish()}>
+                  <button type="button" className={btn.primary} disabled={!!busy || !toList(likelyText).length} onClick={() => void finish()}>
                     {busy === "commit" ? "Your attending is reviewing…" : "Commit & get the debrief"}
                   </button>
                 </div>
@@ -408,7 +483,15 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               </div>
               <div>
                 <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Working differential</div>
-                <textarea className={`${input} min-h-24`} value={listField(commit.likely)} onChange={(e) => setCommit({ ...commit, likely: toList(e.target.value) })} placeholder="One per line — most likely first" />
+                <textarea
+                  className={`${input} min-h-24`}
+                  value={likelyText}
+                  onChange={(e) => {
+                    setLikelyText(e.target.value);
+                    setCommit((c) => ({ ...c, likely: toList(e.target.value) }));
+                  }}
+                  placeholder="One per line — most likely first"
+                />
               </div>
               {atlas && (
                 <div>

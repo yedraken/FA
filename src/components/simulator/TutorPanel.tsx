@@ -249,7 +249,11 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
 
   const visible = messages.filter((m) => !m.hidden);
   const phaseStarted = messages.some((m) => m.phase === phase);
-  const quickChips = persona ? [] : buildChips(q, phase, mode, selected);
+  const quickChips: ChipAction[] = persona
+    ? phaseStarted
+      ? [{ label: `Start: ${PERSONA_LABEL[persona]}`, prompt: PERSONA_KICKOFF[persona] }]
+      : []
+    : buildChips(q, phase, mode, selected);
 
   return (
     <aside className="fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:border-l lg:border-ex-border" aria-label="Socratic tutor">

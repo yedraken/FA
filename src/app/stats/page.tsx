@@ -115,13 +115,16 @@ export default function StatsPage() {
 
   if (!stats.totalAnswered) {
     return (
-      <div className={`${card} p-10 text-center`}>
-        <div className="mb-3 flex justify-center">{examPicker}</div>
-        <h1 className="text-xl font-semibold">No {exam === "all" ? "" : EXAM_LABELS[exam] + " "}statistics yet</h1>
-        <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, yield type and First Aid topic shows up here.</p>
-        <Link href={exam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"} prefetch={false} className={`${btn.primary} mt-4`}>
-          Try the demo block
-        </Link>
+      <div className="space-y-6">
+        <div className={`${card} p-10 text-center`}>
+          <div className="mb-3 flex justify-center">{examPicker}</div>
+          <h1 className="text-xl font-semibold">No {exam === "all" ? "" : EXAM_LABELS[exam] + " "}statistics yet</h1>
+          <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, yield type and First Aid topic shows up here.</p>
+          <Link href={exam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"} prefetch={false} className={`${btn.primary} mt-4`}>
+            Try the demo block
+          </Link>
+        </div>
+        <WardTelemetry />
       </div>
     );
   }

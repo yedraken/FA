@@ -2,7 +2,7 @@
 // /ward/ — encounters (start, resume, weakest-topic roulette), the DDx & causal explorer (browse, edit, import your
 // DDx lists, launch cases from any complaint or causal link) and quick drills on any topic.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { openSettings } from "@/components/AppShell";
 import { btn, card, input } from "@/components/ui/buttons";
@@ -70,12 +70,15 @@ export function WardHub() {
   // deep links: ?id=<encounter> or ?start=1&topic=…&q=…&ddx=…&link=…&chain=…&mode=…&modifier=…
   const id = search.get("id");
   const start = search.get("start");
+  const startKey = start ? search.toString() : null;
+  const startedRef = useRef<string | null>(null);
   useEffect(() => {
     if (id) void getEncounter(id).then((e) => setActive(e ?? null));
     else setActive(null);
   }, [id]);
   useEffect(() => {
-    if (!start) return;
+    if (!startKey || startedRef.current === startKey) return;
+    startedRef.current = startKey;
     const mode = search.get("mode") === "trajectory_48h" ? "trajectory_48h" : "disclosure";
     void begin({
       topic: search.get("topic") ?? undefined,
@@ -88,7 +91,7 @@ export function WardHub() {
       exam,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [start]);
+  }, [startKey]);
 
   const stats = useMemo(() => summarizeWardStats(encs), [encs]);
 
@@ -544,7 +547,7 @@ function DrillsTab() {
         }}
       >
         <input className={input} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Topic for the drills, e.g. pulmonary embolism, appendicitis, temporal arteritis" />
-        <button className={btn.primary} disabled={!topic.trim()}>
+        <button className={`${btn.primary} shrink-0 whitespace-nowrap`} disabled={!topic.trim()}>
           Set topic
         </button>
       </form>

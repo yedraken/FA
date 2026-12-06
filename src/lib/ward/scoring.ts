@@ -70,6 +70,7 @@ const norm = (s: string) =>
 export function sameDiagnosis(a: string, b: string): boolean {
   const A = norm(a);
   const B = norm(b);
+  if (!A.trim() || !B.trim()) return false;
   if (A.includes(B) || B.includes(A)) return true;
   const wa = new Set(A.trim().split(" ").filter((w) => w.length > 3));
   const wb = B.trim().split(" ").filter((w) => w.length > 3);
@@ -135,7 +136,7 @@ export function summarizeWardStats(list: WardEncounter[]): WardStats {
     diagnosisRate: cases.length ? Math.round((cases.filter((c) => c.evaluation!.diagnosisCorrect).length / cases.length) * 100) : null,
     mustNotMissCatch: mnm.length
       ? Math.round(
-          (mnm.reduce((s, c) => s + (1 - c.evaluation!.missedMustNotMiss.length / Math.max(1, c.truth!.ddx.mustNotMiss.length)), 0) / mnm.length) * 100,
+          (mnm.reduce((s, c) => s + Math.max(0, 1 - c.evaluation!.missedMustNotMiss.length / Math.max(1, c.truth!.ddx.mustNotMiss.length)), 0) / mnm.length) * 100,
         )
       : null,
     secondaryCatch: sec.length ? Math.round((sec.filter((c) => c.evaluation!.caughtSecondary).length / sec.length) * 100) : null,

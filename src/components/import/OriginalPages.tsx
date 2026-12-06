@@ -10,10 +10,19 @@ export interface OriginalPageRef {
   load: () => Promise<string>;
 }
 
+const MAX_CACHE = 40;
 const cache = new Map<string, Promise<string>>();
+
+export function clearOriginalCache() {
+  cache.clear();
+}
 
 export function loadOriginal(ref: OriginalPageRef): Promise<string> {
   if (!cache.has(ref.key)) {
+    if (cache.size >= MAX_CACHE) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
     const p = ref.load().catch((e) => {
       cache.delete(ref.key);
       throw e;
@@ -29,7 +38,8 @@ export default function OriginalPages({ refs }: { refs: OriginalPageRef[] }) {
   const [err, setErr] = useState<string | null>(null);
   const [big, setBig] = useState(false);
   const [full, setFull] = useState(false);
-  const cur = refs[Math.min(at, refs.length - 1)];
+  const safeAt = Math.min(at, Math.max(0, refs.length - 1));
+  const cur = refs[safeAt];
   // the parent rebuilds the refs on every render; only reload when the page itself changes
   const curRef = useRef(cur);
   curRef.current = cur;
@@ -59,7 +69,7 @@ export default function OriginalPages({ refs }: { refs: OriginalPageRef[] }) {
           <button
             key={r.key}
             type="button"
-            className={`rounded px-1.5 py-0.5 ${i === at ? "bg-app-accent font-semibold text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`}
+            className={`rounded px-1.5 py-0.5 ${i === safeAt ? "bg-app-accent font-semibold text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`}
             onClick={() => setAt(i)}
           >
             {r.label}

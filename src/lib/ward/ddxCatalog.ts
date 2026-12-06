@@ -84,7 +84,6 @@ const ABBREVIATIONS: Record<string, string[]> = {
   pcos: ["polycystic ovary syndrome"],
   cah: ["congenital adrenal hyperplasia"],
   men: ["multiple endocrine neoplasia"],
-  ost: [],
   bppv: ["benign paroxysmal positional vertigo"],
   nph: ["normal pressure hydrocephalus"],
   pres: ["posterior reversible encephalopathy syndrome"],
@@ -102,7 +101,6 @@ const ABBREVIATIONS: Record<string, string[]> = {
   ptsd: ["post traumatic stress disorder"],
   ocd: ["obsessive compulsive disorder"],
   gad: ["generalised anxiety disorder"],
-  ards2: [],
 };
 
 /** Lower-case, no accents, UK/US spellings folded together, punctuation as spaces. */
@@ -511,20 +509,79 @@ export interface DdxMatch {
   score: number;
 }
 
-function keysFor(diagnosis: string, tags?: string[]): string[] {
-  const core = diagnosis.replace(/\([^)]*\)/g, " ").split(/\s+\/\s+|\s+or\s+/i);
-  const keys = new Set<string>();
-  for (const c of core) {
-    const n = normTerm(c);
-    if (n.trim().length >= 4) keys.add(n);
+interface CompiledKey {
+  norm: string;
+  abbr?: string;
+  abbrExactRe?: RegExp;
+  abbrInsensitiveRe?: RegExp;
+}
+
+interface CompiledSchema {
+  complaints: string[];
+  entries: { entry: DdxEntry; group: string; keys: CompiledKey[] }[];
+}
+
+const NORM_ABBREVIATIONS: { abbr: string; fullNorms: string[] }[] = Object.entries(ABBREVIATIONS)
+  .filter(([, fulls]) => fulls.length > 0)
+  .map(([abbr, fulls]) => ({ abbr, fullNorms: fulls.map(normTerm) }));
+
+const ABBR_REGEX_CACHE = new Map<string, { exact: RegExp; insensitive: RegExp }>();
+function abbrRegexes(abbr: string): { exact: RegExp; insensitive: RegExp } {
+  let r = ABBR_REGEX_CACHE.get(abbr);
+  if (!r) {
+    const escaped = abbr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    r = { exact: new RegExp(`\\b${escaped.toUpperCase()}\\b`), insensitive: new RegExp(`\\b${escaped}\\b`, "i") };
+    ABBR_REGEX_CACHE.set(abbr, r);
   }
+  return r;
+}
+
+function keysFor(diagnosis: string, tags?: string[]): CompiledKey[] {
+  const diagNorm = normTerm(diagnosis);
+  const core = diagnosis.replace(/\([^)]*\)/g, " ").split(/\s+\/\s+|\s+or\s+/i);
+  const seen = new Set<string>();
+  const out: CompiledKey[] = [];
+  const addPhrase = (norm: string) => {
+    const trimmed = norm.trim();
+    if (trimmed.length < 4 || seen.has(norm)) return;
+    seen.add(norm);
+    out.push({ norm });
+  };
+  const addAbbr = (abbr: string) => {
+    const norm = ` ${abbr} `;
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    const { exact, insensitive } = abbrRegexes(abbr);
+    out.push({ norm, abbr, abbrExactRe: exact, abbrInsensitiveRe: insensitive });
+  };
+
+  for (const c of core) addPhrase(normTerm(c));
   for (const t of tags ?? []) {
-    keys.add(` ${t} `);
-    for (const full of ABBREVIATIONS[t] ?? []) keys.add(normTerm(full));
+    addAbbr(t);
+    for (const full of ABBREVIATIONS[t] ?? []) addPhrase(normTerm(full));
   }
   // abbreviations written in the topic as words (e.g. "DKA") map to the full name
-  for (const [abbr, fulls] of Object.entries(ABBREVIATIONS)) if (fulls.some((f) => normTerm(diagnosis).includes(normTerm(f)))) keys.add(` ${abbr} `);
-  return [...keys];
+  for (const { abbr, fullNorms } of NORM_ABBREVIATIONS) {
+    if (fullNorms.some((fn) => diagNorm.includes(fn))) addAbbr(abbr);
+  }
+  return out;
+}
+
+const compiledSchemaCache = new WeakMap<SyndromeDdxSchema, CompiledSchema>();
+function compileSchema(s: SyndromeDdxSchema): CompiledSchema {
+  let c = compiledSchemaCache.get(s);
+  if (!c) {
+    const complaints = [s.presentingProblem, ...s.aliases].map(normTerm).filter((k) => k.trim().length >= 5);
+    const entries: CompiledSchema["entries"] = [];
+    for (const g of s.groups) {
+      for (const e of g.entries) {
+        entries.push({ entry: e, group: g.label, keys: keysFor(e.diagnosis, e.tags) });
+      }
+    }
+    c = { complaints, entries };
+    compiledSchemaCache.set(s, c);
+  }
+  return c;
 }
 
 export function expandTopic(topic: string): string {
@@ -540,26 +597,32 @@ export function expandTopic(topic: string): string {
 /** Where a topic (fact title, diagnosis, question answer) appears across the catalog. */
 export function matchTopicToDdx(topic: string, catalog: SyndromeDdxSchema[], limit = 12): DdxMatch[] {
   const t = expandTopic(topic);
+  // Allow case-insensitive abbreviation lookup when the user types a short standalone query (e.g. "dka", "pe"),
+  // but require uppercase in longer prose/vignettes so common English words ("all", "men", "ten", "mg", "hit") don't false-match.
+  const shortQuery = topic.trim().length <= 8;
   const out: DdxMatch[] = [];
   for (const s of catalog) {
     if (s.hidden) continue;
+    const compiled = compileSchema(s);
     let best: DdxMatch | null = null;
-    for (const a of [s.presentingProblem, ...s.aliases]) {
-      const k = normTerm(a);
-      if (k.trim().length >= 5 && t.includes(k)) {
+    for (const k of compiled.complaints) {
+      if (t.includes(k)) {
         const score = 10 + k.length / 4;
         if (!best || score > best.score) best = { schema: s, kind: "complaint", score };
       }
     }
-    for (const g of s.groups)
-      for (const e of g.entries) {
-        for (const k of keysFor(e.diagnosis, e.tags)) {
-          const abbr = k.trim().length <= 5 && !k.trim().includes(" ");
-          if (abbr ? !new RegExp(`\\b${k.trim()}\\b`, "i").test(topic) && !t.includes(k) : !t.includes(k)) continue;
-          const score = k.length / 3 + (e.mustNotMiss ? 1 : 0);
-          if (!best || score > best.score) best = { schema: s, entry: e, group: g.label, kind: "entry", score };
+    for (const { entry: e, group, keys } of compiled.entries) {
+      for (const k of keys) {
+        if (k.abbr) {
+          const hit = shortQuery ? k.abbrInsensitiveRe!.test(topic) : k.abbrExactRe!.test(topic);
+          if (!hit) continue;
+        } else if (!t.includes(k.norm)) {
+          continue;
         }
+        const score = k.norm.length / 3 + (e.mustNotMiss ? 1 : 0);
+        if (!best || score > best.score) best = { schema: s, entry: e, group, kind: "entry", score };
       }
+    }
     if (best) out.push(best);
   }
   return out.sort((a, b) => b.score - a.score).slice(0, limit);

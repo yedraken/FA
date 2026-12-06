@@ -322,6 +322,7 @@ export function ExamView() {
   useEffect(() => {
     setDrill({ busy: false });
     setExplainState({ busy: false });
+    setTutorPersona(null);
   }, [idx]);
 
   const writeExplanation = async () => {
@@ -384,6 +385,8 @@ export function ExamView() {
     setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
   };
 
+  const uncuedActive = !!(q && uncued && session?.mode === "tutor" && !completed && !item.submitted && !uncuedDone[q.id]);
+
   // ---------- Keyboard ----------
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   keyHandlerRef.current = (e: KeyboardEvent) => {
@@ -392,12 +395,12 @@ export function ExamView() {
     if (e.metaKey || e.ctrlKey || e.altKey || !q) return;
     const k = e.key.toUpperCase();
     if (onBreak) return;
-    if (/^[A-J]$/.test(k) && q.choices.some((c) => c.id === k)) {
+    if (!uncuedActive && /^[A-J]$/.test(k) && q.choices.some((c) => c.id === k)) {
       select(k);
       e.preventDefault();
     } else if (e.key === "ArrowRight" || k === "N") go(idx + 1);
     else if (e.key === "ArrowLeft" || k === "P") go(idx - 1);
-    else if (e.key === "Enter" && session?.mode === "tutor") void submitTutor();
+    else if (!uncuedActive && e.key === "Enter" && session?.mode === "tutor") void submitTutor();
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
@@ -577,8 +580,8 @@ export function ExamView() {
                 <HL unit="leadin" text={q.leadIn} />
               </p>
             </HighlightArea>
-            {uncued && session.mode === "tutor" && !completed && !item.submitted && !uncuedDone[q.id] ? (
-              <UncuedGate q={q} onReveal={(c) => setUncuedDone((m) => ({ ...m, [q.id]: c }))} />
+            {uncuedActive ? (
+              <UncuedGate key={q.id} q={q} onReveal={(c) => setUncuedDone((m) => ({ ...m, [q.id]: c }))} />
             ) : (
               <>
                 {uncuedDone[q.id]?.dx && (
@@ -636,6 +639,7 @@ export function ExamView() {
         )}
         {panel === "ward" && (
           <WardDrawer
+            key={q.id}
             q={q}
             tab={wardTab}
             onTab={setWardTab}

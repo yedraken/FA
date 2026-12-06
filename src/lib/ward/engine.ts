@@ -102,8 +102,11 @@ const SYSTEM_ALIASES: Record<string, string[]> = {
 
 /** Examination by system straight from the truth sheet (normal if the sheet has nothing there). */
 export function examineLocally(truth: WardTruthSheet, system: string): string {
-  const keys = [n(system), ...(SYSTEM_ALIASES[system] ?? [])];
-  const hits = truth.exam.filter((e) => keys.some((k) => n(e.system).includes(k) || k.includes(n(e.system))));
+  const keys = [n(system), ...(SYSTEM_ALIASES[system] ?? [])].filter(Boolean);
+  const hits = truth.exam.filter((e) => {
+    const es = n(e.system);
+    return es.length > 0 && keys.some((k) => es.includes(k) || k.includes(es));
+  });
   if (hits.length) return hits.map((h) => h.finding).join(" ");
   return system === "General appearance" ? "Appears as described at handover; no additional findings." : "Unremarkable.";
 }
@@ -150,25 +153,40 @@ export function fmtClock(min: number, mode: WardEncounter["mode"]): string {
 /** Moves the clock: delivers results that are now ready and fires any timed pages (clock nodes) passed. */
 export function advanceClock(enc: WardEncounter, minutes: number, silent = false): WardEncounter {
   const truth = enc.truth!;
-  const from = enc.clockMin;
+  const from = enc.clockMin ?? 0;
   const to = from + Math.max(0, minutes);
+  const existingTurns = enc.turns ?? [];
+  const existingOrders = enc.orders ?? [];
   const turns: WardTurn[] = [];
-  const ready = enc.orders.filter((o) => o.readyAtMin <= to && !enc.turns.some((t) => t.kind === "system" && t.input === `result:${o.id}`));
+  const ready = existingOrders.filter((o) => o.readyAtMin <= to && !existingTurns.some((t) => t.kind === "system" && t.input === `result:${o.id}`));
   for (const o of ready.sort((a, b) => a.readyAtMin - b.readyAtMin))
     turns.push({ id: uid("t"), atMin: o.readyAtMin, kind: "system", input: `result:${o.id}`, reply: `🧪 ${o.label}: ${o.result}`, ...(o.abnormal ? { revealed: [`${o.label}: ${o.result}`] } : {}) });
-  for (const node of truth.clock.filter((c) => c.atMin > from && c.atMin <= to && !enc.turns.some((t) => t.input === `clock:${c.atMin}`)))
-    turns.push({ id: uid("t"), atMin: node.atMin, kind: "system", input: `clock:${node.atMin}`, reply: `📟 ${node.label ? `${node.label} — ` : ""}${node.event}${node.findings.length ? `\n${node.findings.map((f) => `• ${f}`).join("\n")}` : ""}`, revealed: node.findings });
+  (truth.clock ?? []).forEach((node, idx) => {
+    const key = `clock:${idx}:${node.atMin}`;
+    const legacyKey = `clock:${node.atMin}`;
+    if (node.atMin > from && node.atMin <= to && !existingTurns.some((t) => t.input === key || t.input === legacyKey)) {
+      const findings = node.findings ?? [];
+      turns.push({
+        id: uid("t"),
+        atMin: node.atMin,
+        kind: "system",
+        input: key,
+        reply: `📟 ${node.label ? `${node.label} — ` : ""}${node.event}${findings.length ? `\n${findings.map((f) => `• ${f}`).join("\n")}` : ""}`,
+        revealed: findings,
+      });
+    }
+  });
   if (minutes > 0 && !silent) turns.unshift({ id: uid("t"), atMin: from, kind: "advance", input: `Wait ${fmtDuration(minutes)}`, reply: `Time moves on to ${fmtClock(to, enc.mode)}.` });
   turns.sort((a, b) => a.atMin - b.atMin);
-  return { ...enc, clockMin: to, turns: [...enc.turns, ...turns] };
+  return { ...enc, clockMin: to, turns: [...existingTurns, ...turns] };
 }
 
 /** Minutes until the next timed page or pending result (for "skip to next event"). */
 export function minutesToNextEvent(enc: WardEncounter): number | null {
-  const t = enc.clockMin;
+  const t = enc.clockMin ?? 0;
   const next = [
-    ...enc.truth!.clock.map((c) => c.atMin).filter((m) => m > t),
-    ...enc.orders.map((o) => o.readyAtMin).filter((m) => m > t),
+    ...(enc.truth?.clock ?? []).map((c) => c.atMin).filter((m) => m > t),
+    ...(enc.orders ?? []).map((o) => o.readyAtMin).filter((m) => m > t),
   ].sort((a, b) => a - b)[0];
   return next == null ? null : next - t;
 }
@@ -176,6 +194,6 @@ export function minutesToNextEvent(enc: WardEncounter): number | null {
 /** Facts the student has uncovered so far (for the chart column). */
 export function revealedFacts(enc: WardEncounter): string[] {
   const out: string[] = [];
-  for (const t of enc.turns) for (const r of t.revealed ?? []) if (!out.includes(r)) out.push(r);
+  for (const t of enc.turns ?? []) for (const r of t.revealed ?? []) if (!out.includes(r)) out.push(r);
   return out;
 }
