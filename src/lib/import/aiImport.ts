@@ -73,10 +73,11 @@ export async function transcribeImagesRich(
       images,
       maxTokens: 20000,
       ...(callOpts.busyRetries != null ? { busyRetries: callOpts.busyRetries } : {}),
-      thinkingBudget: 1024,
-      reasoningEffort: "low",
+      literal: true,
+      thinkingBudget: 0,
       timeoutMs: 150_000,
       signal,
+      label: `import:vision-json ${images.length} image(s)`,
     });
   } catch (e) {
     if (images.length > 1 && e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout")) {
@@ -247,10 +248,11 @@ export async function smartAssembleFromXberg(
             batchImgs.filter((im) => set.has(im.page)),
           ),
           maxTokens: 16000,
-          thinkingBudget: 1024,
-          reasoningEffort: "low",
+          literal: true,
+          thinkingBudget: 0,
           timeoutMs: 150_000,
           signal,
+          label: "import:assemble-json",
         });
       } catch (e) {
         if (signal?.aborted) throw e;
@@ -459,10 +461,11 @@ export async function transcribeScreenshotFragments(images: ImagePart[], imageOf
       prompt: screenshotFragmentPrompt(images.length),
       images,
       maxTokens: 16000,
-      thinkingBudget: 1024,
-      reasoningEffort: "low",
+      literal: true,
+      thinkingBudget: 0,
       timeoutMs: 150_000,
       signal,
+      label: `import:fragments ${images.length} screenshot(s)`,
     });
   } catch (e) {
     if (images.length > 1 && e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout")) {
@@ -531,9 +534,11 @@ export async function repairSpacingWithAi(tokens: string[], onStatus?: (m: strin
         system: SPACING_SYSTEM,
         prompt: JSON.stringify(batch),
         maxTokens: 6000,
-        reasoningEffort: "low",
+        literal: true,
+        thinkingBudget: 0,
         timeoutMs: 90_000,
         signal,
+        label: `import:spacing ${batch.length} word(s)`,
       });
       for (const [k, v] of Object.entries(raw.fixed ?? {})) {
         if (typeof v === "string" && batch.includes(k) && v.replace(/\s+/g, "") === k.replace(/\s+/g, "") && v.includes(" ")) fixes[k] = v;

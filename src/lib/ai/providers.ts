@@ -209,6 +209,45 @@ export interface CallOptions {
   /** Retries after "busy"/429 inside this call (default 3). Batch schedulers pass 0 and slow the whole pool down instead. */
   busyRetries?: number;
   onStatus?: (msg: string) => void;
+  /**
+   * Copy-exactly mode for transcription: temperature 0 where the model accepts it, thinking as low as the model allows.
+   * Reasoning models that reject temperature (GPT-5 / o-series) just run without it.
+   */
+  literal?: boolean;
+  /** Short name for logs, e.g. "import:ocr p.3" */
+  label?: string;
+}
+
+/** One finished AI call, for the import log / diagnostics. */
+export interface CallRecord {
+  label: string;
+  provider: Provider;
+  model: string;
+  images: number;
+  promptChars: number;
+  outputChars: number;
+  ms: number;
+  ok: boolean;
+  error?: string;
+  literal: boolean;
+  /** true when the call was sent to the Image reader instead of the model it was made with */
+  routed: boolean;
+}
+const callObservers = new Set<(r: CallRecord) => void>();
+/** Watch every AI call (returns an unsubscribe function). */
+export function addCallObserver(fn: (r: CallRecord) => void): () => void {
+  callObservers.add(fn);
+  return () => callObservers.delete(fn);
+}
+
+/** Models that refuse a temperature other than the default. */
+function rejectsTemperature(cfg: AiConfig): boolean {
+  if (cfg.provider === "openai" && /^(gpt-5|o\d)/i.test(cfg.model)) return true;
+  if (cfg.provider === "openrouter" && /openai\/(gpt-5|o\d)/i.test(cfg.model)) return true;
+  // Google advises keeping Gemini 3 at its default temperature (lower values can make it loop).
+  if (/gemini-3/i.test(cfg.model)) return true;
+  if (/reasoner|deepseek-r1/i.test(cfg.model)) return true;
+  return false;
 }
 
 export type ProviderErrorCode = "output_limit" | "timeout" | "rate_limit" | "network" | "parse" | "http";
@@ -312,7 +351,13 @@ async function callAnthropic(cfg: AiConfig, spec: ProviderSpec, o: CallOptions):
   const data = (await send(
     `${cfg.baseUrl || spec.baseUrl}/messages`,
     { "x-api-key": cfg.apiKey, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-    { model: cfg.model, max_tokens: Math.min(o.maxTokens ?? 16000, maxCap), system: o.system, messages },
+    {
+      model: cfg.model,
+      max_tokens: Math.min(o.maxTokens ?? 16000, maxCap),
+      system: o.system,
+      messages,
+      ...(o.literal && !rejectsTemperature(cfg) ? { temperature: 0 } : {}),
+    },
     "Anthropic",
     o.signal,
     o.timeoutMs,
@@ -343,21 +388,23 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
   }
   const maxCap = effectiveMaxOutput(spec, cfg.model);
   const useEffort = spec.id === "openai" && /^(gpt-5|o[134])(?:\b|[-.])/i.test(cfg.model) && !!o.reasoningEffort;
-  const buildBody = (withEffort: boolean) => ({
+  const useTemp = !!o.literal && !rejectsTemperature(cfg);
+  const buildBody = (withEffort: boolean, withTemp: boolean) => ({
     model: cfg.model,
     [spec.tokenParam]: Math.min(o.maxTokens ?? 16000, maxCap),
     ...(o.json && spec.jsonMode ? { response_format: { type: "json_object" } } : {}),
     ...(withEffort && o.reasoningEffort ? { reasoning_effort: o.reasoningEffort } : {}),
+    ...(withTemp ? { temperature: 0 } : {}),
     messages,
   });
 
   type OpenAiResp = { choices?: { message?: { content?: string | null }; finish_reason?: string }[] };
   let data: OpenAiResp;
   try {
-    data = (await send(`${base}/chat/completions`, headers, buildBody(useEffort), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+    data = (await send(`${base}/chat/completions`, headers, buildBody(useEffort, useTemp), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
   } catch (e) {
-    if (useEffort && e instanceof ProviderError && e.status === 400 && /reasoning_effort|Unsupported parameter|Invalid/i.test(e.message)) {
-      data = (await send(`${base}/chat/completions`, headers, buildBody(false), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+    if ((useEffort || useTemp) && e instanceof ProviderError && e.status === 400 && /reasoning_effort|temperature|Unsupported (parameter|value)|Invalid/i.test(e.message)) {
+      data = (await send(`${base}/chat/completions`, headers, buildBody(false, false), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
     } else {
       throw e;
     }
@@ -377,7 +424,12 @@ async function callGemini(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Pr
   const maxCap = effectiveMaxOutput(spec, cfg.model);
   const thinkingCfg = (() => {
     if (/^gemini-2\.5-/i.test(cfg.model) && o.thinkingBudget != null) {
+      // Flash / Flash-Lite can switch thinking off; Pro has a 128-token minimum.
+      if (o.thinkingBudget === 0) return { thinkingBudget: /pro/i.test(cfg.model) ? 128 : 0 };
       return { thinkingBudget: Math.max(512, o.thinkingBudget) };
+    }
+    if (/^gemini-3/i.test(cfg.model) && o.literal) {
+      return { thinkingLevel: /pro/i.test(cfg.model) ? "LOW" : "MINIMAL" };
     }
     if (/^gemini-3/i.test(cfg.model) && o.reasoningEffort) {
       return { thinkingLevel: o.reasoningEffort.toUpperCase() };
@@ -392,6 +444,7 @@ async function callGemini(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Pr
       maxOutputTokens: Math.min(o.maxTokens ?? 16000, maxCap),
       ...(o.json ? { responseMimeType: "application/json" } : {}),
       ...(withThinking && thinkingCfg ? { thinkingConfig: thinkingCfg } : {}),
+      ...(o.literal && !rejectsTemperature(cfg) ? { temperature: 0 } : {}),
     },
   });
 
@@ -438,10 +491,36 @@ export function imageRouteFor(cfg: AiConfig): AiConfig {
 }
 
 export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> {
+  let routed = false;
   if (o.images?.length && imageRouter) {
-    const routed = imageRouter(cfg);
-    if (routed) cfg = routed;
+    const r = imageRouter(cfg);
+    if (r) {
+      routed = r.provider !== cfg.provider || r.model !== cfg.model;
+      cfg = r;
+    }
   }
+  if (!callObservers.size) return callModelInner(cfg, o);
+  const t0 = Date.now();
+  const promptChars = o.system.length + (o.messages ? o.messages.reduce((n, m) => n + m.content.length, 0) : o.prompt.length);
+  const base = { label: o.label ?? "ai", provider: cfg.provider, model: cfg.model, images: o.images?.length ?? 0, promptChars, literal: !!o.literal, routed };
+  const emit = (r: CallRecord) => callObservers.forEach((fn) => {
+    try {
+      fn(r);
+    } catch {
+      /* a broken observer must never break a call */
+    }
+  });
+  try {
+    const out = await callModelInner(cfg, o);
+    emit({ ...base, outputChars: out.length, ms: Date.now() - t0, ok: true });
+    return out;
+  } catch (e) {
+    emit({ ...base, outputChars: 0, ms: Date.now() - t0, ok: false, error: (e as Error).message?.slice(0, 300) });
+    throw e;
+  }
+}
+
+async function callModelInner(cfg: AiConfig, o: CallOptions): Promise<string> {
   const spec = PROVIDERS[cfg.provider];
   if (!spec) throw new ProviderError(`Unknown provider ${String(cfg.provider)}`, 400, "http");
   if (spec.keyRequired && !cfg.apiKey) throw new ProviderError(`No API key set for ${spec.label}. Open Settings.`, 400, "http");

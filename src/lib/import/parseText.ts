@@ -223,7 +223,7 @@ const OPTION_RE = /^\s*([✓✔✗✘✕×•○●□■]?)\s*\(?([A-J])\s*[.):
 //   "A\tStasis of blood flow ×"  or  "A   Stasis of blood flow"  or standalone "A" on its own line
 const AMBOSS_OPTION_RE = /^\s*([✓✔✗✘✕×•○●□■]?)\s*\(?([A-J])\)?(?:(?:\t+|\s{2,})(.+\S)|\s*)$/;
 
-function stripChoiceDecorations(text: string): { clean: string; markedCorrect: boolean } {
+export function stripChoiceDecorations(text: string): { clean: string; markedCorrect: boolean } {
   let s = text.trim();
   let markedCorrect = false;
   // Iteratively strip trailing AMBOSS strikeout icons (× / ✕ / ✗), peer percentages "(42%)" or "42%", and "(Correct)" / "✓" markers in any order
@@ -331,7 +331,7 @@ const ANSWER_RES: RegExp[] = [
   /\bchoice\s+([A-J])\s+is\s+(?:the\s+)?correct\b/i,
 ];
 
-function splitLeadIn(text: string): { stem: string; leadIn: string } {
+export function splitLeadIn(text: string): { stem: string; leadIn: string } {
   const t = text.trim();
   const q = t.lastIndexOf("?");
   if (q < 0) {
@@ -352,7 +352,7 @@ function splitLeadIn(text: string): { stem: string; leadIn: string } {
   return { stem, leadIn };
 }
 
-function tidy(text: string): string {
+export function tidy(text: string): string {
   return text
     .split("\n")
     .map((l) => l.trim())
@@ -500,7 +500,7 @@ export function applyExplanations(qs: ParsedQuestion[], exps: ParsedExplanation[
 }
 
 /** UWorld-style explanations: each "(Choice X) …" note and the educational objective start a new paragraph. */
-function paragraphise(text: string): string {
+export function paragraphise(text: string): string {
   return text
     .replace(/\n(?=\s*\(\s*choices?\s+[A-J]\b)/gi, "\n\n")
     .replace(/\n(?=\s*(?:educational objective|learning objective|bottom line)\b)/gi, "\n\n")
