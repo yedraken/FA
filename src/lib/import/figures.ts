@@ -101,3 +101,32 @@ export async function dedupeSimilarFigures(figs: { dataUrl?: string; width?: num
     .map((k) => k.i)
     .sort((a, b) => a - b);
 }
+
+/** Small greyscale copy of an image (for spotting the same screenshot captured twice). */
+export async function grayThumb(dataUrl: string, width = 160): Promise<{ srcW: number; srcH: number; w: number; h: number; data: Uint8Array } | null> {
+  try {
+    const img = await loadImage(dataUrl);
+    const w = Math.min(width, img.naturalWidth);
+    const h = Math.max(1, Math.round((img.naturalHeight * w) / img.naturalWidth));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const data = new Uint8Array(w * h);
+    for (let i = 0; i < data.length; i++) data[i] = Math.round(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
+    return { srcW: img.naturalWidth, srcH: img.naturalHeight, w, h, data };
+  } catch {
+    return null;
+  }
+}
+
+/** Same size and (almost) the same pixels — the same screen captured twice, not just a similar layout. */
+export function thumbsNearlyIdentical(a: { srcW: number; srcH: number; data: Uint8Array }, b: { srcW: number; srcH: number; data: Uint8Array }): boolean {
+  if (a.srcW !== b.srcW || a.srcH !== b.srcH || a.data.length !== b.data.length) return false;
+  let sum = 0;
+  for (let i = 0; i < a.data.length; i++) sum += Math.abs(a.data[i] - b.data[i]);
+  return sum / a.data.length < 1.0;
+}

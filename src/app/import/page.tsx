@@ -64,7 +64,8 @@ function compactPages(pages: number[]): string {
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
 import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { cropDataUrl, dedupeSimilarFigures, type BBox } from "@/lib/import/figures";
+import { cropDataUrl, dedupeSimilarFigures, grayThumb, thumbsNearlyIdentical, type BBox } from "@/lib/import/figures";
+import { localOcrEnabled, localOcrStatus, setLocalOcrEnabled } from "@/lib/import/localOcr";
 import { applyAnswerKey, applyExplanations, parseAnswerKey, parseDocument, parseExplanationsText, type ParsedQuestion } from "@/lib/import/parseText";
 import {
   getImportRuntime,
@@ -187,6 +188,19 @@ export default function ImportPage() {
   const [cropBox, setCropBox] = useState<BBox | undefined>();
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [figPage, setFigPage] = useState(1);
+  // On-device OCR (Windows app only): null = not available here
+  const [localOcr, setLocalOcr] = useState<{ on: boolean; note: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    void localOcrStatus().then((s) => {
+      if (!live) return;
+      if (s.available) setLocalOcr({ on: localOcrEnabled(), note: `Windows OCR ready${s.lang ? ` (${s.lang})` : ""}` });
+      else if (s.reason && !/only in the Windows app|only on Windows/.test(s.reason)) setLocalOcr({ on: false, note: `Windows OCR unavailable: ${s.reason}` });
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   const sourcesRef = useRef<SourceImage[]>(sources);
   /** The PDF being imported, used to locate figures relative to the answer options */
   const placementPdfRef = useRef<PDFDocumentProxy | null>(null);
@@ -604,6 +618,44 @@ export default function ImportPage() {
           );
         }
 
+        // On-device OCR (Windows app) reads page images for free; the vision model then only gets the pages that need it.
+        const localOk = localOcrEnabled() && (await localOcrStatus()).available;
+        const canReadImages = visionAvailable() || localOk;
+
+        /**
+         * Screenshot PDF: every page is one big picture. Those pictures are read directly — original pixels, no
+         * re-drawing the page — and the text layer isn't tried first when it's stamped or missing.
+         */
+        let shotImage: Map<number, () => Promise<string>> | null = null;
+        {
+          const perPage = new Map<number, ExtractedPdfImage[]>();
+          let checked: number[] = [];
+          if (xb && xb.images.length) {
+            for (const im of xb.images) if (wantedSet.has(im.page)) perPage.set(im.page, [...(perPage.get(im.page) ?? []), im]);
+            checked = allWantedPages;
+          } else {
+            const step = Math.max(1, Math.floor(allWantedPages.length / 8));
+            checked = allWantedPages.filter((_, i) => i % step === 0).slice(0, 8);
+            for (const p of checked) perPage.set(p, await extractPdfPageImages(pdf, p).catch(() => []));
+          }
+          const singles = checked.filter((p) => perPage.get(p)?.length === 1 && perPage.get(p)![0].width >= 600);
+          if (checked.length >= 2 && singles.length >= checked.length * 0.8) {
+            const sample = perPage.get(singles[0])![0];
+            shotImage = new Map(
+              allWantedPages.map((p) => [
+                p,
+                async () => {
+                  // Xberg gives the original image; pdf.js re-encodes, so ask it for full size and high quality
+                  const own = xb?.images.length ? (perPage.get(p) ?? []) : await extractPdfPageImages(pdf, p, { maxSide: 2600, quality: 0.93 }).catch(() => []);
+                  const big = own.filter((im) => im.width >= 600).sort((a, b) => b.width * b.height - a.width * a.height)[0];
+                  return big?.dataUrl ?? `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`;
+                },
+              ]),
+            );
+            log.info(`Screenshot PDF: ${singles.length}/${checked.length} checked page(s) are one picture each (e.g. ${sample.width}×${sample.height}) — pages are read from those pictures directly`);
+          }
+        }
+
         /**
          * Two-pass Vision on page images: plain-text copy (one page per call) → local parser → line pointers.
          * Near-duplicate pages (the same item screenshotted while scrolling) are skipped.
@@ -613,25 +665,42 @@ export default function ImportPage() {
             openSettings();
             throw new Error("Add an API key to read scanned or complex PDF pages with Vision mode.");
           }
-          if (!visionAvailable()) {
+          if (!canReadImages) {
             throw new Error("No AI model here can read images. In Settings pick a vision model or set an Image reader (e.g. Gemini Flash-Lite or deepseek-flash), or turn off “Vision mode”.");
           }
           const queue: number[] = [];
           const keptTexts: string[] = [];
           const skippedPages: number[] = [];
-          for (const p of pagesToRead) {
+          const keptThumbs: NonNullable<Awaited<ReturnType<typeof grayThumb>>>[] = [];
+          for (let qi = 0; qi < pagesToRead.length; qi++) {
+            const p = pagesToRead[qi];
             const t = staleSet.has(p) ? "" : cleanExtractedText(byPage.get(p) ?? "");
             if (t.length >= 200 && keptTexts.some((k) => pageSimilarity(k, t) >= 0.85)) {
               skippedPages.push(p);
               continue;
             }
+            // the same screen captured twice in a row (identical pixels) — read once
+            if (shotImage) {
+              if (qi % 25 === 0) setStatus(`${prefix} — checking for repeated screenshots ${qi + 1}/${pagesToRead.length}…`);
+              const th = await grayThumb(await shotImage.get(p)!());
+              if (th && keptThumbs.slice(-3).some((k) => thumbsNearlyIdentical(k, th))) {
+                skippedPages.push(p);
+                continue;
+              }
+              if (th) keptThumbs.push(th);
+            }
             queue.push(p);
             if (t.length >= 200) keptTexts.push(t);
           }
-          if (skippedPages.length) log.decision(`Skipping near-duplicate page(s) ${compactPages(skippedPages)} (≥85% the same text as a page already queued)`);
+          if (skippedPages.length) log.decision(`Skipping repeated page(s) ${compactPages(skippedPages)} (the same screen or ≥85% the same text as a page already queued)`);
           const r = await runTwoPassVision(
-            queue.map((p) => ({ page: p, label: `page ${p}`, image: async () => `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, extractedText: staleSet.has(p) ? undefined : byPage.get(p) })),
-            { keyText: snap.keyText, log, onStatus: setStatus, signal: ctrl.signal, statusPrefix: prefix },
+            queue.map((p) => ({
+              page: p,
+              label: `page ${p}`,
+              image: shotImage?.get(p) ?? (async () => `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`),
+              extractedText: staleSet.has(p) ? undefined : byPage.get(p),
+            })),
+            { keyText: snap.keyText, log, onStatus: setStatus, signal: ctrl.signal, statusPrefix: prefix, localOcr: localOk },
           );
           if (r.failedPages.length) {
             const prev = getImportState().importNote;
@@ -646,9 +715,16 @@ export default function ImportPage() {
           return (await collectPdfImages(allWantedPages)).filter((im) => !(vp.has(im.page) && covered.has(im.page)));
         };
 
-        if (snap.pick.vision) {
-          log.decision("Vision mode is on → every page is copied from its image (two-pass)");
-          const r = await twoPass(allWantedPages, xb ? "Reading (Xberg + Vision)" : "Reading");
+        // Screenshot PDF whose text layer is stamped, missing or poor on most pages → straight to the pictures.
+        const poorText = allWantedPages.filter((p) => staleSet.has(p) || assessPageText(byPage.get(p) ?? "").quality === "poor").length;
+        const fastShots = !snap.pick.vision && !!shotImage && poorText >= allWantedPages.length * 0.5 && hasKey() && canReadImages;
+        if (snap.pick.vision || fastShots) {
+          log.decision(
+            fastShots
+              ? `Screenshot PDF and its text layer is ${staleSet.size >= poorText * 0.5 ? "a stamped copy" : "missing or poor"} on ${poorText}/${allWantedPages.length} page(s) → reading every page straight from its screenshot (text layer not tried)`
+              : "Vision mode is on → every page is copied from its image (two-pass)",
+          );
+          const r = await twoPass(allWantedPages, fastShots ? "Screenshot PDF — reading" : xb ? "Reading (Xberg + Vision)" : "Reading");
           if (ctrl.signal.aborted) return;
           const extras = await extrasFor(r.questions, allWantedPages);
           await finishParse(await respace(r.questions), r.images, extras.length ? { docName: doc.name, images: extras } : undefined);
@@ -682,14 +758,14 @@ export default function ImportPage() {
           checkStale();
           const sparseText = allTextLen < 50 * allWantedPages.length * 0.2 || staleSet.size >= allWantedPages.length * 0.5;
           const qPageTexts = snap.pick.pages.filter((p) => !staleSet.has(p)).map((p) => ({ page: p, text: byPage.get(p) ?? "" }));
-          if (staleSet.size && !visionAvailable()) {
+          if (staleSet.size && !canReadImages) {
             setImportNote(
               `This PDF's text layer is copied onto ${staleSet.size} page(s) and doesn't match what's on them, so those pages can only be read from their images — set a model that can read images (or an Image reader) in Settings.`,
             );
           }
           log.info(`${allTextLen} characters of text on ${allWantedPages.length} page(s)${sparseText ? " — almost none: this is a scan or screenshot PDF" : ""}`);
 
-          if (sparseText && hasKey() && visionAvailable()) {
+          if (sparseText && hasKey() && canReadImages) {
             log.decision(
               staleSet.size >= allWantedPages.length * 0.5
                 ? "Most pages' text layer is a stamped copy → reading every page from its image (two-pass Vision)"
@@ -762,8 +838,8 @@ export default function ImportPage() {
             if (expRaw.trim() && r.pointerPages.length) qs = applyExplanations(qs, parseExplanationsText(expRaw)) as typeof qs;
             let visionImgs: SourceImage[] = [];
             const staleQ = snap.pick.pages.filter((p) => staleSet.has(p));
-            if (staleQ.length && hasKey() && visionAvailable()) r.unfixedPages = [...new Set([...r.unfixedPages, ...staleQ])].sort((a, b) => a - b);
-            if (r.unfixedPages.length && (fixWithAi || staleQ.length) && visionAvailable()) {
+            if (staleQ.length && hasKey() && canReadImages) r.unfixedPages = [...new Set([...r.unfixedPages, ...staleQ])].sort((a, b) => a - b);
+            if (r.unfixedPages.length && (fixWithAi || staleQ.length) && canReadImages) {
               log.decision(`Page(s) ${compactPages(r.unfixedPages)} ${staleQ.length ? "have no usable text or" : ""} still don't make sense from their text → two-pass Vision on just those`);
               const v = await twoPass(r.unfixedPages, `${qs.length} question(s) parsed — fixing`);
               if (ctrl.signal.aborted) return;
@@ -782,7 +858,7 @@ export default function ImportPage() {
             }
             const visionPages = visionImgs.length ? r.unfixedPages : [];
             const extras = extractedImages.filter((im) => !visionPages.includes(im.page));
-            if (!qs.length && hasKey() && visionAvailable() && !visionImgs.length) {
+            if (!qs.length && hasKey() && canReadImages && !visionImgs.length) {
               log.decision("No questions found in the text → two-pass Vision on every page");
               const v = await twoPass(allWantedPages, "Auto-switching to Vision mode for");
               if (ctrl.signal.aborted) return;
@@ -828,7 +904,7 @@ export default function ImportPage() {
         log.decision(`${imgs.length} whole-page screenshot(s) → two-pass Vision (copy each as text, then parse)`);
         const r = await runTwoPassVision(
           imgs.map((x, i) => ({ page: i + 1, label: `screenshot ${i + 1}${x.label && !/^Screenshot \d+$/.test(x.label) ? ` (${x.label})` : ""}`, image: async () => x.dataUrl })),
-          { keyText: snap.keyText, log, onStatus: setStatus, signal: ctrl.signal, statusPrefix: "Reading screenshots" },
+          { keyText: snap.keyText, log, onStatus: setStatus, signal: ctrl.signal, statusPrefix: "Reading screenshots", localOcr: localOcrEnabled() },
         );
         if (ctrl.signal.aborted) return;
         if (r.failedPages.length) setImportNote(`Screenshot(s) ${compactPages(r.failedPages)} couldn't be read — everything else was imported. (Details in the import log.)`);
@@ -1141,6 +1217,28 @@ export default function ImportPage() {
                 </span>
               </label>
 
+              {localOcr && (
+                <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={localOcr.on}
+                    disabled={/unavailable/.test(localOcr.note)}
+                    onChange={(e) => {
+                      setLocalOcrEnabled(e.target.checked);
+                      setLocalOcr({ ...localOcr, on: e.target.checked });
+                    }}
+                  />
+                  <span>
+                    <span className="font-medium">Read page pictures on this PC first (Windows OCR)</span>
+                    <span className="mt-0.5 block text-xs text-app-muted">
+                      Free and fast for big screenshot / scanned PDFs: every page is read on your PC, and only pages with answer choices (for the ✓ key and
+                      struck-through choices) or pages that don&apos;t make sense go to your vision model. Figures between the text are cut out too.{" "}
+                      <span className="italic">{localOcr.note}.</span>
+                    </span>
+                  </span>
+                </label>
+              )}
               {!pick.vision && (
                 <label className="flex items-start gap-2 rounded-lg border border-app-accent/40 bg-app-accent-soft/40 px-3 py-2 text-sm">
                   <input type="checkbox" className="mt-0.5" checked={autoFixPages} onChange={(e) => updateImportState({ autoFixPages: e.target.checked })} />

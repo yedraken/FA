@@ -6,6 +6,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { resolveAppFile } = require("./resolveAppFile.cjs");
 const xbergBridge = require("./xbergBridge.cjs");
+const windowsOcr = require("./windowsOcr.cjs");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -141,6 +142,9 @@ app.whenReady().then(() => {
   ipcMain.handle("fa:xberg-extract-pdf", async (_event, req) => {
     return xbergBridge.extractPdf(req || {}, { fetch: net.fetch });
   });
+
+  ipcMain.handle("fa:ocr-status", async () => windowsOcr.getStatus());
+  ipcMain.handle("fa:ocr-images", async (_event, req) => windowsOcr.recognize(req || {}));
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([

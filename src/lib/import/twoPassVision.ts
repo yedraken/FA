@@ -7,7 +7,7 @@
 //           real page image, never redrawn.
 
 import { activeAiConfig, imageAiConfig } from "../ai/client";
-import { adaptiveStart, callJson, callModel, isBusyError, ProviderError, type ImagePart } from "../ai/providers";
+import { adaptiveCeiling, adaptiveStart, callJson, callModel, isBusyError, ProviderError, type ImagePart } from "../ai/providers";
 import { runAdaptivePool } from "../util/adaptivePool";
 import { FIGURE_BOX_SYSTEM, figureBoxPrompt, PAGE_OCR_SYSTEM, pageOcrPrompt } from "../ai/prompts/importer";
 import { buildVocabulary, cleanExtractedText, deglueText } from "./cleanText";
@@ -16,6 +16,7 @@ import type { RunLogger } from "./importLog";
 import { assembleWithLinePointers, type PointerQuestion } from "./linePointers";
 import { parseDocument, type ParsedFigure, type ParsedQuestion } from "./parseText";
 import { auditQuestion, looksLikeQuestionPage } from "./validate";
+import { chromeMaskFor, findFigureRegions, hasAnswerChoices, localOcrStatus, ocrPageText, placementAtEnd, placementFor, recognizePages, regionFingerprint, type LocalOcrPage } from "./localOcr";
 
 // ---------------------------------------------------------------------------------------------
 // Pass 1: plain-text OCR
@@ -244,20 +245,114 @@ export interface TwoPassResult {
 
 export async function runTwoPassVision(
   pages: TwoPassPage[],
-  opts: { keyText?: string; log?: RunLogger; onStatus?: (m: string) => void; signal?: AbortSignal; statusPrefix?: string },
+  opts: {
+    keyText?: string;
+    log?: RunLogger;
+    onStatus?: (m: string) => void;
+    signal?: AbortSignal;
+    statusPrefix?: string;
+    /** Read pages with on-device OCR first (Windows app); the vision model only gets the pages that need it. */
+    localOcr?: boolean;
+  },
 ): Promise<TwoPassResult> {
   const log = opts.log;
   const reader = imageAiConfig();
   const main = activeAiConfig();
-  log?.info(`Two-pass Vision on ${pages.length} page(s): pass 1 OCR by ${reader?.provider}/${reader?.model}, pass 2 by the local parser + ${main.provider}/${main.model} line pointers`);
   const images: { dataUrl: string; label: string }[] = pages.map((p) => ({ dataUrl: "", label: p.label }));
   const ocr = new Map<number, string>();
   const figs = new Map<number, FoundFigure[]>();
   const prefix = opts.statusPrefix ?? "Reading";
+
+  // On-device OCR first: every page is read on this PC for free; answer-choice pages and pages it can't read go to
+  // the vision model (the ✓ key mark and struck-through choices are only visible in the picture).
+  let visionIdx = pages.map((_, i) => i);
+  const localIdx = new Set<number>();
+  const localPages = new Map<number, LocalOcrPage>();
+  if (opts.localOcr) {
+    const st = await localOcrStatus();
+    if (!st.available) log?.info(`On-device OCR not used (${st.reason ?? "unavailable"}) — the vision model reads every page`);
+    else {
+      const t0 = Date.now();
+      for (let i = 0; i < pages.length; i++) {
+        if (opts.signal?.aborted) break;
+        images[i].dataUrl ||= await pages[i].image();
+        if (i % 20 === 0) opts.onStatus?.(`${prefix} — preparing page images ${i + 1}/${pages.length}…`);
+      }
+      const res = await recognizePages(
+        images.map((im, i) => ({ id: String(i), dataUrl: im.dataUrl })),
+        { signal: opts.signal, onProgress: (d) => opts.onStatus?.(`${prefix} on this PC (Windows OCR) — ${d}/${pages.length} page(s)…`) },
+      );
+      visionIdx = [];
+      const choicePages: number[] = [];
+      const unreadable: number[] = [];
+      let carried: "stem" | "explanation" | undefined;
+      const boxesBy = new Map<number, { box: BBox; placement?: "stem" | "explanation" }[]>();
+      // the app's frame (toolbars, question list) is the same on every screenshot — learn it so it's never a "figure"
+      const chrome = await chromeMaskFor(images.map((im) => im.dataUrl).filter(Boolean)).catch(() => null);
+      for (let i = 0; i < pages.length; i++) {
+        const r = res.get(String(i));
+        if (!r || r instanceof Error || ocrPageText(r).replace(/\s/g, "").length < 40) {
+          if (r instanceof Error) log?.warn(`On-device OCR ${pages[i].label}: ${r.message}`);
+          unreadable.push(pages[i].page);
+          if (reader) visionIdx.push(i);
+          continue;
+        }
+        localPages.set(i, r);
+        const start = carried;
+        carried = placementAtEnd(r, carried);
+        if (hasAnswerChoices(r) && reader) {
+          choicePages.push(pages[i].page);
+          visionIdx.push(i);
+          continue;
+        }
+        const boxes = await findFigureRegions(images[i].dataUrl, r, chrome).catch(() => []);
+        boxesBy.set(i, boxes.map((box) => ({ box, placement: placementFor(r, box[1] * r.height, start) })));
+        localIdx.add(i);
+      }
+      // the same block on many pages is app chrome (toolbars, buttons), not a figure
+      const prints = new Map<string, number[]>();
+      for (const [i, list] of boxesBy)
+        for (let k = 0; k < list.length; k++) {
+          const fp = await regionFingerprint(images[i].dataUrl, list[k].box).catch(() => "");
+          if (fp) prints.set(fp, [...(prints.get(fp) ?? []), i]);
+        }
+      const repeated = new Set([...prints.entries()].filter(([, at]) => at.length >= 3).map(([fp]) => fp));
+      let figCount = 0;
+      for (const [i, list] of boxesBy) {
+        const keep: FoundFigure[] = [];
+        for (const f of list) {
+          const fp = repeated.size ? await regionFingerprint(images[i].dataUrl, f.box).catch(() => "") : "";
+          if (fp && repeated.has(fp)) continue;
+          keep.push({ bbox: f.box, label: "Figure", ...(f.placement ? { placement: f.placement } : {}) });
+        }
+        // text inside a figure (labels, a table drawn as a picture) stays out of the question text
+        const r = localPages.get(i)!;
+        ocr.set(pages[i].page, ocrPageText(r, keep.map((f) => f.bbox)));
+        if (keep.length) {
+          figs.set(i, keep);
+          figCount += keep.length;
+        }
+      }
+      log?.decision(
+        `On-device OCR (Windows${st.lang ? `, ${st.lang}` : ""}) read ${pages.length - unreadable.length}/${pages.length} page(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s — ` +
+          (reader
+            ? `${localIdx.size} page(s) used as read; ${choicePages.length} page(s) with answer choices${unreadable.length ? ` and ${unreadable.length} it couldn't read` : ""} go to the vision model (for the ✓ key and struck-through choices)`
+            : `no vision model, so every page is used as read (set an Image reader for the answer key marks)`) +
+          (figCount ? `; ${figCount} figure(s) found between the text` : "") +
+          (chrome ? "; the app's frame (toolbars, side panels) learnt from the pages and ignored" : "") +
+          (repeated.size ? `; ignored ${repeated.size} block(s) repeated on many pages` : ""),
+        [choicePages.length ? `vision: ${choicePages.join(", ")}` : "", unreadable.length ? `unreadable: ${unreadable.join(", ")}` : ""].filter(Boolean).join("\n") || undefined,
+      );
+      if (!reader) for (const [i, r] of localPages) if (!localIdx.has(i)) ocr.set(pages[i].page, ocrPageText(r));
+    }
+  }
+  if (visionIdx.length)
+    log?.info(`Two-pass Vision on ${visionIdx.length} page(s): pass 1 OCR by ${reader?.provider}/${reader?.model}, pass 2 by the local parser + ${main.provider}/${main.model} line pointers`);
   const { errors } = await runAdaptivePool(
-    pages.length,
+    visionIdx.length,
     adaptiveStart((reader ?? main).provider),
-    async (i) => {
+    async (vi) => {
+      const i = visionIdx[vi];
       const p = pages[i];
       images[i].dataUrl ||= await p.image();
       const text = await ocrPageImage(images[i].dataUrl, p.label, { signal: opts.signal });
@@ -278,17 +373,46 @@ export async function runTwoPassVision(
     {
       signal: opts.signal,
       log,
-      onProgress: (done, limit) => opts.onStatus?.(`${prefix} with Vision — ${done}/${pages.length} page(s) copied${limit > 1 ? ` (${limit} at a time)` : ""}…`),
+      ceiling: adaptiveCeiling((reader ?? main).provider),
+      onProgress: (done, limit) => opts.onStatus?.(`${prefix} with Vision — ${done}/${visionIdx.length} page(s) copied${limit > 1 ? ` (${limit} at a time)` : ""}…`),
       onWait: (s) => opts.onStatus?.(`The AI provider asked us to slow down — waiting ${s}s, then continuing one call at a time…`),
     },
   );
-  const failedPages = [...errors.keys()].map((i) => pages[i].page);
-  for (const [i, e] of errors) log?.error(`OCR ${pages[i].label} failed: ${e.message}`);
+  const failedPages = [...errors.keys()].map((vi) => pages[visionIdx[vi]].page);
+  for (const [vi, e] of errors) log?.error(`OCR ${pages[visionIdx[vi]].label} failed: ${e.message}`);
   if (opts.signal?.aborted) return { questions: [], images, ocr, failedPages };
 
   const pageTexts = pages.filter((p) => ocr.has(p.page)).map((p) => ({ page: p.page, text: stripFigureMarkers(ocr.get(p.page)!) }));
   opts.onStatus?.("Piecing the copied text into questions…");
-  const r = await parseWithPointerRepair(pageTexts, { keyText: opts.keyText, useAi: true, log, onStatus: opts.onStatus, signal: opts.signal, label: "import:pointers(ocr)" });
+  let r = await parseWithPointerRepair(pageTexts, { keyText: opts.keyText, useAi: true, log, onStatus: opts.onStatus, signal: opts.signal, label: "import:pointers(ocr)" });
+
+  // Pages read on this PC that still don't make sense → the vision model copies them after all, then parse again.
+  const retry = [...localIdx].filter((i) => r.unfixedPages.includes(pages[i].page));
+  if (retry.length && reader && !opts.signal?.aborted) {
+    log?.decision(`On-device text for page(s) ${retry.map((i) => pages[i].page).join(", ")} still doesn't make sense → the vision model copies those`);
+    const again = await runAdaptivePool(
+      retry.length,
+      adaptiveStart(reader.provider),
+      async (k) => {
+        const i = retry[k];
+        const text = await ocrPageImage(images[i].dataUrl, pages[i].label, { signal: opts.signal });
+        ocr.set(pages[i].page, text);
+        figs.delete(i);
+        const labels = figureLabels(text);
+        if (labels.length) {
+          try {
+            figs.set(i, await findFigureBoxes(images[i].dataUrl, labels, pages[i].label, opts.signal));
+          } catch (e) {
+            if (isBusyError(e)) throw e;
+          }
+        }
+      },
+      { signal: opts.signal, log, ceiling: adaptiveCeiling(reader.provider) },
+    );
+    for (const [k, e] of again.errors) log?.warn(`Vision re-read of ${pages[retry[k]].label} failed: ${e.message} — keeping the on-device text`);
+    const texts2 = pages.filter((p) => ocr.has(p.page)).map((p) => ({ page: p.page, text: stripFigureMarkers(ocr.get(p.page)!) }));
+    r = await parseWithPointerRepair(texts2, { keyText: opts.keyText, useAi: true, log, onStatus: opts.onStatus, signal: opts.signal, label: "import:pointers(ocr)" });
+  }
 
   // Attach the boxed figures to the question on that page (explanation figures to the question whose explanation is there).
   const questions = r.questions;

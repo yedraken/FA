@@ -703,6 +703,17 @@ export function adaptiveStart(provider: Provider): number {
   return Math.min(4, Math.max(3, PROVIDERS[provider]?.maxParallel ?? 1));
 }
 
+/**
+ * How high an adaptive pool may climb for long batch jobs (hundreds of pages) while the provider keeps up. Your
+ * Settings override fixes the number instead. Local models (Ollama) never climb.
+ */
+const RAMP_CEILING: Partial<Record<Provider, number>> = { gemini: 16, openai: 12, deepseek: 12, anthropic: 8, openrouter: 8, groq: 6, mistral: 6, xai: 8, custom: 6 };
+export function adaptiveCeiling(provider: Provider): number {
+  const start = adaptiveStart(provider);
+  if (getParallelOverride() != null) return start;
+  return Math.max(start, RAMP_CEILING[provider] ?? start);
+}
+
 export function aiParallelism(provider: Provider): number {
   try {
     const v = Number(localStorage.getItem(PARALLEL_KEY));

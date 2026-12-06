@@ -3,7 +3,7 @@
 // question text can never be paraphrased, and the reply is tiny (fast, no output-limit errors).
 
 import { activeAiConfig } from "../ai/client";
-import { adaptiveStart, callJson, isBusyError, ProviderError, type CallOptions } from "../ai/providers";
+import { adaptiveCeiling, adaptiveStart, callJson, isBusyError, ProviderError, type CallOptions } from "../ai/providers";
 import { LINE_POINTER_SYSTEM, linePointerPrompt } from "../ai/prompts/importer";
 import { runAdaptivePool } from "../util/adaptivePool";
 import { LETTERS } from "../util/id";
@@ -334,7 +334,7 @@ export async function assembleWithLinePointers(
       done++;
       opts.onStatus?.(`AI mapping lines to questions — ${done}/${chunks.length} chunk(s)…`);
     },
-    { signal: opts.signal, log },
+    { signal: opts.signal, log, ceiling: adaptiveCeiling(cfg.provider) },
   );
   for (const [i, e] of pool.errors) {
     log?.warn(`Line pointers p.${chunks[i][0]}–${chunks[i][chunks[i].length - 1]}: ${e.message} — falling back to the local parser`);

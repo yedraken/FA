@@ -276,7 +276,7 @@ interface PdfImageObjLike {
   bitmap?: ImageBitmap;
 }
 
-function pdfImageObjToDataUrl(obj: PdfImageObjLike, maxSide = 1200): { dataUrl: string; width: number; height: number } | null {
+function pdfImageObjToDataUrl(obj: PdfImageObjLike, maxSide = 1200, quality = 0.88): { dataUrl: string; width: number; height: number } | null {
   const w0 = obj.bitmap?.width ?? obj.width ?? 0;
   const h0 = obj.bitmap?.height ?? obj.height ?? 0;
   if (w0 < 110 || h0 < 90) return null;
@@ -331,7 +331,7 @@ function pdfImageObjToDataUrl(obj: PdfImageObjLike, maxSide = 1200): { dataUrl: 
     if (!outCtx) return null;
     outCtx.drawImage(srcCanvas, 0, 0, w, h);
   }
-  const dataUrl = outCanvas.toDataURL("image/jpeg", 0.88);
+  const dataUrl = outCanvas.toDataURL("image/jpeg", quality);
   return { dataUrl, width: w, height: h };
 }
 
@@ -339,7 +339,12 @@ function pdfImageObjToDataUrl(obj: PdfImageObjLike, maxSide = 1200): { dataUrl: 
  * Extracts embedded raster images from a single PDF page locally with pdf.js (0 API tokens).
  * Works directly on selectable-text UWorld, AMBOSS, NBME, and First Aid PDFs.
  */
-export async function extractPdfPageImages(doc: PDFDocumentProxy, pageNumber: number): Promise<ExtractedPdfImage[]> {
+export async function extractPdfPageImages(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+  /** Page screenshots meant for reading are kept at full size and higher quality. */
+  opts: { maxSide?: number; quality?: number } = {},
+): Promise<ExtractedPdfImage[]> {
   const pdfjs = await loadPdfJs();
   const page = await doc.getPage(pageNumber);
   const out: ExtractedPdfImage[] = [];
@@ -399,7 +404,7 @@ export async function extractPdfPageImages(doc: PDFDocumentProxy, pageNumber: nu
             });
           });
           if (!obj) continue;
-          const converted = pdfImageObjToDataUrl(obj);
+          const converted = pdfImageObjToDataUrl(obj, opts.maxSide, opts.quality);
           if (converted) {
             out.push({
               page: pageNumber,
@@ -414,7 +419,7 @@ export async function extractPdfPageImages(doc: PDFDocumentProxy, pageNumber: nu
       } else if (fn === OPS.paintInlineImageXObject) {
         const inlineObj = opList.argsArray[i]?.[0] as PdfImageObjLike | undefined;
         if (!inlineObj) continue;
-        const converted = pdfImageObjToDataUrl(inlineObj);
+        const converted = pdfImageObjToDataUrl(inlineObj, opts.maxSide, opts.quality);
         if (converted) {
           out.push({
             page: pageNumber,

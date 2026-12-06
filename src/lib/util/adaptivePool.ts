@@ -1,14 +1,23 @@
 import { isBusyError } from "../ai/providers";
 import type { RunLogger } from "../import/importLog";
 
-// Adaptive pool: start at the provider's safe parallel limit; on "busy"/429 drop to one call at a time, cool down,
-// and retry the item instead of failing it.
+// Adaptive pool: start at the provider's safe parallel limit and — when a ceiling is given — climb one step at a time
+// while calls keep succeeding. On "busy"/429: halve, cool down, retry the item instead of failing it, and never climb
+// back above the level that was too much.
 
 export async function runAdaptivePool<T>(
   count: number,
   initialLimit: number,
   task: (i: number) => Promise<T>,
-  opts: { signal?: AbortSignal; log?: RunLogger; onProgress?: (done: number, limit: number) => void; onWait?: (s: number) => void; maxBusyRetries?: number } = {},
+  opts: {
+    signal?: AbortSignal;
+    log?: RunLogger;
+    onProgress?: (done: number, limit: number) => void;
+    onWait?: (s: number) => void;
+    maxBusyRetries?: number;
+    /** Highest number of calls at once to climb to while nothing is busy (default: no climbing). */
+    ceiling?: number;
+  } = {},
 ): Promise<{ results: (T | undefined)[]; errors: Map<number, Error> }> {
   const results: (T | undefined)[] = new Array(count);
   const errors = new Map<number, Error>();
@@ -19,6 +28,9 @@ export async function runAdaptivePool<T>(
   let coolUntil = 0;
   let done = 0;
   let fatal: Error | null = null;
+  let ceiling = Math.max(limit, Math.min(opts.ceiling ?? limit, count));
+  let streak = 0;
+  let peakLogged = limit;
   const run = async (i: number) => {
     const wait = coolUntil - Date.now();
     if (wait > 0) {
@@ -32,8 +44,12 @@ export async function runAdaptivePool<T>(
       if (opts.signal?.aborted) return;
       if (isBusyError(e) && tries[i] < (opts.maxBusyRetries ?? 4)) {
         tries[i]++;
-        if (limit > 1) opts.log?.warn(`Provider says it's busy — dropping to 1 call at a time and cooling down ${8 * tries[i]}s`);
-        limit = 1;
+        if (limit > 1) {
+          ceiling = Math.max(1, limit - 1);
+          limit = Math.max(1, Math.floor(limit / 2));
+          opts.log?.warn(`Provider says it's busy — dropping to ${limit} call(s) at a time and cooling down ${8 * tries[i]}s`);
+        }
+        streak = 0;
         coolUntil = Math.max(coolUntil, Date.now() + 8000 * tries[i]);
         pending.unshift(i);
         return;
@@ -43,6 +59,18 @@ export async function runAdaptivePool<T>(
         return;
       }
       errors.set(i, e as Error);
+    }
+    if (!errors.has(i)) {
+      streak++;
+      // climb one step after a full round of successes at the current level
+      if (limit < ceiling && streak >= limit && Date.now() >= coolUntil) {
+        limit++;
+        streak = 0;
+        if (limit >= peakLogged + 4 || limit === ceiling) {
+          peakLogged = limit;
+          opts.log?.info(`No busy replies — now ${limit} call(s) at a time`);
+        }
+      }
     }
     done++;
     opts.onProgress?.(done, limit);

@@ -7,4 +7,6 @@ contextBridge.exposeInMainWorld("faNative", {
   getDataUrl: (url, headers) => ipcRenderer.invoke("fa:http-get-dataurl", { url, headers }),
   xbergStatus: (opts) => ipcRenderer.invoke("fa:xberg-status", opts),
   xbergExtractPdf: (req) => ipcRenderer.invoke("fa:xberg-extract-pdf", req),
+  ocrStatus: () => ipcRenderer.invoke("fa:ocr-status"),
+  ocrImages: (images) => ipcRenderer.invoke("fa:ocr-images", { images }),
 });
