@@ -3,9 +3,9 @@
 // question text can never be paraphrased, and the reply is tiny (fast, no output-limit errors).
 
 import { activeAiConfig } from "../ai/client";
-import { aiParallelism, callJson, ProviderError, type CallOptions } from "../ai/providers";
+import { adaptiveStart, callJson, isBusyError, ProviderError, type CallOptions } from "../ai/providers";
 import { LINE_POINTER_SYSTEM, linePointerPrompt } from "../ai/prompts/importer";
-import { mapLimit } from "../util/async";
+import { runAdaptivePool } from "../util/adaptivePool";
 import { LETTERS } from "../util/id";
 import type { RunLogger } from "./importLog";
 import {
@@ -299,6 +299,7 @@ export async function assembleWithLinePointers(
         timeoutMs: 120_000,
         signal: opts.signal,
         label,
+        busyRetries: 0, // the pool slows everything down instead
         ...opts.callOpts,
       });
       const r = slicePointerResponse(raw, lines, images.length);
@@ -307,6 +308,7 @@ export async function assembleWithLinePointers(
       log?.info(`${label}: ${r.questions.length} question(s), ${r.explanations.length} separate explanation(s) mapped`, r.rejected.length ? { rejected: r.rejected } : undefined);
     } catch (e) {
       if (opts.signal?.aborted) return;
+      if (isBusyError(e)) throw e; // let the pool cool down and retry this chunk
       const splittable = e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout" || e.code === "parse");
       if (splittable && chunkPages.length > 1) {
         log?.warn(`${label}: ${(e as Error).message} — splitting the chunk`);
@@ -324,11 +326,20 @@ export async function assembleWithLinePointers(
     }
   };
 
-  await mapLimit(chunks, Math.max(1, aiParallelism(cfg.provider)), async (c) => {
-    await runChunk(c);
-    done++;
-    opts.onStatus?.(`AI mapping lines to questions — ${done}/${chunks.length} chunk(s)…`);
-  });
+  const pool = await runAdaptivePool(
+    chunks.length,
+    adaptiveStart(cfg.provider),
+    async (i) => {
+      await runChunk(chunks[i]);
+      done++;
+      opts.onStatus?.(`AI mapping lines to questions — ${done}/${chunks.length} chunk(s)…`);
+    },
+    { signal: opts.signal, log },
+  );
+  for (const [i, e] of pool.errors) {
+    log?.warn(`Line pointers p.${chunks[i][0]}–${chunks[i][chunks[i].length - 1]}: ${e.message} — falling back to the local parser`);
+    failedPages.push(...chunks[i]);
+  }
 
   const questions = dedupeQuestions(allQ);
   // explanations that arrived separately (later "Answers & Explanations" pages)

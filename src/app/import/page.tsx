@@ -32,7 +32,7 @@ import { cleanPages, parseWithPointerRepair, runTwoPassVision } from "@/lib/impo
 import { ImportLogPanel } from "@/components/import/ImportLogPanel";
 import { assessPageText } from "@/lib/pdf/pageQuality";
 import { mergeFragments, type ScreenshotFragment } from "@/lib/import/fragments";
-import { auditQuestion, pageSimilarity } from "@/lib/import/validate";
+import { auditQuestion, pageSimilarity, staleTextPages } from "@/lib/import/validate";
 
 import { cleanExtractedText, isGluedToken } from "@/lib/import/cleanText";
 
@@ -542,6 +542,22 @@ export default function ImportPage() {
           return dropPageScans(filterExtractedPdfImages(rawImgs, targetPages.length));
         };
 
+        // A text layer stamped identically onto many pages (some PDF tools do this to screenshot PDFs) looks clean but
+        // has nothing to do with the page — those pages must be read from their images.
+        let staleSet = new Set<number>();
+        const checkStale = () => {
+          const st = staleTextPages(allWantedPages.map((p) => ({ page: p, text: byPage.get(p) ?? "" })));
+          const fresh = st.filter((p) => !staleSet.has(p));
+          if (fresh.length) {
+            log.decision(
+              `The PDF's text layer repeats the same text on ${st.length} page(s) (${compactPages(st)}) while the pages are different pictures — ignoring that text and reading those pages from their images`,
+              (byPage.get(st[0]) ?? "").slice(0, 600),
+            );
+          }
+          staleSet = new Set(st);
+        };
+        checkStale();
+
         // Page-quality overview (what the parser is working with)
         {
           const q = { good: [] as number[], check: [] as number[], poor: [] as number[] };
@@ -568,7 +584,7 @@ export default function ImportPage() {
           const keptTexts: string[] = [];
           const skippedPages: number[] = [];
           for (const p of pagesToRead) {
-            const t = cleanExtractedText(byPage.get(p) ?? "");
+            const t = staleSet.has(p) ? "" : cleanExtractedText(byPage.get(p) ?? "");
             if (t.length >= 200 && keptTexts.some((k) => pageSimilarity(k, t) >= 0.85)) {
               skippedPages.push(p);
               continue;
@@ -578,7 +594,7 @@ export default function ImportPage() {
           }
           if (skippedPages.length) log.decision(`Skipping near-duplicate page(s) ${compactPages(skippedPages)} (≥85% the same text as a page already queued)`);
           const r = await runTwoPassVision(
-            queue.map((p) => ({ page: p, label: `page ${p}`, image: async () => `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, extractedText: byPage.get(p) })),
+            queue.map((p) => ({ page: p, label: `page ${p}`, image: async () => `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`, extractedText: staleSet.has(p) ? undefined : byPage.get(p) })),
             { keyText: snap.keyText, log, onStatus: setStatus, signal: ctrl.signal, statusPrefix: prefix },
           );
           if (r.failedPages.length) {
@@ -627,12 +643,22 @@ export default function ImportPage() {
           const expParts = expPages.map((p) => `[PDF page ${p}]\n${byPage.get(p) ?? ""}`);
           const expRaw = [expParts.join("\n"), snap.expText].filter((s) => s.trim()).join("\n\n");
           const allTextLen = pageRows.map((r) => r.text).join("").replace(/\s/g, "").length;
-          const sparseText = allTextLen < 50 * allWantedPages.length * 0.2;
-          const qPageTexts = snap.pick.pages.map((p) => ({ page: p, text: byPage.get(p) ?? "" }));
+          checkStale();
+          const sparseText = allTextLen < 50 * allWantedPages.length * 0.2 || staleSet.size >= allWantedPages.length * 0.5;
+          const qPageTexts = snap.pick.pages.filter((p) => !staleSet.has(p)).map((p) => ({ page: p, text: byPage.get(p) ?? "" }));
+          if (staleSet.size && !visionAvailable()) {
+            setImportNote(
+              `This PDF's text layer is copied onto ${staleSet.size} page(s) and doesn't match what's on them, so those pages can only be read from their images — set a model that can read images (or an Image reader) in Settings.`,
+            );
+          }
           log.info(`${allTextLen} characters of text on ${allWantedPages.length} page(s)${sparseText ? " — almost none: this is a scan or screenshot PDF" : ""}`);
 
           if (sparseText && hasKey() && visionAvailable()) {
-            log.decision("Scanned / screenshot PDF and a model can read images → two-pass Vision");
+            log.decision(
+              staleSet.size >= allWantedPages.length * 0.5
+                ? "Most pages' text layer is a stamped copy → reading every page from its image (two-pass Vision)"
+                : "Scanned / screenshot PDF and a model can read images → two-pass Vision",
+            );
             const r = await twoPass(allWantedPages, "Scanned PDF — reading");
             if (ctrl.signal.aborted) return;
             const extras = await extrasFor(r.questions, allWantedPages);
@@ -699,8 +725,10 @@ export default function ImportPage() {
             let qs = r.questions as (ParsedQuestion & { partial?: boolean })[];
             if (expRaw.trim() && r.pointerPages.length) qs = applyExplanations(qs, parseExplanationsText(expRaw)) as typeof qs;
             let visionImgs: SourceImage[] = [];
-            if (r.unfixedPages.length && fixWithAi && visionAvailable()) {
-              log.decision(`Page(s) ${compactPages(r.unfixedPages)} still don't make sense from their text → two-pass Vision on just those`);
+            const staleQ = snap.pick.pages.filter((p) => staleSet.has(p));
+            if (staleQ.length && hasKey() && visionAvailable()) r.unfixedPages = [...new Set([...r.unfixedPages, ...staleQ])].sort((a, b) => a - b);
+            if (r.unfixedPages.length && (fixWithAi || staleQ.length) && visionAvailable()) {
+              log.decision(`Page(s) ${compactPages(r.unfixedPages)} ${staleQ.length ? "have no usable text or" : ""} still don't make sense from their text → two-pass Vision on just those`);
               const v = await twoPass(r.unfixedPages, `${qs.length} question(s) parsed — fixing`);
               if (ctrl.signal.aborted) return;
               const inRange = (q: ParsedQuestion, p: number) => q.sourcePage != null && p >= q.sourcePage && p <= (q.endPage ?? q.sourcePage);

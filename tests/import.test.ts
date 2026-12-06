@@ -192,3 +192,21 @@ test("UWorld print with margin line numbers and 3 pages per item (unanswered, an
   assert.deepEqual([q1.sourcePage, q1.optionsPage, q1.endPage], [1, 2, 3]);
   assert.deepEqual([q2.number, q2.externalId, q2.choices.length], [2, "11720", 5]);
 });
+
+test("one UWorld item over several screenshots (question → answered → table → explanation) becomes one question", () => {
+  const head = "Item 1 of 1\nQuestion Id: 20877\n";
+  const stem = "A 27-year-old man comes to the office due to cough, chest discomfort, and dyspnea on exertion. Symptoms began approximately a month ago and were initially mild but have gradually worsened. Chest imaging reveals a large, anterior mediastinal mass. Subsequent blood work shows elevated levels of β-hCG and alpha fetoprotein. Which of the following is the most likely diagnosis?";
+  const opts = ["Benign teratoma", "Bronchogenic cyst", "Hodgkin lymphoma", "Nonseminomatous germ cell tumor", "Seminoma", "Thymoma"];
+  const pages = [
+    head + stem + "\n" + opts.map((o, i) => `${"ABCDEF"[i]}. ${o}`).join("\n"),
+    head + stem.slice(stem.indexOf("Symptoms")) + "\n" + opts.map((o, i) => `${i === 3 ? "✓ " : ""}${"ABCDEF"[i]}. ${o} (${[8, 1, 4, 59, 13, 13][i]}%)`).join("\n") + "\nCorrect\n59% Answered correctly\n02 mins Time Spent",
+    head + "Masses that arise within the mediastinum are typically classified according to their compartment. This patient most likely has a GCT.\n- Seminomas may cause elevated β-hCG levels in a minority of cases, but AFP is almost always normal (Choice E).",
+  ];
+  const r = parseDocument(pages.map((t, i) => `[PDF page ${i + 1}]\n${t}`).join("\n"));
+  assert.equal(r.questions.length, 1);
+  const q = r.questions[0];
+  assert.deepEqual(q.choices.map((c) => c.text), opts);
+  assert.equal(q.correct, "D");
+  assert.ok(!/Symptoms began approximately[\s\S]*Symptoms began approximately/.test(q.stem), "stem not repeated");
+  assert.match(q.explanation ?? "", /^Masses that arise/);
+});

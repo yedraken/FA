@@ -67,3 +67,33 @@ export function pageSimilarity(a: string, b: string): number {
   for (const x of A) if (B.has(x)) inter++;
   return inter / Math.min(A.size, B.size);
 }
+
+/**
+ * Pages whose text layer is a copy of other pages' text. Some PDF tools stamp ONE OCR text layer onto every page of
+ * a screenshot PDF: the pictures differ, the text doesn't, and the text looks perfectly clean. Real question pages
+ * never repeat the same ~1,000+ characters on 3 or more pages, so such pages must be read from their images.
+ * Spacing is ignored (one engine glues words, the other doesn't).
+ */
+export function staleTextPages(pageTexts: { page: number; text: string }[], minRepeat = 3): number[] {
+  const finger = (t: string) => t.toLowerCase().replace(/[^a-z]/g, "");
+  const groups = new Map<string, number[]>();
+  const fps: { page: number; fp: string }[] = [];
+  for (const p of pageTexts) {
+    const fp = finger(p.text);
+    if (fp.length < 300) continue; // too little text to judge
+    fps.push({ page: p.page, fp });
+    const key = fp.slice(0, 200) + "|" + fp.slice(-200);
+    groups.set(key, [...(groups.get(key) ?? []), p.page]);
+  }
+  const stale = new Set<number>();
+  for (const pages of groups.values()) if (pages.length >= minRepeat) pages.forEach((p) => stale.add(p));
+  // near-identical (an OCR'd character or two different): compare against each group's first member
+  if (fps.length >= minRepeat) {
+    const reps = [...groups.values()].filter((g) => g.length >= 2).map((g) => fps.find((f) => f.page === g[0])!.fp);
+    for (const rep of reps) {
+      const close = fps.filter((f) => Math.abs(f.fp.length - rep.length) < rep.length * 0.05 && pageSimilarity(f.fp.replace(/(.{6})/g, "$1 "), rep.replace(/(.{6})/g, "$1 ")) >= 0.9);
+      if (close.length >= minRepeat) close.forEach((f) => stale.add(f.page));
+    }
+  }
+  return [...stale].sort((a, b) => a - b);
+}

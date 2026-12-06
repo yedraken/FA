@@ -166,6 +166,7 @@ export const PAGE_OCR_SYSTEM = `You copy the text of ONE screenshot or scanned p
 - Write every word of the question, its answer options and any explanation from top to bottom, character for character. Never summarise, reword, shorten, correct or reorder anything.
 - Keep each answer option on its own line starting with its letter, like "A. Graves disease". If the screen marks an option as the correct answer (green ✓ / green highlight / "Correct answer"), put "✓ " in front of that line, like "✓ C. Right coronary artery". The student's own wrong pick (red ✗) gets nothing.
 - Lab tables: one row per line, "Name value unit" in the printed order.
+- If the screen shows the answer explanation, write a line "Explanation" just before its first line (unless the page already starts in the middle of an explanation).
 - Pictures, ECGs, X-rays, histology, graphs, diagrams and tables drawn as images: write "[FIGURE: short label]" on its own line where it appears. Do not describe or re-type what is inside it.
 - Leave out app furniture: toolbars, buttons, timers, peer-percentage bars, sidebars, watermarks, page numbers. Keep "Item 3 of 40" and "Question Id: 12345" lines.
 Output only the copied text.`;

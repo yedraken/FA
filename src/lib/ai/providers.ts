@@ -689,6 +689,20 @@ export async function callText(cfg: AiConfig, o: CallOptions): Promise<string> {
 const PARALLEL_KEY = "fa-qbank:ai-parallel";
 
 /** Calls to run at once for batch jobs: your setting in Settings, else the provider's safe default. */
+/**
+ * Where an adaptive pool (one that drops to 1 call at a time as soon as the provider says it's busy) should start:
+ * your Settings override if set, otherwise at least 3 — even for providers whose cautious default is 1.
+ */
+export function adaptiveStart(provider: Provider): number {
+  try {
+    const v = Number(localStorage.getItem(PARALLEL_KEY));
+    if (v >= 1 && v <= 6) return Math.floor(v);
+  } catch {
+    /* no storage */
+  }
+  return Math.min(4, Math.max(3, PROVIDERS[provider]?.maxParallel ?? 1));
+}
+
 export function aiParallelism(provider: Provider): number {
   try {
     const v = Number(localStorage.getItem(PARALLEL_KEY));

@@ -28,6 +28,11 @@ export function isJunkLine(line: string): boolean {
   if (/^[A-Z][a-z]{2}\s+\d{1,2},\s*\d{4}\s+\d{1,2}:\d{2}/.test(l)) return true; // print timestamp "Apr 01, 2021 11:58 PM EDT"
   if (/^copyright\b|©\s*(uworld|amboss|nbme)|all rights reserved/i.test(l)) return true;
   if (/^\d{1,3}\s*mins?,?\s*\d{1,2}\s*secs?$/i.test(l)) return true; // "05 mins, 38 secs" (time spent)
+  // UWorld answered-screen stats bar: "Correct", "59% Answered correctly", "02 mins Time Spent", "Last Updated…"
+  if (/^(?:correct|incorrect|omitted)$/i.test(l)) return true;
+  if (/^(?:\d{1,3}\s*%\s*)?answered correctly$/i.test(l) || /^\d{1,3}\s*%$/.test(l)) return true;
+  if (/^(?:\d{1,3}\s*(?:mins?|secs?)[,\s]*)*time spent$/i.test(l) || /^\d{1,3}\s*mins?$/i.test(l)) return true;
+  if (/^(?:last updated|version)\b.{0,30}$/i.test(l)) return true;
   const compact = l.replace(/\s+/g, "");
   if (/^(https?:\/\/|www\.)\S+$/i.test(compact) || /\bt\.me\/|telegram|@usmle/i.test(compact)) return true; // watermarks
   const alnum = (l.match(/[A-Za-z0-9]/g) ?? []).length;

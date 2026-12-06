@@ -50,3 +50,17 @@ test("near-duplicate pages are detected", () => {
   assert.ok(pageSimilarity(a, a.replace("hepatomegaly", "hepatomegaly, growth retardation")) > 0.85);
   assert.ok(pageSimilarity(a, "Biochemists working for a national endocrinology institute are investigating glucose transport across adipose cell membranes in the presence of insulin and GLUT4.") < 0.2);
 });
+
+test("a text layer stamped onto every page is detected (spacing differences ignored)", async () => {
+  const { staleTextPages } = await import("../src/lib/import/validate");
+  const stamp = "(Choice C) Glycogen storage diseases cause defective metabolism of glycogen in the liver and/or muscles. ".repeat(6);
+  const glued = stamp.replace(/ /g, "");
+  const pages = [
+    { page: 1, text: stamp },
+    { page: 2, text: glued },
+    { page: 3, text: stamp + " Block Time Remaining 00:02:05" },
+    { page: 4, text: "A 27-year-old man comes to the office due to cough, chest discomfort, and dyspnea on exertion. ".repeat(5) },
+  ];
+  assert.deepEqual(staleTextPages(pages), [1, 2, 3]);
+  assert.deepEqual(staleTextPages(pages.slice(0, 2)), []);
+});

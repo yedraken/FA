@@ -246,6 +246,7 @@ function findOptionsWithRe(
   lines: string[],
   re: RegExp,
   minChoices: number,
+  linePages?: (number | undefined)[],
 ): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
   let best: { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null = null;
   const runs: { startLine: number; choices: { id: string; text: string }[] }[] = [];
@@ -274,6 +275,11 @@ function findOptionsWithRe(
       }
       if (TERMINATOR.test(lines[j]) || lines[j].startsWith("@@")) break;
       if (n) break; // out-of-order letter
+      // An option never runs onto the next page: what follows there is the repeated stem or the explanation.
+      if (linePages && linePages[j] != null && linePages[j - 1] != null && linePages[j] !== linePages[j - 1]) break;
+      // A long sentence after an option that already has text is explanation, not a wrapped option.
+      const lastText = choices[choices.length - 1].text;
+      if (lines[j].trim().length > 120 && lastText.split(/\s+/).length >= 2 && /[.?!]\s+[A-Z(]/.test(lines[j])) break;
       // continuation of the previous option (wrapped line or AMBOSS split-line badge where text sits below the letter)
       const cont = stripChoiceDecorations(lines[j].trim());
       if (!markedCorrect && cont.markedCorrect) markedCorrect = choices[choices.length - 1].id;
@@ -304,8 +310,11 @@ function findOptionsWithRe(
   return best;
 }
 
-function findOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
-  return findOptionsWithRe(lines, OPTION_RE, 2) ?? findOptionsWithRe(lines, AMBOSS_OPTION_RE, 3);
+function findOptions(
+  lines: string[],
+  linePages?: (number | undefined)[],
+): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
+  return findOptionsWithRe(lines, OPTION_RE, 2, linePages) ?? findOptionsWithRe(lines, AMBOSS_OPTION_RE, 3, linePages);
 }
 
 /** Splits "A) foo B) bar C) baz" written on one line into options. */
@@ -513,7 +522,7 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
   const trailingExplanations: ParsedExplanation[] = [];
   for (const c of chunks) {
     const opts: { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string; markedCorrect?: string; dupStart?: number } | null =
-      findOptions(c.lines) ?? findInlineOptions(c.lines);
+      findOptions(c.lines, c.linePages) ?? findInlineOptions(c.lines);
     const warnings: string[] = [];
     if (!opts) {
       // Option-less numbered chunk after questions have already started: likely a later-page explanation!
