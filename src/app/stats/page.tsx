@@ -7,6 +7,8 @@ import { getAll } from "@/lib/db/qbankDb";
 import { buildAttempts, summarize, summarizeSrs, weakness, type Attempt, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
 import { useExam } from "@/lib/exam";
 import { EXAM_LABELS, examOf, type Exam, type Session } from "@/lib/types";
+import { summarizeWardStats, type WardStats } from "@/lib/ward/scoring";
+import { MODIFIER_LABEL } from "@/lib/ward/types";
 
 function pctColor(p: number) {
   if (p >= 75) return "bg-app-good";
@@ -240,6 +242,51 @@ export default function StatsPage() {
           ))}
         </div>
       </section>
+      <WardTelemetry />
     </div>
+  );
+}
+
+function WardTelemetry() {
+  const [w, setW] = useState<WardStats | null>(null);
+  useEffect(() => {
+    void getAll("wardEncounters")
+      .then((list) => setW(summarizeWardStats(list)))
+      .catch(() => setW(null));
+  }, []);
+  if (!w || (!w.encounters && !w.sctDrills && !w.bayesDrills && !w.synthesisDrills)) return null;
+  const tiles: [string, string][] = [
+    ["Ward cases", String(w.encounters)],
+    ["Average case score", w.avgScore != null ? `${w.avgScore}/100` : "—"],
+    ["Diagnosis right", w.diagnosisRate != null ? `${w.diagnosisRate}%` : "—"],
+    ["⚑ Must-not-miss caught", w.mustNotMissCatch != null ? `${w.mustNotMissCatch}%` : "—"],
+    ["Dominoes caught", w.secondaryCatch != null ? `${w.secondaryCatch}%` : "—"],
+    ["Order efficiency", w.avgEfficiency != null ? `${w.avgEfficiency}%` : "—"],
+    [`SCT concordance (${w.sctDrills})`, w.sctAvg != null ? `${w.sctAvg}%` : "—"],
+    [`Bayes Brier (${w.bayesDrills})`, w.bayesBrier != null ? String(w.bayesBrier) : "—"],
+    [`Blank-page A&P (${w.synthesisDrills})`, w.synthesisAvg != null ? `${w.synthesisAvg}/100` : "—"],
+  ];
+  return (
+    <section className={`${card} p-5`}>
+      <div className="mb-3 flex items-baseline justify-between">
+        <h2 className="text-base font-semibold">Ward reasoning</h2>
+        <Link href="/ward/" prefetch={false} className="text-sm font-medium text-app-accent underline">
+          Open the Ward →
+        </Link>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {tiles.map(([l, v]) => (
+          <div key={l} className="rounded-lg bg-app-bg px-3 py-2">
+            <div className="text-[11px] text-app-muted">{l}</div>
+            <div className="text-lg font-bold tabular-nums">{v}</div>
+          </div>
+        ))}
+      </div>
+      {w.byModifier.length > 0 && (
+        <p className="mt-3 text-xs text-app-muted">
+          By twist: {w.byModifier.map((m) => `${MODIFIER_LABEL[m.modifier as keyof typeof MODIFIER_LABEL]?.split(" (")[0] ?? m.modifier} ${m.avg}/100 (${m.n})`).join(" · ")}
+        </p>
+      )}
+    </section>
   );
 }

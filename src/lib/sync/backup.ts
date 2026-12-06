@@ -3,6 +3,7 @@
 // mobile devices can sync all questions, progress, notes, flashcards, and figures without PDFs.
 
 import { clearStores, deletePdfDoc, getAll, listPdfDocs, PDF_STORES, putMany, STUDY_STORES, type StoreName } from "../db/qbankDb";
+import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 import type {
   Asset,
   Block,
@@ -19,7 +20,7 @@ import type {
 } from "../types";
 
 export const BACKUP_APP_ID = "fa-step1-qbank";
-export const BACKUP_VERSION = 5;
+export const BACKUP_VERSION = 6;
 const SYNC_PREFS_KEY = "fa-qbank:sync-prefs";
 
 export interface PdfManifestEntry {
@@ -47,6 +48,10 @@ export interface StudySnapshot {
   tutorThreads: TutorThread[];
   assets: Asset[];
   media: MediaItem[];
+  /** Ward clinical reasoning (v6) */
+  wardEncounters?: WardEncounter[];
+  ddxSchemas?: SyndromeDdxSchema[];
+  clinicalChains?: TopicClinicalBridge[];
   /** Metadata only — PDF binary blobs are synced selectively, never bundled automatically. */
   pdfManifest: PdfManifestEntry[];
 }
@@ -243,6 +248,10 @@ export function mergeStudySnapshots(
   const assets = mergeByKey(local.assets, remote.assets, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
   const media = mergeByKey(local.media, remote.media, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
   const pdfManifest = mergeByKey(local.pdfManifest, remote.pdfManifest, (x) => x.id, (a, b) => (b.addedAt > a.addedAt ? b : a));
+  const newer = <T extends { updatedAt: number }>(a: T, b: T) => (b.updatedAt > a.updatedAt ? b : a);
+  const wardEncounters = mergeByKey(local.wardEncounters ?? [], remote.wardEncounters ?? [], (x) => x.id, newer);
+  const ddxSchemas = mergeByKey(local.ddxSchemas ?? [], remote.ddxSchemas ?? [], (x) => x.id, newer);
+  const clinicalChains = mergeByKey(local.clinicalChains ?? [], remote.clinicalChains ?? [], (x) => x.id, newer);
 
   return {
     merged: {
@@ -261,6 +270,9 @@ export function mergeStudySnapshots(
       tutorThreads: tutorThreads.items,
       assets: assets.items,
       media: media.items,
+      wardEncounters: wardEncounters.items,
+      ddxSchemas: ddxSchemas.items,
+      clinicalChains: clinicalChains.items,
       pdfManifest: pdfManifest.items,
     },
     summary: {
@@ -296,6 +308,9 @@ export function parseStudySnapshot(raw: unknown): StudySnapshot {
     tutorThreads: arr<TutorThread>("tutorThreads"),
     assets: arr<Asset>("assets"),
     media: arr<MediaItem>("media"),
+    wardEncounters: arr<WardEncounter>("wardEncounters"),
+    ddxSchemas: arr<SyndromeDdxSchema>("ddxSchemas"),
+    clinicalChains: arr<TopicClinicalBridge>("clinicalChains"),
     pdfManifest: arr<PdfManifestEntry>("pdfManifest"),
   };
 }
@@ -320,7 +335,7 @@ export interface StorageBreakdown {
 
 export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): Promise<StudySnapshot> {
   const includeMedia = opts?.includeMedia !== false;
-  const [blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media, pdfDocs] =
+  const [blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media, pdfDocs, wardEncounters, ddxSchemas, clinicalChains] =
     await Promise.all([
       getAll("blocks"),
       getAll("questions"),
@@ -334,6 +349,9 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
       getAll("assets"),
       includeMedia ? getAll("media") : Promise.resolve([] as MediaItem[]),
       listPdfDocs(),
+      getAll("wardEncounters"),
+      getAll("ddxSchemas"),
+      getAll("clinicalChains"),
     ]);
 
   return {
@@ -352,6 +370,9 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
     tutorThreads,
     assets,
     media,
+    wardEncounters,
+    ddxSchemas,
+    clinicalChains,
     pdfManifest: pdfDocs.map((d) => ({
       id: d.id,
       name: d.name,
@@ -399,6 +420,9 @@ export async function writeSnapshotToLocalDb(snapshot: StudySnapshot): Promise<v
     putMany("tutorThreads", snapshot.tutorThreads),
     putMany("assets", snapshot.assets),
     putMany("media", snapshot.media),
+    putMany("wardEncounters", snapshot.wardEncounters ?? []),
+    putMany("ddxSchemas", snapshot.ddxSchemas ?? []),
+    putMany("clinicalChains", snapshot.clinicalChains ?? []),
   ]);
 }
 

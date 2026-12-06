@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { Markdown } from "@/components/ui/Markdown";
+import { ClinicalLinksButton } from "@/components/ward/ClinicalLinksButton";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { getAll } from "@/lib/db/qbankDb";
@@ -12,7 +13,7 @@ import { formatInterval } from "@/lib/srs/fsrs";
 import { FLASHCARD_TIERS, type Flashcard, type FlashcardTier, type Note, type Question, type SrsCard } from "@/lib/types";
 
 type Filter = "all" | "starred" | "user" | "tutor" | "insight";
-const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight" };
+const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight", ward: "Ward" };
 
 export default function NotesPage() {
   const [tab, setTab] = useState<"notes" | "cards">("notes");
@@ -171,6 +172,7 @@ export default function NotesPage() {
                     <div className="mt-auto flex flex-wrap items-center gap-1 pt-3 text-sm">
                       {n.topic && <span className="mr-2 truncate text-xs text-app-muted">FA: {n.topic}</span>}
                       <span className="flex-1" />
+                      {(n.topic || n.title) && <ClinicalLinksButton topic={n.topic || n.title} context={n.text.slice(0, 800)} system={n.system} questionId={n.questionId} />}
                       {q && (
                         <Link className={btn.ghost} href={`/exam/?id=${q.blockId}&q=${q.id}`} prefetch={false}>
                           Open question

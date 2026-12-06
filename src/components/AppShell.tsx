@@ -11,7 +11,7 @@ import { setExam, useExam } from "@/lib/exam";
 import { dismissBackgroundJob, useBackgroundJobs } from "@/lib/jobs/jobStore";
 import { EXAM_LABELS, type Exam } from "@/lib/types";
 
-type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "blocks" | "library" | "review" | "notes" | "stats" | "more";
+type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "blocks" | "library" | "review" | "notes" | "stats" | "ward" | "more";
 
 interface NavItem {
   href: string;
@@ -31,6 +31,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/blocks/", label: "Block & Mock", shortLabel: "Blocks", icon: "blocks", group: "Practice" },
   { href: "/library/", label: "Library", icon: "library", group: "Practice" },
   { href: "/review/", label: "Review", icon: "review", group: "Practice" },
+  { href: "/ward/", label: "Ward", icon: "ward", group: "Practice" },
   { href: "/notes/", label: "Notes", icon: "notes", group: "Practice" },
   { href: "/stats/", label: "Stats", icon: "stats", group: "Practice" },
 ];
@@ -136,6 +137,14 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
         <svg {...common}>
           <path d="M4 20h16" />
           <path d="M7 16v-5M12 16V7M17 16v-8" />
+        </svg>
+      );
+    case "ward":
+      return (
+        <svg {...common}>
+          <path d="M3 20V9l9-5 9 5v11" />
+          <path d="M12 9v6M9 12h6" />
+          <path d="M9 20v-3h6v3" />
         </svg>
       );
     case "more":

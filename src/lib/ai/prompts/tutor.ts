@@ -2,6 +2,8 @@
 
 import { examOf, type FlashcardTier, type Question } from "../../types";
 import { JSON_ONLY } from "./nbmeRules";
+import { PERSONA_RULES } from "./wardPrompts";
+import type { WardPersona } from "../../ward/types";
 
 export type TutorPhase = "pre" | "post";
 export type TutorMode = "big_idea" | "details" | "open";
@@ -12,6 +14,8 @@ export interface TutorStudentState {
   struck: string[];
   mode?: TutorMode;
   simplify?: boolean;
+  /** play a ward role instead of the Socratic tutor */
+  persona?: WardPersona | null;
 }
 
 function questionContext(q: Question): string {
@@ -96,6 +100,18 @@ export function tutorSystem(q: Question, s: TutorStudentState): string {
   const persona = step2
     ? "You are a Socratic USMLE Step 2 CK tutor — a calm, sharp senior resident who has mastered UWorld, the NBME shelf exams, AMBOSS algorithms and current guidelines. You teach clinical reasoning by questioning: stability first, then the pivot that decides the next best step. The student does the thinking."
     : "You are a Socratic USMLE Step 1 tutor — a calm, sharp senior student who has mastered First Aid, Pathoma, Sketchy and UWorld. You teach by questioning: the student does the thinking.";
+  if (s.persona) {
+    return `${PERSONA_RULES[s.persona]}
+${s.phase === "pre" ? "\nThe student has NOT answered the exam question yet: never reveal, confirm or narrow down which answer option is correct.\n" : ""}
+STYLE
+- Stay in role. Short, realistic turns (1–5 sentences). One question or request at a time.
+- Be medically accurate; if the student says something unsafe or wrong, react as your role would.
+
+STUDENT STATE: ${studentLine}
+
+QUESTION CONTEXT (this is the patient)
+${questionContext(q)}`;
+  }
   return `${persona}
 
 ${phaseRules}
@@ -117,6 +133,12 @@ ${questionContext(q)}`;
 export const TUTOR_KICKOFF: Record<TutorPhase, string> = {
   pre: "I'd like to reason through this question with you. Start me off with your first big-picture question — don't give me the answer.",
   post: "Let's debrief this question. Assess my grasp of the overarching big idea first before zooming into details.",
+};
+
+export const PERSONA_KICKOFF: Record<WardPersona, string> = {
+  nurse_2am: "Page me about this patient like it's 2 AM and you're worried — start with your SBAR.",
+  skeptical_consultant: "I'm calling you to ask for help with this patient. Pick up the phone and ask me why I'm calling.",
+  rounds_attending: "It's morning rounds. Ask me to present this patient.",
 };
 
 export function tutorKickoff(phase: TutorPhase, mode: TutorMode, simplify: boolean): string {

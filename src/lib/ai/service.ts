@@ -28,7 +28,7 @@ import type { AiConfig } from "../types";
 
 export type { WrittenItem };
 
-const VALID_TIERS: FlashcardTier[] = ["big_picture", "key_fact", "discriminator", "detail"];
+const VALID_TIERS: FlashcardTier[] = ["big_picture", "key_fact", "discriminator", "causal_chain", "detail"];
 function coerceTier(raw: unknown): FlashcardTier {
   const s = String(raw ?? "").toLowerCase().trim();
   return VALID_TIERS.includes(s as FlashcardTier) ? (s as FlashcardTier) : "key_fact";

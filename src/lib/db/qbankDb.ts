@@ -3,9 +3,10 @@
 // Browser-only: import from client components.
 
 import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
+import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 
 const DB_NAME = "fa-step1-qbank";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 
 interface StoreMap {
   sources: Source;
@@ -21,6 +22,9 @@ interface StoreMap {
   flashcards: Flashcard;
   assets: Asset;
   media: MediaItem;
+  wardEncounters: WardEncounter;
+  ddxSchemas: SyndromeDdxSchema;
+  clinicalChains: TopicClinicalBridge;
 }
 export type StoreName = keyof StoreMap;
 
@@ -36,6 +40,9 @@ export const STUDY_STORES: readonly StoreName[] = [
   "flashcards",
   "assets",
   "media",
+  "wardEncounters",
+  "ddxSchemas",
+  "clinicalChains",
 ];
 
 export const PDF_STORES: readonly StoreName[] = ["pdfDocs", "pdfPages"];
@@ -76,6 +83,18 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("flashcards")) db.createObjectStore("flashcards", { keyPath: "id" });
       if (!db.objectStoreNames.contains("assets")) db.createObjectStore("assets", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("wardEncounters")) {
+        const we = db.createObjectStore("wardEncounters", { keyPath: "id" });
+        we.createIndex("questionId", "questionId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("ddxSchemas")) {
+        const dx = db.createObjectStore("ddxSchemas", { keyPath: "id" });
+        dx.createIndex("system", "system", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("clinicalChains")) {
+        const cc = db.createObjectStore("clinicalChains", { keyPath: "id" });
+        cc.createIndex("system", "system", { unique: false });
+      }
       if (!db.objectStoreNames.contains("media")) {
         const ms = db.createObjectStore("media", { keyPath: "id" });
         ms.createIndex("system", "system", { unique: false });
@@ -147,7 +166,7 @@ export async function deleteOne(store: StoreName, key: string): Promise<void> {
   });
 }
 
-export async function getByIndex<S extends "questions" | "pdfPages" | "reviewLogs" | "notes" | "media">(
+export async function getByIndex<S extends "questions" | "pdfPages" | "reviewLogs" | "notes" | "media" | "wardEncounters" | "ddxSchemas" | "clinicalChains">(
   store: S,
   index: string,
   value: string,

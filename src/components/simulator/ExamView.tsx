@@ -13,6 +13,9 @@ import { LabValuesDrawer } from "@/components/simulator/LabValuesDrawer";
 import { OptionList } from "@/components/simulator/OptionList";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { TutorPanel } from "@/components/simulator/TutorPanel";
+import { WardDrawer, type WardTab } from "@/components/ward/WardDrawer";
+import { UncuedGate, setUncued, uncuedEnabled } from "@/components/ward/UncuedGate";
+import type { WardPersona } from "@/lib/ward/types";
 import { VisualLookupDrawer } from "@/components/simulator/VisualLookupDrawer";
 import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
@@ -55,7 +58,13 @@ export function ExamView() {
 
   const [theme, setTheme] = useState<ExamTheme>("prometric");
   const [fontSize, setFontSize] = useState(16);
-  const [panel, setPanel] = useState<"labs" | "tutor" | "visuals" | null>(null);
+  const [panel, setPanel] = useState<"labs" | "tutor" | "visuals" | "ward" | null>(null);
+  const [wardTab, setWardTab] = useState<WardTab>("links");
+  const [tutorPersona, setTutorPersona] = useState<WardPersona | null>(null);
+  const [uncued, setUncuedState] = useState(false);
+  useEffect(() => setUncuedState(uncuedEnabled()), []);
+  // questions where the un-cued commitment was made (or skipped) → options shown
+  const [uncuedDone, setUncuedDone] = useState<Record<string, { pr: string; dx: string; next: string }>>({});
   const [calcOpen, setCalcOpen] = useState(false);
   const [highlighter, setHighlighter] = useState(true);
   const [confirmEnd, setConfirmEnd] = useState(false);
@@ -461,8 +470,22 @@ export function ExamView() {
         }}
         onLabs={() => setPanel((p) => (p === "labs" ? null : "labs"))}
         labsOpen={panel === "labs"}
-        onTutor={() => setPanel((p) => (p === "tutor" ? null : "tutor"))}
+        onTutor={() => {
+          setTutorPersona(null);
+          setPanel((p) => (p === "tutor" ? null : "tutor"));
+        }}
         tutorOpen={panel === "tutor"}
+        onWard={() => setPanel((p) => (p === "ward" ? null : "ward"))}
+        wardOpen={panel === "ward"}
+        uncued={uncued}
+        onUncued={
+          session.mode === "tutor" && !completed
+            ? () => {
+                setUncued(!uncued);
+                setUncuedState(!uncued);
+              }
+            : undefined
+        }
         onVisuals={() => setPanel((p) => (p === "visuals" ? null : "visuals"))}
         visualsOpen={panel === "visuals"}
         onCalc={() => setCalcOpen((v) => !v)}
@@ -554,7 +577,19 @@ export function ExamView() {
                 <HL unit="leadin" text={q.leadIn} />
               </p>
             </HighlightArea>
-            <OptionList q={q} selected={item.selected} struck={item.struck} locked={locked} reveal={reveal} onSelect={select} onToggleStrike={toggleStrike} />
+            {uncued && session.mode === "tutor" && !completed && !item.submitted && !uncuedDone[q.id] ? (
+              <UncuedGate q={q} onReveal={(c) => setUncuedDone((m) => ({ ...m, [q.id]: c }))} />
+            ) : (
+              <>
+                {uncuedDone[q.id]?.dx && (
+                  <div className="mb-3 rounded-md border border-ex-border bg-ex-panel px-3 py-2 text-xs">
+                    <strong>Your un-cued call:</strong> {uncuedDone[q.id].pr} → <strong>{uncuedDone[q.id].dx}</strong>
+                    {uncuedDone[q.id].next ? ` · next: ${uncuedDone[q.id].next}` : ""}
+                  </div>
+                )}
+                <OptionList q={q} selected={item.selected} struck={item.struck} locked={locked} reveal={reveal} onSelect={select} onToggleStrike={toggleStrike} />
+              </>
+            )}
 
             {reveal && (
               <ExplanationPanel
@@ -564,7 +599,18 @@ export function ExamView() {
                 onAddToDeck={addToDeck}
                 onSimilar={(n, pivot) => void runSimilar(n, pivot)}
                 similarState={drill}
-                onOpenTutor={() => setPanel("tutor")}
+                onOpenTutor={() => {
+                  setTutorPersona(null);
+                  setPanel("tutor");
+                }}
+                onOpenWard={(t) => {
+                  setWardTab(t);
+                  setPanel("ward");
+                }}
+                onOpenPersona={(p) => {
+                  setTutorPersona(p);
+                  setPanel("tutor");
+                }}
                 onOpenVisuals={() => setPanel("visuals")}
                 onUpdateTags={(tags) => void updateQuestionTags(tags)}
                 onExplain={() => void writeExplanation()}
@@ -578,11 +624,28 @@ export function ExamView() {
         <LabValuesDrawer open={panel === "labs"} onClose={() => setPanel(null)} />
         {panel === "tutor" && (
           <TutorPanel
+            key={tutorPersona ?? "tutor"}
+            initialPersona={tutorPersona}
             q={q}
             phase={reveal ? "post" : "pre"}
             selected={item.selected}
             struck={item.struck}
             locked={session.mode === "timed" && !completed ? "The tutor is off during a timed block, like the real exam. It unlocks for every question once you end the block — or use Tutor mode to get guided reasoning while you answer." : undefined}
+            onClose={() => setPanel(null)}
+          />
+        )}
+        {panel === "ward" && (
+          <WardDrawer
+            q={q}
+            tab={wardTab}
+            onTab={setWardTab}
+            locked={
+              session.mode === "timed" && !completed
+                ? "Ward drills unlock when you end the block (or use Tutor mode) — the real exam has no ward."
+                : !reveal
+                  ? "Ward drills open once you've answered this question — they'd give the answer away. (Try Un-cued mode in the top bar to commit a problem representation first.)"
+                  : undefined
+            }
             onClose={() => setPanel(null)}
           />
         )}

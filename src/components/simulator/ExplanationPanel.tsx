@@ -11,6 +11,9 @@ import { CLINICAL_PIVOTS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { FACT_KIND_META, IMPORT_SOURCE_LABELS, examOf, isImported } from "@/lib/types";
 import type { Question } from "@/lib/types";
 import { normalizeQuestionTags } from "@/lib/util/questionSearch";
+import { WardLaunchBar } from "@/components/ward/WardLaunchBar";
+import type { WardTab } from "@/components/ward/WardDrawer";
+import type { WardPersona } from "@/lib/ward/types";
 
 export function ExplanationPanel({
   q,
@@ -24,6 +27,8 @@ export function ExplanationPanel({
   onUpdateTags,
   onExplain,
   explainState,
+  onOpenWard,
+  onOpenPersona,
 }: {
   q: Question;
   selected?: string;
@@ -37,6 +42,9 @@ export function ExplanationPanel({
   /** Imported questions: write a UWorld-style explanation with AI */
   onExplain?: () => void;
   explainState?: { busy: boolean; error?: string };
+  /** Ward: open a drill in the drawer / the tutor in a ward role */
+  onOpenWard?: (tab: WardTab) => void;
+  onOpenPersona?: (p: WardPersona) => void;
 }) {
   const [showSource, setShowSource] = useState(false);
   const [fcOpen, setFcOpen] = useState(false);
@@ -265,6 +273,7 @@ export function ExplanationPanel({
             </span>
           )}
         </div>
+        {onOpenWard && onOpenPersona && <WardLaunchBar questionId={q.id} topic={ex.faFactTag || q.sourceFact.title} onOpenWard={onOpenWard} onOpenPersona={onOpenPersona} />}
         {onUpdateTags && (
           <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs">
             <span className="font-semibold text-ex-muted">Tags:</span>

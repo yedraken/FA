@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { Markdown } from "@/components/ui/Markdown";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
-import { tutorKickoff, tutorSimplifyPrompt, type TutorMode, type TutorPhase } from "@/lib/ai/prompts/tutor";
+import { PERSONA_KICKOFF, tutorKickoff, tutorSimplifyPrompt, type TutorMode, type TutorPhase } from "@/lib/ai/prompts/tutor";
+import { PERSONA_LABEL, type WardPersona } from "@/lib/ward/types";
 import { extractInsights, tutorReply } from "@/lib/ai/service";
 import { getOne, putOne } from "@/lib/db/qbankDb";
 import { createNote } from "@/lib/notes";
@@ -18,6 +19,8 @@ interface Props {
   struck: string[];
   /** e.g. timed block still running */
   locked?: string;
+  /** open straight into a ward role (2 AM nurse page, skeptical consultant, rounds attending) */
+  initialPersona?: WardPersona | null;
   onClose: () => void;
 }
 
@@ -94,11 +97,14 @@ function buildChips(q: Question, phase: TutorPhase, mode: TutorMode, selected?: 
   ];
 }
 
-export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Props) {
+export function TutorPanel({ q, phase, selected, struck, locked, initialPersona, onClose }: Props) {
   const settings = useAiSettings();
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [mode, setMode] = useState<TutorMode>("big_idea");
   const [simplify, setSimplify] = useState(false);
+  const [persona, setPersona] = useState<WardPersona | null>(initialPersona ?? null);
+  const personaRef = useRef<WardPersona | null>(initialPersona ?? null);
+  personaRef.current = persona;
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +128,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
       setMessages(t.messages ?? []);
       if (t.mode) setMode(t.mode);
       if (typeof t.simplify === "boolean") setSimplify(t.simplify);
+      if (!initialPersona) setPersona(t.persona ?? null);
     });
     return () => {
       alive = false;
@@ -140,7 +147,8 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
   }, [toast]);
 
   const persist = async (msgs: TutorMessage[], nextMode: TutorMode = mode, nextSimplify: boolean = simplify) => {
-    const thread: TutorThread = { questionId: q.id, messages: msgs, updatedAt: Date.now(), mode: nextMode, simplify: nextSimplify };
+    const p = personaRef.current;
+    const thread: TutorThread = { questionId: q.id, messages: msgs, updatedAt: Date.now(), mode: nextMode, simplify: nextSimplify, ...(p ? { persona: p } : {}) };
     await putOne("tutorThreads", thread);
   };
 
@@ -179,7 +187,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
     try {
       const reply = await tutorReply(
         q,
-        { phase, selected, struck, mode: activeMode, simplify: activeSimplify },
+        { phase, selected, struck, mode: activeMode, simplify: activeSimplify, persona: personaRef.current },
         next.map((m) => ({ role: m.role, content: m.content })),
         ctrl.signal,
       );
@@ -241,7 +249,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
 
   const visible = messages.filter((m) => !m.hidden);
   const phaseStarted = messages.some((m) => m.phase === phase);
-  const quickChips = buildChips(q, phase, mode, selected);
+  const quickChips = persona ? [] : buildChips(q, phase, mode, selected);
 
   return (
     <aside className="fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:border-l lg:border-ex-border" aria-label="Socratic tutor">
@@ -288,6 +296,25 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
               </button>
             ))}
           </div>
+          <select
+            value={persona ?? ""}
+            onChange={(e) => {
+              const p = (e.target.value || null) as WardPersona | null;
+              setPersona(p);
+              personaRef.current = p;
+              if (messages.length > 0) void persist(messages);
+            }}
+            className="rounded border border-ex-border bg-ex-bg px-1.5 py-0.5 text-xs text-ex-text"
+            aria-label="Tutor role"
+            title="Play a ward role instead of the Socratic tutor"
+          >
+            <option value="">🎓 Socratic tutor</option>
+            {(Object.keys(PERSONA_LABEL) as WardPersona[]).map((p) => (
+              <option key={p} value={p}>
+                {PERSONA_LABEL[p]}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             aria-pressed={simplify}
@@ -317,11 +344,11 @@ export function TutorPanel({ q, phase, selected, struck, locked, onClose }: Prop
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => void send(tutorKickoff(phase, mode, simplify), true)}
+                    onClick={() => void send(persona ? PERSONA_KICKOFF[persona] : tutorKickoff(phase, mode, simplify), true)}
                     disabled={busy}
                     className="rounded-md bg-ex-nav-active px-3 py-1.5 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-60"
                   >
-                    {mode === "big_idea" ? "Check big idea first" : mode === "details" ? "Quiz fine details" : phase === "pre" ? "Start guided reasoning" : "Start debrief"}
+                    {persona ? `Start: ${PERSONA_LABEL[persona]}` : mode === "big_idea" ? "Check big idea first" : mode === "details" ? "Quiz fine details" : phase === "pre" ? "Start guided reasoning" : "Start debrief"}
                   </button>
                   <button
                     type="button"

@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { btn, input } from "@/components/ui/buttons";
+import { Modal } from "@/components/ui/Modal";
+import { ClinicalChainPanel } from "@/components/ward/ClinicalChainPanel";
 import {
   DISCIPLINES,
   FACT_KIND_META,
@@ -31,6 +33,7 @@ export function FactSelector({ facts, onChange, exam = "step1" }: { facts: Extra
   const kinds = exam === "step2ck" ? STEP2_KINDS : STEP1_KINDS;
   const systems: readonly OrganSystem[] = exam === "step2ck" ? STEP2_SYSTEMS : ORGAN_SYSTEMS;
   const [openId, setOpenId] = useState<string | null>(null);
+  const [linksFor, setLinksFor] = useState<ExtractedFact | null>(null);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<{ kind: FactKind; title: string; fact: string; yieldTag: YieldTag; system: OrganSystem; discipline?: Discipline }>({
     kind: exam === "step2ck" ? "management" : "niche_pearl",
@@ -122,6 +125,9 @@ export function FactSelector({ facts, onChange, exam = "step1" }: { facts: Extra
                 </option>
               ))}
             </select>
+            <button className={btn.ghost} onClick={() => setLinksFor(open)} title="What this causes on the wards, and which presenting complaints it sits on">
+              🔗 Clinical links &amp; DDx
+            </button>
             <button className={btn.ghost} onClick={() => { onChange(facts.filter((f) => f.id !== open.id)); setOpenId(null); }}>
               Delete
             </button>
@@ -189,6 +195,9 @@ export function FactSelector({ facts, onChange, exam = "step1" }: { facts: Extra
           + Add a custom weak point
         </button>
       )}
+      <Modal open={!!linksFor} onClose={() => setLinksFor(null)} title="Clinical links & DDx" width="max-w-3xl">
+        {linksFor && <ClinicalChainPanel topic={linksFor.title} context={linksFor.fact} system={linksFor.system} exam={exam} />}
+      </Modal>
     </div>
   );
 }

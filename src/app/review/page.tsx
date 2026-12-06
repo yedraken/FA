@@ -9,6 +9,7 @@ import { HL } from "@/components/simulator/Highlight";
 import { OptionList } from "@/components/simulator/OptionList";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { Markdown } from "@/components/ui/Markdown";
+import { ClinicalLinksButton } from "@/components/ward/ClinicalLinksButton";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { btn, card, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
@@ -125,6 +126,7 @@ export default function ReviewPage() {
       big_picture: 0,
       key_fact: 0,
       discriminator: 0,
+      causal_chain: 0,
       detail: 0,
     };
     for (const c of flashcardCards) {
@@ -435,6 +437,7 @@ export default function ReviewPage() {
                 {fcTier && <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{fcTier.label}</span>}
                 {fc.system && <span>{fc.system}</span>}
                 {fc.topic && <span>· {fc.topic}</span>}
+                {fc.topic && <ClinicalLinksButton topic={fc.topic} context={`${fc.front}\n${fc.back}`} system={fc.system} questionId={fc.questionId} className="rounded px-1.5 py-0.5 text-xs font-medium text-app-accent hover:bg-app-surface" />}
                 {studyMode === "cram" && <span className="ml-auto font-medium text-app-accent">Self-paced consolidation</span>}
               </div>
               <div className="px-6 py-8">

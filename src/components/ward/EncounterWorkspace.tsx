@@ -1,0 +1,431 @@
+"use client";
+// Full-screen ward encounter: progressive disclosure (#1) and the 48-hour call shift (#3).
+// History questions and treatments go to the turn resolver (hallucination-locked to the truth sheet);
+// examination by system, orders, results and the clock are resolved locally from the truth sheet.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { openSettings } from "@/components/AppShell";
+import { Markdown } from "@/components/ui/Markdown";
+import { btn, card, input } from "@/components/ui/buttons";
+import { hasKey } from "@/lib/ai/client";
+import { addFlashcards, createNote } from "@/lib/notes";
+import { uid } from "@/lib/util/id";
+import { matchTopicToDdx } from "@/lib/ward/ddxCatalog";
+import { EXAM_SYSTEMS, advanceClock, examineLocally, fmtClock, fmtDuration, minutesToNextEvent, placeOrder, revealedFacts } from "@/lib/ward/engine";
+import { ORDER_CATALOG, type OrderCategory } from "@/lib/ward/orderCatalog";
+import { gradeWardEncounter, resolveWardTurn } from "@/lib/ward/service";
+import { loadCatalog, putEncounter } from "@/lib/ward/store";
+import { MODIFIER_LABEL, type SyndromeDdxSchema, type WardCommit, type WardEncounter, type WardTurn } from "@/lib/ward/types";
+import { DdxSchemaView } from "./DdxSchemaView";
+
+type Tab = "ask" | "examine" | "order" | "treat" | "clock" | "commit";
+
+const ASK_CHIPS = ["When did it start, and how?", "Describe the pain/symptom — where, what's it like, does it go anywhere?", "Any other symptoms?", "Past medical history?", "What medications do you take?", "Any allergies?", "Alcohol, smoking or drugs?", "Family history?", "When did you last eat or drink?", "Anything like this before?"];
+const TREAT_CHIPS = ["IV crystalloid bolus 500 mL", "Oxygen to target 94–98%", "IV morphine 2 mg", "IV ondansetron 4 mg", "Start insulin infusion per protocol", "Hold anticoagulation", "Call my senior now"];
+
+export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter: WardEncounter; onChange: (e: WardEncounter) => void; onExit: () => void }) {
+  const [enc, setEnc] = useState(encounter);
+  const [tab, setTab] = useState<Tab>("ask");
+  const [text, setText] = useState("");
+  const [orderQ, setOrderQ] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [commit, setCommit] = useState<WardCommit>(encounter.commit ?? { problemRepresentation: "", likely: [], mustNotMiss: [], mimics: [], plan: "" });
+  const [atlas, setAtlas] = useState<SyndromeDdxSchema | undefined>();
+  const [showAtlas, setShowAtlas] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  const truth = enc.truth!;
+  const done = enc.status === "done";
+
+  useEffect(() => setEnc(encounter), [encounter]);
+  useEffect(() => {
+    logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
+  }, [enc.turns.length]);
+  useEffect(() => {
+    void loadCatalog().then((cat) => setAtlas(cat.find((s) => s.id === truth.seededDdxId) ?? matchTopicToDdx(truth.chiefComplaint, cat, 3).find((m) => m.kind === "complaint")?.schema));
+  }, [truth.seededDdxId, truth.chiefComplaint]);
+
+  const save = async (next: WardEncounter) => {
+    setEnc(next);
+    const saved = await putEncounter(next);
+    onChange(saved);
+  };
+
+  const aiTurn = async (kind: "ask" | "treat" | "examine", inputText: string) => {
+    const t = inputText.trim();
+    if (!t || busy) return;
+    if (!hasKey()) return openSettings();
+    setBusy(kind);
+    setErr(null);
+    try {
+      const r = await resolveWardTurn(truth, enc.turns, { kind, input: t }, enc.clockMin);
+      const turn: WardTurn = { id: uid("t"), atMin: enc.clockMin, kind, input: t, reply: r.reply, revealed: r.revealed, ...(r.safety ? { safety: r.safety } : {}) };
+      // each action takes a little time on the ward
+      await save(advanceClock({ ...enc, turns: [...enc.turns, turn] }, kind === "treat" ? 10 : 2, true));
+      setText("");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const examine = async (system: string) => {
+    const finding = examineLocally(truth, system);
+    const turn: WardTurn = { id: uid("t"), atMin: enc.clockMin, kind: "examine", input: system, reply: finding, ...(/unremarkable/i.test(finding) ? {} : { revealed: [`${system}: ${finding}`] }) };
+    await save(advanceClock({ ...enc, turns: [...enc.turns, turn] }, 2, true));
+  };
+
+  const order = async (label: string) => {
+    if (!label.trim()) return;
+    await save(placeOrder(enc, label.trim()));
+    setOrderQ("");
+  };
+
+  const wait = async (min: number) => save(advanceClock(enc, min));
+
+  const finish = async () => {
+    if (!hasKey()) return openSettings();
+    setBusy("commit");
+    setErr(null);
+    try {
+      const evaluation = await gradeWardEncounter(truth, enc.turns, enc.orders, commit);
+      await save({ ...enc, commit, evaluation, status: "done" });
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const facts = useMemo(() => revealedFacts(enc), [enc]);
+  const nextEvent = minutesToNextEvent(enc);
+  const pending = enc.orders.filter((o) => o.readyAtMin > enc.clockMin);
+  const results = enc.orders.filter((o) => o.readyAtMin <= enc.clockMin);
+  const cats = [...new Set(ORDER_CATALOG.map((o) => o.category))] as OrderCategory[];
+  const filteredOrders = orderQ.trim() ? ORDER_CATALOG.filter((o) => `${o.label} ${(o.aka ?? []).join(" ")}`.toLowerCase().includes(orderQ.toLowerCase())) : ORDER_CATALOG;
+  const listField = (v: string[]) => v.join("\n");
+  const toList = (s: string) =>
+    s
+      .split(/\n|;/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+
+  const saveDebrief = async () => {
+    if (!enc.evaluation) return;
+    await createNote({
+      title: `Ward: ${truth.title}`,
+      text: `**Diagnosis:** ${truth.diagnosis}${truth.secondaryDiagnosis ? ` → **${truth.secondaryDiagnosis}**` : ""}\n\n${enc.evaluation.debrief}\n\n${truth.teachingPoints.map((t) => `- ${t}`).join("\n")}`,
+      source: "ward",
+      starred: true,
+    });
+    setToast("Debrief saved to Notes");
+  };
+  const makeCards = async () => {
+    const link = truth.seededCausalLink;
+    const cards = [
+      ...(link ? [{ tier: "causal_chain" as const, front: `Why can ${link.fromTopic} lead to ${link.toCondition}, and when do you suspect it at the bedside?`, back: `${link.mechanismHop}. Trigger: ${link.wardActionTrigger}`, context: `Ward case · ${truth.title}` }] : []),
+      ...truth.teachingPoints.slice(0, 4).map((t) => ({ tier: "key_fact" as const, front: `Ward pearl (${truth.title}): ${t.split(/[—:–]/)[0].trim()}?`, back: t, context: "Ward case" })),
+    ];
+    const made = await addFlashcards(cards, { topic: enc.topic, system: enc.system, questionId: enc.questionId });
+    setToast(`Added ${made.length} card(s) to Review`);
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Header */}
+      <div className={`${card} flex flex-wrap items-center gap-3 px-4 py-3`}>
+        <div className="min-w-0">
+          <div className="text-xs text-app-muted">{truth.setting}</div>
+          <div className="text-lg font-bold">
+            {truth.age}
+            {truth.sex} · {truth.chiefComplaint || "New admission"}
+          </div>
+        </div>
+        <span className="rounded bg-app-bg px-2 py-1 font-mono text-sm tabular-nums">{fmtClock(enc.clockMin, enc.mode)}</span>
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          <span className="rounded bg-app-bg px-2 py-1">HR {truth.vitals.hr}</span>
+          <span className="rounded bg-app-bg px-2 py-1">BP {truth.vitals.bp}</span>
+          <span className="rounded bg-app-bg px-2 py-1">RR {truth.vitals.rr}</span>
+          <span className="rounded bg-app-bg px-2 py-1">SpO₂ {truth.vitals.spo2}%</span>
+          <span className="rounded bg-app-bg px-2 py-1">T {truth.vitals.temp}°C</span>
+          {truth.vitals.gcs != null && <span className="rounded bg-app-bg px-2 py-1">GCS {truth.vitals.gcs}</span>}
+        </div>
+        <span className="flex-1" />
+        <span className="rounded bg-app-accent-soft px-2 py-1 text-xs font-semibold text-app-accent">{enc.mode === "trajectory_48h" ? "⏱ 48h call shift" : "🏥 Encounter"}</span>
+        <span className="rounded bg-app-bg px-2 py-1 text-xs">{enc.blindModifier && !done ? "🎲 Realistic (twist hidden)" : MODIFIER_LABEL[enc.modifier]}</span>
+        <button type="button" className={btn.ghost} onClick={onExit}>
+          ← All encounters
+        </button>
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-[1fr_1.4fr_1fr] [&>*]:min-w-0">
+        {/* Chart */}
+        <section className={`${card} space-y-3 p-4 text-sm`} aria-label="Chart">
+          <div>
+            <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Handover</div>
+            <p>{truth.handoff}</p>
+          </div>
+          <div>
+            <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">What you know ({facts.length})</div>
+            {facts.length ? (
+              <ul className="list-disc space-y-0.5 pl-5">
+                {facts.map((f) => (
+                  <li key={f}>{f}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-app-muted">Take a history and examine the patient.</p>
+            )}
+          </div>
+          <div>
+            <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Results</div>
+            {results.length === 0 && pending.length === 0 && <p className="text-app-muted">Nothing ordered yet.</p>}
+            <ul className="space-y-1">
+              {results.map((o) => (
+                <li key={o.id} className={`rounded px-2 py-1 ${o.abnormal ? "bg-red-500/10" : "bg-app-bg"}`}>
+                  <span className="font-semibold">{o.label}:</span> {o.result}
+                </li>
+              ))}
+              {pending.map((o) => (
+                <li key={o.id} className="rounded bg-app-bg px-2 py-1 text-app-muted">
+                  ⏳ {o.label} — due {fmtClock(o.readyAtMin, enc.mode)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        {/* Transcript + actions */}
+        <section className={`${card} flex min-h-[520px] flex-col`} aria-label="Encounter">
+          <div ref={logRef} className="thin-scroll max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-4 text-sm">
+            {enc.turns.map((t) => (
+              <div key={t.id} className={t.kind === "system" ? "rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2" : ""}>
+                {t.kind !== "system" && (
+                  <div className="text-xs text-app-muted">
+                    {fmtClock(t.atMin, enc.mode)} · {t.kind === "ask" ? "You ask" : t.kind === "examine" ? "You examine" : t.kind === "order" ? "You order" : t.kind === "treat" ? "You give / do" : t.kind === "advance" ? "⏱" : t.kind}:{" "}
+                    <span className="font-medium text-app-text">{t.input}</span>
+                  </div>
+                )}
+                <div className="whitespace-pre-line">{t.reply}</div>
+                {t.safety && <div className="mt-1 rounded bg-amber-500/15 px-2 py-1 text-xs text-amber-700">⚠ {t.safety}</div>}
+              </div>
+            ))}
+            {busy && busy !== "commit" && <div className="animate-pulse text-app-muted">…</div>}
+          </div>
+
+          {!done && (
+            <div className="border-t border-app-border p-3">
+              <div className="mb-2 flex flex-wrap gap-1" role="tablist">
+                {(
+                  [
+                    ["ask", "💬 Ask"],
+                    ["examine", "🩺 Examine"],
+                    ["order", "🧪 Order"],
+                    ["treat", "💉 Treat / do"],
+                    ["clock", "⏱ Clock"],
+                    ["commit", "✅ Commit & debrief"],
+                  ] as [Tab, string][]
+                ).map(([id, l]) => (
+                  <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`rounded px-2.5 py-1 text-xs font-medium ${tab === id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"}`}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+              {(tab === "ask" || tab === "treat") && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-1">
+                    {(tab === "ask" ? ASK_CHIPS : TREAT_CHIPS).map((c) => (
+                      <button key={c} type="button" className="rounded-full border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50" disabled={!!busy} onClick={() => void aiTurn(tab, c)}>
+                        {c}
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void aiTurn(tab, text);
+                    }}
+                  >
+                    <input className={input} value={text} onChange={(e) => setText(e.target.value)} placeholder={tab === "ask" ? "Ask the patient anything…" : "What do you give or do? (drug, dose, route; procedure; escalation)"} />
+                    <button type="submit" className={btn.primary} disabled={!!busy || !text.trim()}>
+                      {busy === tab ? "…" : tab === "ask" ? "Ask" : "Do it"}
+                    </button>
+                  </form>
+                </div>
+              )}
+              {tab === "examine" && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-1">
+                    {EXAM_SYSTEMS.map((s) => (
+                      <button key={s} type="button" className={btn.secondary} onClick={() => void examine(s)}>
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void aiTurn("examine", text);
+                    }}
+                  >
+                    <input className={input} value={text} onChange={(e) => setText(e.target.value)} placeholder="A specific sign (e.g. Murphy's sign, asterixis, fundoscopy)…" />
+                    <button type="submit" className={btn.secondary} disabled={!!busy || !text.trim()}>
+                      Check
+                    </button>
+                  </form>
+                </div>
+              )}
+              {tab === "order" && (
+                <div className="space-y-2">
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void order(filteredOrders.length === 1 ? filteredOrders[0].label : orderQ);
+                    }}
+                  >
+                    <input className={input} value={orderQ} onChange={(e) => setOrderQ(e.target.value)} placeholder="Search orders, or type any test and press Enter" />
+                    <button type="submit" className={btn.primary} disabled={!orderQ.trim()}>
+                      Order
+                    </button>
+                  </form>
+                  <div className="thin-scroll max-h-48 space-y-1.5 overflow-y-auto">
+                    {cats.map((c) => {
+                      const list = filteredOrders.filter((o) => o.category === c && o.category !== "Treatment" && o.category !== "Escalation");
+                      if (!list.length) return null;
+                      return (
+                        <div key={c}>
+                          <div className="text-[11px] font-bold uppercase text-app-muted">{c}</div>
+                          <div className="flex flex-wrap gap-1">
+                            {list.map((o) => (
+                              <button key={o.id} type="button" className="rounded border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg" onClick={() => void order(o.label)} title={`~${fmtDuration(o.turnaroundMin)}`}>
+                                {o.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {tab === "clock" && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {[15, 30, 60, 240].map((m) => (
+                    <button key={m} type="button" className={btn.secondary} onClick={() => void wait(m)}>
+                      Wait {fmtDuration(m)}
+                    </button>
+                  ))}
+                  {nextEvent != null && (
+                    <button type="button" className={btn.primary} onClick={() => void wait(nextEvent)}>
+                      Skip to next event ({fmtDuration(nextEvent)})
+                    </button>
+                  )}
+                  {enc.mode === "trajectory_48h" && <span className="text-xs text-app-muted">Overnight pages and the next-day review arrive as the clock moves.</span>}
+                </div>
+              )}
+              {tab === "commit" && (
+                <div className="space-y-2 text-sm">
+                  <textarea className={`${input} min-h-14`} placeholder="One-line problem representation" value={commit.problemRepresentation} onChange={(e) => setCommit({ ...commit, problemRepresentation: e.target.value })} />
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <textarea className={`${input} min-h-20`} placeholder="Likely (one per line)" value={listField(commit.likely)} onChange={(e) => setCommit({ ...commit, likely: toList(e.target.value) })} />
+                    <textarea className={`${input} min-h-20`} placeholder="⚑ Must not miss" value={listField(commit.mustNotMiss)} onChange={(e) => setCommit({ ...commit, mustNotMiss: toList(e.target.value) })} />
+                    <textarea className={`${input} min-h-20`} placeholder="Mimics" value={listField(commit.mimics)} onChange={(e) => setCommit({ ...commit, mimics: toList(e.target.value) })} />
+                  </div>
+                  <textarea className={`${input} min-h-16`} placeholder="Assessment & plan" value={commit.plan} onChange={(e) => setCommit({ ...commit, plan: e.target.value })} />
+                  <button type="button" className={btn.primary} disabled={busy === "commit" || !commit.likely.length} onClick={() => void finish()}>
+                    {busy === "commit" ? "Your attending is reviewing…" : "Commit & get the debrief"}
+                  </button>
+                </div>
+              )}
+              {err && <p className="mt-2 text-xs text-app-bad">{err}</p>}
+            </div>
+          )}
+        </section>
+
+        {/* Working / debrief */}
+        <section className={`${card} space-y-3 p-4 text-sm`} aria-label={done ? "Debrief" : "Your working"}>
+          {done && enc.evaluation ? (
+            <>
+              <div className="flex items-baseline gap-2">
+                <span className="text-3xl font-bold">{enc.evaluation.score}</span>
+                <span className="text-app-muted">/ 100</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                <span className={`rounded px-2 py-0.5 ${enc.evaluation.diagnosisCorrect ? "bg-app-good-soft text-app-good" : "bg-app-bad-soft text-app-bad"}`}>{enc.evaluation.diagnosisCorrect ? "✓ Diagnosis" : "✗ Diagnosis"}</span>
+                {enc.evaluation.caughtSecondary != null && <span className={`rounded px-2 py-0.5 ${enc.evaluation.caughtSecondary ? "bg-app-good-soft text-app-good" : "bg-app-bad-soft text-app-bad"}`}>{enc.evaluation.caughtSecondary ? "✓ Caught the domino" : "✗ Missed the domino"}</span>}
+                <span className="rounded bg-app-bg px-2 py-0.5">Efficiency {enc.evaluation.efficiency}%</span>
+              </div>
+              <div className="rounded-md border border-app-border bg-app-bg/60 px-3 py-2">
+                <div className="text-xs font-bold uppercase text-app-muted">The case</div>
+                <div>
+                  <strong>{truth.diagnosis}</strong>
+                  {truth.secondaryDiagnosis ? (
+                    <>
+                      {" "}
+                      → <strong className="text-red-600">{truth.secondaryDiagnosis}</strong>
+                    </>
+                  ) : null}
+                </div>
+                <div className="mt-1 text-xs">
+                  <strong>Twist:</strong> {MODIFIER_LABEL[enc.modifier]}
+                  {truth.modifierDetail ? ` — ${truth.modifierDetail}` : ""}
+                </div>
+              </div>
+              {enc.evaluation.missedMustNotMiss.length > 0 && <p className="text-xs text-app-bad">⚑ Not considered: {enc.evaluation.missedMustNotMiss.join(", ")}</p>}
+              {enc.evaluation.safetyIssues.length > 0 && <p className="text-xs text-amber-700">⚠ Safety: {enc.evaluation.safetyIssues.join("; ")}</p>}
+              {enc.evaluation.biasNotes && <p className="text-xs">🧠 {enc.evaluation.biasNotes}</p>}
+              <Markdown text={enc.evaluation.debrief} />
+              {truth.keyActions.length > 0 && (
+                <details className="text-xs">
+                  <summary className="cursor-pointer font-semibold">Key actions a strong intern takes</summary>
+                  <ul className="mt-1 list-disc pl-5">
+                    {truth.keyActions.map((k) => (
+                      <li key={k}>{k}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={btn.secondary} onClick={() => void makeCards()}>
+                  Make flashcards
+                </button>
+                <button type="button" className={btn.secondary} onClick={() => void saveDebrief()}>
+                  Save debrief to Notes
+                </button>
+              </div>
+              {toast && <p className="text-xs text-app-good">✓ {toast}</p>}
+            </>
+          ) : (
+            <>
+              <div>
+                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Working problem representation</div>
+                <textarea className={`${input} min-h-20`} value={commit.problemRepresentation} onChange={(e) => setCommit({ ...commit, problemRepresentation: e.target.value })} placeholder="Update it as you learn more…" />
+              </div>
+              <div>
+                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Working differential</div>
+                <textarea className={`${input} min-h-24`} value={listField(commit.likely)} onChange={(e) => setCommit({ ...commit, likely: toList(e.target.value) })} placeholder="One per line — most likely first" />
+              </div>
+              {atlas && (
+                <div>
+                  <button type="button" className="text-xs font-semibold text-app-accent underline" onClick={() => setShowAtlas((v) => !v)}>
+                    {showAtlas ? "Hide" : "Open"} your DDx for “{atlas.presentingProblem}”
+                  </button>
+                  {showAtlas && (
+                    <div className="mt-2 max-h-[50vh] overflow-y-auto rounded-md border border-app-border p-2">
+                      <DdxSchemaView schema={atlas} />
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

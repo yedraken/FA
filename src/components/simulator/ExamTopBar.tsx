@@ -35,6 +35,10 @@ export function ExamTopBar({
   onHighlighter,
   modeLabel,
   disableFlag,
+  onWard,
+  wardOpen,
+  uncued,
+  onUncued,
 }: {
   index: number;
   total: number;
@@ -58,6 +62,12 @@ export function ExamTopBar({
   onHighlighter: () => void;
   modeLabel: string;
   disableFlag?: boolean;
+  /** Ward drawer (drills) */
+  onWard?: () => void;
+  wardOpen?: boolean;
+  /** Un-cued mode toggle (tutor mode only) */
+  uncued?: boolean;
+  onUncued?: () => void;
 }) {
   const tool = "flex shrink-0 flex-col items-center gap-0.5 rounded px-1.5 py-1 text-[10px] hover:bg-white/10 sm:px-2.5 sm:text-[11px]";
   return (
@@ -86,6 +96,18 @@ export function ExamTopBar({
           <span className="text-base leading-none">🎓</span>
           Tutor
         </button>
+        {onWard && (
+          <button className={`${tool} ${wardOpen ? "bg-white/15" : ""}`} onClick={onWard} title="Ward drills: causal dominoes & DDx, write an A&P, SCT, pre/post odds">
+            <span className="text-base leading-none">🏥</span>
+            Ward
+          </button>
+        )}
+        {onUncued && (
+          <button className={tool} onClick={onUncued} aria-pressed={uncued} title="Un-cued: hide the options until you commit a problem representation, leading diagnosis and next step">
+            <span className={`text-base leading-none ${uncued ? "text-yellow-300" : "opacity-60"}`}>◌</span>
+            Un-cued
+          </button>
+        )}
         <button className={`${tool} ${labsOpen ? "bg-white/15" : ""}`} onClick={onLabs}>
           <span className="text-base leading-none">⚗</span>
           Lab Values

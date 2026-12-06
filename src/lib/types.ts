@@ -101,12 +101,13 @@ export interface SourceRef {
   excerpt?: string;
 }
 
-export type FlashcardTier = "big_picture" | "key_fact" | "discriminator" | "detail";
+export type FlashcardTier = "big_picture" | "key_fact" | "discriminator" | "causal_chain" | "detail";
 
 export const FLASHCARD_TIERS: { id: FlashcardTier; label: string; short: string; hint: string }[] = [
   { id: "big_picture", label: "Big Picture", short: "Big Picture", hint: "Core mechanism, clinical principle, or management rule" },
   { id: "key_fact", label: "Key Fact", short: "Key Fact", hint: "High-yield atomic takeaway or classic presentation" },
   { id: "discriminator", label: "Discriminator", short: "Vs Mimic", hint: "What separates the answer from the trap you picked" },
+  { id: "causal_chain", label: "Causal Chain", short: "Domino", hint: "Mechanism → lab quirk → secondary ward complication → bedside trigger" },
   { id: "detail", label: "Fine Detail", short: "Detail", hint: "Specific enzyme, gene, receptor, stain, cutoff, or toxicity" },
 ];
 
@@ -507,13 +508,15 @@ export interface TutorThread {
   updatedAt: number;
   mode?: "big_idea" | "details" | "open";
   simplify?: boolean;
+  /** ward persona the tutor plays (null = Socratic tutor) */
+  persona?: "nurse_2am" | "skeptical_consultant" | "rounds_attending";
 }
 
 export interface Note {
   id: string;
   title: string;
   text: string; // markdown
-  source: "tutor" | "user" | "insight";
+  source: "tutor" | "user" | "insight" | "ward";
   starred: boolean;
   questionId?: string;
   system?: OrganSystem;
