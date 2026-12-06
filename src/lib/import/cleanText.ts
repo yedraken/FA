@@ -25,6 +25,9 @@ export function isJunkLine(line: string): boolean {
   if (!l) return false;
   if (OPTION_LINE.test(l)) return false;
   if (/^\d{1,3}\s*[.):\-–=]?\s*\(?[A-J]\)?$/.test(l)) return false; // answer-key row "12. C"
+  if (/^[A-Z][a-z]{2}\s+\d{1,2},\s*\d{4}\s+\d{1,2}:\d{2}/.test(l)) return true; // print timestamp "Apr 01, 2021 11:58 PM EDT"
+  if (/^copyright\b|©\s*(uworld|amboss|nbme)|all rights reserved/i.test(l)) return true;
+  if (/^\d{1,3}\s*mins?,?\s*\d{1,2}\s*secs?$/i.test(l)) return true; // "05 mins, 38 secs" (time spent)
   const compact = l.replace(/\s+/g, "");
   if (/^(https?:\/\/|www\.)\S+$/i.test(compact) || /\bt\.me\/|telegram|@usmle/i.test(compact)) return true; // watermarks
   const alnum = (l.match(/[A-Za-z0-9]/g) ?? []).length;
@@ -47,8 +50,35 @@ function fixQuestionId(line: string): string {
   return line.replace(/^\s*question\s*(?:id|1d|ld|i\.d\.?|w|lD|1D|Io|i0)\s*[:;#.]?\s*(\d{3,8})\b/i, "Question Id: $1");
 }
 
+/**
+ * Removes line numbers printed down the page margin (1, 2, 3 … 27 on every page — added by some PDF
+ * printers/readers). They hide every marker the parser relies on ("Item 1 of 40", "A.", "Question Id").
+ * Only applied to a page when most of its lines start with a small number and the numbers count up.
+ */
+export function stripMarginLineNumbers(text: string): string {
+  return text
+    .split(/(?=^\[PDF page \d+\]$)/m)
+    .map((seg) => {
+      const lines = seg.split("\n");
+      const body = lines.filter((l) => l.trim() && !/^\[PDF page \d+\]$/.test(l.trim()));
+      const nums: number[] = [];
+      for (const l of body) {
+        const m = l.match(/^\s*(\d{1,3})(?:\s+|$)/);
+        if (m && !/^\s*\d{1,3}\s*[.):]/.test(l)) nums.push(Number(m[1]));
+      }
+      if (nums.length < 6 || nums.length < body.length * 0.5) return seg;
+      let up = 0;
+      for (let i = 1; i < nums.length; i++) if (nums[i] === nums[i - 1] + 1 || (nums[i] === 1 && nums[i - 1] > 1)) up++;
+      if (up < (nums.length - 1) * 0.6) return seg;
+      return lines
+        .map((l) => (/^\[PDF page \d+\]$/.test(l.trim()) ? l : l.replace(/^\s*\d{1,3}(?:\s+|$)/, "")))
+        .join("\n");
+    })
+    .join("");
+}
+
 export function cleanExtractedText(raw: string): string {
-  const lines = stripFormatting(raw.replace(/\r\n?/g, "\n")).split("\n");
+  const lines = stripFormatting(stripMarginLineNumbers(raw.replace(/\r\n?/g, "\n"))).split("\n");
   const out: string[] = [];
   for (const line of lines) {
     if (isJunkLine(line)) continue;

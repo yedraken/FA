@@ -32,6 +32,17 @@ import {
 import { mergeFragments, type ScreenshotFragment } from "@/lib/import/fragments";
 import { buildVocabulary, cleanExtractedText, deglueText, isGluedToken } from "@/lib/import/cleanText";
 
+/** Question numbers missing from 1…highest found (only when most questions carry numbers). */
+function missingItemNumbers(nums: (number | undefined)[]): number[] {
+  const have = nums.filter((n): n is number => n != null && n > 0 && n < 1000);
+  if (have.length < 3 || have.length < nums.length * 0.6) return [];
+  const set = new Set(have);
+  const max = Math.max(...have);
+  const out: number[] = [];
+  for (let i = 1; i <= max; i++) if (!set.has(i)) out.push(i);
+  return out.length <= max / 2 ? out : [];
+}
+
 /** "3, 4, 5, 9" → "3–5, 9" */
 function compactPages(pages: number[]): string {
   const ps = [...new Set(pages)].sort((a, b) => a - b);
@@ -330,6 +341,14 @@ export default function ImportPage() {
     setStitchedExpCount(expCount);
     setSources(imgs);
     setDrafts(ds);
+    // Gaps in the item numbering ("Item 7 of 40" never found) → say exactly which ones are missing.
+    const gaps = missingItemNumbers(ds.map((d) => d.number));
+    if (gaps.length) {
+      const prev = getImportState().importNote;
+      setImportNote(
+        `${prev ? prev + " " : ""}Item number(s) ${compactPages(gaps)} weren't found — their pages may be images only or cut off. Select just those pages and run them with Vision mode, or add them by hand.`,
+      );
+    }
     setSaved(null);
     if (!ds.length) {
       const noMsg = "No questions were found. For PDFs without selectable text (scans/screenshots) use “Vision mode” or “AI Smart Piece-Together”.";

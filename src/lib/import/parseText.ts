@@ -246,8 +246,9 @@ function findOptionsWithRe(
   lines: string[],
   re: RegExp,
   minChoices: number,
-): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string } | null {
-  let best: { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string } | null = null;
+): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
+  let best: { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null = null;
+  const runs: { startLine: number; choices: { id: string; text: string }[] }[] = [];
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(re);
     if (!m || m[2] !== "A") continue;
@@ -278,15 +279,32 @@ function findOptionsWithRe(
       if (!markedCorrect && cont.markedCorrect) markedCorrect = choices[choices.length - 1].id;
       if (cont.clean) choices[choices.length - 1].text = `${choices[choices.length - 1].text} ${cont.clean}`.trim();
     }
-    if (choices.length >= minChoices && choices.every((c) => c.text.length > 0) && (!best || i > best.startLine)) {
-      best = { startLine: i, endLine: j, choices, markedCorrect };
+    if (choices.length >= minChoices && choices.every((c) => c.text.length > 0)) {
+      runs.push({ startLine: i, choices });
+      if (!best || i > best.startLine) best = { startLine: i, endLine: j, choices, markedCorrect };
     }
     i = j - 1;
+  }
+  // Exam-screen prints repeat the item on several pages (unanswered → answered with % → explanation). When the
+  // same option list appears more than once, the question starts before the FIRST copy; everything between the
+  // copies is the repeated stem and is dropped.
+  if (best) {
+    const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "");
+    // the last option of the earlier copy may have swallowed the start of the next page ("1/160,000 husband is…")
+    const same = (a: string, b: string) => {
+      const x = norm(a);
+      const y = norm(b);
+      return x === y || (x.length > 0 && y.length > 0 && (x.startsWith(y) || y.startsWith(x)));
+    };
+    const first = runs.find(
+      (r) => r.startLine < best!.startLine && r.choices.length === best!.choices.length && r.choices.every((c, i) => same(c.text, best!.choices[i].text)),
+    );
+    if (first) best.dupStart = first.startLine;
   }
   return best;
 }
 
-function findOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string } | null {
+function findOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
   return findOptionsWithRe(lines, OPTION_RE, 2) ?? findOptionsWithRe(lines, AMBOSS_OPTION_RE, 3);
 }
 
@@ -339,7 +357,10 @@ function tidy(text: string): string {
     .split("\n")
     .map((l) => l.trim())
     .join("\n")
-    .replace(/([a-z,;])\n(?=[a-z(])/g, "$1 ") // re-join lines wrapped mid-sentence by PDF extraction
+    // re-join lines wrapped mid-sentence by PDF extraction (also across the blank line some PDFs put between
+    // every printed line); real paragraph breaks end with . ? ! : so they're kept
+    .replace(/([A-Za-z0-9,;)'’-])\n\n?(?=[a-z(])/g, "$1 ")
+    .replace(/([a-z,;])\n(?=[a-z(])/g, "$1 ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -491,7 +512,7 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
   const out: ParsedQuestion[] = [];
   const trailingExplanations: ParsedExplanation[] = [];
   for (const c of chunks) {
-    const opts: { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string; markedCorrect?: string } | null =
+    const opts: { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string; markedCorrect?: string; dupStart?: number } | null =
       findOptions(c.lines) ?? findInlineOptions(c.lines);
     const warnings: string[] = [];
     if (!opts) {
@@ -526,7 +547,7 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
       }
       continue;
     }
-    const pre = tidy([...c.lines.slice(0, opts.startLine), opts.prefix ?? ""].join("\n"));
+    const pre = tidy([...c.lines.slice(0, opts.dupStart ?? opts.startLine), opts.prefix ?? ""].join("\n"));
     const post = c.lines.slice(opts.endLine).join("\n");
     const optionsPage = c.linePages?.[opts.endLine - 1] ?? c.linePages?.[opts.startLine];
     const postPages = c.lines

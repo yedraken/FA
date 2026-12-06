@@ -163,3 +163,32 @@ Nonseminomatous germ cell tumors secrete AFP and β-hCG.`);
   assert.match(q.explanation ?? "", /\n\n\(Choice B\)/);
   assert.deepEqual([q.sourcePage, q.endPage, q.optionsPage, q.explanationPage, q.explanationEndPage], [1, 2, 1, 1, 2]);
 });
+
+test("UWorld print with margin line numbers and 3 pages per item (unanswered, answered, explanation)", () => {
+  const margin = (lines: string[]) => lines.map((l, i) => `${i + 1} ${l}`).join("\n");
+  const head = (n: number, id: string) => [`Item ${n} of 40`, `Question Id: ${id}`, "Mark", "Previous Next Full Screen Tutorial Lab Values Notes Calculator Reverse Color Text Zoom Settings"];
+  const tail = ["Block Time Remaining: 00:00:03", "TUTOR", "Feedback Suspend End Block"];
+  const opts = ["1/4", "1/240", "1/400", "1/800", "1/40,000", "1/160,000"];
+  const stem = ["A healthy 31-year-old woman comes to the office as she and her husband desire a second child. The", "husband is infertile and the patient's son was recently diagnosed with Pompe disease."];
+  const lead = "What is the probability of the patient having an affected child with the new sperm donor?";
+  const pages = [
+    margin([...head(1, "11635"), ...stem, lead, ...opts.map((o, i) => `${"ABCDEF"[i]}.${o}`), ...tail]),
+    margin([...head(1, "11635"), stem[1], lead, ...opts.map((o, i) => `${"ABCDEF"[i]}.${o} (${10 + i}%)`), "Incorrect", "Correct answer", "C", "23%", "Answered correctly", "05 mins, 38 secs", "Time Spent", ...tail]),
+    margin([...head(1, "11635"), "Hardy-Weinberg analysis", "To be affected by an autosomal recessive disorder, an offspring must inherit 2 copies.", ...tail]),
+    margin([...head(2, "11720"), "A 4-year-old boy has proximal muscle weakness and calf pseudohypertrophy.", "Which of the following is the most likely mode of inheritance?", "A.Autosomal dominant", "B.Autosomal recessive", "C.Mitochondrial", "D.X-linked dominant", "E.X-linked recessive", ...tail]),
+  ];
+  const raw = "Apr 01, 2021 11:58 PM EDT\nCopyright © UWorld. All rights reserved.\n" + pages.map((p, i) => `[PDF page ${i + 1}]\n${p}`).join("\n");
+  const { questions } = parseDocument(raw, "");
+  assert.equal(questions.length, 2);
+  const [q1, q2] = questions;
+  assert.deepEqual([q1.number, q1.externalId, q1.correct], [1, "11635", "C"]);
+  assert.deepEqual(q1.choices.map((c) => c.text), opts);
+  assert.match(q1.stem, /^A healthy 31-year-old woman/);
+  assert.equal((q1.stem.match(/husband is infertile/g) ?? []).length, 1, "repeated stem on the answered page is dropped");
+  assert.doesNotMatch(q1.stem, /1\/240|Mark|Copyright|^\d+ /m);
+  assert.equal(q1.leadIn, lead);
+  assert.match(q1.explanation ?? "", /Hardy-Weinberg analysis\nTo be affected/);
+  assert.doesNotMatch(q1.explanation ?? "", /mins|secs|Answered correctly/);
+  assert.deepEqual([q1.sourcePage, q1.optionsPage, q1.endPage], [1, 2, 3]);
+  assert.deepEqual([q2.number, q2.externalId, q2.choices.length], [2, "11720", 5]);
+});
