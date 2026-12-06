@@ -8,6 +8,7 @@
 // whose text still doesn't parse. Figures on OCR-read pages are found locally: blocks of picture between the text.
 
 import type { BBox } from "./figures";
+import { isLowMemoryDevice } from "../util/device";
 
 export interface OcrLine {
   /** text */
@@ -138,8 +139,10 @@ let tessIdle: ReturnType<typeof setTimeout> | null = null;
 
 function tessWorkerCount(): number {
   const cores = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4;
-  const phone = typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-  return Math.max(1, Math.min(phone ? 2 : 4, cores - 1));
+  const phone = isLowMemoryDevice();
+  const mem = (typeof navigator !== "undefined" && (navigator as { deviceMemory?: number }).deviceMemory) || 8;
+  // each Tesseract worker holds ~100–150 MB; low-memory phones get one
+  return Math.max(1, Math.min(phone ? (mem <= 3 ? 1 : 2) : 4, cores - 1));
 }
 
 async function localTessAssets(): Promise<Record<string, string | boolean> | null> {

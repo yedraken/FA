@@ -16,6 +16,7 @@ import type { RunLogger } from "./importLog";
 import { assembleWithLinePointers, type PointerQuestion } from "./linePointers";
 import { parseDocument, type ParsedFigure, type ParsedQuestion } from "./parseText";
 import { auditQuestion, looksLikeQuestionPage } from "./validate";
+import { memoryBudget } from "../util/device";
 import { chromeMaskFor, findFigureRegions, hasAnswerChoices, localOcrStatus, ocrPageText, placementAtEnd, placementFor, recognizePages, regionFingerprint, type LocalOcrPage } from "./localOcr";
 
 // ---------------------------------------------------------------------------------------------
@@ -253,6 +254,11 @@ export async function runTwoPassVision(
     statusPrefix?: string;
     /** Read pages with on-device OCR first (Windows app); the vision model only gets the pages that need it. */
     localOcr?: boolean;
+    /**
+     * Big PDFs: page pictures are re-made from the PDF on demand, so the result only keeps the pictures that figures
+     * are cut from (all others come back as ""). Keeps a 400-page import from holding every page picture in memory.
+     */
+    releaseUnused?: boolean;
   },
 ): Promise<TwoPassResult> {
   const log = opts.log;
@@ -262,6 +268,11 @@ export async function runTwoPassVision(
   const ocr = new Map<number, string>();
   const figs = new Map<number, FoundFigure[]>();
   const prefix = opts.statusPrefix ?? "Reading";
+  /** Screenshot imports keep every picture (review shows them); big PDFs keep only the ones figures are cut from. */
+  const restoreImages = async () => {
+    if (opts.releaseUnused) return;
+    for (let i = 0; i < pages.length; i++) if (!images[i].dataUrl) images[i].dataUrl = await pages[i].image().catch(() => "");
+  };
 
   // On-device OCR first: every page is read on this PC for free; answer-choice pages and pages it can't read go to
   // the vision model (the ✓ key mark and struck-through choices are only visible in the picture).
@@ -275,23 +286,46 @@ export async function runTwoPassVision(
       log?.info(`Only ${pages.length} page(s) — the vision model reads them directly (starting Tesseract would take longer than it saves)`);
     else {
       const t0 = Date.now();
-      for (let i = 0; i < pages.length; i++) {
-        if (opts.signal?.aborted) break;
-        images[i].dataUrl ||= await pages[i].image();
-        if (i % 20 === 0) opts.onStatus?.(`${prefix} — preparing page images ${i + 1}/${pages.length}…`);
+      // the app's frame (toolbars, question list) is the same on every screenshot — learn it from a sample of pages
+      const budget = memoryBudget();
+      const sampleN = Math.min(24, budget.pageChunk * 2);
+      const sampleStep = Math.max(1, Math.floor(pages.length / sampleN));
+      const sample: string[] = [];
+      for (let i = 0; i < pages.length && sample.length < sampleN; i += sampleStep) sample.push(await pages[i].image().catch(() => ""));
+      const chrome = await chromeMaskFor(sample.filter(Boolean)).catch(() => null);
+      sample.length = 0;
+      // Read in chunks: only ~24 page pictures are in memory at a time; figure regions are found while a page's
+      // picture is loaded, and pictures without figures are let go straight away.
+      const res = new Map<string, LocalOcrPage | Error>();
+      const rawBoxes = new Map<number, { box: BBox; fp: string }[]>();
+      const CHUNK = budget.pageChunk;
+      for (let s0 = 0; s0 < pages.length && !opts.signal?.aborted; s0 += CHUNK) {
+        const ids = pages.slice(s0, s0 + CHUNK).map((_, k) => s0 + k);
+        for (const i of ids) images[i].dataUrl ||= await pages[i].image();
+        const part = await recognizePages(
+          ids.map((i) => ({ id: String(i), dataUrl: images[i].dataUrl })),
+          { signal: opts.signal, onProgress: (d) => opts.onStatus?.(`${prefix} on this device (${st.name}) — ${s0 + d}/${pages.length} page(s)…`) },
+        );
+        for (const i of ids) {
+          const r = part.get(String(i));
+          if (r) res.set(String(i), r);
+          const readable = r && !(r instanceof Error) && ocrPageText(r).replace(/\s/g, "").length >= 40;
+          const toVision = !readable || (reader && ((r as LocalOcrPage).confidence != null && (r as LocalOcrPage).confidence! < 60 || hasAnswerChoices(r as LocalOcrPage)));
+          if (readable && !toVision) {
+            const boxes = await findFigureRegions(images[i].dataUrl, r as LocalOcrPage, chrome).catch(() => [] as BBox[]);
+            const withFp: { box: BBox; fp: string }[] = [];
+            for (const box of boxes) withFp.push({ box, fp: await regionFingerprint(images[i].dataUrl, box).catch(() => "") });
+            rawBoxes.set(i, withFp);
+            if (!boxes.length) images[i].dataUrl = "";
+          } else images[i].dataUrl = ""; // the vision pass re-makes it when it gets there
+        }
       }
-      const res = await recognizePages(
-        images.map((im, i) => ({ id: String(i), dataUrl: im.dataUrl })),
-        { signal: opts.signal, onProgress: (d) => opts.onStatus?.(`${prefix} on this device (${st.name}) — ${d}/${pages.length} page(s)…`) },
-      );
       visionIdx = [];
       const choicePages: number[] = [];
       const unreadable: number[] = [];
       const unsure: number[] = [];
       let carried: "stem" | "explanation" | undefined;
-      const boxesBy = new Map<number, { box: BBox; placement?: "stem" | "explanation" }[]>();
-      // the app's frame (toolbars, question list) is the same on every screenshot — learn it so it's never a "figure"
-      const chrome = await chromeMaskFor(images.map((im) => im.dataUrl).filter(Boolean)).catch(() => null);
+      const boxesBy = new Map<number, { box: BBox; fp: string; placement?: "stem" | "explanation" }[]>();
       for (let i = 0; i < pages.length; i++) {
         const r = res.get(String(i));
         if (!r || r instanceof Error || ocrPageText(r).replace(/\s/g, "").length < 40) {
@@ -314,24 +348,18 @@ export async function runTwoPassVision(
           visionIdx.push(i);
           continue;
         }
-        const boxes = await findFigureRegions(images[i].dataUrl, r, chrome).catch(() => []);
-        boxesBy.set(i, boxes.map((box) => ({ box, placement: placementFor(r, box[1] * r.height, start) })));
+        boxesBy.set(i, (rawBoxes.get(i) ?? []).map(({ box, fp }) => ({ box, fp, placement: placementFor(r, box[1] * r.height, start) })));
         localIdx.add(i);
       }
       // the same block on many pages is app chrome (toolbars, buttons), not a figure
       const prints = new Map<string, number[]>();
-      for (const [i, list] of boxesBy)
-        for (let k = 0; k < list.length; k++) {
-          const fp = await regionFingerprint(images[i].dataUrl, list[k].box).catch(() => "");
-          if (fp) prints.set(fp, [...(prints.get(fp) ?? []), i]);
-        }
+      for (const [i, list] of boxesBy) for (const { fp } of list) if (fp) prints.set(fp, [...(prints.get(fp) ?? []), i]);
       const repeated = new Set([...prints.entries()].filter(([, at]) => at.length >= 3).map(([fp]) => fp));
       let figCount = 0;
       for (const [i, list] of boxesBy) {
         const keep: FoundFigure[] = [];
         for (const f of list) {
-          const fp = repeated.size ? await regionFingerprint(images[i].dataUrl, f.box).catch(() => "") : "";
-          if (fp && repeated.has(fp)) continue;
+          if (f.fp && repeated.has(f.fp)) continue;
           keep.push({ bbox: f.box, label: "Figure", ...(f.placement ? { placement: f.placement } : {}) });
         }
         // text inside a figure (labels, a table drawn as a picture) stays out of the question text
@@ -340,7 +368,7 @@ export async function runTwoPassVision(
         if (keep.length) {
           figs.set(i, keep);
           figCount += keep.length;
-        }
+        } else images[i].dataUrl = "";
       }
       log?.decision(
         `On-device OCR (${st.name}${st.lang ? `, ${st.lang}` : ""}) read ${pages.length - unreadable.length}/${pages.length} page(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s — ` +
@@ -378,6 +406,8 @@ export async function runTwoPassVision(
           log?.warn(`Figures ${p.label}: box call failed (${(e as Error).message}) — add them with + Figure in review`);
         }
       }
+      // keep only the pictures figures are cut from (it's re-made if a later pass needs it)
+      if (!figs.get(i)?.length) images[i].dataUrl = "";
     },
     {
       signal: opts.signal,
@@ -389,7 +419,10 @@ export async function runTwoPassVision(
   );
   const failedPages = [...errors.keys()].map((vi) => pages[visionIdx[vi]].page);
   for (const [vi, e] of errors) log?.error(`OCR ${pages[visionIdx[vi]].label} failed: ${e.message}`);
-  if (opts.signal?.aborted) return { questions: [], images, ocr, failedPages };
+  if (opts.signal?.aborted) {
+    await restoreImages();
+    return { questions: [], images, ocr, failedPages };
+  }
 
   const pageTexts = pages.filter((p) => ocr.has(p.page)).map((p) => ({ page: p.page, text: stripFigureMarkers(ocr.get(p.page)!) }));
   opts.onStatus?.("Piecing the copied text into questions…");
@@ -404,6 +437,7 @@ export async function runTwoPassVision(
       adaptiveStart(reader.provider),
       async (k) => {
         const i = retry[k];
+        images[i].dataUrl ||= await pages[i].image();
         const text = await ocrPageImage(images[i].dataUrl, pages[i].label, { signal: opts.signal });
         ocr.set(pages[i].page, text);
         figs.delete(i);
@@ -415,6 +449,7 @@ export async function runTwoPassVision(
             if (isBusyError(e)) throw e;
           }
         }
+        if (!figs.get(i)?.length) images[i].dataUrl = "";
       },
       { signal: opts.signal, log, ceiling: adaptiveCeiling(reader.provider) },
     );
@@ -443,6 +478,7 @@ export async function runTwoPassVision(
     }
   });
   if (figs.size) log?.info(`Attached ${attached} figure crop(s) to questions`);
+  await restoreImages();
   return { questions, images, ocr, failedPages };
 }
 

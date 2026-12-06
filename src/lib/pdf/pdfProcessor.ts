@@ -1,5 +1,6 @@
 // Client-side PDF handling with pdf.js: open, per-page text extraction, page rendering (thumbnails,
 // viewer, PNG for vision models) and search-hit highlight boxes. Browser only — import lazily.
+import { memoryBudget } from "../util/device";
 
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 
@@ -19,10 +20,22 @@ export function loadPdfJs(): Promise<PdfJs> {
 
 const docCache = new Map<string, Promise<PDFDocumentProxy>>();
 
-/** Opens (and caches by key) a PDF from a Blob. */
+
+/** Opens (and caches by key) a PDF from a Blob. The least recently used one is closed past MAX_OPEN_PDFS. */
 export function openPdf(key: string, blob: Blob): Promise<PDFDocumentProxy> {
   let p = docCache.get(key);
+  if (p) {
+    // most recently used goes to the end
+    docCache.delete(key);
+    docCache.set(key, p);
+  }
   if (!p) {
+    // Each open PDF keeps its whole file (and pdf.js caches) in memory: 3 on a computer, 1 on a phone.
+    while (docCache.size >= memoryBudget().openPdfs) {
+      const oldest = docCache.keys().next().value as string | undefined;
+      if (oldest == null) break;
+      closePdf(oldest);
+    }
     p = (async () => {
       const pdfjs = await loadPdfJs();
       const data = new Uint8Array(await blob.arrayBuffer());
@@ -100,7 +113,11 @@ export async function renderPagePng(doc: PDFDocumentProxy, pageNumber: number, w
   canvas.height = Math.floor(viewport.height);
   await page.render({ canvas, viewport }).promise;
   page.cleanup();
-  return canvas.toDataURL("image/png").split(",")[1];
+  const out = canvas.toDataURL("image/png").split(",")[1];
+  // free the bitmap now rather than whenever the GC gets to it (matters over hundreds of pages)
+  canvas.width = 0;
+  canvas.height = 0;
+  return out;
 }
 
 /** Rectangles (canvas pixels) of text items containing any of the search terms. */
@@ -289,8 +306,16 @@ function pdfImageObjToDataUrl(obj: PdfImageObjLike, maxSide = 1200, quality = 0.
   const srcCtx = srcCanvas.getContext("2d");
   if (!srcCtx) return null;
 
+  const scale0 = Math.min(1, maxSide / Math.max(w0, h0));
   if (obj.bitmap) {
-    srcCtx.drawImage(obj.bitmap, 0, 0, w0, h0);
+    // draw the decoded bitmap straight at the final size — no full-size copy (a scanned page can be 50+ MB decoded)
+    srcCanvas.width = Math.max(1, Math.round(w0 * scale0));
+    srcCanvas.height = Math.max(1, Math.round(h0 * scale0));
+    srcCtx.drawImage(obj.bitmap, 0, 0, srcCanvas.width, srcCanvas.height);
+    const dataUrl = srcCanvas.toDataURL("image/jpeg", quality);
+    const out = { dataUrl, width: srcCanvas.width, height: srcCanvas.height };
+    srcCanvas.width = srcCanvas.height = 0;
+    return out;
   } else if (obj.data && obj.data.length > 0) {
     const imgData = srcCtx.createImageData(w0, h0);
     const dst = imgData.data;
@@ -332,6 +357,9 @@ function pdfImageObjToDataUrl(obj: PdfImageObjLike, maxSide = 1200, quality = 0.
     outCtx.drawImage(srcCanvas, 0, 0, w, h);
   }
   const dataUrl = outCanvas.toDataURL("image/jpeg", quality);
+  // free both bitmaps straight away (a page of a scanned book can be tens of MB decoded)
+  srcCanvas.width = srcCanvas.height = 0;
+  outCanvas.width = outCanvas.height = 0;
   return { dataUrl, width: w, height: h };
 }
 

@@ -23,6 +23,8 @@ const pageCache = new Map<string, Promise<FigureCandidate[]>>();
 
 async function pageCandidates(docId: string, page: number): Promise<FigureCandidate[]> {
   const key = `${docId}:${page}`;
+  // keep the cache small: each entry holds that page's pictures
+  while (!pageCache.has(key) && pageCache.size >= 24) pageCache.delete(pageCache.keys().next().value as string);
   if (!pageCache.has(key)) {
     pageCache.set(
       key,

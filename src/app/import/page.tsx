@@ -66,6 +66,7 @@ import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { cropDataUrl, dedupeSimilarFigures, grayThumb, thumbsNearlyIdentical, type BBox } from "@/lib/import/figures";
 import { localOcrEnabled, localOcrStatus, setLocalOcrEnabled } from "@/lib/import/localOcr";
+import { memoryBudget } from "@/lib/util/device";
 import { fixQuestionWithAi, type FixFocus } from "@/lib/import/fixQuestion";
 import OriginalPages, { clearOriginalCache, loadOriginal, type OriginalPageRef } from "@/components/import/OriginalPages";
 import { Markdown } from "@/components/ui/Markdown";
@@ -92,7 +93,7 @@ import {
   type ExtractedPdfImage,
   findTextBottomOnPage,
 } from "@/lib/pdf/pdfProcessor";
-import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
+import { extractPdfWithXberg, loadXbergConfig, xbergImagesAffordable } from "@/lib/pdf/xbergClient";
 import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
 import { hasRichMarkdown } from "@/lib/util/markdown";
@@ -517,16 +518,26 @@ export default function ImportPage() {
         // Single fast Xberg pass (on PC desktop / local xberg serve): extracts BOTH text AND native embedded images across all pages!
         setStatus("Checking Xberg fast PDF engine…");
         // Plain text for question parsing — markdown output adds **bold**, <sup> and headings that get in the way.
-        const xb = await extractPdfWithXberg(doc.blob, doc.name, {
-          extractImages: snap.extractPdfFigs,
-          outputFormat: "plain",
-        });
+        const xbImages = snap.extractPdfFigs && xbergImagesAffordable(doc.pageCount, allWantedPages.length);
+        // The text Xberg stored when the PDF was added is already what a second pass would give.
+        const storedXbergText = doc.textEngine === "xberg" && doc.indexedPages >= doc.pageCount && loadXbergConfig().outputFormat === "plain";
+        const xb =
+          !xbImages && storedXbergText
+            ? null
+            : await extractPdfWithXberg(doc.blob, doc.name, {
+                extractImages: xbImages,
+                outputFormat: "plain",
+              });
         if (ctrl.signal.aborted) return;
         log.info(
           xb && xb.pages.length
             ? `Xberg: text for ${xb.pages.filter((p) => p.text.trim()).length} page(s), ${xb.images.length} embedded image(s)`
-            : "Xberg not available here — using stored page text / pdf.js",
+            : storedXbergText
+              ? "Using the page text Xberg stored when this PDF was added"
+              : "Xberg not available here — using stored page text / pdf.js",
         );
+        if (snap.extractPdfFigs && !xbImages)
+          log.decision(`Big PDF (${doc.pageCount} pages) → embedded pictures are read page by page for the ${allWantedPages.length} page(s) in use, not all at once (saves memory)`);
         log.info(`PDF "${doc.name}" · ${doc.pageCount} pages · question pages ${compactPages(snap.pick.pages)}${expPages.length ? ` · explanation pages ${compactPages(expPages)}` : ""}${pageOffset ? ` · printed page offset ${pageOffset > 0 ? "+" : ""}${pageOffset}` : ""}`);
 
         const stored = await getPageTexts(doc.id, allWantedPages);
@@ -543,14 +554,19 @@ export default function ImportPage() {
          * A screenshot/scanned PDF stores each page as one big image — that's the page, not a figure. Drop images that
          * cover most of the page height (position from pdf.js; Xberg images borrow it by matching size).
          */
-        const pdfjsSpans = new Map<number, ExtractedPdfImage[]>();
+        // only sizes + positions are kept (not the pictures) — a 400-page PDF would otherwise hold every page's pictures
+        const pdfjsSpans = new Map<number, Pick<ExtractedPdfImage, "width" | "height" | "yTop" | "yBottom">[]>();
         const dropPageScans = async (list: ExtractedPdfImage[]): Promise<ExtractedPdfImage[]> => {
           const out: ExtractedPdfImage[] = [];
           for (const im of list) {
             let top = im.yTop;
             let bottom = im.yBottom;
             if (top == null || bottom == null) {
-              if (!pdfjsSpans.has(im.page)) pdfjsSpans.set(im.page, await extractPdfPageImages(pdf, im.page).catch(() => []));
+              if (!pdfjsSpans.has(im.page))
+                pdfjsSpans.set(
+                  im.page,
+                  (await extractPdfPageImages(pdf, im.page).catch(() => [])).map(({ width, height, yTop, yBottom }) => ({ width, height, yTop, yBottom })),
+                );
               const twin = pdfjsSpans.get(im.page)!.find((o) => Math.abs(o.width - im.width) <= 2 && Math.abs(o.height - im.height) <= 2);
               top = twin?.yTop;
               bottom = twin?.yBottom;
@@ -602,7 +618,10 @@ export default function ImportPage() {
             setStatus(`Extracting embedded figures from PDF page ${p} (${i + 1}/${targetPages.length})…`);
             try {
               const found = await extractPdfPageImages(pdf, p);
-              rawImgs.push(...found);
+              // drop page-sized pictures (scans, screenshots) as each page is read, so a big screenshot PDF never has
+              // every page picture in memory at once — they're not figures anyway
+              const pageShot = !!shotImage && found.length === 1 && found[0].width >= 600;
+              if (!pageShot) rawImgs.push(...found.filter((im) => !(im.yTop != null && im.yBottom != null && im.yBottom - im.yTop > 0.75)));
             } catch {
               /* skip unreadable image objects on this page */
             }
@@ -664,7 +683,7 @@ export default function ImportPage() {
                 p,
                 async () => {
                   // Xberg gives the original image; pdf.js re-encodes, so ask it for full size and high quality
-                  const own = xb?.images.length ? (perPage.get(p) ?? []) : await extractPdfPageImages(pdf, p, { maxSide: 2600, quality: 0.93 }).catch(() => []);
+                  const own = xb?.images.length ? (perPage.get(p) ?? []) : await extractPdfPageImages(pdf, p, { maxSide: memoryBudget().pagePictureMaxSide, quality: 0.93 }).catch(() => []);
                   const big = own.filter((im) => im.width >= 600).sort((a, b) => b.width * b.height - a.width * a.height)[0];
                   return big?.dataUrl ?? `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`;
                 },
@@ -718,7 +737,7 @@ export default function ImportPage() {
               image: shotImage?.get(p) ?? (async () => `data:image/png;base64,${await renderPagePng(pdf, p, 1500)}`),
               extractedText: staleSet.has(p) ? undefined : byPage.get(p),
             })),
-            { keyText: snap.keyText, log, onStatus: setStatus, signal: ctrl.signal, statusPrefix: prefix, localOcr: localOk },
+            { keyText: snap.keyText, log, onStatus: setStatus, signal: ctrl.signal, statusPrefix: prefix, localOcr: localOk, releaseUnused: true },
           );
           if (r.failedPages.length) {
             const prev = getImportState().importNote;
@@ -796,7 +815,7 @@ export default function ImportPage() {
           } else if (sparseText) {
             log.decision("Scanned PDF and nothing can read images → trying Xberg OCR");
             setStatus("Sparse text detected — trying local Xberg OCR…");
-            const xbOcr = await extractPdfWithXberg(doc.blob, doc.name, { ocr: true, extractImages: snap.extractPdfFigs, outputFormat: "plain" });
+            const xbOcr = await extractPdfWithXberg(doc.blob, doc.name, { ocr: true, extractImages: snap.extractPdfFigs && xbergImagesAffordable(doc.pageCount, allWantedPages.length), outputFormat: "plain" });
             const ocrMap = new Map((xbOcr?.pages ?? []).map((x) => [x.page, x.text]));
             const ocrLen = [...ocrMap.values()].join("").replace(/\s/g, "").length;
             log.info(xbOcr ? `Xberg OCR: ${ocrMap.size} page(s), ${ocrLen} characters, ${xbOcr.images.length} image(s)` : "Xberg OCR not available here");

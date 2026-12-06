@@ -4,7 +4,8 @@ import { getAll, getByIndex, getOne, putMany, putOne } from "../db/qbankDb";
 import { upsertBackgroundJob } from "../jobs/jobStore";
 import type { PdfDoc, PdfPageText } from "../types";
 import { uid } from "../util/id";
-import { getPageText, openPdf } from "./pdfProcessor";
+import { closePdf, getPageText, openPdf } from "./pdfProcessor";
+import { memoryBudget } from "../util/device";
 import { extractPdfWithXberg } from "./xbergClient";
 import { extractedPageFields } from "./pageQuality";
 
@@ -19,17 +20,27 @@ export interface IndexPdfOptions {
 
 /** Stores the PDF, then indexes page text in batches (resumable via `indexedPages`). */
 export async function importPdf(file: File | Blob, name: string, onProgress?: (done: number, total: number) => void): Promise<PdfDoc> {
-  if (file.size > MAX_PDF_BYTES) throw new Error("PDF is larger than 400 MB.");
+  const limit = Math.min(MAX_PDF_BYTES, memoryBudget().maxPdfBytes);
+  if (file.size > limit)
+    throw new Error(
+      limit < MAX_PDF_BYTES
+        ? `PDF is larger than ${Math.round(limit / 1048576)} MB — too big to open safely on a phone. Split it (or add it on the Windows app / a computer) and import the parts.`
+        : "PDF is larger than 400 MB.",
+    );
   const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
   if (String.fromCharCode(...head) !== "%PDF-") throw new Error("That file is not a PDF.");
   const id = uid("pdf");
   const blob = file instanceof Blob ? file : new Blob([file]);
   const pdf = await openPdf(id, blob);
+  const pageCount = pdf.numPages;
+  // Only needed for the page count: don't keep the whole file open in pdf.js while Xberg indexes a copy of it
+  // (big PDFs were held 3× in memory at once). Indexing reopens it if Xberg isn't available.
+  closePdf(id);
   const doc: PdfDoc = {
     id,
     name,
     size: blob.size,
-    pageCount: pdf.numPages,
+    pageCount,
     addedAt: Date.now(),
     indexedPages: 0,
     pageOffset: 0,

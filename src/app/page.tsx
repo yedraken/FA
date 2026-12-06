@@ -64,7 +64,7 @@ export default function Dashboard() {
     },
     {
       done: pdfCount > 0 || mediaCount > 0,
-      label: "Add your First Aid PDF or build your Media Reservoir",
+      label: "Add a PDF or build your Media Reservoir",
       action: (
         <span className="flex gap-2">
           <Link className="font-medium text-app-accent hover:underline" href="/pdf/" prefetch={false}>

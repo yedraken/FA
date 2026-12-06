@@ -112,7 +112,7 @@ export function PdfRangePicker({
             onChange({ docId: d.id, pages: defaultPagesFor(d.pageCount), vision: value.vision });
           }}
         />
-        <p className="text-xs text-app-muted">{what ? "The PDF is stored in your PDF library and indexed for search, so you only add it once." : "The PDF is stored in your First Aid library and every page is indexed for search, so you only add it once."}</p>
+        <p className="text-xs text-app-muted">{what ? "The PDF is stored in your PDF library and indexed for search, so you only add it once." : "The PDF is stored in your PDF library and every page is indexed for search, so you only add it once."}</p>
       </div>
     );
   }

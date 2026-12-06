@@ -5,7 +5,7 @@
 import { activeVision, hasKey } from "../ai/client";
 import { getPageTexts, getPdfDoc, printedPage } from "../pdf/pdfLibrary";
 import { extractPdfPageImages, filterExtractedPdfImages, getPageText, openPdf, type ExtractedPdfImage } from "../pdf/pdfProcessor";
-import { extractPdfWithXberg } from "../pdf/xbergClient";
+import { extractPdfWithXberg, xbergImagesAffordable } from "../pdf/xbergClient";
 import type { Exam, MediaItem, MediaKind, OrganSystem } from "../types";
 import { autoTagMediaImage, defaultBlindedCaption, downscaleDataUrl, LABEL_CONFIDENCE_THRESHOLD, newMediaId, normalizeTags } from "./reservoir";
 
@@ -61,7 +61,7 @@ export async function findPdfFigures(
   const wanted = new Set(pages);
   let raw: ExtractedPdfImage[] = [];
   onProgress?.("Looking for figures…");
-  const xb = await extractPdfWithXberg(doc.blob, doc.name, { extractImages: true }).catch(() => null);
+  const xb = xbergImagesAffordable(doc.pageCount, pages.length) ? await extractPdfWithXberg(doc.blob, doc.name, { extractImages: true }).catch(() => null) : null;
   if (xb && xb.images.length) raw = xb.images.filter((im) => wanted.has(im.page));
   if (!raw.length) {
     const pdf = await openPdf(doc.id, doc.blob);

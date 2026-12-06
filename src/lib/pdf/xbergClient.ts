@@ -320,6 +320,16 @@ export async function getXbergStatus(force = false): Promise<XbergStatus> {
  * Attempts fast PDF extraction via Xberg (Electron native NAPI / CLI / local `xberg serve`).
  * Returns null cleanly when disabled, unavailable, or on any error so callers fall back to pdf.js.
  */
+/**
+ * Xberg extracts the WHOLE document in one pass. With images that means every picture of every page as base64 —
+ * hundreds of MB for a big textbook or screenshot PDF, held twice (Electron main process + the app) — which is what
+ * crashed big imports. Only ask for images when the PDF is small or most of it is wanted; otherwise pdf.js reads the
+ * pictures of just the pages in use, one page at a time.
+ */
+export function xbergImagesAffordable(pageCount: number, wantedPages: number): boolean {
+  return pageCount <= 150 || (pageCount <= 300 && wantedPages >= pageCount * 0.7);
+}
+
 export async function extractPdfWithXberg(
   blob: Blob,
   filename: string,
