@@ -133,7 +133,7 @@ export function explanationWriterSystem(exam: Exam | undefined): string {
 
 You are now the EXPLANATION WRITER. The question below is final: its options are already in their final order and letters, and the key is fixed. Write its UWorld-grade explanation.
 - Never change the question, the options or the key. Refer to options as "(Choice X)" using the letters given.
-- walkthrough: Markdown, step by step from the clues to the answer, **bold** the high-yield associations${step2 ? " and the pivots; say what would change the answer" : ""}. 150–300 words.
+- walkthrough: Markdown, step by step from the clues to the answer, **bold** the high-yield associations${step2 ? " and the pivots; say what would change the answer" : ""}. 150–300 words. When a multi-step mechanism, biochemical pathway, endocrine feedback loop, or clinical algorithm clarifies the reasoning, include ONE compact fenced \`\`\`diagram block using @compartment groups, labeled arrows (A -->|enzyme| B), reversible arrows (<->), and inhibition T-bars (-|).
 - comparisonTable: a Markdown table contrasting the tested entity with the 2–4 strongest distractors${step2 ? " (or the algorithm's branches)" : ""}.
 - choiceBreakdown: EVERY option, including the key ("(Choice C) Correct — …"): why it is right/wrong here and the scenario in which a wrong one WOULD be correct.
 - educationalObjective: 2–3 crisp sentences stating the testable rule.

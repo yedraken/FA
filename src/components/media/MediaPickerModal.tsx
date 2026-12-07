@@ -18,12 +18,12 @@ import {
   autoTagMediaImage,
   defaultBlindedCaption,
   downscaleDataUrl,
-  listMedia,
   MEDIA_KINDS,
   newMediaId,
   normalizeTags,
   saveMedia,
 } from "@/lib/media/reservoir";
+import { ensureAtlasInReservoir, isBuiltInAtlasId, listAllMediaWithAtlas } from "@/lib/media/atlasDiagrams";
 import { ORGAN_SYSTEMS, type MediaItem, type MediaKind, type OrganSystem } from "@/lib/types";
 
 export interface PickedFigure {
@@ -83,7 +83,7 @@ export function MediaPickerModal({
   useEffect(() => {
     if (!open) return;
     setTab(hasCropTab ? "crop" : "reservoir");
-    listMedia().then(setPool).catch(() => setPool([]));
+    listAllMediaWithAtlas().then(setPool).catch(() => setPool([]));
   }, [open, hasCropTab]);
 
   const filteredPool = useMemo(() => {
@@ -263,6 +263,7 @@ export function MediaPickerModal({
                     key={m.id}
                     type="button"
                     onClick={() => {
+                      if (isBuiltInAtlasId(m.id)) void ensureAtlasInReservoir(m.id);
                       onPick({
                         mediaItem: m,
                         graphSpec: m.graphSpec,

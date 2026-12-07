@@ -28,7 +28,10 @@ import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
-import { getMedia, listMedia, rankReservoirMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
+import { ensureAtlasInReservoir, getBuiltInAtlasMedia, listAllMediaWithAtlas, matchBestAtlasDiagram } from "@/lib/media/atlasDiagrams";
+import { renderGraphSvg } from "@/lib/media/graphEngine";
+import { getMedia, newMediaId, normalizeTags, rankReservoirMedia, saveMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
+import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { canAutoLabel } from "@/lib/media/pdfFigures";
 import { getPageTexts, getPdfDoc, loadPageTexts, takeSelection, type MultiPdfSelectionItem } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
@@ -263,7 +266,7 @@ export default function CreatePage() {
 
   // Hand-off from PDF library, Stats ("Drill weak topics"), or Media Reservoir ("Create Q").
   useEffect(() => {
-    void listMedia().then(setReservoirPool).catch(() => setReservoirPool([]));
+    void listAllMediaWithAtlas().then(setReservoirPool).catch(() => setReservoirPool([]));
     const sel = takeSelection();
     if (sel) {
       setTab("pdf");
@@ -286,7 +289,7 @@ export default function CreatePage() {
     const mediaId = params.get("media");
     if (mediaId) {
       void (async () => {
-        const m = await getMedia(mediaId);
+        const m = (await getMedia(mediaId)) ?? getBuiltInAtlasMedia(mediaId);
         if (!m) return;
         setPinnedMedia((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
         const fact: ExtractedFact = {
@@ -905,6 +908,61 @@ export default function CreatePage() {
         );
         if (q.qualityFlags.some((f) => f.startsWith("⚠"))) log?.warn(`Slot ${index + 1}: still has problems after the critic — ${q.qualityFlags.filter((f) => f.startsWith("⚠")).join(" ")}`);
       }
+      // Auto-save any AI-generated parametric SVG graph into the Media Reservoir (deduplicated) for future reuse
+      if (!attachedMedia && qs.length > 0 && curState.settings.generateGraphs !== false) {
+        const genFig = qs[0].images?.find((im) => im.graphSpec && !im.mediaId);
+        if (genFig?.graphSpec) {
+          const gSpec = genFig.graphSpec;
+          const gTitle = (gSpec.title || gSpec.caption || `${fact.title} (${gSpec.kind})`).slice(0, 110);
+          const dup = reservoirPool.find((m) => m.graphSpec?.kind === gSpec.kind && m.title.toLowerCase() === gTitle.toLowerCase());
+          if (!dup) {
+            try {
+              const savedGraph = await saveMedia({
+                id: newMediaId(),
+                title: gTitle,
+                caption: gSpec.caption || gSpec.title || "Quantitative exhibit",
+                description: `${fact.title} — auto-generated ${gSpec.kind} vector exhibit`,
+                kind: gSpec.kind === "ecg" ? "ecg" : gSpec.kind === "membrane_transport" || gSpec.kind === "metabolic_cycle" || gSpec.kind === "feedback_axis" ? "diagram" : "graph",
+                system: qs[0].system,
+                tags: normalizeTags([gSpec.kind, ...fact.title.split(/\s+/), qs[0].system]),
+                origin: "generated_graph",
+                sourceRef: "Auto-generated during block creation",
+                dataUrl: svgToDataUrl(renderGraphSvg(gSpec)),
+                width: 640,
+                height: 420,
+                graphSpec: gSpec,
+                createdAt: Date.now(),
+              });
+              setReservoirPool((prev) => [savedGraph, ...prev]);
+              genFig.mediaId = savedGraph.id;
+              log?.info(`Slot ${index + 1}: auto-saved generated SVG (${gSpec.kind}) to Media Reservoir`);
+            } catch {
+              /* non-fatal */
+            }
+          }
+        }
+      }
+
+      // Auto-attach a matching Built-In High-Yield Visual Atlas diagram to the explanation ($0 API, zero overlap)
+      if (!explanationMedia && qs.length > 0 && curState.settings.generateGraphs !== false) {
+        const atlasHit = matchBestAtlasDiagram({
+          title: fact.title,
+          fact: fact.fact,
+          stem: qs[0].stem,
+          testedConcept: plan.testedConcept || qs[0].explanation.faFactTag,
+          hiddenDiagnosis: plan.hiddenDiagnosis,
+          system: qs[0].system,
+          purpose: "explanation",
+        });
+        if (atlasHit && atlasHit.id !== attachedMedia?.id) {
+          const savedAtlas = await ensureAtlasInReservoir(atlasHit).catch(() => null);
+          if (savedAtlas) {
+            explanationMedia = savedAtlas;
+            log?.info(`Slot ${index + 1}: auto-attached Built-In Visual Atlas diagram “${savedAtlas.title}” to explanation ($0 API)`);
+          }
+        }
+      }
+
       if (explanationMedia && qs.length > 0) {
         qs[0] = {
           ...qs[0],
@@ -913,6 +971,7 @@ export default function CreatePage() {
             {
               id: uid("fig"),
               mediaId: explanationMedia.id,
+              ...(explanationMedia.graphSpec ? { graphSpec: explanationMedia.graphSpec } : {}),
               caption: explanationMedia.caption || explanationMedia.title,
               attribution: explanationMedia.attribution,
               sourceRef: explanationMedia.sourceRef,

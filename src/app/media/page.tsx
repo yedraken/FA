@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CropEditor } from "@/components/import/CropEditor";
+import { CustomSvgCreator } from "@/components/media/CustomSvgCreator";
 import { GraphStudio } from "@/components/media/GraphStudio";
 import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
@@ -11,6 +12,7 @@ import { hasKey } from "@/lib/ai/client";
 import { listPdfDocs } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
+import { atlasEntryToMediaItem, BUILTIN_ATLAS, ensureAtlasInReservoir } from "@/lib/media/atlasDiagrams";
 import {
   cacheOnlineImageToReservoir,
   ONLINE_CATEGORIES,
@@ -42,7 +44,7 @@ import { getPdfDoc, printedPage } from "@/lib/pdf/pdfLibrary";
 import { openPdf, parsePageRange, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { ORGAN_SYSTEMS, type MediaItem, type MediaKind, type OrganSystem, type PdfDoc } from "@/lib/types";
 
-type MediaTab = "reservoir" | "crop" | "online" | "graphs";
+type MediaTab = "reservoir" | "atlas" | "crop" | "online" | "graphs";
 type DocMeta = Omit<PdfDoc, "blob">;
 
 export default function MediaStudioPage() {
@@ -51,6 +53,13 @@ export default function MediaStudioPage() {
   const [tab, setTab] = useState<MediaTab>("reservoir");
   const [items, setItems] = useState<MediaItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+
+  // Built-in Visual Atlas state
+  const [atlasQ, setAtlasQ] = useState("");
+  const [atlasSys, setAtlasSys] = useState<string>("all");
+  const [atlasPreview, setAtlasPreview] = useState<MediaItem | null>(null);
+  const [atlasSavingId, setAtlasSavingId] = useState<string | null>(null);
+  const [studioMode, setStudioMode] = useState<"parametric" | "custom_svg">("parametric");
 
   // Reservoir filters & edit modal
   const [query, setQuery] = useState("");
@@ -114,10 +123,26 @@ export default function MediaStudioPage() {
     const t = params.get("tab");
     const d = params.get("doc");
     const p = Number(params.get("page"));
-    if (t === "crop" || t === "online" || t === "graphs") setTab(t);
+    if (t === "atlas" || t === "crop" || t === "online" || t === "graphs") setTab(t);
     if (d) setDocId(d);
     if (p > 0) setPageNum(p);
   }, []);
+
+  const atlasAll = useMemo(() => BUILTIN_ATLAS.map(atlasEntryToMediaItem), []);
+  const savedIds = useMemo(() => new Set(items.map((m) => m.id)), [items]);
+  const filteredAtlas = useMemo(() => {
+    const needle = atlasQ.trim().toLowerCase();
+    return atlasAll.filter((m) => {
+      if (atlasSys !== "all" && m.system !== atlasSys) return false;
+      if (!needle) return true;
+      return (
+        m.title.toLowerCase().includes(needle) ||
+        m.description.toLowerCase().includes(needle) ||
+        m.system.toLowerCase().includes(needle) ||
+        m.tags.some((t) => t.toLowerCase().includes(needle))
+      );
+    });
+  }, [atlasAll, atlasQ, atlasSys]);
 
   const selectedDoc = docs.find((d) => d.id === docId) ?? null;
 
@@ -417,9 +442,10 @@ export default function MediaStudioPage() {
         {(
           [
             ["reservoir", `My Reservoir (${items.length})`],
+            ["atlas", `🏛️ High-Yield Atlas (${BUILTIN_ATLAS.length})`],
             ["crop", "From a PDF"],
             ["online", "Find Online (Wikimedia, Wellcome & Open-i)"],
-            ["graphs", "Graph & ECG Studio ($0 API)"],
+            ["graphs", "Graph & SVG Studio"],
           ] as [MediaTab, string][]
         ).map(([id, label]) => (
           <button
@@ -434,6 +460,124 @@ export default function MediaStudioPage() {
           </button>
         ))}
       </div>
+
+      {/* Tab 1b: Built-In High-Yield Visual Atlas (28 textbook SVGs, $0 API) */}
+      {tab === "atlas" && (
+        <section className="space-y-4">
+          <div className={`${card} space-y-3 p-4`}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold">Built-In High-Yield Medical Visual Atlas ({BUILTIN_ATLAS.length} Textbook SVGs · $0 API)</h2>
+                <p className="mt-0.5 text-xs text-app-muted">
+                  Zero-overlap 1000×800 diagrams (compartments, substrates, enzymes, drug targets &amp; red inhibition T-bars). Automatically matched to generated explanations and immediately available in Exam Simulator Visual Lookup.
+                </p>
+              </div>
+              <button
+                type="button"
+                className={btn.secondary}
+                disabled={atlasSavingId === "__all__"}
+                onClick={async () => {
+                  setAtlasSavingId("__all__");
+                  try {
+                    for (const entry of BUILTIN_ATLAS) {
+                      if (!savedIds.has(entry.id)) await ensureAtlasInReservoir(entry);
+                    }
+                    await refresh();
+                  } finally {
+                    setAtlasSavingId(null);
+                  }
+                }}
+              >
+                {atlasSavingId === "__all__" ? "Saving all…" : "Save All 28 to My Reservoir"}
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                className={`${input} min-w-52 flex-1`}
+                placeholder="Search Atlas e.g. 'urea cycle', 'coagulation', 'nephron', 'hypersensitivity', 'brachial plexus', 'HIV'…"
+                value={atlasQ}
+                onChange={(e) => setAtlasQ(e.target.value)}
+              />
+              <select
+                className={`${inputBase} w-auto`}
+                value={atlasSys}
+                onChange={(e) => setAtlasSys(e.target.value)}
+                aria-label="Filter Atlas by organ system"
+              >
+                <option value="all">All systems ({atlasAll.length})</option>
+                {Array.from(new Set(atlasAll.map((a) => a.system))).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {filteredAtlas.map((m) => {
+              const inRes = savedIds.has(m.id);
+              return (
+                <article key={m.id} className={`${card} flex flex-col overflow-hidden transition hover:border-app-accent/60`}>
+                  <button
+                    type="button"
+                    onClick={() => setAtlasPreview(m)}
+                    className="relative flex h-44 w-full items-center justify-center bg-white p-2 text-center"
+                    title="Click to inspect full 1000×800 diagram"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={m.dataUrl} alt={m.title} className="max-h-full max-w-full object-contain" />
+                    <span className="absolute left-2 top-2 rounded bg-emerald-800/90 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                      {m.system}
+                    </span>
+                    <span className="absolute bottom-2 right-2 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                      🔍 Zoom
+                    </span>
+                  </button>
+                  <div className="flex flex-1 flex-col gap-2 border-t border-app-border p-3.5">
+                    <div>
+                      <h3 className="line-clamp-2 text-sm font-semibold leading-snug">{m.title}</h3>
+                      <p className="mt-0.5 line-clamp-2 text-xs text-app-muted">{m.description}</p>
+                    </div>
+                    <div className="mt-auto flex flex-wrap gap-1.5 pt-2">
+                      <button
+                        type="button"
+                        className={btn.primary}
+                        onClick={() => setAtlasPreview(m)}
+                      >
+                        Inspect
+                      </button>
+                      <button
+                        type="button"
+                        className={btn.secondary}
+                        onClick={() => router.push(`/create/?media=${encodeURIComponent(m.id)}`)}
+                      >
+                        Create Q
+                      </button>
+                      <button
+                        type="button"
+                        className={inRes ? btn.ghost : btn.secondary}
+                        disabled={inRes || atlasSavingId === m.id}
+                        onClick={async () => {
+                          setAtlasSavingId(m.id);
+                          try {
+                            await ensureAtlasInReservoir(m.id);
+                            await refresh();
+                          } finally {
+                            setAtlasSavingId(null);
+                          }
+                        }}
+                      >
+                        {inRes ? "✓ Saved" : atlasSavingId === m.id ? "…" : "+ Reservoir"}
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Tab 1: My Reservoir */}
       {tab === "reservoir" && (
@@ -947,18 +1091,84 @@ export default function MediaStudioPage() {
         </section>
       )}
 
-      {/* Tab 4: Graph & ECG Studio */}
+      {/* Tab 4: Graph & SVG Studio */}
       {tab === "graphs" && (
-        <section className={`${card} p-5`}>
-          <GraphStudio
-            initialMedia={graphToEdit}
-            onSaved={() => {
-              setGraphToEdit(null);
-              void refresh();
-            }}
-          />
+        <section className={`${card} space-y-5 p-5`}>
+          <div className="flex flex-wrap gap-1.5 rounded-lg bg-app-bg p-1 text-sm">
+            <button
+              type="button"
+              onClick={() => setStudioMode("parametric")}
+              className={`rounded-md px-3 py-1.5 font-medium transition ${
+                studioMode === "parametric" ? "bg-app-surface text-app-accent shadow-sm" : "text-app-muted hover:text-app-text"
+              }`}
+            >
+              📊 Parametric Graphs &amp; ECGs ($0 API)
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioMode("custom_svg")}
+              className={`rounded-md px-3 py-1.5 font-medium transition ${
+                studioMode === "custom_svg" ? "bg-app-surface text-app-accent shadow-sm" : "text-app-muted hover:text-app-text"
+              }`}
+            >
+              ✨ AI Custom SVG Creator (1000×800)
+            </button>
+          </div>
+          {studioMode === "parametric" ? (
+            <GraphStudio
+              initialMedia={graphToEdit}
+              onSaved={() => {
+                setGraphToEdit(null);
+                void refresh();
+              }}
+            />
+          ) : (
+            <CustomSvgCreator onSaved={() => void refresh()} />
+          )}
         </section>
       )}
+
+      {/* Full-Size Atlas Diagram Inspection Modal */}
+      <Modal
+        open={!!atlasPreview}
+        onClose={() => setAtlasPreview(null)}
+        title={atlasPreview?.title || "Visual Atlas Diagram"}
+        width="max-w-5xl"
+      >
+        {atlasPreview && (
+          <div className="space-y-3">
+            <div className="overflow-auto rounded-xl border border-app-border bg-white p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={atlasPreview.dataUrl} alt={atlasPreview.title} className="mx-auto max-h-[70vh] w-full object-contain" />
+            </div>
+            <p className="text-xs text-app-muted">{atlasPreview.description}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={btn.primary}
+                onClick={() => {
+                  const id = atlasPreview.id;
+                  setAtlasPreview(null);
+                  router.push(`/create/?media=${encodeURIComponent(id)}`);
+                }}
+              >
+                Create Question from Diagram →
+              </button>
+              <button
+                type="button"
+                className={btn.secondary}
+                disabled={savedIds.has(atlasPreview.id)}
+                onClick={async () => {
+                  await ensureAtlasInReservoir(atlasPreview.id);
+                  await refresh();
+                }}
+              >
+                {savedIds.has(atlasPreview.id) ? "✓ In My Reservoir" : "+ Save to My Reservoir"}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Edit Metadata Modal */}
       <Modal open={!!editing} onClose={() => setEditing(null)} title={editing?.needsLabel ? "Label this figure" : "Edit Reservoir figure"} width="max-w-lg">

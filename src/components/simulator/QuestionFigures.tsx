@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { getOne } from "@/lib/db/qbankDb";
+import { getBuiltInAtlasMedia } from "@/lib/media/atlasDiagrams";
 import type { QuestionImage } from "@/lib/types";
 
 const cache = new Map<string, string>();
@@ -31,7 +32,7 @@ export function QuestionFigures({
       for (const im of images) {
         if (im.graphSpec) continue;
         if (im.mediaId) {
-          const m = await getOne("media", im.mediaId);
+          const m = (await getOne("media", im.mediaId)) ?? getBuiltInAtlasMedia(im.mediaId);
           if (m) next[im.id] = m.dataUrl;
         } else if (im.assetId) {
           const key = `asset:${im.assetId}`;

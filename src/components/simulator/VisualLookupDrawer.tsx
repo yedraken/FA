@@ -12,7 +12,8 @@ import {
   type OnlineImageHit,
   type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
-import { defaultBlindedCaption, listMedia, tokenizeMedicalText } from "@/lib/media/reservoir";
+import { defaultBlindedCaption, tokenizeMedicalText } from "@/lib/media/reservoir";
+import { ensureAtlasInReservoir, isBuiltInAtlasId, listAllMediaWithAtlas } from "@/lib/media/atlasDiagrams";
 import type { MediaItem, Question, QuestionImage } from "@/lib/types";
 import { uid } from "@/lib/util/id";
 
@@ -102,7 +103,7 @@ export function VisualLookupDrawer({
   useEffect(() => {
     let alive = true;
     setLoadingReservoir(true);
-    void listMedia()
+    void listAllMediaWithAtlas()
       .then((items) => {
         if (alive) setMedia(items);
       })
@@ -206,6 +207,9 @@ export function VisualLookupDrawer({
   const handleAttachReservoir = async (m: MediaItem) => {
     setBusyId(m.id);
     try {
+      if (isBuiltInAtlasId(m.id)) {
+        await ensureAtlasInReservoir(m.id);
+      }
       const img: QuestionImage = {
         id: uid("fig"),
         mediaId: m.id,
