@@ -485,13 +485,13 @@ export interface Source {
 export interface PdfOutlineNode {
   id: string;
   title: string;
-  /** 1 = chapter/section, 2 = subchapter/topic, 3 = subtopic */
+  /** 1 = chapter/section, 2 = subchapter/topic, 3 = subtopic/page anchor */
   level: 1 | 2 | 3;
   /** 1-based PDF page where this section begins */
   startPage: number;
   /** 1-based PDF page where this section ends (inclusive) */
   endPage: number;
-  source: "bookmark" | "inferred";
+  source: "bookmark" | "inferred" | "ai";
 }
 
 export interface PdfDoc {
@@ -506,8 +506,10 @@ export interface PdfDoc {
   textEngine?: "xberg" | "pdfjs";
   /** Printed page number = PDF page index + offset (First Aid front matter) */
   pageOffset: number;
-  /** Extracted chapter / subchapter / topic outline (from PDF bookmarks or inferred headings) */
+  /** Extracted chapter / subchapter / topic outline (from PDF bookmarks, inferred headings, or AI cleanup) */
   outline?: PdfOutlineNode[];
+  /** Schema/algorithm version of the stored outline so older flat outlines auto-upgrade once */
+  outlineVersion?: number;
   blob: Blob;
 }
 

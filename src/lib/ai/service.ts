@@ -201,3 +201,95 @@ export async function makeQuestionFlashcards(
       ...(c.context ? { context: String(c.context).trim() } : {}),
     }));
 }
+
+export interface AiOutlineSuggestion {
+  summary: string;
+  nodes: import("../types").PdfOutlineNode[];
+}
+
+const OUTLINE_FIX_SYSTEM = `You are a medical textbook Table-of-Contents architect.
+Given a raw PDF outline and compact page-header excerpts from a medical textbook (e.g. First Aid, White Coat Companion, Mehlman, Oxford Handbook), return a clean, accurate, properly nested outline as JSON ONLY.
+
+STRICT RULES:
+1. Return JSON matching: {"summary": "1-sentence description of what you fixed", "sections": [{"title": "...", "level": 1, "startPage": 53, "endPage": 114}]}
+2. Use 1-based PDF page numbers ONLY (from the "p.N" labels in the input — never printed book page numbers unless already converted to the PDF page range).
+3. Hierarchy:
+   - level 1 = Major Chapter / Organ System / Section (e.g. "Biochemistry", "Cardiovascular", "Renal") spanning its ENTIRE chapter range.
+   - level 2 = Subchapter / Discipline divider inside a chapter (e.g. "Molecular", "Cellular", "Genetics", "Nutrition", "Metabolism", "Embryology", "Anatomy", "Physiology", "Pathology", "Pharmacology").
+   - level 3 = Specific high-yield disease, syndrome, pathway, or drug topic (e.g. "Glycolysis", "Wolff-Parkinson-White Syndrome", "Nephrotic Syndrome").
+4. NEVER over-index a level 3 topic across unrelated pages: level 3 topics must span ONLY the 1–2 pages where that topic actually appears (startPage == endPage or startPage + 1).
+5. Fix OCR typos, missing spaces, and messy casing (e.g. "CARdIOvASCUlAR—PHARMACOIOGY" -> "Cardiovascular — Pharmacology", "INPublic Health" -> "Public Health Sciences").
+6. Drop front-matter junk, quotes, table headers, and duplicate entries. Keep every section sorted by startPage ascending, then level ascending.`;
+
+export async function suggestPdfOutlineFix(
+  docName: string,
+  pageCount: number,
+  currentOutline: readonly import("../types").PdfOutlineNode[],
+  pages: readonly import("../types").PdfPageText[],
+  signal?: AbortSignal,
+): Promise<AiOutlineSuggestion> {
+  const { buildBookOutlineDigestForAi, normalizeAiOutlineSections } = await import("../pdf/pdfOutline");
+  const digest = buildBookOutlineDigestForAi(docName, pageCount, currentOutline, pages);
+  const out = await callJson<{
+    summary?: string;
+    sections?: { title?: string; level?: number; startPage?: number; endPage?: number }[];
+  }>(helperAiConfig(), {
+    system: OUTLINE_FIX_SYSTEM,
+    prompt: `Clean up, properly nest, fix typos, remove over-indexed entries, and add any missing subchapters visible in the chapter opener excerpts below.\n\n${digest}\n\nReturn JSON only.`,
+    maxTokens: 8192,
+    thinkingBudget: 1024,
+    reasoningEffort: "low",
+    timeoutMs: 120_000,
+    signal,
+  });
+  const nodes = normalizeAiOutlineSections(out.sections ?? [], 1, pageCount);
+  if (!nodes.length) {
+    throw new Error("AI did not return any valid sections. Try enriching an individual chapter instead.");
+  }
+  return {
+    summary: String(out.summary ?? `Organized ${nodes.length} sections cleanly.`),
+    nodes,
+  };
+}
+
+export async function suggestChapterOutlineEnrich(
+  docName: string,
+  pageCount: number,
+  chapter: import("../types").PdfOutlineNode,
+  currentOutline: readonly import("../types").PdfOutlineNode[],
+  pages: readonly import("../types").PdfPageText[],
+  signal?: AbortSignal,
+): Promise<AiOutlineSuggestion> {
+  const { buildChapterDigestForAi, mergeAiChapterOutline, normalizeAiOutlineSections } = await import("../pdf/pdfOutline");
+  const digest = buildChapterDigestForAi(docName, chapter, currentOutline, pages);
+  const out = await callJson<{
+    summary?: string;
+    sections?: { title?: string; level?: number; startPage?: number; endPage?: number }[];
+  }>(helperAiConfig(), {
+    system: OUTLINE_FIX_SYSTEM,
+    prompt: `Build a complete, accurate index for THIS SINGLE CHAPTER ONLY (PDF pp. ${chapter.startPage}–${chapter.endPage}).
+Include:
+- 1 level-1 entry for the chapter itself (pp. ${chapter.startPage}–${chapter.endPage})
+- All level-2 subchapters with exact startPage..endPage spans
+- High-yield level-3 subtopics/diseases/pathways anchored to their exact PDF page (startPage == endPage or startPage + 1, NEVER stretching across unrelated pages).
+
+${digest}
+
+Return JSON only.`,
+    maxTokens: 8192,
+    thinkingBudget: 1024,
+    reasoningEffort: "low",
+    timeoutMs: 120_000,
+    signal,
+  });
+  const aiChapterNodes = normalizeAiOutlineSections(out.sections ?? [], chapter.startPage, chapter.endPage);
+  if (!aiChapterNodes.length) {
+    throw new Error(`AI could not extract subtopics for "${chapter.title}". Make sure the chapter pages are indexed first.`);
+  }
+  const merged = mergeAiChapterOutline(currentOutline, chapter, aiChapterNodes, pageCount);
+  return {
+    summary: String(out.summary ?? `Enriched "${chapter.title}" with ${aiChapterNodes.length} structured sections & subtopics.`),
+    nodes: merged,
+  };
+}
+
