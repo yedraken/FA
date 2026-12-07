@@ -307,4 +307,25 @@ describe("PDF Chapter / Subchapter / Topic Outline Indexing (v2 Real-Textbook St
     const multi = searchPdfOutline(outline, "heart failure");
     assert.equal(multi[0]?.title, "Heart Failure Management");
   });
+
+  it("classifies Reference Books vs Imported QBank PDFs accurately (by override, linked imported questions, or filename)", async () => {
+    const { inferPdfCategory } = await import("../src/lib/pdf/pdfLibrary");
+
+    assert.equal(inferPdfCategory({ id: "d1", name: "FA2026.pdf" }), "reference");
+    assert.equal(
+      inferPdfCategory({
+        id: "d2",
+        name: "Tao le & Vikas Bhushan - First Aid for the USMLE Step 2 CK (2022) - libgen.li.pdf",
+      }),
+      "reference",
+    );
+    assert.equal(inferPdfCategory({ id: "d3", name: "UW 2024 - Biochemistry.pdf" }), "qbank");
+    assert.equal(inferPdfCategory({ id: "d4", name: "NBME Form 31.pdf" }), "qbank");
+    assert.equal(inferPdfCategory({ id: "d5", name: "MSRA CPS Practice Paper.pdf" }), "qbank");
+    // Generic filename still detected as QBank if imported questions reference its docId
+    assert.equal(inferPdfCategory({ id: "d6", name: "Cardio Practice Set.pdf" }, new Set(["d6"])), "qbank");
+    // Explicit manual override wins
+    assert.equal(inferPdfCategory({ id: "d3", name: "UW 2024 - Biochemistry.pdf", category: "reference" }), "reference");
+    assert.equal(inferPdfCategory({ id: "d1", name: "FA2026.pdf", category: "qbank" }), "qbank");
+  });
 });

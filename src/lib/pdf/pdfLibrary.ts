@@ -404,6 +404,43 @@ export async function listDocsFull(): Promise<PdfDoc[]> {
   return (await getAll("pdfDocs")).sort((a, b) => b.addedAt - a.addedAt);
 }
 
+const QBANK_NAME_RE =
+  /(?:^|[\s._\-([/])(uw|uworld|nbme|cms|amboss|free\s*120|msra|passmed|passmedicine|quesmed|qbank|q-bank|self[- ]?assessment|practice\s+exam|practice\s+test|shelf|usmlerx|kaplan\s+q)(?:$|[\s._\-)\]/0-9])/i;
+
+/** Infers whether a PDF is a Reference Book/Notes or an Imported QBank/Exam PDF. */
+export function inferPdfCategory(
+  doc: Pick<PdfDoc, "id" | "name" | "category">,
+  importedQbankDocIds?: ReadonlySet<string>,
+): "reference" | "qbank" {
+  if (doc.category === "qbank" || doc.category === "reference") return doc.category;
+  if (importedQbankDocIds?.has(doc.id)) return "qbank";
+  if (QBANK_NAME_RE.test(doc.name)) return "qbank";
+  return "reference";
+}
+
+/** Updates a stored PDF's category (`reference` or `qbank`) in IndexedDB. */
+export async function setPdfCategory(docId: string, category: "reference" | "qbank"): Promise<void> {
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc || doc.category === category) return;
+  await putOne("pdfDocs", { ...doc, category });
+}
+
+/** Returns the set of PDF docIds that have at least one imported QBank question linked to them. */
+export async function loadImportedQbankPdfIds(): Promise<Set<string>> {
+  try {
+    const qs = await getAll("questions");
+    const ids = new Set<string>();
+    for (const q of qs) {
+      if (q.origin === "imported" && q.sourceFact?.ref?.docId) {
+        ids.add(q.sourceFact.ref.docId);
+      }
+    }
+    return ids;
+  } catch {
+    return new Set();
+  }
+}
+
 // ---------- Hand-off to the Create studio ----------
 
 const SELECTION_KEY = "fa-qbank:pdf-selection";

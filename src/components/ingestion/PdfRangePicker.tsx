@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { PdfDocChooser } from "@/components/pdf/PdfDocChooser";
 import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
 import { PdfDropzone } from "@/components/pdf/PdfDropzone";
 import { input } from "@/components/ui/buttons";
@@ -120,25 +121,18 @@ export function PdfRangePicker({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <label className="min-w-64 flex-1 text-sm">
+        <div className="min-w-0 flex-1 text-sm sm:min-w-64">
           <span className="mb-1 block font-medium">PDF</span>
-          <select
-            className={input}
-            value={value.docId ?? ""}
-            onChange={(e) => {
-              const nextId = e.target.value || null;
+          <PdfDocChooser
+            docs={docs}
+            value={value.docId}
+            onDocsChanged={() => void refreshDocs()}
+            onChange={(nextId) => {
               const nextDoc = docs.find((d) => d.id === nextId);
               onChange({ docId: nextId, pages: nextDoc ? defaultPagesFor(nextDoc.pageCount) : [], vision: value.vision });
             }}
-          >
-            <option value="">Choose a PDF from your library…</option>
-            {docs.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name} — {d.pageCount} pages{d.indexedPages < d.pageCount ? ` (indexing ${d.indexedPages}/${d.pageCount})` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
+          />
+        </div>
         <Link href={value.docId ? `/pdf/?doc=${value.docId}` : "/pdf/"} prefetch={false} className="pb-2 text-sm font-medium text-app-accent hover:underline">
           Search &amp; browse pages →
         </Link>

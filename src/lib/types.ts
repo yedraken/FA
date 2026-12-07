@@ -494,6 +494,8 @@ export interface PdfOutlineNode {
   source: "bookmark" | "inferred" | "ai";
 }
 
+export type PdfCategory = "reference" | "qbank";
+
 export interface PdfDoc {
   id: string;
   name: string;
@@ -506,6 +508,8 @@ export interface PdfDoc {
   textEngine?: "xberg" | "pdfjs";
   /** Printed page number = PDF page index + offset (First Aid front matter) */
   pageOffset: number;
+  /** Reference textbook/notes vs imported QBank/exam PDF (auto-inferred if omitted) */
+  category?: PdfCategory;
   /** Extracted chapter / subchapter / topic outline (from PDF bookmarks, inferred headings, or AI cleanup) */
   outline?: PdfOutlineNode[];
   /** Schema/algorithm version of the stored outline so older flat outlines auto-upgrade once */

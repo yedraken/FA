@@ -82,7 +82,7 @@ import {
 } from "@/lib/jobs/jobStore";
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
 import { defaultBlindedCaption, listMedia, newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
-import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
+import { getPageTexts, getPdfDoc, setPdfCategory, takeSelection } from "@/lib/pdf/pdfLibrary";
 import {
   extractPdfPageImages,
   filterExtractedPdfImages,
@@ -1118,6 +1118,10 @@ export default function ImportPage() {
         out.push({ id: blockId, title: g.title });
         allQs.push(...questions);
       }
+      const importedPdfId = pdfSourceRef?.docId ?? (tab === "pdf" ? pick.docId : null);
+      if (importedPdfId) {
+        await setPdfCategory(importedPdfId, "qbank").catch(() => undefined);
+      }
       setSaved({ blocks: out, reservoirCount });
       if (doTag && hasKey()) {
         setBusy(`Tagging systems & topics with AI (0/${allQs.length})…`);
@@ -1978,6 +1982,18 @@ export default function ImportPage() {
                       {" · "}
                       <Link href="/media/" prefetch={false} className="font-medium text-app-good underline">
                         +{saved.reservoirCount} figure(s) in Media Reservoir
+                      </Link>
+                    </>
+                  )}
+                  {(pdfSourceRef?.docId || (tab === "pdf" && pick.docId)) && (
+                    <>
+                      {" · "}
+                      <Link
+                        href={`/pdf/?doc=${encodeURIComponent((pdfSourceRef?.docId ?? pick.docId)!)}`}
+                        prefetch={false}
+                        className="font-medium text-app-accent underline"
+                      >
+                        📄 Open QBank PDF
                       </Link>
                     </>
                   )}

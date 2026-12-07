@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { PdfDocChooser } from "@/components/pdf/PdfDocChooser";
 import { PdfDropzone } from "@/components/pdf/PdfDropzone";
 import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
 import { PdfStudyDrawer } from "@/components/pdf/PdfStudyDrawer";
@@ -441,22 +442,19 @@ export default function PdfLibraryPage() {
           <h1 className="text-2xl font-semibold tracking-tight">PDF study workspace</h1>
           <p className="mt-1 text-sm text-app-muted">Browse chapters &amp; topics, understand pages with the Socratic Tutor, take page-linked notes &amp; flashcards, and send sections straight to the question generator.</p>
         </div>
-        {docs.length > 1 && (
-          <select
-            className={`${inputBase} w-auto`}
-            value={docId ?? ""}
-            onChange={(e) => {
-              setDocId(e.target.value);
+        {docs.length > 0 && (
+          <PdfDocChooser
+            docs={docs}
+            value={docId}
+            align="left"
+            className="w-full max-w-md sm:w-80"
+            onDocsChanged={() => void refresh()}
+            onChange={(nextId) => {
+              setDocId(nextId);
               setPage(1);
               setOriginHint(null);
             }}
-          >
-            {docs.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </select>
+          />
         )}
       </div>
 

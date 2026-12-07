@@ -320,6 +320,9 @@ export default function LibraryPage() {
               const s = smap.get(b.id);
               const sc = blockScore(b, s, qmap);
               const stateLabel = !s ? "Not started" : s.status === "completed" ? `Completed · ${sc.correct}/${b.questionIds.length} (${Math.round((sc.correct / Math.max(1, b.questionIds.length)) * 100)}%)` : `In progress · ${Object.values(s.items).filter((i) => i.selected).length}/${b.questionIds.length} answered`;
+              const firstPdfRef = b.questionIds
+                .map((id) => qmap.get(id)?.sourceFact?.ref)
+                .find((r) => !!r?.docId);
               return (
                 <li key={b.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
                   <div className="min-w-0 flex-1">
@@ -336,6 +339,16 @@ export default function LibraryPage() {
                   <Link href={`/exam/?id=${b.id}`} prefetch={false} className={btn.primary}>
                     {!s ? "Start" : s.status === "completed" ? "Review" : "Resume"}
                   </Link>
+                  {firstPdfRef?.docId && (
+                    <Link
+                      href={`/pdf/?doc=${encodeURIComponent(firstPdfRef.docId)}${firstPdfRef.pdfPage ? `&page=${firstPdfRef.pdfPage}` : ""}`}
+                      prefetch={false}
+                      className={btn.secondary}
+                      title={`Open source PDF${firstPdfRef.docName ? ` (${firstPdfRef.docName})` : ""}`}
+                    >
+                      📄 View PDF
+                    </Link>
+                  )}
                   {s?.status === "completed" && (
                     <Link href={`/report/?id=${b.id}`} prefetch={false} className={btn.ghost}>
                       Report
