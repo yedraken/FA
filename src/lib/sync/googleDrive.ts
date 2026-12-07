@@ -50,7 +50,43 @@ export interface DriveSyncState {
   cloudPdfs: CloudPdfItem[];
 }
 
-// ---------- Google Identity Services (GIS) Browser OAuth ----------
+// ---------- Google OAuth 2.0 (Electron System Browser Loopback+PKCE & Web GIS) ----------
+
+export type OAuthEnvironment = "electron_desktop" | "web_browser" | "android_webview" | "unsupported_origin";
+
+interface NativeGoogleOAuthBridge {
+  googleOAuthStart?: (opts: {
+    clientId: string;
+    clientSecret?: string;
+    scope?: string;
+    prompt?: string;
+  }) => Promise<{ accessToken: string; refreshToken?: string; expiresAt: number }>;
+  googleOAuthRefresh?: (opts: {
+    clientId: string;
+    clientSecret?: string;
+    refreshToken: string;
+  }) => Promise<{ accessToken: string; refreshToken?: string; expiresAt: number }>;
+}
+
+function getNativeOAuthBridge(): NativeGoogleOAuthBridge | undefined {
+  const g = globalThis as { faNative?: NativeGoogleOAuthBridge };
+  return g.faNative?.googleOAuthStart ? g.faNative : undefined;
+}
+
+export function detectOAuthEnvironment(
+  win: { location?: { protocol?: string; origin?: string }; navigator?: { userAgent?: string }; Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } } | undefined =
+    typeof window !== "undefined" ? (window as unknown as { location?: { protocol?: string; origin?: string }; navigator?: { userAgent?: string }; Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }) : undefined,
+): OAuthEnvironment {
+  if (getNativeOAuthBridge()) return "electron_desktop";
+  if (!win) return "unsupported_origin";
+  const cap = win.Capacitor;
+  if (cap?.isNativePlatform?.() && cap?.getPlatform?.() === "android") return "android_webview";
+  const ua = win.navigator?.userAgent || "";
+  if (/;\s*wv\)/i.test(ua) && /Android/i.test(ua)) return "android_webview";
+  const proto = win.location?.protocol || "";
+  if (proto === "http:" || proto === "https:") return "web_browser";
+  return "unsupported_origin";
+}
 
 interface GisTokenResponse {
   access_token?: string;
@@ -107,8 +143,48 @@ export function loadGisScript(): Promise<void> {
 export async function requestDriveAccessToken(
   clientId: string,
   prompt: "" | "consent" | "select_account" = "select_account",
-): Promise<{ accessToken: string; expiresAt: number }> {
+  opts?: { clientSecret?: string; refreshToken?: string; forceInteractive?: boolean },
+): Promise<{ accessToken: string; refreshToken?: string; expiresAt: number }> {
   const cid = clientId.trim();
+  const env = detectOAuthEnvironment();
+
+  if (env === "electron_desktop") {
+    const bridge = getNativeOAuthBridge()!;
+    if (!cid) {
+      throw new Error("Enter your Google OAuth Desktop Client ID first (see the 2-minute Desktop setup steps).");
+    }
+    // Try silent refresh first if we already have a refresh token and user isn't forcing account switch
+    if (opts?.refreshToken && !opts?.forceInteractive && bridge.googleOAuthRefresh) {
+      try {
+        return await bridge.googleOAuthRefresh({
+          clientId: cid,
+          clientSecret: opts.clientSecret,
+          refreshToken: opts.refreshToken,
+        });
+      } catch {
+        // Refresh token expired/revoked — fall through to fresh system-browser login
+      }
+    }
+    return bridge.googleOAuthStart!({
+      clientId: cid,
+      clientSecret: opts?.clientSecret,
+      scope: DRIVE_SCOPE,
+      prompt: prompt === "select_account" ? "select_account consent" : prompt || "consent",
+    });
+  }
+
+  if (env === "android_webview") {
+    throw new Error(
+      "Google blocks OAuth sign-in inside Android WebViews (Error 400 / disallowed_useragent). Use Simple File / Folder Sync above with Google Drive, OneDrive, or Syncthing instead — no OAuth needed!",
+    );
+  }
+
+  if (env === "unsupported_origin") {
+    throw new Error(
+      `Google OAuth popups cannot run from "${typeof window !== "undefined" ? window.location.origin : "this origin"}" (Google secure-response-handling policy). Use Simple File / Folder Sync above, or open MQB in Electron Desktop / a standard http(s) browser.`,
+    );
+  }
+
   if (!cid) throw new Error("Enter your Google OAuth Web Client ID first.");
   await loadGisScript();
   const oauth2 = (window as GisWindow).google?.accounts?.oauth2;

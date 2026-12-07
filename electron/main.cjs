@@ -1,12 +1,14 @@
 // Windows desktop shell. Serves the static export from /out over a private app:// scheme
 // (so IndexedDB, absolute /_next paths and client routing all work) and performs AI HTTP calls
 // in the main process, which avoids browser CORS limits for every provider.
-const { app, BrowserWindow, protocol, net, ipcMain, shell, Menu } = require("electron");
+const { app, BrowserWindow, protocol, net, ipcMain, shell, Menu, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const { resolveAppFile } = require("./resolveAppFile.cjs");
 const xbergBridge = require("./xbergBridge.cjs");
 const windowsOcr = require("./windowsOcr.cjs");
+const googleOAuth = require("./googleOAuth.cjs");
+const fileSyncBridge = require("./fileSyncBridge.cjs");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -145,6 +147,34 @@ app.whenReady().then(() => {
 
   ipcMain.handle("fa:ocr-status", async () => windowsOcr.getStatus());
   ipcMain.handle("fa:ocr-images", async (_event, req) => windowsOcr.recognize(req || {}));
+
+  ipcMain.handle("fa:google-oauth-start", async (_event, opts) => {
+    return googleOAuth.startDesktopOAuth(opts || {}, {
+      openExternal: (url) => shell.openExternal(url),
+      fetch: net.fetch,
+    });
+  });
+
+  ipcMain.handle("fa:google-oauth-refresh", async (_event, opts) => {
+    return googleOAuth.refreshDesktopToken(opts || {}, { fetch: net.fetch });
+  });
+
+  ipcMain.handle("fa:file-sync-pick", async (event, req) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return fileSyncBridge.pickSyncTarget(dialog, win, req?.kind || "file");
+  });
+
+  ipcMain.handle("fa:file-sync-stat", async (_event, target) => {
+    return fileSyncBridge.statSyncTarget(target || {});
+  });
+
+  ipcMain.handle("fa:file-sync-read", async (_event, target) => {
+    return fileSyncBridge.readSyncTarget(target || {});
+  });
+
+  ipcMain.handle("fa:file-sync-write", async (_event, req) => {
+    return fileSyncBridge.writeSyncTargetAtomic(req || {});
+  });
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([

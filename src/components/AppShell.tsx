@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiKeyModal } from "@/components/settings/ApiKeyModal";
+import { FileSyncWatcher } from "@/components/sync/FileSyncWatcher";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { PROVIDER_LABELS } from "@/lib/ai/providers";
 import { getAll } from "@/lib/db/qbankDb";
@@ -235,6 +236,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <>
         {children}
         <ApiKeyModal open={open} onClose={() => setOpen(false)} />
+        <FileSyncWatcher />
       </>
     );
   }
@@ -532,6 +534,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <ApiKeyModal open={open} onClose={() => setOpen(false)} />
+      <FileSyncWatcher />
     </div>
   );
 }

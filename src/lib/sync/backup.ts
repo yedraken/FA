@@ -56,8 +56,31 @@ export interface StudySnapshot {
   pdfManifest: PdfManifestEntry[];
 }
 
+export interface FileSyncPrefs {
+  mode: "file" | "folder";
+  /** Full filesystem path on Electron desktop, or persistent SAF URI on native Android */
+  targetPath?: string;
+  /** Human-readable file or folder name shown in UI */
+  targetName?: string;
+  /** Whether background auto-sync is enabled */
+  autoSync: boolean;
+  /** Desktop stat-poll interval in seconds (0 = manual / focus only; Android always avoids aggressive polling) */
+  pollSeconds: 0 | 15 | 30 | 60;
+  /** Auto-sync when app window/tab regains focus */
+  syncOnFocus: boolean;
+  lastSyncAt?: number;
+  lastSavedAt?: number;
+  lastChecksum?: string;
+  lastMtimeMs?: number;
+  lastSummary?: string;
+}
+
 export interface SyncPrefs {
   googleClientId: string;
+  /** Required by Google for Desktop app OAuth Client IDs (loopback + PKCE flow) */
+  googleClientSecret?: string;
+  /** Refresh token returned by Google Desktop OAuth for silent reconnection */
+  googleRefreshToken?: string;
   /** Sync Media Reservoir images & graphs with study core (default true; can disable on tiny phones) */
   includeMediaInCore: boolean;
   /** Explicit opt-in list of PDF doc IDs allowed to sync to Google Drive (default empty: NO PDFs synced) */
@@ -65,6 +88,8 @@ export interface SyncPrefs {
   lastSyncAt?: number;
   lastSyncAccount?: string;
   lastSyncSummary?: string;
+  /** Simple zero-OAuth File / Folder Sync (OneDrive, Google Drive for Desktop, Dropbox, Syncthing) */
+  fileSync?: FileSyncPrefs;
 }
 
 export const DEFAULT_SYNC_PREFS: SyncPrefs = {
@@ -78,13 +103,34 @@ export function loadSyncPrefs(): SyncPrefs {
     const raw = localStorage.getItem(SYNC_PREFS_KEY);
     if (!raw) return { ...DEFAULT_SYNC_PREFS };
     const parsed = JSON.parse(raw) as Partial<SyncPrefs>;
+    const rawFs = parsed.fileSync;
+    const poll = rawFs?.pollSeconds;
+    const fileSync: FileSyncPrefs | undefined =
+      rawFs && (rawFs.mode === "file" || rawFs.mode === "folder")
+        ? {
+            mode: rawFs.mode,
+            targetPath: typeof rawFs.targetPath === "string" ? rawFs.targetPath : undefined,
+            targetName: typeof rawFs.targetName === "string" ? rawFs.targetName : undefined,
+            autoSync: rawFs.autoSync === true,
+            pollSeconds: poll === 0 || poll === 15 || poll === 30 || poll === 60 ? poll : 30,
+            syncOnFocus: rawFs.syncOnFocus !== false,
+            lastSyncAt: typeof rawFs.lastSyncAt === "number" ? rawFs.lastSyncAt : undefined,
+            lastSavedAt: typeof rawFs.lastSavedAt === "number" ? rawFs.lastSavedAt : undefined,
+            lastChecksum: typeof rawFs.lastChecksum === "string" ? rawFs.lastChecksum : undefined,
+            lastMtimeMs: typeof rawFs.lastMtimeMs === "number" ? rawFs.lastMtimeMs : undefined,
+            lastSummary: typeof rawFs.lastSummary === "string" ? rawFs.lastSummary : undefined,
+          }
+        : undefined;
     return {
       googleClientId: typeof parsed.googleClientId === "string" ? parsed.googleClientId : DEFAULT_SYNC_PREFS.googleClientId,
+      googleClientSecret: typeof parsed.googleClientSecret === "string" ? parsed.googleClientSecret : undefined,
+      googleRefreshToken: typeof parsed.googleRefreshToken === "string" ? parsed.googleRefreshToken : undefined,
       includeMediaInCore: parsed.includeMediaInCore !== false,
       syncedPdfIds: Array.isArray(parsed.syncedPdfIds) ? Array.from(new Set(parsed.syncedPdfIds.map(String))) : [],
       lastSyncAt: typeof parsed.lastSyncAt === "number" ? parsed.lastSyncAt : undefined,
       lastSyncAccount: typeof parsed.lastSyncAccount === "string" ? parsed.lastSyncAccount : undefined,
       lastSyncSummary: typeof parsed.lastSyncSummary === "string" ? parsed.lastSyncSummary : undefined,
+      fileSync,
     };
   } catch {
     return { ...DEFAULT_SYNC_PREFS };

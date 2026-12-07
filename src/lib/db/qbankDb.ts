@@ -166,6 +166,13 @@ export async function deleteOne(store: StoreName, key: string): Promise<void> {
   });
 }
 
+export async function deleteMany(store: StoreName, keys: string[]): Promise<void> {
+  if (!keys.length) return;
+  await tx(store, "readwrite", (os) => {
+    for (const k of keys) os.delete(k);
+  });
+}
+
 export async function getByIndex<S extends "questions" | "pdfPages" | "reviewLogs" | "notes" | "media" | "wardEncounters" | "ddxSchemas" | "clinicalChains">(
   store: S,
   index: string,

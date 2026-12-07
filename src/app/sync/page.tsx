@@ -25,6 +25,7 @@ import {
 } from "@/lib/sync/backup";
 import {
   deleteDriveFile,
+  detectOAuthEnvironment,
   downloadCloudPdfToDevice,
   fetchDriveUser,
   inspectDriveSyncState,
@@ -34,7 +35,9 @@ import {
   type CloudPdfItem,
   type DriveSyncState,
   type DriveUser,
+  type OAuthEnvironment,
 } from "@/lib/sync/googleDrive";
+import { SimpleFileSyncCard } from "@/components/sync/SimpleFileSyncCard";
 import type { PdfDoc } from "@/lib/types";
 
 type DocMeta = Omit<PdfDoc, "blob">;
@@ -53,6 +56,8 @@ export default function SyncPage() {
   const [storage, setStorage] = useState<StorageBreakdown | null>(null);
   const [localPdfs, setLocalPdfs] = useState<DocMeta[]>([]);
   const [originUrl, setOriginUrl] = useState("http://localhost:3000");
+  const [oauthEnv, setOauthEnv] = useState<OAuthEnvironment>("web_browser");
+  const [showSecret, setShowSecret] = useState(false);
 
   // Google Drive live session state (access token kept in memory only, never persisted)
   const [token, setToken] = useState<string | null>(null);
@@ -87,7 +92,10 @@ export default function SyncPage() {
 
   useEffect(() => {
     setPrefs(loadSyncPrefs());
-    if (typeof window !== "undefined") setOriginUrl(window.location.origin);
+    if (typeof window !== "undefined") {
+      setOriginUrl(window.location.origin);
+      setOauthEnv(detectOAuthEnvironment());
+    }
     void refreshLocal();
   }, [refreshLocal]);
 
@@ -174,27 +182,45 @@ export default function SyncPage() {
     }
   };
 
-  const connectGoogleDrive = async () => {
+  const connectGoogleDrive = async (forceInteractive = false) => {
     setErr(null);
     setMsg(null);
     if (!prefs.googleClientId.trim()) {
-      setErr("Paste your Google OAuth Web Client ID below (see the 2-minute setup steps) to link Google Drive.");
+      setErr(
+        oauthEnv === "electron_desktop"
+          ? "Paste your Google OAuth Desktop Client ID (and Client Secret) below — see the 2-minute Desktop setup steps."
+          : "Paste your Google OAuth Web Client ID below (see the 2-minute setup steps) to link Google Drive.",
+      );
       return;
     }
-    setBusy("Opening Google Sign-In…");
+    setBusy(
+      oauthEnv === "electron_desktop"
+        ? prefs.googleRefreshToken && !forceInteractive
+          ? "Reconnecting to Google Drive…"
+          : "Opening Google Sign-In in your system browser…"
+        : "Opening Google Sign-In…",
+    );
     try {
-      const { accessToken } = await requestDriveAccessToken(prefs.googleClientId.trim(), "select_account");
-      await finishConnect(accessToken);
+      const res = await requestDriveAccessToken(prefs.googleClientId.trim(), "select_account", {
+        clientSecret: prefs.googleClientSecret?.trim(),
+        refreshToken: prefs.googleRefreshToken,
+        forceInteractive,
+      });
+      if (res.refreshToken && res.refreshToken !== prefs.googleRefreshToken) {
+        updatePrefs({ googleRefreshToken: res.refreshToken });
+      }
+      await finishConnect(res.accessToken);
     } catch (e) {
       setErr((e as Error).message);
       setBusy(null);
     }
   };
 
-  const disconnectDrive = () => {
+  const disconnectDrive = (forgetRefresh = false) => {
     setToken(null);
     setDriveUser(null);
     setDriveState(null);
+    if (forgetRefresh) updatePrefs({ googleRefreshToken: undefined });
     setMsg("Disconnected from Google Drive (local data untouched).");
   };
 
@@ -441,7 +467,7 @@ export default function SyncPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Backup &amp; Cloud Sync</h1>
           <p className="mt-1 text-sm text-app-muted">
-            Keep your questions, progress, flashcards, notes, and Media Reservoir in sync across laptop &amp; phone via Google Drive — while choosing exactly which PDFs (if any) use storage on each device.
+            Keep your questions, progress, flashcards, notes, Ward cases, and Media Reservoir in sync across laptop &amp; phone — using either zero-setup <strong>Simple File / Folder Sync</strong> (OneDrive, Google Drive, Dropbox, Syncthing) or direct <strong>Google Drive API Sync</strong>.
           </p>
         </div>
         <Link href="/library/" prefetch={false} className={btn.secondary}>
@@ -487,78 +513,209 @@ export default function SyncPage() {
             </div>
           </div>
         </div>
+
+        <label className="mt-4 flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/40 px-3 py-2.5 text-sm">
+          <input
+            type="checkbox"
+            checked={prefs.includeMediaInCore}
+            onChange={(e) => updatePrefs({ includeMediaInCore: e.target.checked })}
+            className="mt-0.5"
+          />
+          <span>
+            <span className="font-medium">Include Media Reservoir images in sync</span>
+            <span className="mt-0.5 block text-xs text-app-muted">
+              Keep this ON to sync cropped diagrams, pathology images, and saved graphs. Turn OFF on ultra-low-storage phones to sync questions, answers, notes, and vector graphs only (remote Reservoir images stay preserved).
+            </span>
+          </span>
+        </label>
       </section>
 
-      {/* 2. Google Drive Sync */}
+      {/* 2. Simple File / Folder Sync (Zero OAuth — Recommended) */}
+      <SimpleFileSyncCard
+        prefs={prefs}
+        onPrefsChanged={setPrefs}
+        onDataChanged={refreshLocal}
+        onBanner={(kind, text) => {
+          if (kind === "msg") {
+            setErr(null);
+            setMsg(text);
+          } else {
+            setMsg(null);
+            setErr(text);
+          }
+        }}
+      />
+
+      {/* 3. Direct Google Drive API Sync (Optional — for selective cloud PDFs) */}
       <section className={`${card} space-y-4 p-5`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold">Google Drive Sync</h2>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold">Google Drive API Sync</h2>
+              <span className="rounded-full bg-app-bg px-2.5 py-0.5 text-[11px] font-medium text-app-muted">
+                {oauthEnv === "electron_desktop"
+                  ? "Desktop Loopback + PKCE"
+                  : oauthEnv === "android_webview"
+                    ? "Use Simple File Sync on Android"
+                    : "Browser OAuth (GIS)"}
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-app-muted">
-              Stores a single lightweight <code className="rounded bg-app-bg px-1 py-0.5">usmle-studio-core.json</code> inside your own{" "}
-              <strong>USMLE Studio Sync</strong> folder using least-privilege <code className="rounded bg-app-bg px-1 py-0.5">drive.file</code> access (this app can never read your other Google Drive files).
+              Optional direct API sync for selective cloud PDF uploads. Stores <code className="rounded bg-app-bg px-1 py-0.5">usmle-studio-core.json</code> inside your own{" "}
+              <strong>USMLE Studio Sync</strong> folder using least-privilege <code className="rounded bg-app-bg px-1 py-0.5">drive.file</code> access.
             </p>
           </div>
           {driveUser ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-app-good-soft px-3 py-1 text-xs font-semibold text-app-good">
+            <span className="inline-flex self-start items-center gap-1.5 rounded-full bg-app-good-soft px-3 py-1 text-xs font-semibold text-app-good sm:shrink-0">
               ● Connected: {driveUser.emailAddress || driveUser.displayName}
             </span>
           ) : (
-            <span className="rounded-full bg-app-bg px-3 py-1 text-xs text-app-muted">Not connected</span>
+            <span className="self-start rounded-full bg-app-bg px-3 py-1 text-xs text-app-muted sm:shrink-0">Not connected</span>
           )}
         </div>
 
         {!token ? (
           <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-4">
-            <label className="block text-sm">
-              <span className="mb-1 block font-medium">Google OAuth Web Client ID</span>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  className={`${input} min-w-[260px] flex-1 font-mono text-xs`}
-                  value={prefs.googleClientId}
-                  onChange={(e) => updatePrefs({ googleClientId: e.target.value.trim() })}
-                  placeholder="1234567890-abcdefg.apps.googleusercontent.com"
-                  spellCheck={false}
-                />
-                <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void connectGoogleDrive()}>
-                  Connect Google Drive
-                </button>
+            {oauthEnv === "android_webview" && (
+              <div className="rounded-lg border border-app-amber/40 bg-app-amber-soft/60 p-3 text-xs leading-relaxed text-app-text">
+                <strong>Android note:</strong> Google&apos;s OAuth security policy blocks direct sign-in popups inside Android WebViews (<code>Error 400: invalid_request</code>). Use <strong>Simple File / Folder Sync</strong> above with your Google Drive, OneDrive, or Syncthing app instead — no OAuth needed!
               </div>
-            </label>
+            )}
+
+            <div className="space-y-2.5">
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">
+                  {oauthEnv === "electron_desktop" ? "Google OAuth Desktop Client ID" : "Google OAuth Web Client ID"}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    className={`${input} min-w-0 w-full sm:flex-1 font-mono text-xs`}
+                    value={prefs.googleClientId}
+                    onChange={(e) => updatePrefs({ googleClientId: e.target.value.trim() })}
+                    placeholder="1234567890-abcdefg.apps.googleusercontent.com"
+                    spellCheck={false}
+                  />
+                  {oauthEnv !== "electron_desktop" && (
+                    <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void connectGoogleDrive()}>
+                      Connect Google Drive
+                    </button>
+                  )}
+                </div>
+              </label>
+
+              {oauthEnv === "electron_desktop" && (
+                <>
+                  <label className="block text-sm">
+                    <span className="mb-1 flex items-center justify-between gap-2 font-medium">
+                      <span>Desktop Client Secret</span>
+                      <button
+                        type="button"
+                        className="text-xs font-normal text-app-accent hover:underline"
+                        onClick={() => setShowSecret((v) => !v)}
+                      >
+                        {showSecret ? "Hide" : "Show"}
+                      </button>
+                    </span>
+                    <input
+                      type={showSecret ? "text" : "password"}
+                      className={`${input} min-w-0 w-full font-mono text-xs`}
+                      value={prefs.googleClientSecret ?? ""}
+                      onChange={(e) => updatePrefs({ googleClientSecret: e.target.value.trim() })}
+                      placeholder="GOCSPX-… (required by Google for Desktop app Client IDs)"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      className={btn.primary}
+                      disabled={!!busy}
+                      onClick={() => void connectGoogleDrive(false)}
+                    >
+                      {prefs.googleRefreshToken ? "Reconnect Google Drive" : "Connect Google Drive (Opens System Browser)"}
+                    </button>
+                    {prefs.googleRefreshToken && (
+                      <button
+                        type="button"
+                        className={btn.secondary}
+                        disabled={!!busy}
+                        onClick={() => void connectGoogleDrive(true)}
+                      >
+                        Switch Google Account
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
 
             <details className="text-xs text-app-muted">
-              <summary className="cursor-pointer font-medium text-app-text">How to create your free Google OAuth Client ID (takes ~2 min)</summary>
-              <ol className="mt-2 list-decimal space-y-1.5 pl-5 leading-relaxed">
-                <li>
-                  Open{" "}
-                  <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer" className="text-app-accent underline">
-                    Google Cloud Console → Google Drive API
-                  </a>{" "}
-                  and click <strong>Enable</strong>.
-                </li>
-                <li>
-                  In <strong>APIs &amp; Services → OAuth consent screen</strong>, pick <em>External</em>, add your own Gmail under <strong>Test users</strong>, and save.
-                </li>
-                <li>
-                  In <strong>APIs &amp; Services → Credentials → Create Credentials → OAuth client ID</strong>, choose <strong>Web application</strong>.
-                </li>
-                <li>
-                  Under <strong>Authorized JavaScript origins</strong>, add this exact URL:{" "}
-                  <code className="rounded bg-app-surface px-1.5 py-0.5 text-app-text">{originUrl}</code>{" "}
-                  <button
-                    type="button"
-                    className="ml-1 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[11px] font-medium text-app-text hover:bg-app-bg"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(originUrl);
-                      setCopiedOrigin(true);
-                      setTimeout(() => setCopiedOrigin(false), 2000);
-                    }}
-                  >
-                    {copiedOrigin ? "Copied!" : "Copy"}
-                  </button>
-                </li>
-                <li>Copy the generated Client ID and paste it above. Your Client ID is saved locally on this device.</li>
-              </ol>
+              <summary className="cursor-pointer font-medium text-app-text">
+                {oauthEnv === "electron_desktop"
+                  ? "How to create your free Google OAuth Desktop Client ID (takes ~2 min — no redirect URIs needed!)"
+                  : "How to create your free Google OAuth Client ID (Desktop App vs Web Browser)"}
+              </summary>
+              {oauthEnv === "electron_desktop" ? (
+                <ol className="mt-2 list-decimal space-y-1.5 pl-5 leading-relaxed">
+                  <li>
+                    Open{" "}
+                    <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer" className="text-app-accent underline">
+                      Google Cloud Console → Google Drive API
+                    </a>{" "}
+                    and click <strong>Enable</strong>.
+                  </li>
+                  <li>
+                    In <strong>Google Auth Platform / OAuth consent screen → Audience</strong>, choose <em>External</em> and add your own Gmail under <strong>Test users</strong>.
+                  </li>
+                  <li>
+                    In <strong>APIs &amp; Services → Credentials → Create Credentials → OAuth client ID</strong>, choose <strong>Desktop app</strong> (much simpler — no Authorized JavaScript origins or Redirect URIs needed!).
+                  </li>
+                  <li>
+                    Copy both the <strong>Client ID</strong> and <strong>Client Secret</strong> and paste them above. MQB opens your real system browser (Chrome/Edge/Firefox) using a local <code>127.0.0.1</code> loopback + PKCE flow compliant with Google&apos;s security policy.
+                  </li>
+                </ol>
+              ) : (
+                <div className="mt-2 space-y-2.5 leading-relaxed">
+                  <ol className="list-decimal space-y-1.5 pl-5">
+                    <li>
+                      Open{" "}
+                      <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer" className="text-app-accent underline">
+                        Google Cloud Console → Google Drive API
+                      </a>{" "}
+                      and click <strong>Enable</strong>.
+                    </li>
+                    <li>
+                      In <strong>OAuth consent screen / Audience</strong>, choose <em>External</em> and add your own Gmail under <strong>Test users</strong>.
+                    </li>
+                    <li>
+                      In <strong>Credentials → Create Credentials → OAuth client ID</strong>:
+                      <ul className="mt-1 list-disc space-y-1 pl-4">
+                        <li>
+                          <strong>If using MQB in this Web Browser:</strong> choose <strong>Web application</strong> and add{" "}
+                          <code className="break-all rounded bg-app-surface px-1.5 py-0.5 text-app-text">{originUrl}</code>{" "}
+                          under <strong>Authorized JavaScript origins</strong>{" "}
+                          <button
+                            type="button"
+                            className="ml-1 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[11px] font-medium text-app-text hover:bg-app-bg"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(originUrl);
+                              setCopiedOrigin(true);
+                              setTimeout(() => setCopiedOrigin(false), 2000);
+                            }}
+                          >
+                            {copiedOrigin ? "Copied!" : "Copy"}
+                          </button>
+                          .
+                        </li>
+                        <li>
+                          <strong>If using the MQB Desktop App (Windows/Mac):</strong> choose <strong>Desktop app</strong> instead (no origins or redirect URIs needed — MQB uses your system browser + loopback PKCE!).
+                        </li>
+                      </ul>
+                    </li>
+                    <li>Paste the generated Client ID above. (Desktop app also asks for the Client Secret shown right below it.)</li>
+                  </ol>
+                </div>
+              )}
             </details>
 
             <details className="text-xs text-app-muted">
@@ -566,7 +723,7 @@ export default function SyncPage() {
               <div className="mt-2 flex flex-wrap gap-2">
                 <input
                   type="password"
-                  className={`${input} min-w-[220px] flex-1 font-mono text-xs`}
+                  className={`${input} min-w-0 w-full sm:flex-1 font-mono text-xs`}
                   placeholder="Paste ya29.… Drive access token"
                   value={manualToken}
                   onChange={(e) => setManualToken(e.target.value.trim())}
@@ -594,9 +751,14 @@ export default function SyncPage() {
               <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void runDriveSync("pull")}>
                 Pull Drive → Local
               </button>
-              <button type="button" className={btn.ghost} disabled={!!busy} onClick={disconnectDrive}>
+              <button type="button" className={btn.ghost} disabled={!!busy} onClick={() => disconnectDrive(false)}>
                 Disconnect
               </button>
+              {oauthEnv === "electron_desktop" && prefs.googleRefreshToken && (
+                <button type="button" className={btn.ghost} disabled={!!busy} onClick={() => disconnectDrive(true)}>
+                  Sign Out &amp; Forget Token
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-xs text-app-muted">
@@ -617,21 +779,6 @@ export default function SyncPage() {
             </div>
           </div>
         )}
-
-        <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/40 px-3 py-2.5 text-sm">
-          <input
-            type="checkbox"
-            checked={prefs.includeMediaInCore}
-            onChange={(e) => updatePrefs({ includeMediaInCore: e.target.checked })}
-            className="mt-0.5"
-          />
-          <span>
-            <span className="font-medium">Include Media Reservoir images in sync</span>
-            <span className="mt-0.5 block text-xs text-app-muted">
-              Keep this ON to sync cropped diagrams, pathology images, and saved graphs. Turn OFF on ultra-low-storage phones to sync questions, answers, notes, and vector graphs only (your cloud Reservoir images stay safe on Drive).
-            </span>
-          </span>
-        </label>
       </section>
 
       {/* 3. Selective PDF Sync (Opt-in Only — Phone-Friendly) */}

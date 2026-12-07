@@ -14,8 +14,8 @@
     "electron": "npm run build && electron .",
     "electron:start": "electron .",
     "dist:win": "npm run build && electron-builder --win nsis --publish never",
-    "android:init": "npm run build && npx cap add android",
-    "android:sync": "npm run build && npx cap sync android",
+    "android:init": "npm run build && npx cap add android && node scripts/setup-android-sync.mjs",
+    "android:sync": "npm run build && npx cap sync android && node scripts/setup-android-sync.mjs",
     "android:open": "npx cap open android"
   },
   "devDependencies": {
