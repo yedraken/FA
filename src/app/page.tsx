@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { openSettings } from "@/components/AppShell";
-import { btn, card } from "@/components/ui/buttons";
+import { btn, card, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { DEMO_BLOCK_ID } from "@/lib/data/demoBlock";
 import { MSRA_DEMO_BLOCK_ID, STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
-import { getAll, listPdfDocs } from "@/lib/db/qbankDb";
+import { getAll, listPdfDocs, renameBlock } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { blockScore, buildAttempts, summarize, type Attempt, type StatsSummary } from "@/lib/stats";
 import { computeDailyProgress, DEFAULT_STUDY_GOAL, loadStudyGoal, saveStudyGoal, type StudyGoalConfig } from "@/lib/studyPlan";
@@ -29,6 +29,16 @@ export default function Dashboard() {
   const [mediaCount, setMediaCount] = useState(0);
   const [goal, setGoal] = useState<StudyGoalConfig>(() => ({ ...DEFAULT_STUDY_GOAL, examDates: {} }));
   const [editingGoal, setEditingGoal] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  const saveBlockRename = async (id: string) => {
+    const updated = await renameBlock(id, renameDraft);
+    if (updated) {
+      setBlocks((prev) => prev.map((b) => (b.id === id ? updated : b)));
+    }
+    setRenamingId(null);
+  };
 
   useEffect(() => {
     setGoal(loadStudyGoal());
@@ -331,10 +341,38 @@ export default function Dashboard() {
               const s = sessions.get(b.id)!;
               const answered = Object.values(s.items).filter((i) => i.selected).length;
               const pct = Math.round((answered / Math.max(1, b.questionIds.length)) * 100);
+              const isRenaming = renamingId === `progress:${b.id}`;
               return (
                 <li key={b.id} className="flex flex-wrap items-center gap-3 px-5 py-3.5">
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{b.title}</div>
+                    {isRenaming ? (
+                      <form
+                        className="flex items-center gap-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void saveBlockRename(b.id);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          className={`${inputBase} min-w-0 flex-1 py-1 text-sm`}
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setRenamingId(null);
+                          }}
+                          aria-label="New block title"
+                        />
+                        <button type="submit" className={`${btn.primary} py-1 text-xs`}>
+                          Save
+                        </button>
+                        <button type="button" className={`${btn.ghost} py-1 text-xs`} onClick={() => setRenamingId(null)}>
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="truncate font-medium">{b.title}</div>
+                    )}
                     <div className="mt-1.5 flex items-center gap-2">
                       <div className="h-1.5 w-28 overflow-hidden rounded-full bg-app-bg">
                         <div className="h-full bg-app-accent" style={{ width: `${pct}%` }} />
@@ -344,6 +382,19 @@ export default function Dashboard() {
                       </span>
                     </div>
                   </div>
+                  {!isRenaming && (
+                    <button
+                      type="button"
+                      className={btn.ghost}
+                      title="Rename block"
+                      onClick={() => {
+                        setRenamingId(`progress:${b.id}`);
+                        setRenameDraft(b.title);
+                      }}
+                    >
+                      ✏️
+                    </button>
+                  )}
                   <Link href={`/exam/?id=${b.id}`} prefetch={false} className={btn.primary}>
                     Resume
                   </Link>
@@ -368,15 +419,57 @@ export default function Dashboard() {
             {examBlocks.slice(0, 6).map((b) => {
               const s = sessions.get(b.id);
               const sc = blockScore(b, s, qmap);
+              const isRenaming = renamingId === `recent:${b.id}`;
               return (
-                <li key={b.id} className="flex items-center gap-3 px-5 py-3 text-sm">
-                  <span className="min-w-0 flex-1 truncate font-medium">{b.title}</span>
-                  <span className="text-xs text-app-muted">
-                    {s?.status === "completed" ? `${Math.round((sc.correct / Math.max(1, b.questionIds.length)) * 100)}%` : s ? "in progress" : "new"}
-                  </span>
-                  <Link href={`/exam/?id=${b.id}`} prefetch={false} className={btn.ghost}>
-                    Open
-                  </Link>
+                <li key={b.id} className="flex items-center gap-2 px-5 py-3 text-sm">
+                  {isRenaming ? (
+                    <form
+                      className="flex min-w-0 flex-1 items-center gap-1.5"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void saveBlockRename(b.id);
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        className={`${inputBase} min-w-0 flex-1 py-1 text-sm`}
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") setRenamingId(null);
+                        }}
+                        aria-label="New block title"
+                      />
+                      <button type="submit" className={`${btn.primary} py-1 text-xs`}>
+                        Save
+                      </button>
+                      <button type="button" className={`${btn.ghost} py-1 text-xs`} onClick={() => setRenamingId(null)}>
+                        Cancel
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <span className="min-w-0 flex-1 truncate font-medium">{b.title}</span>
+                      <span className="text-xs text-app-muted">
+                        {s?.status === "completed" ? `${Math.round((sc.correct / Math.max(1, b.questionIds.length)) * 100)}%` : s ? "in progress" : "new"}
+                      </span>
+                      <button
+                        type="button"
+                        className={btn.ghost}
+                        title="Rename block"
+                        aria-label={`Rename ${b.title}`}
+                        onClick={() => {
+                          setRenamingId(`recent:${b.id}`);
+                          setRenameDraft(b.title);
+                        }}
+                      >
+                        ✏️
+                      </button>
+                      <Link href={`/exam/?id=${b.id}`} prefetch={false} className={btn.ghost}>
+                        Open
+                      </Link>
+                    </>
+                  )}
                 </li>
               );
             })}

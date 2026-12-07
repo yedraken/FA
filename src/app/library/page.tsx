@@ -7,7 +7,7 @@ import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
-import { deleteBlock, deleteOne, getAll, putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { deleteBlock, deleteOne, getAll, putMany, putOne, renameBlock, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
 import { EXAM_PRESETS, makeSections, makeSectionsForPreset } from "@/lib/examSections";
@@ -83,6 +83,8 @@ export default function LibraryPage() {
     importedPct: 50,
   });
   const [confirmDelete, setConfirmDelete] = useState<Block | null>(null);
+  const [renamingBlockId, setRenamingBlockId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -323,14 +325,47 @@ export default function LibraryPage() {
               const firstPdfRef = b.questionIds
                 .map((id) => qmap.get(id)?.sourceFact?.ref)
                 .find((r) => !!r?.docId);
+              const isRenaming = renamingBlockId === b.id;
               return (
-                <li key={b.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-medium">{b.title}</span>
-                      <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-app-muted">{b.kind}</span>
-                      <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">{EXAM_LABELS[examOf(b)]}</span>
-                    </div>
+                <li key={b.id} className="flex flex-wrap items-center gap-2.5 px-5 py-3">
+                  <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+                    {isRenaming ? (
+                      <form
+                        className="flex flex-wrap items-center gap-2"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const updated = await renameBlock(b.id, renameDraft);
+                          if (updated) {
+                            setBlocks((prev) => prev.map((x) => (x.id === b.id ? updated : x)));
+                            setMsg(`Renamed block to “${updated.title}”.`);
+                          }
+                          setRenamingBlockId(null);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          className={`${inputBase} min-w-[180px] flex-1 py-1 text-sm`}
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setRenamingBlockId(null);
+                          }}
+                          aria-label="New block title"
+                        />
+                        <button type="submit" className={`${btn.primary} py-1 text-xs`}>
+                          Save
+                        </button>
+                        <button type="button" className={`${btn.ghost} py-1 text-xs`} onClick={() => setRenamingBlockId(null)}>
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="truncate font-medium">{b.title}</span>
+                        <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-app-muted">{b.kind}</span>
+                        <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">{EXAM_LABELS[examOf(b)]}</span>
+                      </div>
+                    )}
                     <div className="text-xs text-app-muted">
                       {new Date(b.createdAt).toLocaleDateString()} · {b.questionIds.length} questions
                       {b.sections && b.sections.length > 1 ? ` in ${b.sections.length} blocks` : ""} · {b.format === "self_assessment" ? "Self-assessment" : (s?.mode ?? b.settings.mode) === "timed" ? "Timed" : "Tutor"} · {stateLabel}
@@ -357,6 +392,18 @@ export default function LibraryPage() {
                   {s && (
                     <button className={btn.ghost} onClick={() => void restart(b)}>
                       Retake
+                    </button>
+                  )}
+                  {!isRenaming && (
+                    <button
+                      type="button"
+                      className={btn.ghost}
+                      onClick={() => {
+                        setRenamingBlockId(b.id);
+                        setRenameDraft(b.title);
+                      }}
+                    >
+                      Rename
                     </button>
                   )}
                   <button className={btn.ghost} onClick={() => setConfirmDelete(b)}>

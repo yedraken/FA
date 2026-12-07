@@ -107,6 +107,31 @@ function rampDifficultyTier(index: number, total: number): DifficultyTier {
   return "niche";
 }
 
+/**
+ * Orders a fact pool so starred / explicitly prioritized facts are ALWAYS tested first in their exact
+ * user-defined priority order (`priority` ascending, then list order), while unprioritized facts shuffle for variety.
+ */
+export function sortFactQueue(pool: ExtractedFact[], rnd: () => number): ExtractedFact[] {
+  const prioritized = pool
+    .map((f, idx) => ({ f, idx }))
+    .filter(({ f }) => f.starred || typeof f.priority === "number")
+    .sort((a, b) => {
+      const sa = a.f.starred ? 0 : 1;
+      const sb = b.f.starred ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      const pa = typeof a.f.priority === "number" ? a.f.priority : Number.MAX_SAFE_INTEGER;
+      const pb = typeof b.f.priority === "number" ? b.f.priority : Number.MAX_SAFE_INTEGER;
+      if (pa !== pb) return pa - pb;
+      return a.idx - b.idx;
+    })
+    .map(({ f }) => f);
+  const rest = shuffle(
+    pool.filter((f) => !f.starred && typeof f.priority !== "number"),
+    rnd,
+  );
+  return [...prioritized, ...rest];
+}
+
 function allocateStep1(
   facts: ExtractedFact[],
   settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "progression" | "formats">,
@@ -147,12 +172,12 @@ function allocateStep1(
   const formats: ItemFormat[] = settings.formats.filter((f) => f !== "abstract");
   if (!formats.length) formats.push("vignette");
 
-  // Fact queues: starred first, then the rest shuffled; recycle when exhausted.
+  // Fact queues: starred / prioritized in exact user order first, then remaining shuffled; recycle when exhausted.
   const queues: Partial<Record<FactKind, ExtractedFact[]>> = {};
   const take = (k: FactKind) => {
     if (!queues[k]?.length) {
       const pool = pools[k] ?? [];
-      queues[k] = [...pool.filter((f) => f.starred), ...shuffle(pool.filter((f) => !f.starred), rnd)];
+      queues[k] = sortFactQueue(pool, rnd);
     }
     return queues[k]!.shift()!;
   };
@@ -277,11 +302,12 @@ function allocateStep2(
   const tasks = shuffle(apportion<PhysicianTask>(m, weights), rnd);
 
   const pools = new Map<FactKind, ExtractedFact[]>();
+  const factById = new Map(selected.map((f) => [f.id, f]));
   const take = (kinds: FactKind[]): ExtractedFact | undefined => {
     for (const k of kinds) {
       const all = selected.filter((f) => f.kind === k);
       if (!all.length) continue;
-      if (!pools.get(k)?.length) pools.set(k, [...all.filter((f) => f.starred), ...shuffle(all.filter((f) => !f.starred), rnd)]);
+      if (!pools.get(k)?.length) pools.set(k, sortFactQueue(all, rnd));
       return pools.get(k)!.shift();
     }
     return undefined;
@@ -341,12 +367,33 @@ function allocateStep2(
     });
   }
 
+  const orderBucket = (bucketSlots: BlueprintSlot[]): BlueprintSlot[] => {
+    const prio = bucketSlots
+      .map((s, idx) => ({ s, idx, f: factById.get(s.factId) }))
+      .filter(({ f }) => f && (f.starred || typeof f.priority === "number"))
+      .sort((a, b) => {
+        const pa = typeof a.f?.priority === "number" ? a.f.priority : Number.MAX_SAFE_INTEGER;
+        const pb = typeof b.f?.priority === "number" ? b.f.priority : Number.MAX_SAFE_INTEGER;
+        if (pa !== pb) return pa - pb;
+        return a.idx - b.idx;
+      })
+      .map(({ s }) => s);
+    const rest = shuffle(
+      bucketSlots.filter((s) => {
+        const f = factById.get(s.factId);
+        return !f || (!f.starred && typeof f.priority !== "number");
+      }),
+      rnd,
+    );
+    return [...prio, ...rest];
+  };
+
   let ordered: BlueprintSlot[];
   if (progression === "big_first" || progression === "foundations_only") {
-    // Shuffle within each depth tier, then place Tier 0 (core management/diagnosis) → Tier 1 (mimics/screening) → Tier 2 (overrides/ethics/EBM)
-    const b0 = shuffle(slots.filter((s) => step2DepthBucket(s) === 0), rnd);
-    const b1 = shuffle(slots.filter((s) => step2DepthBucket(s) === 1), rnd);
-    const b2 = shuffle(slots.filter((s) => step2DepthBucket(s) === 2), rnd);
+    // Within each depth tier keep starred/prioritized concepts in exact user order first, then shuffle remaining
+    const b0 = orderBucket(slots.filter((s) => step2DepthBucket(s) === 0));
+    const b1 = orderBucket(slots.filter((s) => step2DepthBucket(s) === 1));
+    const b2 = orderBucket(slots.filter((s) => step2DepthBucket(s) === 2));
     ordered = [...b0, ...b1, ...b2];
   } else {
     ordered = shuffle(slots, rnd);

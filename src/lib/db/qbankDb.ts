@@ -232,6 +232,17 @@ export async function deleteBlock(blockId: string): Promise<void> {
   });
 }
 
+/** Renames a saved block without touching its questions or exam session progress. */
+export async function renameBlock(blockId: string, newTitle: string): Promise<Block | undefined> {
+  const clean = newTitle.trim().slice(0, 160);
+  if (!clean) return undefined;
+  const block = await getOne("blocks", blockId);
+  if (!block) return undefined;
+  const updated: Block = { ...block, title: clean };
+  await putOne("blocks", updated);
+  return updated;
+}
+
 export async function saveBlockWithQuestions(block: Block, questions: Question[]): Promise<void> {
   const db = await openDb();
   const t = db.transaction(["blocks", "questions"], "readwrite");

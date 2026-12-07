@@ -166,6 +166,8 @@ export interface ExtractedFact {
   system: OrganSystem;
   selected: boolean;
   starred: boolean;
+  /** Optional 1-based user priority order (lower number = tested first in the block) */
+  priority?: number;
   custom?: boolean;
   /** Step 2 CK: clerkship discipline, when known */
   discipline?: Discipline;

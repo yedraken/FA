@@ -14,7 +14,7 @@ import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { suggestChapterOutlineEnrich, suggestPdfOutlineFix, type AiOutlineSuggestion } from "@/lib/ai/service";
 import { deletePdfDoc, listPdfDocs } from "@/lib/db/qbankDb";
 import { NOTES_CHANGED_EVENT, notesForPdfDoc } from "@/lib/notes";
-import { getPdfDoc, indexPdf, loadPageTexts, parseQuery, printedPage, reindexPdf, searchPageTexts, setPageOffset, stashSelection, type SearchHit } from "@/lib/pdf/pdfLibrary";
+import { getPdfDoc, indexPdf, loadPageTexts, parseQuery, printedPage, reindexPdf, renamePdfDoc, searchPageTexts, setPageOffset, stashSelection, type SearchHit } from "@/lib/pdf/pdfLibrary";
 import {
   ensurePdfOutline,
   findSectionForPage,
@@ -64,6 +64,8 @@ export default function PdfLibraryPage() {
   const [indexing, setIndexing] = useState<{ done: number; total: number } | null>(null);
   const [offsetDraft, setOffsetDraft] = useState("");
   const [confirmDel, setConfirmDel] = useState<DocMeta | null>(null);
+  const [renamingDoc, setRenamingDoc] = useState(false);
+  const [renameDocDraft, setRenameDocDraft] = useState("");
   const [originHint, setOriginHint] = useState<string | null>(null);
   const [xbergCfg, setXbergCfg] = useState<XbergConfig>(() => ({ ...DEFAULT_XBERG_CONFIG }));
   const [xbergStatus, setXbergStatus] = useState<XbergStatus | null>(null);
@@ -71,6 +73,10 @@ export default function PdfLibraryPage() {
   const [xbergNotice, setXbergNotice] = useState<string | null>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
   const [viewerW, setViewerW] = useState(760);
+  const [pdfZoom, setPdfZoom] = useState(1);
+  const [hideSidebar, setHideSidebar] = useState(false);
+  const [expandedReader, setExpandedReader] = useState(false);
+  const [expandedW, setExpandedW] = useState(1120);
 
   const refreshXberg = useCallback(async (force = false) => {
     setXbergTesting(true);
@@ -170,12 +176,57 @@ export default function PdfLibraryPage() {
   }, [refreshDocNotes]);
 
   useEffect(() => {
+    setRenamingDoc(false);
+  }, [docId]);
+
+  useEffect(() => {
     const el = viewerRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setViewerW(Math.max(300, Math.min(980, el.clientWidth - 2))));
+    const ro = new ResizeObserver(() => setViewerW(Math.max(300, Math.min(1240, el.clientWidth - 2))));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [pdf]);
+  }, [pdf, hideSidebar]);
+
+  useEffect(() => {
+    if (!expandedReader) return;
+    const updateW = () => {
+      const drawerReserve = studyDrawer && window.innerWidth >= 1024 ? 440 : 0;
+      const avail = window.innerWidth - drawerReserve - 48;
+      setExpandedW(Math.max(320, Math.min(1360, avail)));
+    };
+    updateW();
+    window.addEventListener("resize", updateW);
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        if (e.key === "Escape") setExpandedReader(false);
+        return;
+      }
+      if (e.key === "Escape") {
+        setExpandedReader(false);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setPage((p) => Math.max(1, p - 1));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setPage((p) => (doc ? Math.min(doc.pageCount, p + 1) : p));
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        setPdfZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100));
+      } else if (e.key === "-") {
+        e.preventDefault();
+        setPdfZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100));
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setPdfZoom(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("resize", updateW);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [expandedReader, studyDrawer, doc]);
 
   const hits: SearchHit[] = useMemo(() => (submitted ? searchPageTexts(pages, submitted) : []), [pages, submitted]);
   const outlineSearchHits = useMemo(
@@ -567,7 +618,49 @@ export default function PdfLibraryPage() {
       {doc && (
         <>
           <div className={`${card} flex flex-wrap items-center gap-3 px-5 py-3 text-sm`}>
-            <strong className="truncate">{doc.name}</strong>
+            {renamingDoc ? (
+              <form
+                className="flex min-w-[220px] flex-1 flex-wrap items-center gap-2"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const updated = await renamePdfDoc(doc.id, renameDocDraft);
+                  if (updated) await refresh();
+                  setRenamingDoc(false);
+                }}
+              >
+                <input
+                  autoFocus
+                  className={`${inputBase} min-w-[180px] flex-1 py-1 text-sm`}
+                  value={renameDocDraft}
+                  onChange={(e) => setRenameDocDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setRenamingDoc(false);
+                  }}
+                  aria-label="New PDF name"
+                />
+                <button type="submit" className={`${btn.primary} py-1 text-xs`}>
+                  Save
+                </button>
+                <button type="button" className={`${btn.ghost} py-1 text-xs`} onClick={() => setRenamingDoc(false)}>
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <>
+                <strong className="truncate">{doc.name}</strong>
+                <button
+                  type="button"
+                  className={btn.ghost}
+                  onClick={() => {
+                    setRenameDocDraft(doc.name);
+                    setRenamingDoc(true);
+                  }}
+                  title="Rename this PDF"
+                >
+                  ✏️ Rename
+                </button>
+              </>
+            )}
             <span className="text-app-muted">
               {doc.pageCount} pages · {(doc.size / 1024 / 1024).toFixed(1)} MB · {doc.indexedPages < doc.pageCount ? `indexed ${doc.indexedPages}/${doc.pageCount}` : "fully indexed"}
             </span>
@@ -704,9 +797,9 @@ export default function PdfLibraryPage() {
             </div>
           )}
 
-          <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
+          <div className={`grid gap-5 ${hideSidebar ? "grid-cols-1" : "lg:grid-cols-[360px_1fr]"}`}>
             {/* Chapters/Topics + Search + Selection */}
-            <div className="min-w-0 space-y-4">
+            <div className={`min-w-0 space-y-4 ${hideSidebar ? "hidden" : ""}`}>
               <div className={`${card} p-4`}>
                 {/* 2-tab sidebar switcher */}
                 <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-app-bg p-1 text-xs font-semibold">
@@ -1235,18 +1328,26 @@ export default function PdfLibraryPage() {
             {/* Viewer */}
             <div ref={viewerRef} className="min-w-0 space-y-3">
               <div className={`${card} flex flex-wrap items-center gap-2 px-3 py-2 text-sm`}>
-                <button className={btn.ghost} onClick={() => goto(page - 1)} disabled={page <= 1}>
+                <button
+                  type="button"
+                  className={`hidden lg:inline-flex ${btn.ghost}`}
+                  onClick={() => setHideSidebar((v) => !v)}
+                  title={hideSidebar ? "Show chapters & search sidebar" : "Hide sidebar for wider reading"}
+                >
+                  {hideSidebar ? "◧ Chapters" : "◧ Wide"}
+                </button>
+                <button className={btn.ghost} onClick={() => goto(page - 1)} disabled={page <= 1} aria-label="Previous page">
                   ◀
                 </button>
                 <span className="tabular-nums">
                   PDF p. <strong>{page}</strong> / {total}
                   {offset ? <span className="text-app-muted"> · FA p. {printedPage(page, offset)}</span> : null}
                 </span>
-                <button className={btn.ghost} onClick={() => goto(page + 1)} disabled={page >= total}>
+                <button className={btn.ghost} onClick={() => goto(page + 1)} disabled={page >= total} aria-label="Next page">
                   ▶
                 </button>
                 <form
-                  className="flex items-center gap-1 sm:ml-2"
+                  className="flex items-center gap-1 sm:ml-1"
                   onSubmit={(e) => {
                     e.preventDefault();
                     const n = Number(jump);
@@ -1262,6 +1363,48 @@ export default function PdfLibraryPage() {
                     </select>
                   )}
                 </form>
+
+                {/* Zoom Controls */}
+                <div className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-bg text-xs">
+                  <button
+                    type="button"
+                    className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
+                    disabled={pdfZoom <= 0.75}
+                    onClick={() => setPdfZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100))}
+                    title="Zoom out"
+                    aria-label="Zoom out"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="border-x border-app-border px-2 py-1 font-medium tabular-nums text-app-text hover:bg-app-surface"
+                    onClick={() => setPdfZoom(1)}
+                    title="Reset zoom to Fit width (100%)"
+                  >
+                    {Math.round(pdfZoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
+                    disabled={pdfZoom >= 2}
+                    onClick={() => setPdfZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100))}
+                    title="Zoom in"
+                    aria-label="Zoom in"
+                  >
+                    +
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className={btn.secondary}
+                  onClick={() => setExpandedReader(true)}
+                  title="Expand PDF into full-screen reader (Esc to exit, ← → to turn pages)"
+                >
+                  ⛶ Expand
+                </button>
+
                 <span className="flex-1" />
                 <button
                   type="button"
@@ -1323,7 +1466,7 @@ export default function PdfLibraryPage() {
               )}
 
               {/* Integrated Page Notes & Socratic Page Tutor Drawer */}
-              {studyDrawer && (
+              {studyDrawer && !expandedReader && (
                 <PdfStudyDrawer
                   doc={doc}
                   pdf={pdf}
@@ -1339,11 +1482,166 @@ export default function PdfLibraryPage() {
               )}
 
               {pdf ? (
-                <div className="overflow-x-auto rounded-xl border border-app-border bg-white shadow-sm">
-                  <PdfPageCanvas key={`${docId}-${page}-${viewerW}`} pdf={pdf} page={page} width={viewerW} highlight={terms} lazy={false} />
-                </div>
+                !expandedReader && (() => {
+                  const renderW = Math.min(2200, Math.round(viewerW * pdfZoom));
+                  return (
+                    <div className="overflow-x-auto rounded-xl border border-app-border bg-white shadow-sm">
+                      <div className={pdfZoom <= 1 ? "mx-auto w-fit" : "w-fit"}>
+                        <PdfPageCanvas key={`${docId}-${page}-${renderW}`} pdf={pdf} page={page} width={renderW} highlight={terms} lazy={false} />
+                      </div>
+                    </div>
+                  );
+                })()
               ) : (
                 <div className={`${card} grid h-96 place-items-center text-sm text-app-muted`}>Opening PDF…</div>
+              )}
+
+              {/* Full-Viewport Expanded PDF Reader */}
+              {expandedReader && pdf && (
+                <div
+                  className="fixed inset-0 z-50 flex flex-col bg-app-bg"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Expanded PDF reader: ${doc.name}`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface px-4 py-2.5 text-sm shadow-sm">
+                    <strong className="max-w-[220px] truncate sm:max-w-xs" title={doc.name}>
+                      {doc.name}
+                    </strong>
+                    {activeSection.breadcrumb && (
+                      <span className="hidden max-w-xs truncate text-xs text-app-muted xl:inline">· {activeSection.breadcrumb}</span>
+                    )}
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        className={btn.ghost}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        disabled={page <= 1}
+                        aria-label="Previous page"
+                      >
+                        ◀
+                      </button>
+                      <span className="tabular-nums text-xs sm:text-sm">
+                        p. <strong>{page}</strong> / {total}
+                        {offset ? <span className="text-app-muted"> (FA {printedPage(page, offset)})</span> : null}
+                      </span>
+                      <button
+                        type="button"
+                        className={btn.ghost}
+                        onClick={() => setPage((p) => Math.min(total, p + 1))}
+                        disabled={page >= total}
+                        aria-label="Next page"
+                      >
+                        ▶
+                      </button>
+                    </div>
+                    <form
+                      className="flex items-center gap-1"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const n = Number(jump);
+                        if (n > 0) setPage(Math.max(1, Math.min(total, jumpPrinted && offset ? n - offset : n)));
+                        setJump("");
+                      }}
+                    >
+                      <input
+                        className={`${inputBase} w-16 py-1 text-xs`}
+                        inputMode="numeric"
+                        placeholder="Go to"
+                        value={jump}
+                        onChange={(e) => setJump(e.target.value)}
+                      />
+                    </form>
+
+                    {/* Expanded Zoom Controls */}
+                    <div className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-bg text-xs">
+                      <button
+                        type="button"
+                        className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
+                        disabled={pdfZoom <= 0.75}
+                        onClick={() => setPdfZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100))}
+                        aria-label="Zoom out"
+                      >
+                        −
+                      </button>
+                      <button
+                        type="button"
+                        className="border-x border-app-border px-2 py-1 font-medium tabular-nums text-app-text hover:bg-app-surface"
+                        onClick={() => setPdfZoom(1)}
+                        title="Fit width (100%)"
+                      >
+                        {Math.round(pdfZoom * 100)}%
+                      </button>
+                      <button
+                        type="button"
+                        className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
+                        disabled={pdfZoom >= 2}
+                        onClick={() => setPdfZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100))}
+                        aria-label="Zoom in"
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    <span className="flex-1" />
+
+                    <button
+                      type="button"
+                      className={studyDrawer === "notes" ? btn.primary : btn.secondary}
+                      onClick={() => setStudyDrawer((cur) => (cur === "notes" ? null : "notes"))}
+                    >
+                      📝 Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : ""}
+                    </button>
+                    <button
+                      type="button"
+                      className={studyDrawer === "tutor" ? btn.primary : btn.secondary}
+                      onClick={() => setStudyDrawer((cur) => (cur === "tutor" ? null : "tutor"))}
+                    >
+                      🎓 Tutor
+                    </button>
+                    <label className="hidden items-center gap-1.5 text-xs sm:flex">
+                      <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
+                      Select
+                    </label>
+                    <button
+                      type="button"
+                      className={btn.primary}
+                      onClick={() => setExpandedReader(false)}
+                      title="Exit expanded reader (Esc)"
+                    >
+                      ✕ Exit
+                    </button>
+                  </div>
+
+                  <div className={`min-h-0 flex-1 overflow-hidden ${studyDrawer ? "grid lg:grid-cols-[1fr_420px]" : "flex flex-col"}`}>
+                    <div className="min-h-0 flex-1 overflow-auto bg-neutral-100/70 p-3 dark:bg-neutral-900/60 sm:p-5">
+                      {(() => {
+                        const fullW = Math.min(2200, Math.round(expandedW * pdfZoom));
+                        return (
+                          <div className="mx-auto w-fit overflow-hidden rounded-xl border border-app-border bg-white shadow-lg">
+                            <PdfPageCanvas key={`exp-${docId}-${page}-${fullW}`} pdf={pdf} page={page} width={fullW} highlight={terms} lazy={false} />
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    {studyDrawer && (
+                      <div className="min-h-0 overflow-y-auto border-t border-app-border bg-app-surface p-3 lg:border-l lg:border-t-0">
+                        <PdfStudyDrawer
+                          doc={doc}
+                          pdf={pdf}
+                          page={page}
+                          printedPageNum={printedPage(page, offset)}
+                          chapterTitle={activeSection.breadcrumb}
+                          pageText={pageText}
+                          pageQualityPoor={!pageRec || pageRec.needsCheck === true || pageQualityOf(pageRec).quality !== "good"}
+                          initialTab={studyDrawer}
+                          onJumpToPage={(p) => setPage(Math.max(1, Math.min(total, p)))}
+                          onClose={() => setStudyDrawer(null)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
               )}
               {showText && (() => {
                 const q = pageRec ? pageQualityOf(pageRec) : { quality: "poor" as const, issues: ["Not indexed yet."] };

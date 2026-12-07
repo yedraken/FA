@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { input } from "@/components/ui/buttons";
-import { inferPdfCategory, loadImportedQbankPdfIds, setPdfCategory } from "@/lib/pdf/pdfLibrary";
+import { inferPdfCategory, loadImportedQbankPdfIds, renamePdfDoc, setPdfCategory } from "@/lib/pdf/pdfLibrary";
 import type { PdfCategory, PdfDoc } from "@/lib/types";
 
 type DocMeta = Omit<PdfDoc, "blob">;
@@ -36,6 +36,9 @@ export function PdfDocChooser({
   const [tab, setTab] = useState<CategoryTab>(defaultTab);
   const [qbankIds, setQbankIds] = useState<Set<string>>(() => new Set());
   const [localCatOverrides, setLocalCatOverrides] = useState<Record<string, PdfCategory>>({});
+  const [localNameOverrides, setLocalNameOverrides] = useState<Record<string, string>>({});
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const wrapRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -44,7 +47,10 @@ export function PdfDocChooser({
   }, [docs.length]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setRenamingId(null);
+      return;
+    }
     setTimeout(() => searchRef.current?.focus(), 20);
     const onPointerDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
@@ -52,7 +58,10 @@ export function PdfDocChooser({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        if (renamingId) setRenamingId(null);
+        else setOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -60,10 +69,12 @@ export function PdfDocChooser({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, renamingId]);
 
   const categoryOf = (d: DocMeta): PdfCategory =>
     localCatOverrides[d.id] ?? inferPdfCategory(d, qbankIds);
+
+  const nameOf = (d: DocMeta): string => localNameOverrides[d.id] ?? d.name;
 
   const selectedDoc = useMemo(() => docs.find((d) => d.id === value) ?? null, [docs, value]);
   const selectedCat = selectedDoc ? categoryOf(selectedDoc) : null;
@@ -84,17 +95,31 @@ export function PdfDocChooser({
     return docs.filter((d) => {
       const cat = categoryOf(d);
       if (tab !== "all" && cat !== tab) return false;
-      if (q && !d.name.toLowerCase().includes(q)) return false;
+      if (q && !nameOf(d).toLowerCase().includes(q)) return false;
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docs, tab, query, qbankIds, localCatOverrides]);
+  }, [docs, tab, query, qbankIds, localCatOverrides, localNameOverrides]);
 
   const toggleCategory = async (d: DocMeta) => {
     const next: PdfCategory = categoryOf(d) === "qbank" ? "reference" : "qbank";
     setLocalCatOverrides((prev) => ({ ...prev, [d.id]: next }));
     await setPdfCategory(d.id, next);
     onDocsChanged?.();
+  };
+
+  const commitRename = async (docId: string) => {
+    const clean = renameDraft.trim();
+    if (!clean) {
+      setRenamingId(null);
+      return;
+    }
+    const updated = await renamePdfDoc(docId, clean);
+    if (updated) {
+      setLocalNameOverrides((prev) => ({ ...prev, [docId]: updated.name }));
+      onDocsChanged?.();
+    }
+    setRenamingId(null);
   };
 
   return (
@@ -117,8 +142,8 @@ export function PdfDocChooser({
             >
               {selectedCat === "qbank" ? "📝 QBank" : "📚 Book"}
             </span>
-            <span className="min-w-0 flex-1 truncate font-medium text-app-text" title={selectedDoc.name}>
-              {selectedDoc.name.replace(/\.pdf$/i, "")}
+            <span className="min-w-0 flex-1 truncate font-medium text-app-text" title={nameOf(selectedDoc)}>
+              {nameOf(selectedDoc).replace(/\.pdf$/i, "")}
             </span>
             <span className="shrink-0 text-xs text-app-muted tabular-nums">{selectedDoc.pageCount}p</span>
           </>
@@ -184,50 +209,103 @@ export function PdfDocChooser({
               {filtered.map((d) => {
                 const cat = categoryOf(d);
                 const active = d.id === value;
-                const cleanName = d.name.replace(/\.pdf$/i, "");
+                const cleanName = nameOf(d).replace(/\.pdf$/i, "");
+                const isRenaming = renamingId === d.id;
                 return (
                   <li
                     key={d.id}
-                    className={`group flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs transition ${
+                    className={`group flex items-start gap-1.5 rounded-lg px-2.5 py-2 text-xs transition ${
                       active ? "bg-app-accent-soft" : "hover:bg-app-bg"
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onChange(d.id);
-                        setOpen(false);
-                      }}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <div className="flex items-start gap-1.5">
-                        <span className="mt-0.5 shrink-0 text-[11px]">{cat === "qbank" ? "📝" : "📚"}</span>
-                        <span className={`line-clamp-2 break-words leading-snug ${active ? "font-semibold text-app-accent" : "font-medium text-app-text"}`}>
-                          {cleanName}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 pl-4 text-[10px] text-app-muted">
-                        <span>{d.pageCount} pages</span>
-                        <span>· {(d.size / 1024 / 1024).toFixed(1)} MB</span>
-                        {d.indexedPages < d.pageCount && (
-                          <span className="text-amber-600 dark:text-amber-400">
-                            · indexed {d.indexedPages}/{d.pageCount}
-                          </span>
-                        )}
-                        {active && <span className="font-semibold text-app-accent">· ✓ open</span>}
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void toggleCategory(d);
-                      }}
-                      title={cat === "qbank" ? "Move to Books & Notes" : "Tag as Imported QBank PDF"}
-                      className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
-                    >
-                      {cat === "qbank" ? "→ Book" : "→ QBank"}
-                    </button>
+                    {isRenaming ? (
+                      <form
+                        className="flex min-w-0 flex-1 items-center gap-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void commitRename(d.id);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          className={`${input} min-w-0 flex-1 py-1 text-xs`}
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.stopPropagation();
+                              setRenamingId(null);
+                            }
+                          }}
+                          aria-label="New PDF name"
+                        />
+                        <button
+                          type="submit"
+                          className="shrink-0 rounded bg-app-accent px-2 py-1 text-[11px] font-semibold text-white"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenamingId(null)}
+                          className="shrink-0 rounded border border-app-border px-1.5 py-1 text-[11px] text-app-muted hover:text-app-text"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChange(d.id);
+                            setOpen(false);
+                          }}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex items-start gap-1.5">
+                            <span className="mt-0.5 shrink-0 text-[11px]">{cat === "qbank" ? "📝" : "📚"}</span>
+                            <span className={`line-clamp-2 break-words leading-snug ${active ? "font-semibold text-app-accent" : "font-medium text-app-text"}`}>
+                              {cleanName}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 pl-4 text-[10px] text-app-muted">
+                            <span>{d.pageCount} pages</span>
+                            <span>· {(d.size / 1024 / 1024).toFixed(1)} MB</span>
+                            {d.indexedPages < d.pageCount && (
+                              <span className="text-amber-600 dark:text-amber-400">
+                                · indexed {d.indexedPages}/{d.pageCount}
+                              </span>
+                            )}
+                            {active && <span className="font-semibold text-app-accent">· ✓ open</span>}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingId(d.id);
+                            setRenameDraft(cleanName);
+                          }}
+                          title="Rename PDF"
+                          aria-label={`Rename ${cleanName}`}
+                          className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
+                        >
+                          ✏️
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void toggleCategory(d);
+                          }}
+                          title={cat === "qbank" ? "Move to Books & Notes" : "Tag as Imported QBank PDF"}
+                          className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
+                        >
+                          {cat === "qbank" ? "→ Book" : "→ QBank"}
+                        </button>
+                      </>
+                    )}
                   </li>
                 );
               })}

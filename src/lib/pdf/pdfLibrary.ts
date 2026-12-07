@@ -222,6 +222,17 @@ export async function setPageOffset(docId: string, offset: number): Promise<void
   if (doc) await putOne("pdfDocs", { ...doc, pageOffset: offset });
 }
 
+/** Renames a stored PDF in IndexedDB without altering its binary blob, search index, outline, or linked notes. */
+export async function renamePdfDoc(docId: string, newName: string): Promise<PdfDoc | undefined> {
+  const clean = newName.trim().slice(0, 180);
+  if (!clean) return undefined;
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc) return undefined;
+  const updated: PdfDoc = { ...doc, name: clean };
+  await putOne("pdfDocs", updated);
+  return updated;
+}
+
 export const printedPage = (pdfPage: number, offset: number) => pdfPage + offset;
 
 // ---------- Search ----------
