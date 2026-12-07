@@ -1,6 +1,6 @@
 {
   "appId": "com.fastep1.qbank",
-  "appName": "USMLE QBank Studio",
+  "appName": "Medical Question Bank",
   "webDir": "out",
   "server": {
     "androidScheme": "https",

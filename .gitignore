@@ -9,3 +9,4 @@ android
 *.keystore
 *.jks
 public/tesseract
+public/pdf-wasm

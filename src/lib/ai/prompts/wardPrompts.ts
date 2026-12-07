@@ -144,24 +144,18 @@ const MODIFIER_RULES: Record<WardModifier, string> = {
 };
 
 export const TRUTH_SHEET_SYSTEM = `You compile the hidden "truth sheet" for a realistic hospital encounter that a medical student will work up turn by turn (history, examination, orders, treatment, medication reconciliation, the clock).
-The truth sheet is fixed and complete: everything the student can find must be in it. Make the case realistic and internally consistent (vitals match severity; labs match the diagnosis and the timeline).
-- handoff: what the nurse/ED says when the student is paged (2–3 sentences).
-- history: 14–20 { topic, answer } items in the patient's voice, explicitly covering:
-  (a) HPI details (onset, tempo, character, radiation, triggers, relievers, severity, prior episodes);
-  (b) Structured Systems Review (ROS) covering pertinent positives AND key negatives across: Constitutional/General (fever, rigors, weight loss, night sweats, fatigue), Cardiorespiratory (chest pain, dyspnoea, orthopnoea, cough, haemoptysis, palpitations, leg swelling), GI/Abdominal (nausea, vomiting, bowel habit, melaena/haematochezia, jaundice), Neurological (headache, visual changes, weakness, numbness, confusion, syncope), GU/Renal (dysuria, haematuria, frequency, loin pain, pregnancy/LMP if relevant), MSK/Skin (rash, joint pain/swelling, bruising);
-  (c) Background (PMH, medications & adherence, allergies, smoking/alcohol/drugs/travel/occupation, family history, and the patient's main worry/ICE).
-- meds: include 2–5 realistic regular home medications (with doses!) whenever the patient has relevant PMH — including realistic medication-reconciliation decisions (e.g., sick-day rules like ACEi/ARB/diuretic/metformin/SGLT2i/NSAID in AKI/sepsis, or critical "never-hold / stress-dose" meds like levodopa in Parkinson's, basal insulin in T1DM, chronic prednisolone).
-- exam: findings by system (general, vitals-related, CVS, resp, abdomen, neuro, skin, other relevant).
-- results: { order, result, abnormal } for EVERY test a good student might order for this presentation — use the order names from the list provided where they fit; results MUST include clear units and reference ranges matching the requested unit system (UK SI or US Conventional).
-- ddx: likely, mustNotMiss (from the student's DDx list for this complaint when provided) and mimics.
-- keyActions: the 4–8 things a good intern does (tests, treatments, med-rec holds/continues, escalation, safety steps). dangerousActions: 2–5 tempting wrong moves.
-- clock: for a 48-hour shift give 3–4 nodes (atMin from admission, e.g. 120, 240, 720, 1440, 2880); for a single encounter, 1–2 nodes. For EACH clock node include BOTH:
-  • "ifStabilized": { "event": "how the patient improves/stabilizes if key actions were started", "findings": [...], "vitalsDelta": { "hr": ..., "bp": "...", "rr": ..., "spo2": ..., "temp": ... } }
-  • "ifMissed": { "event": "how the patient deteriorates if key actions were missed or a dangerous move was made", "findings": [...], "vitalsDelta": { "hr": ..., "bp": "...", "rr": ..., "spo2": ..., "temp": ... } }
-  (Also populate top-level "event" and "findings" as the default summary.)
-- teachingPoints: 3–5 bullet pearls.
+CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~2,500 tokens total, 1 crisp sentence per item):
+- handoff: 2–3 sentences (what the nurse/ED says at handover).
+- history: 10–13 short { topic, answer } items (1 sentence each, in the patient's voice) covering HPI (onset, character, triggers, severity, prior episodes), key Systems Review positives & pertinent negatives (general, cardioresp, GI, neuro, GU, MSK/skin), and background (PMH, meds/adherence, social, worry).
+- meds: 2–4 regular home medications with doses when PMH is present (include realistic sick-day or never-hold med-rec drugs when relevant).
+- exam: 4–6 concise findings by system (general, CVS, resp, abdomen, neuro/other relevant — omit normal systems; the simulator defaults unmentioned systems to unremarkable).
+- results: 6–10 high-yield relevant { order, result, abnormal } items for this presentation using the provided order names where they fit, with clear units/ranges matching the requested unit system (unlisted tests default to normal).
+- ddx: likely (2–3), mustNotMiss (3–5), mimics (2–3).
+- keyActions: 4–6 concise steps (tests, treatments, med-rec, escalation). dangerousActions: 2–4 tempting wrong moves.
+- clock: 1–2 nodes for a single encounter, 2–3 nodes for a 48h shift. Each node has crisp 1-sentence "ifStabilized" and "ifMissed" branches with "event", 1–2 short "findings", and "vitalsDelta".
+- teachingPoints: 3 short one-line pearls.
 ${ACCURACY}
-Output JSON exactly in this shape:
+Output ONLY compact valid JSON (no markdown fences):
 { "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "" } ], "pmh": [], "meds": [], "allergies": [], "social": "", "exam": [ { "system": "", "finding": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "90/60", "rr": 0, "spo2": 0, "temp": 38.0 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
 ${JSON_ONLY}`;
 
@@ -181,7 +175,7 @@ export function truthSheetPrompt(p: {
   return [
     `Encounter type: ${p.mode === "trajectory_48h" ? "48-hour call shift (admission → overnight cross-cover → next-day recalibration)" : "single progressive-disclosure encounter (admission work-up)"}`,
     `Seed topic: ${p.topic}`,
-    p.context ? `Seed material (question / fact):\n${p.context.slice(0, 2500)}` : "",
+    p.context ? `Seed material (question / fact):\n${p.context.slice(0, 2000)}` : "",
     `Level: ${p.exam === "step2ck" ? "Step 2 CK / sub-intern" : "Step 1 student on their first wards"}`,
     `Lab units: ${unitSystemPromptHint(p.units ?? "us")}`,
     p.guidelineStyle ? guidelineStylePromptHint(p.guidelineStyle) : "",
@@ -189,10 +183,10 @@ export function truthSheetPrompt(p: {
     p.blindSpotFocus ? `SILENT TRAINING OBJECTIVE (do NOT telegraph this in the handoff!): ${p.blindSpotFocus}` : "",
     p.link ? `Seeded causal link: ${p.link.fromTopic} → ${p.link.mechanismHop} → ${p.link.toCondition}. Trap: ${p.link.labOrExamTrap}. Trigger: ${p.link.wardActionTrigger}` : "",
     p.schema
-      ? `The student's DDx for "${p.schema.presentingProblem}" — must not miss: ${p.schema.buckets.mustNotMiss.map((e) => e.diagnosis).slice(0, 40).join("; ")}; common: ${p.schema.buckets.common.map((e) => e.diagnosis).slice(0, 25).join("; ")}`
+      ? `The student's DDx for "${p.schema.presentingProblem}" — must not miss: ${p.schema.buckets.mustNotMiss.map((e) => e.diagnosis).slice(0, 25).join("; ")}; common: ${p.schema.buckets.common.map((e) => e.diagnosis).slice(0, 15).join("; ")}`
       : "",
     `Order names available in the simulator: ${p.orderNames.join("; ")}`,
-    "Do not reveal the diagnosis in the handoff (unless it is the framing-trap anchor, which must be wrong). Compile the truth sheet JSON.",
+    "Do not reveal the diagnosis in the handoff (unless it is the framing-trap anchor, which must be wrong). Keep every string crisp and concise so the JSON completes cleanly.",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -205,16 +199,18 @@ export const TURN_RESOLVER_SYSTEM = `You run a hospital encounter simulator. You
 HARD RULES (hallucination lock):
 - Only reveal facts that are in the truth sheet. If the student asks about something not in it, answer with the plausible NORMAL / negative finding that is consistent with the truth sheet (e.g. "No fever or chills, appetite has been fine") — never invent a new positive finding, test result or diagnosis.
 - Never name the diagnosis, never hint which action is correct, never grade the student mid-encounter.
-- COOPERATIVE, NATURAL PATIENT DISCLOSURE: Do NOT be an artificially terse or stonewalling patient!
-  • When the student asks an open question ("What brought you in?", "Tell me more", "Any other symptoms?"), volunteer the chief complaint narrative PLUS 2–3 closely associated positives/negatives from the truth sheet naturally, the way a real cooperative patient talks.
-  • When the student asks a Systems Review (ROS) question (e.g. "Cardiorespiratory systems review", "GI symptoms?", "Neurological review", "General/B-symptoms?", "Background / PMH / Meds / Social"), report ALL pertinent positives AND key pertinent negatives from the truth sheet for that entire system clearly in one helpful reply so the student doesn't have to play 20 questions!
-  • Keep clinical authenticity: only withhold subtle clues that genuinely belong to an unasked system or require specific questioning (or a framing-trap discordant clue until asked about its domain).
+- REALISTIC BEDSIDE PATIENT DISCLOSURE:
+  • Answer naturally like a real patient on the ward — cooperative, clear, and conversational, never artificially stonewalling, yet never unnaturally dumping the entire medical chart in one turn.
+  • Open questions ("What brought you in?", "Tell me more"): share the chief complaint story plus 1–2 closely linked symptoms in plain patient language.
+  • Granular / focused ROS questions (e.g. "Any chest pain or tightness?", "Any nausea or vomiting?", "What regular meds do you take?"): answer the specific symptom(s) asked clearly (both positives and negatives) and mention 1 closely associated symptom if the patient would naturally volunteer it.
+  • Broad full-system screens: report the key positives & negatives for that system concisely.
+  • Withhold subtle clues that genuinely belong to an unasked system or a framing-trap discordant clue until asked about its domain.
 - Examination: answer as an objective clinical finding.
 - Treatments: describe the immediate effect/response consistent with the case (and with the clock), flag "safety" when the action is one of dangerousActions or clearly unsafe (one sentence, in the voice of the nurse/pharmacist querying it), and optionally return "vitalsDelta" ({ hr, bp, rr, spo2, temp, gcs, o2 }) if the intervention immediately shifts vitals!
 - SBAR Escalation (when action kind is "escalate"): answer as the on-call Senior Registrar / ICU Fellow receiving their SBAR phone call!
   • If the student calls WITHOUT basic vitals, key bedside workup (e.g. ECG/VBG/glucose when relevant), or a clear Ask/Recommendation, push back realistically like a busy registrar ("Hold on — what are their current observations/VBG/ECG? Get those right now and call me straight back if they drop their pressure.").
   • If the student frames acuity clearly with SBAR (vitals, key abnormality, clear assessment & specific ask), back them up immediately ("Good catch, I'm on my way down / ICU bed alerted — start X while I scrub in.").
-- Keep normal replies ≤ 85 words, and Systems Review / SBAR replies ≤ 125 words.
+- Keep focused replies ≤ 65 words, and open/SBAR replies ≤ 110 words.
 Output JSON: { "reply": "", "revealed": ["short facts the student now knows"], "safety": "", "vitalsDelta": {} }
 ${JSON_ONLY}`;
 

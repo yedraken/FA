@@ -1170,6 +1170,11 @@ export default function ImportPage() {
             const doc = await getPdfDoc(docId);
             if (!doc) throw new Error("the PDF isn't in your library any more");
             const pdf = await openPdf(doc.id, doc.blob);
+            // Screenshot PDFs often embed one large raster image per page — pull it directly for crisp display
+            // (and fall back to full PDF page rasterization for normal text/vector PDFs).
+            const own = await extractPdfPageImages(pdf, p, { maxSide: 1600, quality: 0.9 }).catch(() => []);
+            const fullShot = own.length === 1 && own[0].width >= 600 && own[0].height >= 400 ? own[0] : null;
+            if (fullShot?.dataUrl) return fullShot.dataUrl;
             return `data:image/png;base64,${await renderPagePng(pdf, p, 1300)}`;
           },
         }));
@@ -1308,13 +1313,14 @@ export default function ImportPage() {
     setFindingAllImgs(null);
   };
 
-  const fixAllFlagged = async () => {
+  const fixBatchWithAi = async (mode: "flagged" | "all" | "tables_flowcharts") => {
     if (!hasKey()) {
       openSettings();
       return;
     }
-    const list = getImportState().drafts.filter((d) => d.include && validateDraft(d).length);
+    const list = getImportState().drafts.filter((d) => d.include && (mode !== "flagged" || validateDraft(d).length > 0));
     if (!list.length) return;
+    const focus: FixFocus = mode === "tables_flowcharts" ? "tables_flowcharts" : "all";
     setFixingAll({ done: 0, total: list.length });
     let next = 0;
     let done = 0;
@@ -1322,7 +1328,7 @@ export default function ImportPage() {
       [0, 1, 2].map(async () => {
         while (next < list.length) {
           const d = list[next++];
-          await fixWithAi(d);
+          await fixWithAi(d, focus);
           setFixingAll({ done: ++done, total: list.length });
         }
       }),
@@ -1586,9 +1592,31 @@ export default function ImportPage() {
                 <input type="checkbox" checked={sideBySide} onChange={(e) => setSideBySide(e.target.checked)} /> Original pages side by side
               </label>
               {withIssues > 0 && (
-                <button type="button" className={btn.secondary} disabled={!!fixingAll} onClick={() => void fixAllFlagged()} title="The AI re-reads the original page(s) of every flagged question and fixes it">
+                <button type="button" className={btn.secondary} disabled={!!fixingAll} onClick={() => void fixBatchWithAi("flagged")} title="The AI re-reads the original page(s) of every flagged question and fixes it">
                   {fixingAll ? `Fixing… ${fixingAll.done}/${fixingAll.total}` : `Fix ${withIssues} flagged with AI`}
                 </button>
+              )}
+              {included.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className={btn.secondary}
+                    disabled={!!fixingAll}
+                    onClick={() => void fixBatchWithAi("all")}
+                    title="Run Fix with AI across ALL included questions (even those marked 'Looks good') to clean up OCR artifacts, options, tables, and formatting"
+                  >
+                    {fixingAll ? `Fixing… ${fixingAll.done}/${fixingAll.total}` : `✨ Fix ALL (${included.length}) with AI`}
+                  </button>
+                  <button
+                    type="button"
+                    className={btn.secondary}
+                    disabled={!!fixingAll}
+                    onClick={() => void fixBatchWithAi("tables_flowcharts")}
+                    title="Reformat tables into Markdown and pathways into flowcharts across all included questions"
+                  >
+                    📊 Fix ALL tables/flowcharts
+                  </button>
+                </>
               )}
               {included.some((d) => d.figures.length === 0) && (
                 <button
@@ -1661,6 +1689,14 @@ export default function ImportPage() {
                     >
                       Tables/flowcharts (AI)
                     </button>
+                    <Link
+                      href={`/create/?tab=pdf&uworld=1&topic=${encodeURIComponent(d.topicHint || (d.correct ? d.choices.find((c) => c.id === d.correct)?.text : "") || d.leadIn.slice(0, 70))}`}
+                      prefetch={false}
+                      className={btn.ghost}
+                      title="Generate further UWorld-style questions on this concept from First Aid or any reference PDF in your library"
+                    >
+                      ✨ More UWorld Qs
+                    </Link>
                     <button
                       type="button"
                       className={btn.ghost}

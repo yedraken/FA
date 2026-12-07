@@ -403,7 +403,7 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
   if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`;
   if (spec.id === "openrouter") {
     headers["HTTP-Referer"] = "https://github.com/yedraken/FA";
-    headers["X-Title"] = "USMLE QBank Studio";
+    headers["X-Title"] = "Medical Question Bank (MQB)";
   }
   const maxCap = effectiveMaxOutput(spec, cfg.model);
   const useEffort = spec.id === "openai" && /^(gpt-5|o[134])(?:\b|[-.])/i.test(cfg.model) && !!o.reasoningEffort;
@@ -421,20 +421,25 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
     messages,
   });
 
-  type OpenAiResp = { choices?: { message?: { content?: string | null }; finish_reason?: string }[] };
+  type OpenAiResp = { choices?: { message?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string }[] };
   let data: OpenAiResp;
   try {
     data = (await send(`${base}/chat/completions`, headers, buildBody(useEffort, useTemp), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
   } catch (e) {
     if ((useEffort || useTemp || ds) && e instanceof ProviderError && e.status === 400 && /reasoning_effort|temperature|thinking|Unsupported (parameter|value)|Invalid|unknown/i.test(e.message)) {
-      data = (await send(`${base}/chat/completions`, headers, buildBody(false, false, false), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+      const dropThinking = /thinking/i.test(e.message);
+      data = (await send(`${base}/chat/completions`, headers, buildBody(false, false, !dropThinking), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
     } else {
       throw e;
     }
   }
   const choice = data.choices?.[0];
   if (choice?.finish_reason === "length") throw new ProviderError("The response hit the model's output token limit.", 502, "output_limit");
-  return choice?.message?.content ?? "";
+  const content = choice?.message?.content ?? "";
+  if (!content.trim() && choice?.message?.reasoning_content) {
+    throw new ProviderError("The model spent its output budget on reasoning and returned empty content.", 502, "output_limit");
+  }
+  return content;
 }
 
 async function callGemini(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Promise<string> {
@@ -616,11 +621,14 @@ async function callModelInner(cfg: AiConfig, o: CallOptions): Promise<string> {
   }
 }
 
-/** Extracts the first JSON object/array from a model response (tolerates code fences, prose and <think> blocks). */
+/** Extracts the first JSON object/array from a model response (tolerates outer code fences, embedded ```flowchart blocks, prose and <think> blocks). */
 export function parseJsonLoose<T = unknown>(raw: string): T {
   let s = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) s = fence[1].trim();
+  // Strip ONLY an outermost ```json ... ``` wrapper — never use a non-greedy regex that truncates on inner ```flowchart blocks!
+  if (/^```(?:json)?\s*\r?\n/i.test(s)) {
+    const stripped = s.replace(/^```(?:json)?\s*\r?\n/i, "").replace(/\r?\n```\s*$/, "").trim();
+    if (stripped) s = stripped;
+  }
   try {
     return JSON.parse(s) as T;
   } catch {
@@ -661,20 +669,32 @@ export async function callJson<T>(cfg: AiConfig, o: CallOptions): Promise<T> {
   try {
     return parseJsonLoose<T>(raw);
   } catch (e) {
-    if (e instanceof ProviderError && e.code === "output_limit") {
+    if (e instanceof ProviderError && (e.code === "output_limit" || e.code === "parse") && !o.signal?.aborted) {
       const spec = PROVIDERS[cfg.provider];
       const maxCap = spec ? effectiveMaxOutput(spec, cfg.model) : 32000;
       const baseTokens = o.maxTokens ?? 16000;
-      const nextTokens = Math.min(maxCap, Math.max(baseTokens * 2, 24000));
-      if (nextTokens > baseTokens && !o.signal?.aborted) {
-        const raw2 = await callModel(cfg, {
-          ...o,
-          json: true,
-          maxTokens: nextTokens,
-          thinkingBudget: o.thinkingBudget != null ? Math.max(512, Math.floor(o.thinkingBudget / 2)) : undefined,
-        });
-        return parseJsonLoose<T>(raw2);
-      }
+      const nextTokens = Math.min(maxCap, Math.max(baseTokens * 2, 8192));
+      const recoveryNote =
+        e.code === "output_limit"
+          ? "\n\nIMPORTANT: Your previous response was truncated before the closing brace. Keep every string concise (1 short sentence) and return ONLY ONE complete, valid JSON object with NO markdown fences."
+          : "\n\nIMPORTANT: Your previous response was not valid JSON. Return ONLY ONE complete, valid JSON object with NO surrounding prose or markdown code fences.";
+      o.onStatus?.(e.code === "output_limit" ? "Response was truncated — retrying with concise JSON…" : "Response wasn't valid JSON — retrying…");
+      const raw2 = await callModel(cfg, {
+        ...o,
+        prompt: o.messages?.length ? o.prompt : `${o.prompt}${recoveryNote}`,
+        ...(o.messages?.length
+          ? {
+              messages: o.messages.map((m, idx) =>
+                idx === o.messages!.length - 1 ? { ...m, content: `${m.content}${recoveryNote}` } : m,
+              ),
+            }
+          : {}),
+        json: true,
+        maxTokens: nextTokens,
+        thinkingBudget: 0,
+        reasoningEffort: "low",
+      });
+      return parseJsonLoose<T>(raw2);
     }
     throw e;
   }

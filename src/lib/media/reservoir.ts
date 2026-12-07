@@ -311,10 +311,13 @@ export async function triageImageForQuestion(
   const m = small.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.*)$/);
   if (!m) return { placement: "reject", reason: "unreadable image", blindedCaption: "" };
   const raw = await callJson<Record<string, unknown>>(cfg, {
-    system: `You quickly triage a candidate medical image for a USMLE question. Choose ONE placement:
-- "stem": the image clearly and accurately depicts the specific clinical/histology/radiology/ECG/micro/derm finding tested in this question AND does NOT spoil the answer (no printed diagnosis, enzyme name, drug name, or answer-pointing labels/text).
-- "explanation": the image accurately teaches the condition, mechanism, anatomy, pathology, or pathway for this question, BUT has labels/annotations/text that would give away the answer in the stem (or is a diagram/flowchart best shown after answering).
-- "reject": wrong diagnosis/organ, loosely related generic image, unreadable/blurry, non-medical photo, UI/QBank screenshot, or mostly text.
+    system: `You are a strict medical-education editor triaging a candidate image for a USMLE / medical exam question. Choose ONE placement:
+- "stem": the image clearly and accurately depicts a genuine clinical/histology/radiology/ECG/microscopy/dermatology finding tested in this question AND does NOT spoil the answer (no printed diagnosis, enzyme name, drug name, or answer-pointing labels/text).
+- "explanation": the image is a clear, genuinely educational medical illustration (e.g., readable physiology mechanism diagram, anatomical schematic, labelled pathology/histology/radiology exhibit, or clinical sign photo) that directly helps a medical student understand the tested concept, BUT has labels or is best shown after answering.
+- "reject": MUST REJECT ALL OF THE FOLLOWING:
+  • 3D protein crystal structures, PDB ribbon diagrams (alpha-helices/beta-sheets), PyMOL/AlphaFold renders, or molecular docking blobs — these are useless for teaching medical students!
+  • Raw chemical skeletal formulas or ball-and-stick molecules (unless the question specifically asks to identify a chemical structure).
+  • Wrong diagnosis/organ, loosely related generic image, unreadable/blurry text, portraits/buildings/logos, non-medical photo, UI/QBank screenshot, or dense multi-panel research figures that don't clearly teach the tested concept.
 Also return "blindedCaption" (short NBME-style blinded exhibit label like "Histopathologic section (H&E)" or "Chest radiograph" — NEVER name the diagnosis if placement is "stem"; for "explanation", a short descriptive title) and "reason" (<= 14 words).
 Return ONLY JSON: {"placement":"stem"|"explanation"|"reject","blindedCaption":"...","reason":"..."}`,
     prompt: [

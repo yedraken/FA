@@ -27,7 +27,7 @@ import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/q
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
 import { getMedia, listMedia, rankReservoirMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
 import { canAutoLabel } from "@/lib/media/pdfFigures";
-import { getPageTexts, getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
+import { getPageTexts, getPdfDoc, loadPageTexts, takeSelection } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
@@ -142,9 +142,57 @@ export default function CreatePage() {
   const openSlots = useMemo(() => new Set(openSlotsArr), [openSlotsArr]);
   const [reservoirPool, setReservoirPool] = useState<MediaItem[]>([]);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [pdfTopicQuery, setPdfTopicQuery] = useState("");
+  const [pdfSearchMsg, setPdfSearchMsg] = useState<string | null>(null);
+  const [searchingPdf, setSearchingPdf] = useState(false);
   const [genElapsedSec, setGenElapsedSec] = useState(() =>
     genStartedAt && (phase === "blueprint" || phase === "writing") ? Math.max(0, Math.floor((Date.now() - genStartedAt) / 1000)) : 0,
   );
+
+  const findTopicPagesInPdf = async () => {
+    const q = pdfTopicQuery.trim();
+    if (!q || !pdfPick.docId || searchingPdf) return;
+    setSearchingPdf(true);
+    setPdfSearchMsg(null);
+    try {
+      const [doc, texts] = await Promise.all([getPdfDoc(pdfPick.docId), loadPageTexts(pdfPick.docId)]);
+      const terms = q
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length >= 3);
+      const phrase = q.toLowerCase();
+      const scored: { page: number; score: number }[] = [];
+      for (const row of texts) {
+        const hay = row.text.toLowerCase();
+        if (!hay) continue;
+        let score = hay.includes(phrase) ? 10 : 0;
+        for (const t of terms) {
+          const hits = hay.split(t).length - 1;
+          if (hits > 0) score += Math.min(4, hits);
+        }
+        if (score >= 3) scored.push({ page: row.page, score });
+      }
+      scored.sort((a, b) => b.score - a.score || a.page - b.page);
+      const topPages = scored.slice(0, 6).map((x) => x.page).sort((a, b) => a - b);
+      if (!topPages.length) {
+        setPdfSearchMsg(
+          texts.length === 0
+            ? `No indexed text yet in ${doc?.name ?? "this PDF"} — enter page numbers manually or enable Vision.`
+            : `No matching pages found for “${q}” in ${doc?.name ?? "this PDF"} — try shorter keywords or enter pages manually.`,
+        );
+        return;
+      }
+      setPdfPick({ ...pdfPick, pages: topPages });
+      setSettings((s) => ({ ...s, uworldPercent: 100 }));
+      setBlockTitle((t) => t || `${q} — UWorld (${doc?.name.replace(/\.pdf$/i, "") ?? "Reference PDF"})`);
+      setPdfSearchMsg(`Selected ${topPages.length} matching page(s) in ${doc?.name ?? "PDF"}: pp. ${topPages.join(", ")} (style set to 100% UWorld).`);
+    } catch (e) {
+      setPdfSearchMsg(`Could not search PDF: ${(e as Error).message}`);
+    } finally {
+      setSearchingPdf(false);
+    }
+  };
 
   // Persistent session setters (survive tab switches and route unmounts)
   const setTab = (v: Tab) => updateCreateState({ tab: v });
@@ -206,6 +254,19 @@ export default function CreatePage() {
       setPdfPick({ docId: sel.docId, pages: sel.pages, vision: true });
     }
     const params = new URLSearchParams(window.location.search);
+    const reqTab = params.get("tab");
+    if (reqTab === "pdf" || reqTab === "text" || reqTab === "images" || reqTab === "topic") {
+      setTab(reqTab);
+    }
+    if (params.get("uworld") === "1") {
+      setSettings((s) => ({ ...s, uworldPercent: 100 }));
+    }
+    const reqTopic = params.get("topic")?.trim();
+    if (reqTopic) {
+      setPdfTopicQuery(reqTopic);
+      setTopic(reqTopic);
+      setBlockTitle((t) => t || `${reqTopic} — UWorld drill`);
+    }
     const mediaId = params.get("media");
     if (mediaId) {
       void (async () => {
@@ -1062,11 +1123,11 @@ export default function CreatePage() {
       {/* Step 1 */}
       <section className={`${card} p-5`}>
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <h2 className="mr-3 text-base font-semibold">1 · {step2 ? "Sources" : "First Aid content"}</h2>
+          <h2 className="mr-3 text-base font-semibold">1 · {step2 ? "Sources (any PDF or notes)" : "Reference content (First Aid or any PDF)"}</h2>
           {(
             [
               ["text", step2 ? "Paste notes" : "Paste text"],
-              ["pdf", "PDF pages"],
+              ["pdf", "📚 Reference PDF"],
               ["images", step2 ? "Screenshots / flowcharts" : "Screenshots"],
               ["topic", step2 ? "Topic / blueprint only" : "Topic only"],
             ] as [Tab, string][]
@@ -1089,7 +1150,7 @@ export default function CreatePage() {
             <p className="text-sm text-app-muted">
               {step2
                 ? "No notes handy? Name a topic or shelf area and the model drafts the decision points from current guidelines. Or skip this entirely: with no facts, Generate builds a pure blueprint block (gap-filled across the physician tasks) for the shelf you pick below."
-                : "Name a topic and the model lists the First Aid facts to test from its own knowledge."}
+                : "Name a topic and the model lists the high-yield facts to test from its own knowledge."}
             </p>
             <textarea
               className={`${input} min-h-24`}
@@ -1115,7 +1176,60 @@ export default function CreatePage() {
             </div>
           </div>
         )}
-        {tab === "pdf" && <PdfRangePicker value={pdfPick} onChange={setPdfPick} />}
+        {tab === "pdf" && (
+          <div className="space-y-3">
+            <div className="rounded-lg border border-app-border/80 bg-app-bg/50 p-3 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-app-text">
+                  ✨ Generate UWorld-style questions from First Aid or any reference PDF in your library
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {([
+                    { pct: 100, label: "🎯 100% UWorld" },
+                    { pct: 50, label: "⚖️ Hybrid" },
+                    { pct: 0, label: "📋 Free 120" },
+                  ] as const).map((preset) => (
+                    <button
+                      key={preset.pct}
+                      type="button"
+                      onClick={() => setSettings((s) => ({ ...s, uworldPercent: preset.pct }))}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        Math.abs(settings.uworldPercent - preset.pct) <= 10
+                          ? "border-app-accent bg-app-accent text-white"
+                          : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <form
+                className="flex flex-wrap gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void findTopicPagesInPdf();
+                }}
+              >
+                <input
+                  className={`${input} min-w-[200px] flex-1 text-xs`}
+                  placeholder="Find topic pages in the selected PDF (e.g. DKA, glucose transport, nephrotic syndrome)…"
+                  value={pdfTopicQuery}
+                  onChange={(e) => setPdfTopicQuery(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className={btn.secondary}
+                  disabled={!pdfPick.docId || !pdfTopicQuery.trim() || searchingPdf}
+                >
+                  {searchingPdf ? "Searching PDF…" : "🔍 Find topic pages"}
+                </button>
+              </form>
+              {pdfSearchMsg && <p className="text-xs text-app-accent">{pdfSearchMsg}</p>}
+            </div>
+            <PdfRangePicker value={pdfPick} onChange={setPdfPick} what="First Aid or any reference PDF" />
+          </div>
+        )}
         {tab === "images" && <ImageDropzone images={images} onChange={setImages} active={tab === "images"} />}
 
         <div className={`mt-4 flex flex-wrap items-center gap-3 border-t border-app-border pt-4 ${tab === "topic" ? "hidden" : ""}`}>
@@ -1183,16 +1297,39 @@ export default function CreatePage() {
                 </span>
                 <input type="range" min={1} max={40} value={settings.count} onChange={(e) => setSettings({ ...settings, count: Number(e.target.value) })} className="w-full" />
               </label>
-              <label className="block text-sm">
-                <span className="mb-1 flex justify-between font-medium">
-                  Style blend <span className="text-app-muted">{blendLabel(settings.uworldPercent, step2)}</span>
-                </span>
+              <div className="block text-sm space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                  <span>Style blend</span>
+                  <span className="text-app-muted">{blendLabel(settings.uworldPercent, step2)}</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {(
+                    [
+                      [100, "🎯 100% UWorld style"],
+                      [50, "⚖️ Balanced hybrid"],
+                      [0, step2 ? "📋 NBME / CMS style" : "📋 Free 120 concise"],
+                    ] as [number, string][]
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setSettings({ ...settings, uworldPercent: val })}
+                      className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
+                        settings.uworldPercent === val
+                          ? "border-app-accent bg-app-accent text-white"
+                          : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
                 <input type="range" min={0} max={100} step={10} value={settings.uworldPercent} onChange={(e) => setSettings({ ...settings, uworldPercent: Number(e.target.value) })} className="w-full" />
                 <span className="flex justify-between text-xs text-app-muted">
                   <span>{step2 ? "NBME Free 120 / CMS exam sim" : "Free 120 concise"}</span>
                   <span>{step2 ? "UWorld learning style" : "UWorld 3rd-order"}</span>
                 </span>
-              </label>
+              </div>
               {step2 && (
                 <>
                   <label className="block text-sm">

@@ -237,7 +237,7 @@ export async function compileWardEncounter(p: {
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: TRUTH_SHEET_SYSTEM,
     prompt: truthSheetPrompt({ ...p, orderNames: ORDER_NAMES, units: getLabUnits(), guidelineStyle: getGuidelineStyle() }),
-    maxTokens: 12000,
+    maxTokens: 6500,
     thinkingBudget: 0,
     signal: p.signal,
     label: "ward:truth-sheet",

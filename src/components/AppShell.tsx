@@ -249,12 +249,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-app-border bg-app-sidebar lg:flex">
         <div className="flex items-center gap-2.5 border-b border-app-border px-4 py-3.5">
           <Link href="/" prefetch={false} className="flex items-center gap-2.5 font-semibold tracking-tight">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-app-accent text-xs font-bold text-white shadow-xs">
-              {exam === "step2ck" ? "CK" : "S1"}
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-app-accent text-[11px] font-bold text-white shadow-xs">
+              MQB
             </span>
             <span className="leading-tight">
-              <span className="block text-sm font-bold text-app-text">USMLE Studio</span>
-              <span className="block text-[11px] font-medium text-app-muted">{EXAM_LABELS[exam]} QBank</span>
+              <span className="block text-sm font-bold text-app-text">Medical Question Bank</span>
+              <span className="block text-[11px] font-medium text-app-muted">MQB · {EXAM_LABELS[exam]}</span>
             </span>
           </Link>
         </div>
@@ -379,10 +379,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       <header className="pt-safe sticky top-0 z-30 border-b border-app-border bg-app-surface/95 backdrop-blur lg:hidden">
         <div className="mx-auto flex h-13 max-w-5xl items-center gap-2 px-3">
           <Link href="/" prefetch={false} className="flex shrink-0 items-center gap-2 font-semibold">
-            <span className="grid h-7 w-7 place-items-center rounded-md bg-app-accent text-xs font-bold text-white">
-              {exam === "step2ck" ? "CK" : "S1"}
+            <span className="grid h-7 px-1.5 place-items-center rounded-md bg-app-accent text-[11px] font-bold text-white">
+              MQB
             </span>
-            <span className="hidden text-sm font-bold sm:inline">USMLE Studio</span>
+            <span className="hidden text-sm font-bold sm:inline">Medical Question Bank</span>
           </Link>
 
           <div className="flex shrink-0 rounded-lg bg-app-bg p-0.5 text-xs font-semibold" role="radiogroup" aria-label="Exam">

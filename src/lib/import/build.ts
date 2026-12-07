@@ -39,9 +39,18 @@ export interface DraftQuestion extends Omit<ParsedQuestion, "figures"> {
   partial?: boolean;
 }
 
+const OCR_RADIO_CHOICE_RE = /^(?:(?:[0Oo○◯◉●•▪▫☐☑☒]|\(\s*\)|\[\s*\])\s*)+([A-J])\s*[.):\-]\s+/;
+
+/** Strips OCR radio-button artifacts like "0 A. Simple diffusion" or "O B. ..." from option text. */
+export function cleanOcrOptionText(text: string): string {
+  const cleaned = text.trim().replace(OCR_RADIO_CHOICE_RE, "");
+  return cleaned || text.trim();
+}
+
 export function toDraft(p: ParsedQuestion & { partial?: boolean }): DraftQuestion {
   return {
     ...p,
+    choices: (p.choices ?? []).map((c) => ({ ...c, text: cleanOcrOptionText(c.text) })),
     key: uid("d_"),
     include: !p.partial,
     figures: (p.figures ?? []).map((f) => ({
@@ -62,6 +71,10 @@ export function validateDraft(d: DraftQuestion): string[] {
   if (!d.leadIn.trim()) w.push("No lead-in question.");
   if (d.choices.length < 2) w.push("Fewer than 2 options.");
   if (d.choices.some((c) => !c.text.trim())) w.push("An option is empty.");
+  if (d.choices.some((c) => OCR_RADIO_CHOICE_RE.test(c.text.trim()))) w.push("Options have OCR radio/letter artifacts (e.g. '0 A.' / 'O B.').");
+  if (/\b0-\s*(?:glucose|galactose|fructose|mannose|ribose|amino|dimer|lactate)\b/i.test(`${d.stem} ${d.leadIn}`)) {
+    w.push("Possible OCR typo in stem (e.g. '0-glucose' instead of 'D-glucose').");
+  }
   if (!d.correct) w.push("No answer key.");
   else if (d.keySource === "inferred-from-explanation") w.push(`Key ${d.correct} inferred from the explanation — click it to confirm.`);
   else if (!d.choices.some((c) => c.id === d.correct)) w.push("Answer key letter isn't an option.");

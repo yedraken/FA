@@ -32,6 +32,13 @@ export function WardLaunchBar({ questionId, topic, onOpenWard, onOpenPersona }: 
       <a className={pill} href={wardHref({ q: questionId, topic, mode: "trajectory_48h", modifier: "realistic" })}>
         ⏱ 48h call shift
       </a>
+      <a
+        className={pill}
+        href={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/create/?tab=pdf&uworld=1&topic=${encodeURIComponent(topic)}`}
+        title="Generate more UWorld-style questions on this concept from First Aid or any reference PDF in your library"
+      >
+        ✨ More UWorld Qs from PDF
+      </a>
     </div>
   );
 }

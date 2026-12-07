@@ -150,7 +150,7 @@ test("mergeStudySnapshots merges questions (tags+images), sessions, FSRS cards, 
 });
 
 test("parseStudySnapshot validates backup format and parseCloudPdfList pairs Google Drive PDFs with metadata", () => {
-  assert.throws(() => parseStudySnapshot({ app: "other" }), /not a USMLE Studio backup/i);
+  assert.throws(() => parseStudySnapshot({ app: "other" }), /not a Medical Question Bank \(MQB\) backup/i);
   const valid = parseStudySnapshot(emptySnap());
   assert.equal(valid.app, BACKUP_APP_ID);
   assert.equal(formatBytes(1536), "1.5 KB");

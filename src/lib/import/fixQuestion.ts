@@ -35,7 +35,7 @@ You get the current imported version (JSON), the problems found and, when availa
 
 Rules:
 - Copy medical wording, numbers, and units EXACTLY as printed in the images. Never paraphrase, summarise, invent facts, or change clinical values. Without images, keep the existing wording and only restructure layout or move pieces to the right field.
-- Fix structural import bugs: the lead-in left inside the stem (the lead-in is the final question sentence, usually ending in "?"); options merged, split, missing or cut off; app/toolbar text ("Item 3 of 40", "Question Id", timers, "Mark", "Previous/Next", answer percentages like "(59%)"); text that belongs to a neighbouring question; a figure caption mixed into the stem.
+- Fix structural and OCR formatting bugs: strip OCR radio-circle artifacts before option text (e.g. "0 A. Simple diffusion", "O B. …", "○ C. …" → clean option text "Simple diffusion" without leading "0 A."/"O B."); fix obvious OCR misreads against the page (e.g. "0- glucose" → "D-glucose"); separate the lead-in left inside the stem (the lead-in is the final question sentence, usually ending in "?"); fix merged, split, missing or cut-off options; strip app/toolbar text ("Item 3 of 40", "Question Id", timers, "Mark", "Previous/Next", answer percentages like "(59%)"); remove text from neighbouring questions or stray figure captions mixed into the stem.
 - TABLES (in stem OR explanation): If there is a lab table, multi-column comparison table, diagnostic criteria table, or garbled/flattened columnar data, format it cleanly as a GitHub-flavored Markdown table:
   | Column 1 | Column 2 | Column 3 |
   | --- | --- | --- |
@@ -133,7 +133,8 @@ export async function fixQuestionWithAi(
     system: FIX_QUESTION_SYSTEM,
     prompt: fixQuestionPrompt(q, problems, imgs.map((p) => p.label), focus),
     images: imgs.map((p) => toPart(p.dataUrl)),
-    maxTokens: 8000,
+    maxTokens: 5000,
+    thinkingBudget: 0,
     literal: true,
     signal,
     label: `import:fix-question${focus === "tables_flowcharts" ? ":structure" : ""}${q.number ? ` #${q.number}` : ""}`,

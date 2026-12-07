@@ -194,7 +194,7 @@ export function startImportLog(title: string, kind: LogKind = "import"): RunLogg
 export function formatImportLog(run: LogRun): string {
   const ts = (ms: number) => `+${(ms / 1000).toFixed(1).padStart(6)}s`;
   const head = [
-    `USMLE QBank Studio — ${run.kind === "generate" ? "question generation" : run.kind === "extract" ? "fact extraction" : "import"} log`,
+    `Medical Question Bank (MQB) — ${run.kind === "generate" ? "question generation" : run.kind === "extract" ? "fact extraction" : "import"} log`,
     `${run.title}`,
     `Started ${new Date(run.startedAt).toLocaleString()}${run.endedAt ? ` · took ${((run.endedAt - run.startedAt) / 1000).toFixed(1)}s` : " · still running"}${run.outcome ? ` · ${run.outcome}` : ""}`,
     `AI calls: ${run.aiCalls} · ${(run.aiMs / 1000).toFixed(1)}s of AI time · ${run.aiChars} chars returned`,

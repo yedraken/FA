@@ -154,8 +154,9 @@ test("Flashcard decks default cleanly and export deck:: tags in Anki TSV", () =>
 });
 
 test("Ward prompts inject UK/US lab unit hints and cooperative Systems Review rules", () => {
-  assert.match(TRUTH_SHEET_SYSTEM, /Structured Systems Review/);
-  assert.match(TURN_RESOLVER_SYSTEM, /COOPERATIVE, NATURAL PATIENT DISCLOSURE/);
+  assert.match(TRUTH_SHEET_SYSTEM, /Systems Review/);
+  assert.match(TURN_RESOLVER_SYSTEM, /REALISTIC BEDSIDE PATIENT DISCLOSURE/);
+  assert.match(TURN_RESOLVER_SYSTEM, /Granular \/ focused ROS questions/);
 
   const tsUk = truthSheetPrompt({
     mode: "disclosure",

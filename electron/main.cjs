@@ -16,7 +16,7 @@ const OUT = path.join(__dirname, "..", "out");
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 // Keep using the original data folder so questions, notes and review history survive the rename
-// from "FA Step 1 QBank" to "USMLE QBank Studio".
+// from "FA Step 1 QBank" to "Medical Question Bank (MQB)".
 app.setPath("userData", path.join(app.getPath("appData"), "FA Step 1 QBank"));
 
 function createWindow() {
@@ -25,7 +25,7 @@ function createWindow() {
     height: 920,
     minWidth: 960,
     minHeight: 640,
-    title: "USMLE QBank Studio",
+    title: "Medical Question Bank (MQB)",
     backgroundColor: "#f7f8fa",
     autoHideMenuBar: true,
     webPreferences: {

@@ -2,7 +2,7 @@
 // icon-font junk from printed web pages (toolbar buttons read as "r n", "<", "L J"), watermark URLs,
 // OCR-mangled "Question Id" lines, and words glued together because the PDF had no space characters.
 
-const OPTION_LINE = /^\s*\(?[A-J]\s*[.):]/;
+const OPTION_LINE = /^\s*(?:(?:[0Oo©®@]\.?|\(\)|\[\])\s+)?\(?[A-J]\s*[.):]/;
 const UI_GLUED = /\b(end\s*block|suspend|lab\s*values|full\s*screen|text\s*zoom|reverse\s*colou?r|previous|next|mark|tutor|timed|calculator|notes|feedback|settings|tutorial)\b/gi;
 
 /** Removes markdown/HTML formatting that extractors add (keeps the words). */

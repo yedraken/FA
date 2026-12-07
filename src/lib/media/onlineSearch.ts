@@ -64,6 +64,20 @@ function inferKindFromText(text: string, fallback: MediaKind): MediaKind {
   return fallback;
 }
 
+/**
+ * Filters out non-clinical Wikimedia/scientific junk that is useless for medical exam questions:
+ * 3D PDB protein crystal structures / ribbon diagrams, PyMOL renders, raw chemical skeletal formulas,
+ * logos, portraits, buildings, maps, etc.
+ */
+const NON_CLINICAL_JUNK_RE =
+  /\b(pdb|rcsb|protein structure|ribbon diagram|crystal structure|3d structure|pymol|chimerax|alphafold|ball[- ]and[- ]stick|space[- ]filling|molecular model|cryo[- ]?em|x[- ]ray crystallography|homodimer|heterodimer|quaternary structure|tertiary structure|polypeptide chain|skeletal formula|chemical structure|structural formula|lewis structure|conformational|enantiomer|molecular formula|icon|logo|flag|symbol|commons[- ]logo|wiki|portrait|headshot|hospital building|coat of arms|wordmark|signature|autograph|book cover|map of)\b/i;
+const PDB_ID_TITLE_RE = /(?:^|\b)(?:protein\s+[a-z0-9]+\s+pdb|pdb\s+[1-9][a-z0-9]{3}|[1-9][a-z0-9]{3}\s+(?:crystal|ribbon|structure|complex|protein))\b/i;
+
+export function isNonClinicalJunkImage(title: string, description = ""): boolean {
+  const hay = `${title} ${description}`;
+  return NON_CLINICAL_JUNK_RE.test(hay) || PDB_ID_TITLE_RE.test(hay);
+}
+
 export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchCategory = "all"): OnlineImageHit[] {
   if (!rawJson || typeof rawJson !== "object") return [];
   const pages = ((rawJson as { query?: { pages?: Record<string, unknown> } }).query?.pages) ?? {};
@@ -95,10 +109,11 @@ export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchC
       .replace(/\.[a-z0-9]+$/i, "")
       .replace(/[_-]+/g, " ")
       .trim();
-    if (/icon|logo|flag|symbol|commons-logo|wiki/i.test(cleanTitle)) continue;
 
     const meta = info.extmetadata ?? {};
     const desc = stripHtml(meta.ImageDescription?.value ?? meta.ObjectName?.value ?? "").slice(0, 260);
+    if (isNonClinicalJunkImage(cleanTitle, desc)) continue;
+
     const artist = stripHtml(meta.Artist?.value ?? "Wikimedia Commons contributor").slice(0, 80);
     const license = stripHtml(meta.LicenseShortName?.value ?? "Free license").slice(0, 50);
     const kind = inferKindFromText(`${cleanTitle} ${desc}`, fallbackKind);
@@ -136,6 +151,7 @@ export function parseOpenIResponse(rawJson: unknown, category: OnlineSearchCateg
     const abs = (u: string) => (u.startsWith("http") ? u : `https://openi.nlm.nih.gov${u.startsWith("/") ? "" : "/"}${u}`);
     const title = stripHtml(String(row.title ?? row.imgCaption ?? "NIH Open-i figure")).slice(0, 120);
     const caption = stripHtml(String((row.image as { caption?: string } | undefined)?.caption ?? row.abstract ?? "")).slice(0, 260);
+    if (isNonClinicalJunkImage(title, caption)) continue;
     const pmcid = String(row.pmcid ?? "");
     const kind = inferKindFromText(`${title} ${caption}`, fallbackKind);
     hits.push({
@@ -159,7 +175,8 @@ export async function searchWikimediaImages(query: string, category: OnlineSearc
   const q = query.trim();
   if (!q) return [];
   const boost = ONLINE_CATEGORIES.find((c) => c.id === category)?.queryBoost ?? "";
-  const fullQuery = `${q} ${boost} filetype:bitmap`.trim();
+  // Exclude PDB/crystal ribbon renders at search time so Wikimedia returns clinical/educational visuals instead
+  const fullQuery = `${q} ${boost} -PDB -crystallography -"ribbon diagram" -"crystal structure" filetype:bitmap`.trim();
   const params = new URLSearchParams({
     action: "query",
     format: "json",
@@ -319,7 +336,7 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
     ),
   );
   return hits
-    .filter((h) => !usedRefs.has(h.pageUrl) && !usedRefs.has(h.fullUrl))
+    .filter((h) => !usedRefs.has(h.pageUrl) && !usedRefs.has(h.fullUrl) && !isNonClinicalJunkImage(h.title, h.description))
     .map((h) => {
       const hay = `${h.title} ${h.description}`.toLowerCase();
       let score = 0;

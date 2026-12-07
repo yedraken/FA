@@ -39,7 +39,8 @@ export function openPdf(key: string, blob: Blob): Promise<PDFDocumentProxy> {
     p = (async () => {
       const pdfjs = await loadPdfJs();
       const data = new Uint8Array(await blob.arrayBuffer());
-      return pdfjs.getDocument({ data }).promise;
+      const base = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+      return pdfjs.getDocument({ data, wasmUrl: `${base}/pdf-wasm/` }).promise;
     })();
     p.catch(() => docCache.delete(key));
     docCache.set(key, p);
@@ -120,6 +121,11 @@ export async function renderPagePng(doc: PDFDocumentProxy, pageNumber: number, w
     const viewport = page.getViewport({ scale: width / base.width });
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     await page.render({ canvas, viewport }).promise;
     return canvas.toDataURL("image/png").split(",")[1];
   } finally {

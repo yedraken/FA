@@ -58,14 +58,94 @@ const ASK_CHIPS = [
   "What are you most worried might be going on?",
 ];
 
-const ROS_CHIPS: { id: string; label: string; prompt: string }[] = [
-  { id: "general", label: "General / B-symptoms", prompt: "Systems review — General: any fever, chills, rigors, night sweats, weight loss, fatigue, or appetite change?" },
-  { id: "cardioresp", label: "Cardiorespiratory", prompt: "Systems review — Cardiorespiratory: any chest pain, shortness of breath, orthopnoea, cough, sputum, haemoptysis, palpitations, or leg swelling?" },
-  { id: "gi", label: "GI / Abdominal", prompt: "Systems review — GI: any nausea, vomiting, abdominal pain, change in bowel habit, diarrhoea, constipation, blood in stool/melaena, or jaundice?" },
-  { id: "neuro", label: "Neurological", prompt: "Systems review — Neurological: any headache, visual changes, dizziness, weakness, numbness/tingling, speech trouble, confusion, or blackouts?" },
-  { id: "gu", label: "GU / Renal", prompt: "Systems review — GU/Renal: any pain passing urine, blood in urine, frequency, flank pain, or (if relevant) pregnancy/period changes?" },
-  { id: "msk", label: "MSK / Skin", prompt: "Systems review — MSK & Skin: any rashes, bruising, bleeding, joint pain/swelling, or calf pain?" },
-  { id: "bg", label: "PMH / Meds / Social / FH", prompt: "Background review: please tell me your past medical history, regular medications (and any missed doses or OTCs), allergies, smoking/alcohol/drugs, travel/occupation, and relevant family history." },
+interface RosQuestion {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+interface RosSystemGroup {
+  id: string;
+  label: string;
+  quickPrompt: string;
+  questions: RosQuestion[];
+}
+
+const ROS_SYSTEMS: RosSystemGroup[] = [
+  {
+    id: "general",
+    label: "General",
+    quickPrompt: "Brief general screen: have you had fevers, chills, night sweats, or weight loss?",
+    questions: [
+      { id: "gen_fever", label: "Fevers / chills / rigors?", prompt: "Have you had any fevers, chills, or shaking rigors?" },
+      { id: "gen_weight", label: "Weight loss / appetite?", prompt: "Have you noticed any unintended weight loss or change in appetite?" },
+      { id: "gen_fatigue", label: "Night sweats / fatigue?", prompt: "Any drenching night sweats or unusual fatigue lately?" },
+    ],
+  },
+  {
+    id: "cardioresp",
+    label: "Cardioresp",
+    quickPrompt: "Brief cardiorespiratory screen: any chest pain, breathlessness, cough, or palpitations?",
+    questions: [
+      { id: "cr_cp", label: "Chest pain / tightness?", prompt: "Have you had any chest pain, pressure, or tightness?" },
+      { id: "cr_sob", label: "Breathlessness / orthopnoea?", prompt: "Any shortness of breath, trouble lying flat, or waking up gasping at night?" },
+      { id: "cr_cough", label: "Cough / sputum / haemoptysis?", prompt: "Have you had a cough, phlegm, or coughed up any blood?" },
+      { id: "cr_palp", label: "Palpitations / ankle swelling?", prompt: "Any racing/pounding heartbeat or swelling in your ankles or legs?" },
+    ],
+  },
+  {
+    id: "gi",
+    label: "GI",
+    quickPrompt: "Brief GI screen: any nausea/vomiting, abdominal pain, or bowel changes?",
+    questions: [
+      { id: "gi_nv", label: "Nausea / vomiting?", prompt: "Have you felt nauseated or been vomiting — what does it look like?" },
+      { id: "gi_pain", label: "Abdominal pain?", prompt: "Any tummy or abdominal pain — where is it and does it radiate anywhere?" },
+      { id: "gi_bowel", label: "Bowels / blood / melaena?", prompt: "Any diarrhoea, constipation, dark tarry stools, or blood when you go?" },
+      { id: "gi_jaundice", label: "Jaundice / dark urine?", prompt: "Have you noticed any yellowing of your eyes or skin, or very dark urine?" },
+    ],
+  },
+  {
+    id: "neuro",
+    label: "Neuro",
+    quickPrompt: "Brief neuro screen: any headache, visual changes, weakness, numbness, or blackouts?",
+    questions: [
+      { id: "neu_ha", label: "Headache / neck stiffness?", prompt: "Have you had any headache, neck stiffness, or sensitivity to light?" },
+      { id: "neu_vis", label: "Vision / speech trouble?", prompt: "Any blurred or double vision, vision loss, or trouble speaking?" },
+      { id: "neu_weak", label: "Weakness / numbness?", prompt: "Any weakness, heaviness, or pins-and-needles in your face, arms, or legs?" },
+      { id: "neu_sync", label: "Dizziness / confusion / faints?", prompt: "Have you felt dizzy, confused, or had any blackouts or fits?" },
+    ],
+  },
+  {
+    id: "gu",
+    label: "GU / Renal",
+    quickPrompt: "Brief urinary/renal screen: any dysuria, haematuria, flank pain, or pregnancy possibility?",
+    questions: [
+      { id: "gu_dys", label: "Burning / frequency?", prompt: "Any stinging/burning when you pass urine or going much more often?" },
+      { id: "gu_blood", label: "Blood in urine / flank pain?", prompt: "Have you noticed blood in your urine, reduced urine output, or pain in your back/flank?" },
+      { id: "gu_lmp", label: "Periods / pregnancy?", prompt: "Could there be any chance of pregnancy, or any recent changes in your periods?" },
+    ],
+  },
+  {
+    id: "msk",
+    label: "MSK / Skin",
+    quickPrompt: "Brief MSK & skin screen: any rashes, bruising, joint swelling, or calf pain?",
+    questions: [
+      { id: "msk_rash", label: "Rashes / bruising?", prompt: "Have you noticed any new rashes, spots, easy bruising, or bleeding?" },
+      { id: "msk_joint", label: "Joint pain / swelling?", prompt: "Any hot, swollen, or painful joints?" },
+      { id: "msk_calf", label: "Calf pain / leg swelling?", prompt: "Any pain, warmth, or swelling in one calf or thigh?" },
+    ],
+  },
+  {
+    id: "bg",
+    label: "Background",
+    quickPrompt: "Quick background: what are your main medical conditions, regular meds, and allergies?",
+    questions: [
+      { id: "bg_pmh", label: "Past medical history?", prompt: "What medical conditions or past surgeries do you have?" },
+      { id: "bg_meds", label: "Regular meds & missed doses?", prompt: "What regular medications or OTCs do you take, and have you missed any doses lately?" },
+      { id: "bg_allergy", label: "Drug allergies?", prompt: "Do you have any allergies to medications, and what happens if you take them?" },
+      { id: "bg_soc", label: "Smoking / alcohol / travel / FH?", prompt: "Do you smoke, drink alcohol, use recreational drugs, or have any recent travel or relevant family history?" },
+    ],
+  },
 ];
 
 const TREAT_CHIPS = [
@@ -191,6 +271,8 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const [sbarB, setSbarB] = useState("");
   const [sbarA, setSbarA] = useState("");
   const [sbarR, setSbarR] = useState("");
+  // Granular bedside ROS system drawer
+  const [activeRosGroup, setActiveRosGroup] = useState<string>("general");
   const logRef = useRef<HTMLDivElement>(null);
   const truth = enc.truth!;
   const done = enc.status === "done";
@@ -359,14 +441,22 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   };
 
   const facts = useMemo(() => revealedFacts(enc), [enc]);
-  const askedRos = useMemo(() => {
-    const asked = new Set<string>();
+  const { askedRosQ, coveredSystems } = useMemo(() => {
+    const qSet = new Set<string>();
+    const sysSet = new Set<string>();
     const lowerTurns = enc.turns.filter((t) => t.kind === "ask").map((t) => t.input.toLowerCase());
-    for (const r of ROS_CHIPS) {
-      const needle = r.prompt.slice(0, 32).toLowerCase();
-      if (lowerTurns.some((t) => t.includes(needle) || t.includes(r.label.toLowerCase()))) asked.add(r.id);
+    for (const sys of ROS_SYSTEMS) {
+      const quickHit = lowerTurns.some((t) => t.includes(sys.quickPrompt.slice(0, 26).toLowerCase()));
+      if (quickHit) sysSet.add(sys.id);
+      for (const q of sys.questions) {
+        const needle = q.prompt.slice(0, 26).toLowerCase();
+        if (quickHit || lowerTurns.some((t) => t.includes(needle))) {
+          qSet.add(q.id);
+          sysSet.add(sys.id);
+        }
+      }
     }
-    return asked;
+    return { askedRosQ: qSet, coveredSystems: sysSet };
   }, [enc.turns]);
   const nextEvent = minutesToNextEvent(enc);
   const allOrders = enc.orders ?? [];
@@ -746,33 +836,76 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               {(tab === "ask" || tab === "treat") && (
                 <div className="space-y-2">
                   {tab === "ask" && (
-                    <div className="rounded-lg border border-app-border/70 bg-app-bg/50 p-2">
-                      <div className="mb-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-app-muted">
-                        <span>Systems review (one-click ROS sweep)</span>
+                    <div className="rounded-lg border border-app-border/70 bg-app-bg/50 p-2 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold uppercase tracking-wide text-app-muted">
+                        <span>Systems review (focused bedside questions)</span>
                         <span>
-                          {askedRos.size}/{ROS_CHIPS.length} covered
+                          {coveredSystems.size}/{ROS_SYSTEMS.length} systems touched
                         </span>
                       </div>
                       <div className="flex flex-wrap gap-1">
-                        {ROS_CHIPS.map((r) => {
-                          const covered = askedRos.has(r.id);
+                        {ROS_SYSTEMS.map((sys) => {
+                          const selected = activeRosGroup === sys.id;
+                          const touchedCount = sys.questions.filter((q) => askedRosQ.has(q.id)).length;
+                          const allDone = touchedCount === sys.questions.length;
                           return (
                             <button
-                              key={r.id}
+                              key={sys.id}
                               type="button"
-                              disabled={!!busy}
-                              onClick={() => void aiTurn("ask", r.prompt)}
-                              title={r.prompt}
-                              className={`rounded-full border px-2 py-0.5 text-xs font-medium transition disabled:opacity-50 ${
-                                covered ? "border-app-good/50 bg-app-good-soft text-app-good" : "border-app-accent/40 bg-app-accent-soft/50 text-app-accent hover:bg-app-accent-soft"
+                              onClick={() => setActiveRosGroup(sys.id)}
+                              className={`rounded-full border px-2 py-0.5 text-xs font-medium transition ${
+                                selected
+                                  ? "border-app-accent bg-app-accent text-white"
+                                  : allDone
+                                    ? "border-app-good/50 bg-app-good-soft text-app-good"
+                                    : touchedCount > 0
+                                      ? "border-app-accent/40 bg-app-accent-soft/50 text-app-accent"
+                                      : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
                               }`}
                             >
-                              {covered ? "✓ " : ""}
-                              {r.label}
+                              {allDone ? "✓ " : ""}
+                              {sys.label}
+                              {touchedCount > 0 && !allDone ? ` (${touchedCount}/${sys.questions.length})` : ""}
                             </button>
                           );
                         })}
                       </div>
+                      {(() => {
+                        const sys = ROS_SYSTEMS.find((s) => s.id === activeRosGroup) ?? ROS_SYSTEMS[0];
+                        return (
+                          <div className="flex flex-wrap items-center gap-1 border-t border-app-border/60 pt-1.5">
+                            {sys.questions.map((q) => {
+                              const asked = askedRosQ.has(q.id);
+                              return (
+                                <button
+                                  key={q.id}
+                                  type="button"
+                                  disabled={!!busy}
+                                  onClick={() => void aiTurn("ask", q.prompt)}
+                                  title={q.prompt}
+                                  className={`rounded-md border px-2 py-0.5 text-xs transition disabled:opacity-50 ${
+                                    asked
+                                      ? "border-app-good/50 bg-app-good-soft text-app-good"
+                                      : "border-app-border bg-app-surface text-app-text hover:border-app-accent hover:text-app-accent"
+                                  }`}
+                                >
+                                  {asked ? "✓ " : ""}
+                                  {q.label}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => void aiTurn("ask", sys.quickPrompt)}
+                              title={sys.quickPrompt}
+                              className="ml-auto text-[11px] font-medium text-app-muted underline hover:text-app-accent disabled:opacity-50"
+                            >
+                              Quick screen
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 

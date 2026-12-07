@@ -5,6 +5,7 @@
   "description": "Local-first USMLE Step 1 & Step 2 CK question creator, exam simulator and Socratic tutor.",
   "scripts": {
     "postinstall": "node scripts/copy-pdf-worker.mjs && node scripts/copy-tesseract.mjs",
+    "prebuild": "node scripts/copy-pdf-worker.mjs",
     "dev": "next dev",
     "build": "next build",
     "preview": "npx serve out",
@@ -43,10 +44,10 @@
     "node": ">=20.9.0"
   },
   "main": "electron/main.cjs",
-  "author": "USMLE QBank Studio",
+  "author": "Medical Question Bank (MQB)",
   "build": {
     "appId": "com.fastep1.qbank",
-    "productName": "USMLE QBank Studio",
+    "productName": "Medical Question Bank",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -70,7 +71,7 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "artifactName": "USMLE-QBank-Studio-Setup-${version}.${ext}"
+      "artifactName": "MQB-Medical-Question-Bank-Setup-${version}.${ext}"
     }
   },
   "optionalDependencies": {

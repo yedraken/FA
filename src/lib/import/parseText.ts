@@ -82,9 +82,9 @@ const FURNITURE: RegExp[] = [
 
 const UI_WORDS = /\b(previous|next|mark|lab values|labs|calculator|notes|feedback|suspend|end block|tutorial|full screen|key info|attending tip|answer statistics|folder|show hint|show answer|reverse colou?r|text zoom|settings)\b/gi;
 
-// Leading decorations some extractors emit before an option letter: radio buttons/check boxes (incl. Wingdings
-// private-use glyphs), markdown bullets and bold ("- A.", "◯ A.", "**A.**").
-const OPTION_LEAD = /^(\s*)(?:[-+*]\s+|[\u25A0-\u25FF\u2610-\u2612\u26AA\u26AB\u2022\u25E6\uF000-\uF8FF]\s*)+(?=\(?\**[A-J]\**\s*[.):])/;
+// Leading decorations some extractors/OCR emit before an option letter: radio buttons/check boxes (incl. Wingdings
+// private-use glyphs, or Tesseract reading UWorld radio circles as "0 A." / "O B." / "() C."), markdown bullets and bold.
+const OPTION_LEAD = /^(\s*)(?:[-+*]\s+|[\u25A0-\u25FF\u2610-\u2612\u26AA\u26AB\u2022\u25E6\uF000-\uF8FF]\s*|(?:[0Oo©®@]\.?|\(\)|\[\])\s+)+(?=\(?\**[A-J]\**\s*[.):])/;
 
 function normalizeOptionLine(l: string): string {
   return l

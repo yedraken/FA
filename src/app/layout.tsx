@@ -6,8 +6,8 @@ import { AppShell } from "@/components/AppShell";
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
 export const metadata: Metadata = {
-  title: "USMLE QBank Studio",
-  description: "Local-first USMLE Step 1 & Step 2 CK question creator, exam simulator and Socratic tutor.",
+  title: "Medical Question Bank (MQB)",
+  description: "Local-first Medical Question Bank (MQB) — USMLE Step 1 & Step 2 CK question creator, ward simulator, exam runner and Socratic tutor.",
   icons: {
     icon: `${basePath}/icon-192.png`,
     apple: `${basePath}/icon-192.png`,

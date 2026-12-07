@@ -290,7 +290,7 @@ export function mergeStudySnapshots(
 export function parseStudySnapshot(raw: unknown): StudySnapshot {
   if (!raw || typeof raw !== "object") throw new Error("Backup file is not valid JSON.");
   const d = raw as Record<string, unknown>;
-  if (d.app !== BACKUP_APP_ID) throw new Error("This file is not a USMLE Studio backup.");
+  if (d.app !== BACKUP_APP_ID) throw new Error("This file is not a Medical Question Bank (MQB) backup.");
   const arr = <T,>(k: string) => (Array.isArray(d[k]) ? (d[k] as T[]) : []);
   return {
     app: BACKUP_APP_ID,

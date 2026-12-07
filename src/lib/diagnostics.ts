@@ -187,7 +187,7 @@ export async function runDiagnostics(onResult: (r: DiagResult) => void): Promise
 
 export function formatReport(results: DiagResult[]): string {
   return [
-    `USMLE QBank Studio diagnostics — ${new Date().toISOString()}`,
+    `Medical Question Bank (MQB) diagnostics — ${new Date().toISOString()}`,
     ...results.map((r) => `${r.ok === null ? "•" : r.ok ? "✓" : "✗"} ${r.name}${r.ms != null ? ` (${r.ms} ms)` : ""}: ${r.detail}`),
   ].join("\n");
 }
