@@ -38,6 +38,15 @@ import {
   type OAuthEnvironment,
 } from "@/lib/sync/googleDrive";
 import { SimpleFileSyncCard } from "@/components/sync/SimpleFileSyncCard";
+import {
+  canSyncPdfsToFolder,
+  deleteFolderSyncedPdf,
+  downloadFolderPdfToDevice,
+  listFolderSyncedPdfs,
+  uploadSelectedPdfToSyncFolder,
+  type FolderPdfItem,
+} from "@/lib/sync/fileSyncAdapter";
+import { getOne } from "@/lib/db/qbankDb";
 import type { PdfDoc } from "@/lib/types";
 
 type DocMeta = Omit<PdfDoc, "blob">;
@@ -48,6 +57,7 @@ interface UnifiedPdfRow {
   size: number;
   pageCount: number;
   local?: DocMeta;
+  folder?: FolderPdfItem;
   cloud?: CloudPdfItem;
 }
 
@@ -55,6 +65,7 @@ export default function SyncPage() {
   const [prefs, setPrefs] = useState<SyncPrefs>(() => ({ ...DEFAULT_SYNC_PREFS }));
   const [storage, setStorage] = useState<StorageBreakdown | null>(null);
   const [localPdfs, setLocalPdfs] = useState<DocMeta[]>([]);
+  const [folderPdfs, setFolderPdfs] = useState<FolderPdfItem[]>([]);
   const [originUrl, setOriginUrl] = useState("http://localhost:3000");
   const [oauthEnv, setOauthEnv] = useState<OAuthEnvironment>("web_browser");
   const [showSecret, setShowSecret] = useState(false);
@@ -84,10 +95,17 @@ export default function SyncPage() {
   const [resetConfirmed, setResetConfirmed] = useState(false);
   const [resetBackupDone, setResetBackupDone] = useState(false);
 
+  const folderPdfReady = canSyncPdfsToFolder(prefs.fileSync);
+
   const refreshLocal = useCallback(async () => {
-    const [st, docs] = await Promise.all([measureLocalStorage(), listPdfDocs()]);
+    const [st, docs, fPdfs] = await Promise.all([
+      measureLocalStorage(),
+      listPdfDocs(),
+      listFolderSyncedPdfs(false).catch(() => [] as FolderPdfItem[]),
+    ]);
     setStorage(st);
     setLocalPdfs(docs);
+    setFolderPdfs(fPdfs);
   }, []);
 
   useEffect(() => {
@@ -114,11 +132,25 @@ export default function SyncPage() {
     updatePrefs({ syncedPdfIds: [...set] });
   };
 
-  // Unified local + cloud PDF rows
+  // Unified local + sync-folder + Google Drive PDF rows
   const pdfRows = useMemo<UnifiedPdfRow[]>(() => {
     const map = new Map<string, UnifiedPdfRow>();
     for (const d of localPdfs) {
       map.set(d.id, { docId: d.id, name: d.name, size: d.size, pageCount: d.pageCount, local: d });
+    }
+    for (const f of folderPdfs) {
+      const existing = map.get(f.docId);
+      if (existing) {
+        existing.folder = f;
+      } else {
+        map.set(f.docId, {
+          docId: f.docId,
+          name: f.name,
+          size: f.size,
+          pageCount: f.pageCount,
+          folder: f,
+        });
+      }
     }
     for (const c of driveState?.cloudPdfs ?? []) {
       const existing = map.get(c.docId);
@@ -135,7 +167,7 @@ export default function SyncPage() {
       }
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [localPdfs, driveState]);
+  }, [localPdfs, folderPdfs, driveState]);
 
   const checkedUploadCandidates = useMemo(
     () => pdfRows.filter((r) => r.local && prefs.syncedPdfIds.includes(r.docId)),
@@ -149,11 +181,12 @@ export default function SyncPage() {
     setErr(null);
     setMsg(null);
     try {
+      const freshLocal = await listPdfDocs();
       const [user, state] = await Promise.all([
         fetchDriveUser(accessToken),
         inspectDriveSyncState(
           accessToken,
-          localPdfs.map((d) => ({
+          freshLocal.map((d) => ({
             id: d.id,
             name: d.name,
             size: d.size,
@@ -163,6 +196,7 @@ export default function SyncPage() {
           })),
         ),
       ]);
+      setLocalPdfs(freshLocal);
       setToken(accessToken);
       setDriveUser(user);
       setDriveState(state);
@@ -236,15 +270,16 @@ export default function SyncPage() {
         onStatus: setBusy,
       });
 
-      // Optionally upload any local PDFs the user explicitly opted into
+      // Optionally upload any local PDFs the user explicitly opted into (using fresh IndexedDB list)
       let uploadedPdfs = 0;
-      if (direction !== "pull" && prefs.syncedPdfIds.length > 0) {
+      const latestPrefs = loadSyncPrefs();
+      if (direction !== "pull" && latestPrefs.syncedPdfIds.length > 0) {
+        const freshLocal = await listPdfDocs();
         const cloudById = new Map(state.cloudPdfs.map((c) => [c.docId, c]));
-        for (const docId of prefs.syncedPdfIds) {
-          const localDoc = localPdfs.find((d) => d.id === docId);
+        for (const docId of latestPrefs.syncedPdfIds) {
+          const localDoc = freshLocal.find((d) => d.id === docId);
           if (!localDoc) continue;
           const existingCloud = cloudById.get(docId);
-          // Skip re-uploading unchanged PDF binary if size already matches on Drive
           if (existingCloud && existingCloud.size === localDoc.size) continue;
           const uploaded = await uploadSelectedPdfToDrive(token, state.folderId, docId, existingCloud, setBusy);
           cloudById.set(docId, uploaded);
@@ -301,6 +336,102 @@ export default function SyncPage() {
     }
   };
 
+  const syncSinglePdfToFolder = async (row: UnifiedPdfRow) => {
+    if (!row.local) return;
+    setErr(null);
+    setMsg(null);
+    setPdfBusyId(row.docId);
+    try {
+      const saved = await uploadSelectedPdfToSyncFolder(row.docId, setBusy);
+      setFolderPdfs((prev) => [...prev.filter((f) => f.docId !== row.docId), saved].sort((a, b) => a.name.localeCompare(b.name)));
+      if (!prefs.syncedPdfIds.includes(row.docId)) {
+        updatePrefs({ syncedPdfIds: [...prefs.syncedPdfIds, row.docId] });
+      }
+      setMsg(`Saved “${row.name}” (${formatBytes(row.size)}) into your Sync Folder (pdfs/).`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+      setBusy(null);
+    }
+  };
+
+  const downloadSingleFolderPdf = async (row: UnifiedPdfRow) => {
+    if (!row.folder) return;
+    setErr(null);
+    setMsg(null);
+    setPdfBusyId(row.docId);
+    try {
+      await downloadFolderPdfToDevice(row.folder, setBusy);
+      await refreshLocal();
+      setMsg(`Imported & indexed “${row.name}” from your Sync Folder.`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+      setBusy(null);
+    }
+  };
+
+  const deleteSingleFolderPdf = async (row: UnifiedPdfRow) => {
+    if (!row.folder) return;
+    setErr(null);
+    setMsg(null);
+    setPdfBusyId(row.docId);
+    try {
+      await deleteFolderSyncedPdf(row.folder);
+      setFolderPdfs((prev) => prev.filter((f) => f.docId !== row.docId));
+      setMsg(`Removed “${row.name}” from your Sync Folder (local copy untouched).`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+    }
+  };
+
+  const exportSinglePdfFile = async (row: UnifiedPdfRow) => {
+    if (!row.local) return;
+    setErr(null);
+    setPdfBusyId(row.docId);
+    try {
+      const full = await getOne("pdfDocs", row.docId);
+      if (!full?.blob) throw new Error("PDF data not found locally.");
+      const url = URL.createObjectURL(full.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = full.name.toLowerCase().endsWith(".pdf") ? full.name : `${full.name}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setMsg(`Exported “${a.download}” — drop it into any cloud folder or transfer to another device.`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setPdfBusyId(null);
+    }
+  };
+
+  const syncAllCheckedPdfs = async () => {
+    if (!checkedUploadCandidates.length) return;
+    setErr(null);
+    setMsg(null);
+    let done = 0;
+    for (const r of checkedUploadCandidates) {
+      if (folderPdfReady) {
+        await syncSinglePdfToFolder(r);
+        done++;
+      }
+      if (token && driveState) {
+        await uploadSinglePdf(r);
+        if (!folderPdfReady) done++;
+      }
+    }
+    if (done > 0) {
+      setMsg(`Synced ${checkedUploadCandidates.length} checked PDF(s) cleanly.`);
+    }
+  };
+
   const downloadSinglePdf = async (row: UnifiedPdfRow) => {
     if (!token || !row.cloud) return;
     setErr(null);
@@ -329,7 +460,7 @@ export default function SyncPage() {
       await refreshLocal();
       setMsg(
         `Removed local copy of “${row.name}” (freed ${formatBytes(row.size)}). ${
-          row.cloud ? "It remains safely backed up in Google Drive whenever you want it back." : "Questions generated from it remain in your Library."
+          row.folder || row.cloud ? "It remains safely backed up in your sync target whenever you want it back." : "Questions generated from it remain in your Library."
         }`,
       );
     } catch (e) {
@@ -781,32 +912,61 @@ export default function SyncPage() {
         )}
       </section>
 
-      {/* 3. Selective PDF Sync (Opt-in Only — Phone-Friendly) */}
+      {/* 3. Selective PDF Sync (Opt-in Only — Works with Sync Folder OR Google Drive) */}
       <section className={`${card} space-y-4 p-5`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0 flex-1">
             <h2 className="text-base font-semibold">Selective PDF Sync (Opt-In Only)</h2>
             <p className="mt-0.5 text-xs text-app-muted">
-              Incorporated PDFs (First Aid, UWorld exports, shelf PDFs) are <strong>excluded by default</strong> so you don&apos;t burn phone storage. Tick only the specific PDFs you want backed up to Google Drive, and download only the ones you want on this device.
+              Textbooks &amp; QBank PDFs are <strong>excluded from auto-sync by default</strong> so you don&apos;t burn phone storage. Tick only the PDFs you want synced to your{" "}
+              <strong>Sync Folder</strong> (<code className="rounded bg-app-bg px-1">pdfs/</code>) or <strong>Google Drive</strong> (resumable upload for large books up to 400 MB), and download only the ones you need on this device.
             </p>
           </div>
-          {token && checkedUploadCandidates.length > 0 && (
-            <button
-              type="button"
-              className={btn.secondary}
-              disabled={!!busy || !!pdfBusyId}
-              onClick={async () => {
-                for (const r of checkedUploadCandidates) await uploadSinglePdf(r);
-              }}
-            >
-              Upload {checkedUploadCandidates.length} checked PDF(s)
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {folderPdfReady && (
+              <button
+                type="button"
+                className={btn.ghost}
+                disabled={!!busy || !!pdfBusyId}
+                onClick={async () => {
+                  const fresh = await listFolderSyncedPdfs(true).catch(() => [] as FolderPdfItem[]);
+                  setFolderPdfs(fresh);
+                  setMsg(`Checked Sync Folder — found ${fresh.length} synced PDF(s) in pdfs/.`);
+                }}
+              >
+                ↻ Refresh Folder
+              </button>
+            )}
+            {(folderPdfReady || token) && checkedUploadCandidates.length > 0 && (
+              <button
+                type="button"
+                className={btn.primary}
+                disabled={!!busy || !!pdfBusyId}
+                onClick={() => void syncAllCheckedPdfs()}
+              >
+                {folderPdfReady && token
+                  ? `Sync ${checkedUploadCandidates.length} checked PDF(s) (Folder + Drive)`
+                  : folderPdfReady
+                    ? `Sync ${checkedUploadCandidates.length} checked PDF(s) to Folder`
+                    : `Upload ${checkedUploadCandidates.length} checked PDF(s) to Drive`}
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Active PDF sync destination status */}
+        {!folderPdfReady && !token && (
+          <div className="rounded-xl border border-app-border bg-app-bg/50 px-3.5 py-2.5 text-xs text-app-muted">
+            <strong className="text-app-text">No PDF sync destination connected yet.</strong>{" "}
+            {prefs.fileSync?.targetPath && prefs.fileSync.mode === "file"
+              ? "You linked a single .mqb.json file (keeps study sync fast & tiny). Link a Sync Folder above (inside OneDrive/Google Drive/Dropbox/Syncthing) or connect Google Drive to sync checked PDFs directly — or use Export .pdf on any row below."
+              : "Link a Sync Folder in Simple File / Folder Sync above (zero OAuth) or connect Google Drive to sync checked PDFs across devices — or use Export .pdf below."}
+          </div>
+        )}
 
         {pdfRows.length === 0 ? (
           <div className="rounded-xl border border-dashed border-app-border p-5 text-center text-sm text-app-muted">
-            No PDFs on this device{token ? " or in your Google Drive sync folder" : ""} yet.{" "}
+            No PDFs on this device{folderPdfReady ? ", in your Sync Folder" : ""}{token ? ", or in Google Drive" : ""} yet.{" "}
             <Link href="/pdf/" prefetch={false} className="font-medium text-app-accent underline">
               Open PDF library →
             </Link>
@@ -816,16 +976,17 @@ export default function SyncPage() {
             {pdfRows.map((row) => {
               const optedIn = prefs.syncedPdfIds.includes(row.docId);
               const isRowBusy = pdfBusyId === row.docId;
+              const backedUpElsewhere = !!row.folder || !!row.cloud;
               return (
                 <div key={row.docId} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
-                  <label className="flex items-center gap-2" title="Include this PDF when pushing/syncing to Google Drive">
+                  <label className="flex items-center gap-2" title="Select this PDF for selective sync">
                     <input
                       type="checkbox"
                       checked={optedIn}
-                      disabled={!row.local && !row.cloud}
+                      disabled={!row.local && !row.folder && !row.cloud}
                       onChange={() => togglePdfOptIn(row.docId)}
                     />
-                    <span className="sr-only">Sync {row.name} to Google Drive</span>
+                    <span className="sr-only">Select {row.name} for PDF sync</span>
                   </label>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -835,23 +996,48 @@ export default function SyncPage() {
                           On device · {formatBytes(row.size)}
                         </span>
                       )}
+                      {row.folder && (
+                        <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-medium text-app-good">
+                          In Sync Folder
+                        </span>
+                      )}
                       {row.cloud && (
                         <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-medium text-app-good">
                           In Google Drive
                         </span>
                       )}
-                      {!row.local && row.cloud && (
+                      {!row.local && backedUpElsewhere && (
                         <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted">
-                          Cloud only (0 MB on device)
+                          Remote only (0 MB on device)
                         </span>
                       )}
                     </div>
                     <div className="mt-0.5 text-xs text-app-muted">
                       {row.pageCount > 0 ? `${row.pageCount} pages · ` : ""}
-                      {formatBytes(row.size)} · {optedIn ? "Selected for Drive sync" : "Excluded from Drive sync (default)"}
+                      {formatBytes(row.size)} · {optedIn ? "Checked for sync" : "Excluded by default"}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {folderPdfReady && row.local && (
+                      <button
+                        type="button"
+                        className={btn.secondary}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void syncSinglePdfToFolder(row)}
+                      >
+                        {isRowBusy ? "Working…" : row.folder ? "Update in Folder" : "Sync to Folder"}
+                      </button>
+                    )}
+                    {folderPdfReady && !row.local && row.folder && (
+                      <button
+                        type="button"
+                        className={btn.primary}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void downloadSingleFolderPdf(row)}
+                      >
+                        {isRowBusy ? "Importing…" : `Load from Folder (${formatBytes(row.size)})`}
+                      </button>
+                    )}
                     {token && row.local && (
                       <button
                         type="button"
@@ -859,7 +1045,7 @@ export default function SyncPage() {
                         disabled={!!busy || isRowBusy}
                         onClick={() => void uploadSinglePdf(row)}
                       >
-                        {isRowBusy ? "Working…" : row.cloud ? "Re-upload" : "Upload to Drive"}
+                        {isRowBusy ? "Uploading…" : row.cloud ? "Re-upload Drive" : "Upload to Drive"}
                       </button>
                     )}
                     {token && !row.local && row.cloud && (
@@ -869,7 +1055,18 @@ export default function SyncPage() {
                         disabled={!!busy || isRowBusy}
                         onClick={() => void downloadSinglePdf(row)}
                       >
-                        {isRowBusy ? "Downloading…" : `Download (${formatBytes(row.size)})`}
+                        {isRowBusy ? "Downloading…" : `Download Drive (${formatBytes(row.size)})`}
+                      </button>
+                    )}
+                    {row.local && !folderPdfReady && !token && (
+                      <button
+                        type="button"
+                        className={btn.secondary}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void exportSinglePdfFile(row)}
+                        title="Save this PDF file to copy into OneDrive/Google Drive/another device"
+                      >
+                        Export .pdf
                       </button>
                     )}
                     {row.local && (
@@ -879,12 +1076,22 @@ export default function SyncPage() {
                         disabled={!!busy || isRowBusy}
                         onClick={() => void freeLocalPdf(row)}
                         title={
-                          row.cloud
-                            ? "Free storage on this device while keeping the PDF safely in Google Drive"
+                          backedUpElsewhere
+                            ? "Free storage on this device while keeping the PDF safely in your sync target"
                             : "Remove this PDF from this device (questions generated from it stay in your Library)"
                         }
                       >
                         Free {formatBytes(row.size)}
+                      </button>
+                    )}
+                    {folderPdfReady && row.folder && (
+                      <button
+                        type="button"
+                        className={btn.ghost}
+                        disabled={!!busy || isRowBusy}
+                        onClick={() => void deleteSingleFolderPdf(row)}
+                      >
+                        Remove from Folder
                       </button>
                     )}
                     {token && row.cloud && (

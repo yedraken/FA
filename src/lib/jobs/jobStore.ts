@@ -137,7 +137,8 @@ function initialCreateState(): CreateSessionState {
     settings: {
       count: 10,
       uworldPercent: 50,
-      nichePercent: 50,
+      nichePercent: 40,
+      progression: "big_first",
       formats: DEFAULT_CREATE_FORMATS,
       mode: "tutor",
       llmReview: false,

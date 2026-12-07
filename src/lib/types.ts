@@ -287,7 +287,7 @@ export type MediaKind =
   | "diagram"
   | "other";
 
-export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "openi" | "bioart" | "reactome" | "generated_graph";
+export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "wellcome" | "openi" | "bioart" | "reactome" | "generated_graph";
 
 export interface MediaItem {
   id: string;
@@ -355,10 +355,47 @@ export function examOf(x: { exam?: Exam } | undefined): Exam {
   return x?.exam ?? "step1";
 }
 
+/** How concepts progress across a generated block: build core mental models first before niche traps. */
+export type ConceptProgression = "big_first" | "foundations_only" | "balanced" | "niche_drill";
+
+export const CONCEPT_PROGRESSION_OPTIONS: {
+  id: ConceptProgression;
+  label: string;
+  short: string;
+  hint: string;
+}[] = [
+  {
+    id: "big_first",
+    label: "Big Ideas → Niche",
+    short: "Big → Niche",
+    hint: "Starts with core mechanisms & first-line management, then escalates to niche details & traps.",
+  },
+  {
+    id: "foundations_only",
+    label: "Core Big Ideas Only",
+    short: "Foundations",
+    hint: "Tests big-picture mechanisms, hallmark diagnoses, and first-line steps — skips obscure trivia.",
+  },
+  {
+    id: "balanced",
+    label: "Shuffled Exam Mix",
+    short: "Shuffled",
+    hint: "Randomly interleaves big concepts and niche details like a real exam block.",
+  },
+  {
+    id: "niche_drill",
+    label: "Niche Traps & Overrides",
+    short: "Niche Drill",
+    hint: "High-difficulty drill on granular details, contraindication overrides, and 3rd-order twists.",
+  },
+];
+
 export interface BlockSettings {
   count: number;
   uworldPercent: number; // 0 = 100% Free 120, 100 = 100% UWorld
   nichePercent: number; // 0 = all big mechanisms, 100 = all niche traps
+  /** Controls concept ordering and cognitive difficulty tier progression across the block */
+  progression?: ConceptProgression;
   formats: ItemFormat[];
   mode: ExamMode;
   llmReview: boolean;
@@ -367,11 +404,11 @@ export interface BlockSettings {
   exam?: Exam;
   step2?: Step2Settings;
   useReservoirImages?: boolean;
-  /** Auto-search Wikimedia Commons / NIH Open-i for visual questions and cache matches to Reservoir */
+  /** Auto-search Wikimedia Commons / Wellcome Collection / NIH Open-i for visual questions and cache matches to Reservoir */
   autoSearchOnlineImages?: boolean;
   /** Add the First Aid figure from the fact's source page to each explanation (default on) */
   faExplanationFigures?: boolean;
-  /** Also search Wikimedia / Open-i for an image to add to each explanation */
+  /** Also search Wikimedia / Wellcome / Open-i for an image to add to each explanation */
   onlineExplanationImages?: boolean;
   generateGraphs?: boolean;
 }

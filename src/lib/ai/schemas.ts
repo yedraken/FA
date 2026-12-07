@@ -166,12 +166,16 @@ export function mergeFacts(lists: ExtractedFact[][]): ExtractedFact[] {
 
 // ---------- Blueprint ----------
 
+export type DifficultyTier = "foundation" | "clinical" | "niche";
+
 export interface BlueprintSlot {
   slot: number;
   factId: string;
   style: ItemStyle;
   format: ItemFormat;
   granularity: FactKind;
+  /** Progressive cognitive depth target: build big ideas first before niche traps */
+  difficultyTier?: DifficultyTier;
   exam?: Exam;
   /** Step 2 CK physician task this slot must test */
   task?: PhysicianTask;

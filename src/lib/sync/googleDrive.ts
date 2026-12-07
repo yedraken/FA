@@ -447,7 +447,68 @@ export async function syncStudyCoreWithDrive(
   return { state: refreshed, snapshot: finalSnap, summary };
 }
 
-/** Uploads a single user-selected local PDF to Google Drive (opt-in only). */
+/**
+ * Uploads binary files of ANY size (including 50–400 MB medical textbook PDFs) using Google Drive's
+ * official Resumable Upload protocol (`uploadType=resumable`), avoiding the 5 MB ceiling of `uploadType=multipart`.
+ */
+async function uploadResumableBlob(
+  token: string,
+  folderId: string,
+  name: string,
+  mimeType: string,
+  bodyBlob: Blob,
+  existingFileId?: string,
+): Promise<DriveFileMeta> {
+  // Small files (< 4 MB) can still use fast 1-request multipart upload
+  if (bodyBlob.size < 4 * 1024 * 1024) {
+    return uploadMultipart(token, folderId, name, mimeType, bodyBlob, existingFileId);
+  }
+  const meta = existingFileId ? { name } : { name, parents: [folderId] };
+  const initUrl = existingFileId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime`;
+
+  const initRes = await driveFetch(token, initUrl, {
+    method: existingFileId ? "PATCH" : "POST",
+    headers: {
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": mimeType,
+      "X-Upload-Content-Length": String(bodyBlob.size),
+    },
+    body: JSON.stringify(meta),
+  });
+
+  const uploadUrl = initRes.headers.get("Location") || initRes.headers.get("location");
+  if (!uploadUrl) {
+    // Fallback to multipart if a proxy stripped Location header
+    return uploadMultipart(token, folderId, name, mimeType, bodyBlob, existingFileId);
+  }
+
+  const putRes = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": mimeType,
+      "Content-Range": `bytes 0-${bodyBlob.size - 1}/${bodyBlob.size}`,
+    },
+    body: bodyBlob,
+  });
+
+  if (!putRes.ok) {
+    const errText = await putRes.text().catch(() => "");
+    throw new Error(`Google Drive PDF upload failed (${putRes.status}): ${errText.slice(0, 180) || putRes.statusText}`);
+  }
+
+  const f = (await putRes.json()) as { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string };
+  return {
+    id: f.id,
+    name: f.name,
+    mimeType: f.mimeType,
+    size: f.size ? Number(f.size) : bodyBlob.size,
+    modifiedTime: f.modifiedTime,
+  };
+}
+
+/** Uploads a single user-selected local PDF to Google Drive (opt-in only; uses resumable upload for >4 MB PDFs). */
 export async function uploadSelectedPdfToDrive(
   token: string,
   folderId: string,
@@ -458,7 +519,7 @@ export async function uploadSelectedPdfToDrive(
   const doc = await getOne("pdfDocs", docId);
   if (!doc) throw new Error("PDF not found locally.");
   onStatus?.(`Uploading ${doc.name} (${(doc.size / 1024 / 1024).toFixed(1)} MB) to Google Drive…`);
-  const uploadedPdf = await uploadMultipart(token, folderId, pdfDriveFilename(doc.id), "application/pdf", doc.blob, existing?.pdfFileId);
+  const uploadedPdf = await uploadResumableBlob(token, folderId, pdfDriveFilename(doc.id), "application/pdf", doc.blob, existing?.pdfFileId);
   const metaPayload: PdfManifestEntry = {
     id: doc.id,
     name: doc.name,

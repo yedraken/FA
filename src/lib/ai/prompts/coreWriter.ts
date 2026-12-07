@@ -6,7 +6,7 @@
 import type { Exam, ExtractedFact, MediaItem } from "../../types";
 import type { BlueprintPlan } from "../schemas";
 import { FACT_KIND_META } from "../../types";
-import { GRAPH_SPEC_GUIDE } from "./itemWriter";
+import { difficultyTierLine, GRAPH_SPEC_GUIDE } from "./itemWriter";
 import { JSON_ONLY } from "./nbmeRules";
 import { examRules, taskLine } from "./step2Prompts";
 
@@ -92,6 +92,7 @@ Work it into the vignette naturally ("A biopsy specimen is shown.") without reve
   return [
     `Style: ${specs.style}`,
     `Format: ${specs.format}`,
+    difficultyTierLine(plan.difficultyTier, plan.exam),
     step2
       ? taskLine(plan.task)
       : `Granularity: ${plan.granularity === "niche_pearl" ? "Niche FA pearl — recognisable vignette, lead-in zooms in on the niche detail." : "Core mechanism — test cause-and-effect / perturbation / compensation."}`,

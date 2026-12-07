@@ -6,7 +6,7 @@ import { renderFlowchartHtml, renderMarkdown } from "../src/lib/util/markdown";
 import { findExhibitBoxFromPixels } from "../src/lib/import/figures";
 import { fixQuestionPrompt } from "../src/lib/import/fixQuestion";
 import { normalizeGraphSpec, renderGraphSvg } from "../src/lib/media/graphEngine";
-import { parseNihBioArtResponse, rankOnlineHits } from "../src/lib/media/onlineSearch";
+import { parseWikimediaResponse, rankOnlineHits } from "../src/lib/media/onlineSearch";
 
 describe("Biological Diagram Upgrade (#1 + #2 + #3) & NIH BioArt", () => {
   it("renders multi-compartment 2D biological pathways with cycles, enzyme labels, and inhibition T-bars", () => {
@@ -154,44 +154,75 @@ end
     assert.ok(faSvg.includes("<svg") && faSvg.includes("Hypothalamus") && faSvg.includes("Primary hypothyroidism"));
   });
 
-  it("parses NIH BioArt responses, deduplicates color variants, filters glassware, and ranks cleanly", () => {
-    const fakeBioArt = {
+  it("parses Wikimedia SVG→PNG medical diagrams (OpenStax) and CDC PHIL photos while rejecting PDB ribbons", () => {
+    const fakeWikimedia = {
       query: {
         pages: {
           "1": {
             pageid: 1,
-            title: "File:Nephron (NIH BioArt 382 - 633501).png",
-            imageinfo: [{ url: "https://example.org/nephron1.png", thumburl: "https://example.org/nephron1_t.png", width: 1200, height: 900, mime: "image/png", extmetadata: { ImageDescription: { value: "Illustration of human nephron" } } }],
+            title: "File:2611_Blood_Flow_in_the_Nephron.svg",
+            imageinfo: [
+              {
+                url: "https://upload.wikimedia.org/wikipedia/commons/nephron.svg",
+                thumburl: "https://upload.wikimedia.org/wikipedia/commons/thumb/960px-nephron.svg.png",
+                width: 1200,
+                height: 900,
+                mime: "image/svg+xml",
+                extmetadata: {
+                  ImageDescription: { value: "OpenStax Anatomy & Physiology diagram of renal nephron blood flow" },
+                  Artist: { value: "OpenStax College" },
+                  LicenseShortName: { value: "CC BY 3.0" },
+                },
+              },
+            ],
           },
           "2": {
             pageid: 2,
-            title: "File:Nephron (NIH BioArt 382 - 633505).png", // duplicate color variant of BioArt 382
-            imageinfo: [{ url: "https://example.org/nephron2.png", thumburl: "https://example.org/nephron2_t.png", width: 1200, height: 900, mime: "image/png" }],
+            title: "File:Protein_ATP1A1_PDB_3b8e.png",
+            imageinfo: [
+              {
+                url: "https://example.org/pdb.png",
+                width: 1200,
+                height: 900,
+                mime: "image/png",
+                extmetadata: { ImageDescription: { value: "Crystal structure ribbon diagram PDB 3b8e" } },
+              },
+            ],
           },
           "3": {
             pageid: 3,
-            title: "File:96 Well Plate (NIH BioArt 7).png", // lab glassware — filtered out
-            imageinfo: [{ url: "https://example.org/plate.png", width: 1200, height: 900, mime: "image/png" }],
-          },
-          "4": {
-            pageid: 4,
-            title: "File:Liver Lobule (NIH BioArt 310 - 632100).png",
-            imageinfo: [{ url: "https://example.org/liver.png", width: 1400, height: 1000, mime: "image/png", extmetadata: { ImageDescription: { value: "Cross-section of hepatic liver lobule" } } }],
+            title: "File:Streptococcus_pneumoniae_PHIL_2896.jpg",
+            imageinfo: [
+              {
+                url: "https://example.org/strep.jpg",
+                thumburl: "https://example.org/strep_t.jpg",
+                width: 1000,
+                height: 750,
+                mime: "image/jpeg",
+                extmetadata: {
+                  ImageDescription: { value: "Gram stain of diplococci from CDC Public Health Image Library" },
+                  Artist: { value: "CDC" },
+                  LicenseShortName: { value: "Public domain" },
+                },
+              },
+            ],
           },
         },
       },
     };
-    const hits = parseNihBioArtResponse(fakeBioArt);
+    const hits = parseWikimediaResponse(fakeWikimedia, "diagrams");
     assert.equal(hits.length, 2);
-    const nephron = hits.find((h) => h.id === "ba_382");
-    assert.ok(nephron);
-    assert.equal(nephron!.source, "bioart");
-    assert.equal(nephron!.pageUrl, "https://bioart.niaid.nih.gov/bioart/382");
-    assert.equal(nephron!.title, "Nephron (NIH BioArt)");
-    assert.ok(nephron!.attribution.includes("NIAID NIH BioArt"));
+    const nephron = hits.find((h) => h.id === "wm_1");
+    assert.ok(nephron, "SVG medical diagram with PNG thumburl should be accepted");
+    assert.equal(nephron!.fullUrl, "https://upload.wikimedia.org/wikipedia/commons/thumb/960px-nephron.svg.png");
+    assert.equal(nephron!.suggestedKind, "diagram");
+    assert.ok(nephron!.attribution.includes("OpenStax"));
+
+    const cdc = hits.find((h) => h.id === "wm_3");
+    assert.ok(cdc && cdc.attribution.includes("CDC PHIL"));
 
     const ranked = rankOnlineHits(hits, "nephron renal", new Set(), "explanation");
-    assert.equal(ranked[0].id, "ba_382");
+    assert.equal(ranked[0].id, "wm_1");
   });
 
   it("fixQuestionPrompt warns AI not to recreate attached visual exhibits as text boxes", () => {

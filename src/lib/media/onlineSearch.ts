@@ -1,5 +1,5 @@
-// Free online medical image search via Wikimedia Commons (CORS-friendly everywhere)
-// and NIH/NLM Open-i (works natively in Electron & Android; graceful fallback in browser).
+// Free online medical image search via Wikimedia Commons (including SVG→PNG textbook diagrams & CDC PHIL),
+// Wellcome Collection Open Medical Images API (CORS-enabled IIIF), and NIH/NLM Open-i (6s timeout fallback).
 
 import { imageAiConfig } from "../ai/client";
 import { fetchImageAsDataUrl, getText } from "../ai/transport";
@@ -8,8 +8,8 @@ import { defaultBlindedCaption, downscaleDataUrl, newMediaId, normalizeTags, sav
 
 export type OnlineSearchCategory =
   | "all"
-  | "bioart"
-  | "reactome"
+  | "diagrams"
+  | "wellcome"
   | "histology"
   | "radiology"
   | "ecg"
@@ -19,19 +19,27 @@ export type OnlineSearchCategory =
 
 export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind: MediaKind; queryBoost: string }[] = [
   { id: "all", label: "All Medical", kind: "other", queryBoost: "" },
-  { id: "bioart", label: "🧬 NIH BioArt", kind: "diagram", queryBoost: "" },
-  { id: "reactome", label: "🔬 Reactome Pathways", kind: "diagram", queryBoost: "" },
+  { id: "diagrams", label: "📐 Diagrams & Anatomy", kind: "diagram", queryBoost: "diagram anatomy physiology illustration" },
+  { id: "wellcome", label: "🏛️ Wellcome Medical", kind: "other", queryBoost: "" },
   { id: "histology", label: "Histology", kind: "histology", queryBoost: "histopathology H&E stain" },
   { id: "radiology", label: "Radiology", kind: "radiology", queryBoost: "radiograph CT MRI" },
   { id: "ecg", label: "ECG", kind: "ecg", queryBoost: "ECG electrocardiogram" },
-  { id: "dermatology", label: "Derm / Clinical", kind: "dermatology", queryBoost: "rash lesion skin" },
+  { id: "dermatology", label: "Derm / Clinical", kind: "dermatology", queryBoost: "rash lesion skin clinical" },
   { id: "microbiology", label: "Micro / Smears", kind: "microbiology", queryBoost: "gram stain smear microscopy" },
   { id: "pathology", label: "Gross Path", kind: "pathology", queryBoost: "gross pathology specimen" },
 ];
 
+export type OnlineImageSource = "wikimedia" | "wellcome" | "openi";
+
+export const ONLINE_SOURCE_LABELS: Record<OnlineImageSource, string> = {
+  wikimedia: "Wikimedia Commons",
+  wellcome: "Wellcome Collection",
+  openi: "NIH Open-i",
+};
+
 export interface OnlineImageHit {
   id: string;
-  source: "wikimedia" | "openi" | "bioart" | "reactome";
+  source: OnlineImageSource;
   title: string;
   thumbUrl: string;
   fullUrl: string;
@@ -60,11 +68,12 @@ export function stripHtml(html: string): string {
 function inferKindFromText(text: string, fallback: MediaKind): MediaKind {
   const s = text.toLowerCase();
   if (/ecg|ekg|electrocardiogram|rhythm strip/.test(s)) return "ecg";
-  if (/histolog|biopsy|h&e|micrograph|stained section|glomerul|epitheli/.test(s)) return "histology";
-  if (/x-ray|radiograph|ct scan|mri|ultrasound|echocardiogram|angiogram/.test(s)) return "radiology";
-  if (/gram stain|smear|acid-fast|hyphae|protozoa|parasite|bacteri|fungi/.test(s)) return "microbiology";
-  if (/rash|erythema|dermat|lesion|plaque|vesicle|macule|fundus|retina/.test(s)) return "dermatology";
-  if (/gross|autopsy|resected|specimen/.test(s)) return "pathology";
+  if (/histolog|biopsy|h&e|micrograph|stained section|glomerul|epitheli|photomicrograph/.test(s)) return "histology";
+  if (/x-ray|radiograph|ct scan|mri|ultrasound|echocardiogram|angiogram|tomograph/.test(s)) return "radiology";
+  if (/gram stain|smear|acid-fast|hyphae|protozoa|parasite|bacteri|fungi|electron micrograph|microscop/.test(s)) return "microbiology";
+  if (/rash|erythema|dermat|lesion|plaque|vesicle|macule|fundus|retina|clinical photograph/.test(s)) return "dermatology";
+  if (/gross|autopsy|resected|specimen|macroscopic/.test(s)) return "pathology";
+  if (/diagram|schematic|anatomy|anatomical|physiology|illustration|pathway|cross[- ]section|openstax|servier/.test(s)) return "diagram";
   return fallback;
 }
 
@@ -77,9 +86,22 @@ const NON_CLINICAL_JUNK_RE =
   /\b(pdb|rcsb|protein structure|ribbon diagram|crystal structure|3d structure|pymol|chimerax|alphafold|ball[- ]and[- ]stick|space[- ]filling|molecular model|cryo[- ]?em|x[- ]ray crystallography|homodimer|heterodimer|quaternary structure|tertiary structure|polypeptide chain|skeletal formula|chemical structure|structural formula|lewis structure|conformational|enantiomer|molecular formula|icon|logo|flag|symbol|commons[- ]logo|wiki|portrait|headshot|hospital building|coat of arms|wordmark|signature|autograph|book cover|map of)\b/i;
 const PDB_ID_TITLE_RE = /(?:^|\b)(?:protein\s+[a-z0-9]+\s+pdb|pdb\s+[1-9][a-z0-9]{3}|[1-9][a-z0-9]{3}\s+(?:crystal|ribbon|structure|complex|protein))\b/i;
 
+/**
+ * Wellcome Collection contains both 100,000+ modern clinical/biomedical images AND historical archival items
+ * (18th-century caricatures, satirical etchings, portraits, book title pages, advertisements, buildings).
+ * Filter out non-medical archival items so search results stay focused on clinical & anatomical visuals.
+ */
+const WELLCOME_NON_CLINICAL_RE =
+  /\b(caricature|satire|satirical|cartoon|title[- ]page|frontispiece|advertisement|broadside|playbill|letter from|manuscript|street scene|exterior view|facade|statue of|bust of|medal|coin|postage stamp|ticket|certificate|diploma|menu|recipe book|cookbook|almanac|astrolog|horoscope|tarot|allegory|allegorical|woodcut portrait|mezzotint portrait|engraved portrait|oil painting of|photograph of a building|exterior of .* hospital)\b/i;
+
 export function isNonClinicalJunkImage(title: string, description = ""): boolean {
   const hay = `${title} ${description}`;
   return NON_CLINICAL_JUNK_RE.test(hay) || PDB_ID_TITLE_RE.test(hay);
+}
+
+export function isWellcomeNonClinical(title: string, description = ""): boolean {
+  const hay = `${title} ${description}`;
+  return isNonClinicalJunkImage(title, description) || WELLCOME_NON_CLINICAL_RE.test(hay);
 }
 
 export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchCategory = "all"): OnlineImageHit[] {
@@ -105,7 +127,11 @@ export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchC
     const info = p.imageinfo?.[0];
     if (!info?.url) continue;
     const mime = (info.mime || "").toLowerCase();
-    if (!/^image\/(jpeg|png|webp|gif)$/.test(mime)) continue;
+    const isSvg = mime === "image/svg+xml";
+    const isRaster = /^image\/(jpeg|png|webp|gif)$/.test(mime);
+    if (!isRaster && !isSvg) continue;
+    // SVGs must have a Wikimedia-rendered PNG thumburl so <img> & offline canvas downscaling always succeed
+    if (isSvg && !info.thumburl) continue;
     if ((info.width ?? 0) < 160 || (info.height ?? 0) < 120) continue;
 
     const cleanTitle = String(p.title || "")
@@ -118,24 +144,104 @@ export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchC
     const desc = stripHtml(meta.ImageDescription?.value ?? meta.ObjectName?.value ?? "").slice(0, 260);
     if (isNonClinicalJunkImage(cleanTitle, desc)) continue;
 
-    const artist = stripHtml(meta.Artist?.value ?? "Wikimedia Commons contributor").slice(0, 80);
+    const rawArtist = stripHtml(meta.Artist?.value ?? meta.Credit?.value ?? "Wikimedia Commons contributor").slice(0, 80);
     const license = stripHtml(meta.LicenseShortName?.value ?? "Free license").slice(0, 50);
-    const kind = inferKindFromText(`${cleanTitle} ${desc}`, fallbackKind);
+    const isCdcPhil = /\b(cdc|centers for disease control|public health image library|\bphil\b)\b/i.test(`${cleanTitle} ${desc} ${rawArtist}`);
+    const isOpenStax = /\bopenstax\b/i.test(`${cleanTitle} ${desc} ${rawArtist}`);
+    const isServier = /\bservier\b/i.test(`${cleanTitle} ${desc} ${rawArtist}`);
+    const sourceNote = isCdcPhil
+      ? "CDC PHIL · Wikimedia Commons"
+      : isOpenStax
+        ? "OpenStax · Wikimedia Commons"
+        : isServier
+          ? "Servier Medical Art · Wikimedia Commons"
+          : "Wikimedia Commons";
+
+    const kind = inferKindFromText(`${cleanTitle} ${desc}`, isSvg ? "diagram" : fallbackKind);
+    const thumbUrl = info.thumburl || info.url;
+    // For SVGs, use Wikimedia's 960px rendered PNG thumbnail as fullUrl so fetch/downscale works cleanly offline
+    const fullUrl = isSvg ? thumbUrl : info.url;
 
     hits.push({
       id: `wm_${p.pageid ?? cleanTitle}`,
       source: "wikimedia",
       title: cleanTitle || "Medical image",
-      thumbUrl: info.thumburl || info.url,
-      fullUrl: info.url,
+      thumbUrl,
+      fullUrl,
       pageUrl: info.descriptionurl || info.url,
       description: desc || cleanTitle,
-      attribution: `${artist} (${license}, Wikimedia Commons)`,
+      attribution: `${rawArtist} (${license}, ${sourceNote})`,
       license,
       suggestedKind: kind,
       suggestedCaption: defaultBlindedCaption(kind),
       width: info.width,
       height: info.height,
+    });
+  }
+
+  const isLikelyNonEnglish = (h: OnlineImageHit): boolean =>
+    /(?:^|[\s_-])(pl|de|fr|es|it|pt|ru|nl|cs|hu|tr|uk|ar|ja|ko|zh|sv|fi|da|ro|vi|id|th)$/i.test(h.title) ||
+    /[\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AFąčćęłńśźżĄČĆĘŁŃŚŹŻäöüßÄÖÜ]/.test(`${h.title} ${h.description}`);
+
+  return hits.sort((a, b) => Number(isLikelyNonEnglish(a)) - Number(isLikelyNonEnglish(b)));
+}
+
+export function parseWellcomeResponse(rawJson: unknown, category: OnlineSearchCategory = "all"): OnlineImageHit[] {
+  if (!rawJson || typeof rawJson !== "object") return [];
+  const results = Array.isArray((rawJson as { results?: unknown[] }).results)
+    ? (rawJson as { results: Record<string, unknown>[] }).results
+    : [];
+  const fallbackKind = ONLINE_CATEGORIES.find((c) => c.id === category)?.kind ?? "other";
+  const hits: OnlineImageHit[] = [];
+  const seen = new Set<string>();
+
+  for (const row of results) {
+    const id = String(row.id ?? "").trim();
+    if (!id || seen.has(id)) continue;
+
+    const sourceObj = (row.source && typeof row.source === "object" ? row.source : {}) as { id?: string; title?: string };
+    const locations = Array.isArray(row.locations) ? (row.locations as Record<string, unknown>[]) : [];
+    const loc = locations[0] as { url?: string; credit?: string; license?: { label?: string; id?: string } } | undefined;
+    const thumbnailObj = (row.thumbnail && typeof row.thumbnail === "object" ? row.thumbnail : {}) as { url?: string };
+
+    const iiifInfoUrl = typeof loc?.url === "string" ? loc.url.trim() : "";
+    let thumbUrl = "";
+    let fullUrl = "";
+    if (iiifInfoUrl && /\/info\.json$/i.test(iiifInfoUrl)) {
+      thumbUrl = iiifInfoUrl.replace(/\/info\.json$/i, "/full/640,/0/default.jpg");
+      fullUrl = iiifInfoUrl.replace(/\/info\.json$/i, "/full/1200,/0/default.jpg");
+    } else if (typeof thumbnailObj.url === "string" && thumbnailObj.url.trim()) {
+      thumbUrl = thumbnailObj.url.trim();
+      fullUrl = thumbUrl.replace(/\/full\/\d+,\//, "/full/1200,/");
+    }
+    if (!thumbUrl) continue;
+
+    const title = stripHtml(String(sourceObj.title ?? "Wellcome medical image")).slice(0, 140);
+    if (!title) continue;
+    const credit = stripHtml(String(loc?.credit ?? "Wellcome Collection")).slice(0, 100);
+    if (isWellcomeNonClinical(title, credit)) continue;
+
+    seen.add(id);
+    const license = stripHtml(String(loc?.license?.label ?? loc?.license?.id ?? "CC-BY 4.0")).slice(0, 50);
+    const workId = String(sourceObj.id ?? "").trim();
+    const pageUrl = workId ? `https://wellcomecollection.org/works/${encodeURIComponent(workId)}` : "https://wellcomecollection.org/";
+    const kind = inferKindFromText(`${title} ${credit}`, fallbackKind);
+    const aspect = typeof row.aspectRatio === "number" && Number.isFinite(row.aspectRatio) && row.aspectRatio > 0 ? row.aspectRatio : 1.33;
+
+    hits.push({
+      id: `wc_${id}`,
+      source: "wellcome",
+      title,
+      thumbUrl,
+      fullUrl: fullUrl || thumbUrl,
+      pageUrl,
+      description: credit && credit !== "Wellcome Collection" ? `${title} — ${credit}` : title,
+      attribution: `${credit || "Wellcome Collection"} (${license})`,
+      license,
+      suggestedKind: kind,
+      suggestedCaption: defaultBlindedCaption(kind),
+      width: 640,
+      height: Math.max(240, Math.round(640 / aspect)),
     });
   }
 
@@ -175,12 +281,29 @@ export function parseOpenIResponse(rawJson: unknown, category: OnlineSearchCateg
   return hits;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function searchWikimediaImages(query: string, category: OnlineSearchCategory = "all"): Promise<OnlineImageHit[]> {
   const q = query.trim();
-  if (!q) return [];
+  if (!q || category === "wellcome") return [];
   const boost = ONLINE_CATEGORIES.find((c) => c.id === category)?.queryBoost ?? "";
-  // Exclude PDB/crystal ribbon renders at search time so Wikimedia returns clinical/educational visuals instead
-  const fullQuery = `${q} ${boost} -PDB -crystallography -"ribbon diagram" -"crystal structure" filetype:bitmap`.trim();
+  // Do NOT restrict to filetype:bitmap — Wikimedia renders SVG diagrams (OpenStax, Servier, textbook schematics) to 960px PNGs via iiurlwidth!
+  // Still exclude PDB protein crystal ribbons and skeletal formulas at search time.
+  const fullQuery = `${q} ${boost} -PDB -crystallography -"ribbon diagram" -"crystal structure" -"skeletal formula"`.trim();
   const params = new URLSearchParams({
     action: "query",
     format: "json",
@@ -188,180 +311,54 @@ export async function searchWikimediaImages(query: string, category: OnlineSearc
     generator: "search",
     gsrnamespace: "6",
     gsrsearch: fullQuery,
-    gsrlimit: "18",
+    gsrlimit: "20",
     prop: "imageinfo",
     iiprop: "url|size|mime|extmetadata",
-    iiurlwidth: "640",
+    iiurlwidth: "960",
   });
   const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
-  const res = await getText(url);
+  const res = await withTimeout(getText(url), 10_000, "Wikimedia Commons");
   if (res.status < 200 || res.status >= 300) throw new Error(`Wikimedia search returned HTTP ${res.status}`);
   return parseWikimediaResponse(JSON.parse(res.text), category);
 }
 
-export function parseNihBioArtResponse(rawJson: unknown): OnlineImageHit[] {
-  if (!rawJson || typeof rawJson !== "object") return [];
-  const pages = ((rawJson as { query?: { pages?: Record<string, unknown> } }).query?.pages) ?? {};
-  const hits: OnlineImageHit[] = [];
-  const seenBioArtIds = new Set<string>();
-
-  for (const val of Object.values(pages)) {
-    const p = val as {
-      pageid?: number;
-      title?: string;
-      imageinfo?: {
-        url?: string;
-        thumburl?: string;
-        descriptionurl?: string;
-        width?: number;
-        height?: number;
-        mime?: string;
-        extmetadata?: Record<string, { value?: string }>;
-      }[];
-    };
-    const info = p.imageinfo?.[0];
-    if (!info?.url) continue;
-    const mime = (info.mime || "").toLowerCase();
-    if (!/^image\/(jpeg|png|webp|gif)$/.test(mime)) continue;
-    if ((info.width ?? 0) < 160 || (info.height ?? 0) < 120) continue;
-
-    const rawTitle = String(p.title || "")
-      .replace(/^File:/i, "")
-      .replace(/\.[a-z0-9]+$/i, "")
-      .replace(/[_]+/g, " ")
-      .trim();
-
-    // Deduplicate multiple color variants of the exact same NIH BioArt illustration ID (e.g. "(NIH BioArt 111 - 628840)")
-    const idMatch = rawTitle.match(/\(\s*NIH\s+BioArt\s+(\d+)(?:\s*[-–]\s*\d+)?\s*\)/i);
-    const bioArtId = idMatch?.[1];
-    if (bioArtId) {
-      if (seenBioArtIds.has(bioArtId)) continue;
-      seenBioArtIds.add(bioArtId);
-    }
-
-    const cleanTitle = rawTitle
-      .replace(/\(\s*NIH\s+BioArt[^)]*\)/gi, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    const meta = info.extmetadata ?? {};
-    const desc = stripHtml(meta.ImageDescription?.value ?? meta.ObjectName?.value ?? "").slice(0, 260);
-    // Filter out non-medical lab glassware/equipment icons when searching clinical concepts unless explicitly requested
-    if (/\b(well plate|flask|beaker|cryotube|pipette|centrifuge|petri dish|eppendorf)\b/i.test(cleanTitle)) continue;
-
-    const pageUrl = bioArtId ? `https://bioart.niaid.nih.gov/bioart/${bioArtId}` : (info.descriptionurl || info.url);
-    hits.push({
-      id: `ba_${bioArtId ?? p.pageid ?? cleanTitle}`,
-      source: "bioart",
-      title: `${cleanTitle || "Biomedical illustration"} (NIH BioArt)`,
-      thumbUrl: info.thumburl || info.url,
-      fullUrl: info.url,
-      pageUrl,
-      description: desc || `${cleanTitle} — NIAID NIH BioArt Source vector illustration`,
-      attribution: `NIAID NIH BioArt Source${bioArtId ? ` (BIOART-${bioArtId.padStart(6, "0")})` : ""} · Public Domain`,
-      license: "Public Domain (NIH NIAID)",
-      suggestedKind: "diagram",
-      suggestedCaption: defaultBlindedCaption("diagram"),
-      width: info.width,
-      height: info.height,
-    });
-  }
-  return hits;
-}
-
 /**
- * Searches the public-domain NIH NIAID BioArt Source collection (6,800+ professional medical illustrator
- * vectors of organs, cells, nephrons, immune cells, microbes, and anatomical structures) via Wikimedia Commons'
- * CORS-enabled index (`intitle:"NIH BioArt"`), deduplicating color variants per BioArt ID.
+ * Searches the Wellcome Collection Open Medical Images Catalogue API (100,000+ CC-BY / Public Domain
+ * clinical photographs, histology micrographs, dermatology, anatomy, and medical illustrations via IIIF).
  */
-export async function searchNihBioArtImages(query: string): Promise<OnlineImageHit[]> {
+export async function searchWellcomeImages(query: string, category: OnlineSearchCategory = "all"): Promise<OnlineImageHit[]> {
   const q = query.trim();
   if (!q) return [];
-  const fullQuery = `intitle:"NIH BioArt" ${q} filetype:bitmap`.trim();
+  const boost =
+    category === "wellcome" || category === "all"
+      ? ""
+      : category === "diagrams"
+        ? "anatomy illustration"
+        : category === "histology"
+          ? "micrograph histology"
+          : category === "radiology"
+            ? "radiograph x-ray"
+            : category === "dermatology"
+              ? "skin clinical"
+              : category === "microbiology"
+                ? "microscopy"
+                : category === "pathology"
+                  ? "pathology"
+                  : "";
   const params = new URLSearchParams({
-    action: "query",
-    format: "json",
-    origin: "*",
-    generator: "search",
-    gsrnamespace: "6",
-    gsrsearch: fullQuery,
-    gsrlimit: "24",
-    prop: "imageinfo",
-    iiprop: "url|size|mime|extmetadata",
-    iiurlwidth: "640",
+    query: `${q} ${boost}`.trim(),
+    pageSize: "18",
   });
-  const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
-  const res = await getText(url);
-  if (res.status < 200 || res.status >= 300) throw new Error(`NIH BioArt search returned HTTP ${res.status}`);
-  return parseNihBioArtResponse(JSON.parse(res.text));
-}
-
-export function parseReactomeSearchResponse(rawJson: unknown): OnlineImageHit[] {
-  if (!rawJson || typeof rawJson !== "object") return [];
-  const results = Array.isArray((rawJson as { results?: unknown[] }).results)
-    ? (rawJson as { results: { typeName?: string; entries?: Record<string, unknown>[] }[] }).results
-    : [];
-  const hits: OnlineImageHit[] = [];
-  const seen = new Set<string>();
-
-  for (const group of results) {
-    const entries = Array.isArray(group?.entries) ? group.entries : [];
-    for (const entry of entries) {
-      const stId = String(entry.stId ?? "").trim();
-      if (!stId || !/^R-HSA-\d+$/i.test(stId) || seen.has(stId)) continue;
-      seen.add(stId);
-      const name = stripHtml(String(entry.name ?? "Human biological pathway")).slice(0, 120);
-      const summation = stripHtml(String(entry.summation ?? entry.exactType ?? "")).slice(0, 260);
-      if (!name) continue;
-      // ehld=true automatically serves Reactome's textbook-style Enhanced High Level Diagram when available, else detailed pathway diagram
-      const thumbUrl = `https://reactome.org/ContentService/exporter/diagram/${encodeURIComponent(stId)}.png?quality=5&title=true&ehld=true&diagramProfile=Modern`;
-      const fullUrl = `https://reactome.org/ContentService/exporter/diagram/${encodeURIComponent(stId)}.png?quality=8&title=true&ehld=true&diagramProfile=Modern`;
-      const pageUrl = `https://reactome.org/PathwayBrowser/#/${encodeURIComponent(stId)}`;
-      hits.push({
-        id: `rc_${stId}`,
-        source: "reactome",
-        title: `${name} (Reactome)`,
-        thumbUrl,
-        fullUrl,
-        pageUrl,
-        description: summation || `${name} — curated human biological pathway diagram (${stId})`,
-        attribution: `Reactome Pathway Knowledgebase (${stId}) · CC0 / CC-BY 4.0`,
-        license: "CC0 / CC-BY 4.0 (Reactome)",
-        suggestedKind: "diagram",
-        suggestedCaption: defaultBlindedCaption("diagram"),
-        width: 1000,
-        height: 700,
-      });
-      if (hits.length >= 12) return hits;
-    }
-  }
-  return hits;
-}
-
-/**
- * Searches Reactome's open-access human pathway knowledgebase (EMBL-EBI / OICR / NYU)
- * and returns textbook-style EHLD & molecular pathway diagram PNGs via ContentService.
- */
-export async function searchReactomePathways(query: string): Promise<OnlineImageHit[]> {
-  const q = query.trim();
-  if (!q) return [];
-  const params = new URLSearchParams({
-    query: q,
-    species: "Homo sapiens",
-    types: "Pathway",
-    cluster: "true",
-  });
-  const url = `https://reactome.org/ContentService/search/query?${params.toString()}`;
-  const res = await getText(url);
-  if (res.status === 404) return []; // Reactome returns 404 when zero entries match
-  if (res.status < 200 || res.status >= 300) throw new Error(`Reactome search returned HTTP ${res.status}`);
-  return parseReactomeSearchResponse(JSON.parse(res.text));
+  const url = `https://api.wellcomecollection.org/catalogue/v2/images?${params.toString()}`;
+  const res = await withTimeout(getText(url), 9_000, "Wellcome Collection");
+  if (res.status < 200 || res.status >= 300) throw new Error(`Wellcome search returned HTTP ${res.status}`);
+  return parseWellcomeResponse(JSON.parse(res.text), category);
 }
 
 const OPENI_IT_MAP: Record<OnlineSearchCategory, string> = {
   all: "",
-  bioart: "",
-  reactome: "",
+  diagrams: "",
+  wellcome: "",
   histology: "mc",
   radiology: "xg,ct,mr",
   ecg: "",
@@ -375,13 +372,14 @@ export async function searchOpenIImages(
   category: OnlineSearchCategory = "all",
 ): Promise<{ hits: OnlineImageHit[]; error?: string }> {
   const q = query.trim();
-  if (!q || category === "bioart" || category === "reactome") return { hits: [] };
-  const params = new URLSearchParams({ query: q, m: "1", n: "16" });
+  if (!q || category === "wellcome" || category === "diagrams") return { hits: [] };
+  const params = new URLSearchParams({ query: q, m: "1", n: "14" });
   const it = OPENI_IT_MAP[category];
   if (it) params.set("it", it);
   const url = `https://openi.nlm.nih.gov/api/search?${params.toString()}`;
   try {
-    const res = await getText(url);
+    // 6s timeout so slow NLM responses never stall fast Wikimedia + Wellcome results
+    const res = await withTimeout(getText(url), 6_000, "NIH Open-i");
     if (res.status < 200 || res.status >= 300) {
       return { hits: [], error: `Open-i returned HTTP ${res.status}` };
     }
@@ -389,9 +387,58 @@ export async function searchOpenIImages(
   } catch (e) {
     return {
       hits: [],
-      error: `NIH Open-i blocked browser CORS (${(e as Error).message}). Wikimedia Commons, NIH BioArt & Reactome results still work in browser, or use the Windows/Android app for Open-i.`,
+      error: `NIH Open-i unavailable (${(e as Error).message}). Wikimedia Commons & Wellcome Collection results still work everywhere.`,
     };
   }
+}
+
+/**
+ * Unified multi-source online medical image search used by Media Studio, MediaPickerModal, and VisualLookupDrawer.
+ * Interleaves Wikimedia Commons (incl. SVG→PNG diagrams & CDC PHIL), Wellcome Collection, and NIH Open-i cleanly.
+ */
+export async function searchOnlineMedicalImages(
+  query: string,
+  category: OnlineSearchCategory = "all",
+): Promise<{ hits: OnlineImageHit[]; note?: string }> {
+  const q = query.trim();
+  if (!q) return { hits: [] };
+
+  const errors: string[] = [];
+  const [wm, wc, oi] = await Promise.all([
+    category === "wellcome"
+      ? Promise.resolve([] as OnlineImageHit[])
+      : searchWikimediaImages(q, category).catch((e) => {
+          errors.push(`Wikimedia: ${(e as Error).message}`);
+          return [] as OnlineImageHit[];
+        }),
+    searchWellcomeImages(q, category).catch((e) => {
+      errors.push(`Wellcome: ${(e as Error).message}`);
+      return [] as OnlineImageHit[];
+    }),
+    searchOpenIImages(q, category),
+  ]);
+
+  // Interleave sources so students see a balanced mix of Wikimedia diagrams/clinical photos + Wellcome + Open-i
+  const buckets = category === "wellcome" ? [wc] : category === "diagrams" ? [wm, wc] : [wm, wc, oi.hits];
+  const merged: OnlineImageHit[] = [];
+  const seenUrls = new Set<string>();
+  const maxLen = Math.max(0, ...buckets.map((b) => b.length));
+  for (let i = 0; i < maxLen; i++) {
+    for (const b of buckets) {
+      const hit = b[i];
+      if (!hit || seenUrls.has(hit.fullUrl)) continue;
+      seenUrls.add(hit.fullUrl);
+      merged.push(hit);
+    }
+  }
+
+  let note: string | undefined;
+  if (!merged.length) {
+    note = errors[0] || oi.error || `No open-access medical images matched “${q}”. Try broader medical terms.`;
+  } else if (errors.length && !wm.length && !wc.length) {
+    note = errors.join(" · ");
+  }
+  return { hits: merged, note };
 }
 
 export async function cacheOnlineImageToReservoir(
@@ -405,7 +452,6 @@ export async function cacheOnlineImageToReservoir(
     tags?: string[];
   },
 ): Promise<MediaItem> {
-  // Prefer thumbUrl (max ~640px) if fullUrl fails or is huge; try thumbUrl if >= 400px or fullUrl first.
   let rawDataUrl: string;
   try {
     rawDataUrl = await fetchImageAsDataUrl(hit.thumbUrl || hit.fullUrl);
@@ -414,14 +460,7 @@ export async function cacheOnlineImageToReservoir(
   }
   const scaled = await downscaleDataUrl(rawDataUrl, 1200);
   const kind = overrides?.kind ?? hit.suggestedKind;
-  const origin: MediaOrigin =
-    hit.source === "bioart"
-      ? "bioart"
-      : hit.source === "reactome"
-        ? "reactome"
-        : hit.source === "wikimedia"
-          ? "wikimedia"
-          : "openi";
+  const origin: MediaOrigin = hit.source === "wellcome" ? "wellcome" : hit.source === "wikimedia" ? "wikimedia" : "openi";
   const item: MediaItem = {
     id: newMediaId(),
     title: (overrides?.title || hit.title).trim().slice(0, 120),
@@ -449,6 +488,7 @@ const VISUAL_CUES: { re: RegExp; category: OnlineSearchCategory; suffix: string 
   { re: /\b(rash|erythema|plaque|vesicle|bullae|papule|macule|purpura|petechiae|ulcer|chancre|eschar|melanoma|psoriasis|pemphigus|herpes|impetigo|tinea|cellulitis|kaposi|xanthoma|acanthosis|erythema nodosum|target lesion|fundoscop|papilledema|cherry-red)\b/i, category: "dermatology", suffix: "clinical" },
   { re: /\b(gram stain|acid-fast|ziehl|india ink|giemsa|koh|hyphae|pseudohyphae|sporozoite|trophozoite|egg|ova|oocyst|spirochete|diplococci|streptococc|staphylococc|aspergillus|mucor|candida|cryptococc|plasmodium|trypanosoma|babesia|malaria|blood smear)\b/i, category: "microbiology", suffix: "microscopy" },
   { re: /\b(gross|autopsy|infarct|vegetation|aneurysm|cirrhosis|nutmeg liver|polycystic|teratoma|embolus|atherosclerosis|endocarditis|amyloid)\b/i, category: "pathology", suffix: "gross pathology" },
+  { re: /\b(nephron|sarcomere|brachial plexus|circle of willis|cranial nerve|coagulation|complement|krebs|urea cycle|glycolysis|embryolog|pharyngeal arch|anatomy|pathway|mechanism)\b/i, category: "diagrams", suffix: "diagram" },
 ];
 
 const DIAGRAM_SPOILER_RE = /\b(diagram|schematic|flowchart|pathway|chart|graph|table|infographic|algorithm|cycle|map|textbook|summary|mnemonic|labeled|labelled)\b/i;
@@ -494,10 +534,15 @@ export function suggestOnlineImageQuery(input: {
 }
 
 /**
- * Deterministically ranks Wikimedia / Open-i hits. For exhibits, labelled diagrams are penalised (they give the answer
- * away); for explanation images they're welcome — the student only sees them after answering.
+ * Deterministically ranks Wikimedia / Wellcome / Open-i hits. For exhibits, labelled diagrams are penalised (they give the answer
+ * away); for explanation images they're welcomed and boosted — the student only sees them after answering.
  */
-export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: Set<string>, purpose: "exhibit" | "explanation" = "exhibit"): OnlineImageHit[] {
+export function rankOnlineHits(
+  hits: OnlineImageHit[],
+  query: string,
+  usedRefs: Set<string>,
+  purpose: "exhibit" | "explanation" = "exhibit",
+): OnlineImageHit[] {
   const tokens = Array.from(
     new Set(
       query
@@ -518,16 +563,24 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
       }
       if (purpose === "exhibit" && DIAGRAM_SPOILER_RE.test(h.title)) score -= 5;
       if (purpose === "exhibit" && DIAGRAM_SPOILER_RE.test(h.description)) score -= 2;
-      if (purpose === "explanation" && DIAGRAM_SPOILER_RE.test(`${h.title} ${h.description}`)) score += 2;
-      if (h.source === "bioart") {
-        // NIH BioArt Source: vetted public-domain medical illustrator art — great for explanations and clean unlabelled biological exhibits
-        score += purpose === "explanation" ? 3 : 1.5;
+      if (purpose === "explanation" && (DIAGRAM_SPOILER_RE.test(`${h.title} ${h.description}`) || h.suggestedKind === "diagram")) {
+        score += 3;
       }
-      if (h.source === "reactome") {
-        // Reactome Knowledgebase: curated human biological pathway & EHLD textbook diagrams — great for explanations
-        score += purpose === "explanation" ? 3 : -1;
+      if (h.source === "wellcome") {
+        // Wellcome Collection: curated biomedical photography & illustrations
+        score += 1.5;
       }
-      if (h.suggestedKind === "histology" || h.suggestedKind === "radiology" || h.suggestedKind === "dermatology" || h.suggestedKind === "microbiology" || h.suggestedKind === "pathology") {
+      if (/\b(openstax|servier|cdc phil)\b/i.test(h.attribution)) {
+        // High-trust open educational medical publishers on Wikimedia Commons
+        score += purpose === "explanation" ? 2.5 : 1.5;
+      }
+      if (
+        h.suggestedKind === "histology" ||
+        h.suggestedKind === "radiology" ||
+        h.suggestedKind === "dermatology" ||
+        h.suggestedKind === "microbiology" ||
+        h.suggestedKind === "pathology"
+      ) {
         score += 1.5;
       }
       if (h.width && h.height && h.width >= 320 && h.height >= 240) score += 1;
@@ -539,9 +592,9 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
 }
 
 /**
- * Searches free open-access medical repositories (NIH BioArt Source + Reactome Pathways + Wikimedia Commons + NIH Open-i),
- * picks the best exam-safe image, caches it locally into the Reservoir with a blinded caption,
- * and returns the saved MediaItem (or null gracefully if none match or offline).
+ * Searches free open-access medical repositories (Wikimedia Commons incl. SVG→PNG diagrams & CDC PHIL,
+ * Wellcome Collection Open Medical Images, and NIH Open-i), picks the best exam-safe image, caches it
+ * locally into the Reservoir with a blinded caption, and returns the saved MediaItem (or null gracefully).
  */
 export async function findAndCacheBestOnlineMedia(
   input: {
@@ -561,26 +614,24 @@ export async function findAndCacheBestOnlineMedia(
   if (signal?.aborted) return null;
   const suggestion =
     purpose === "explanation"
-      ? { query: (input.testedConcept || input.title).replace(/[^\w\s-]/g, " ").split(/\s+/).filter(Boolean).slice(0, 6).join(" "), category: "all" as OnlineSearchCategory }
+      ? {
+          query: (input.testedConcept || input.title)
+            .replace(/[^\w\s-]/g, " ")
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 6)
+            .join(" "),
+          category: "diagrams" as OnlineSearchCategory,
+        }
       : suggestOnlineImageQuery(input);
   if (!suggestion || !suggestion.query) return null;
 
-  const [ba, rc, wm, oi] = await Promise.all([
-    searchNihBioArtImages(suggestion.query).catch(() => [] as OnlineImageHit[]),
-    purpose === "explanation" || suggestion.category === "reactome"
-      ? searchReactomePathways(suggestion.query).catch(() => [] as OnlineImageHit[])
-      : Promise.resolve([] as OnlineImageHit[]),
-    suggestion.category === "bioart" || suggestion.category === "reactome"
-      ? Promise.resolve([] as OnlineImageHit[])
-      : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
-    searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
-  ]);
+  const { hits } = await searchOnlineMedicalImages(suggestion.query, suggestion.category);
   if (signal?.aborted) return null;
 
-  const ranked = rankOnlineHits([...ba, ...rc, ...wm, ...oi], suggestion.query, usedRefs, purpose);
+  const ranked = rankOnlineHits(hits, suggestion.query, usedRefs, purpose);
   for (const hit of ranked.slice(0, 3)) {
     if (signal?.aborted) return null;
-    // Reuse already-cached Reservoir item if same pageUrl exists
     const existing = existingPool.find((m) => m.sourceRef === hit.pageUrl && !usedMediaIds.has(m.id));
     if (existing) {
       usedRefs.add(hit.pageUrl);
@@ -597,7 +648,6 @@ export async function findAndCacheBestOnlineMedia(
         ]),
       });
       usedRefs.add(hit.pageUrl);
-      // explanation images (often labelled diagrams) must never be picked later as a new question's exhibit
       return purpose === "explanation" ? saveMedia({ ...saved, usage: "teaching" }) : saved;
     } catch {
       continue;
@@ -614,7 +664,7 @@ export interface VerifiedOnlineImageResult {
 }
 
 /**
- * Searches NIH BioArt Source + Reactome Pathways + Wikimedia Commons + NIH Open-i for a medical figure matching a generated OR imported question,
+ * Searches Wikimedia Commons + Wellcome Collection + NIH Open-i for a medical figure matching a generated OR imported question,
  * then runs a fast Vision AI triage pass (when a vision model is configured) to decide whether the image
  * is exam-safe for the question stem, better placed in the explanation (labelled diagram/pathway), or should
  * be rejected. Caches the accepted image locally into the Media Reservoir.
@@ -652,7 +702,6 @@ export async function findVerifiedOnlineImageForQuestion(
   const preferStem = opts?.preferStem !== false;
   const maxCheck = opts?.maxCheck ?? 3;
 
-  // Build search query: try structured visual suggestion first; for imported questions or explicit search, fall back to answer/title/topic.
   let suggestion = suggestOnlineImageQuery({
     imageQuery: input.imageQuery,
     title: input.title || input.correctText || "",
@@ -678,19 +727,11 @@ export async function findVerifiedOnlineImageForQuestion(
   }
   if (!suggestion || !suggestion.query) return null;
 
-  opts?.onStatus?.(`Searching NIH BioArt, Reactome, Wikimedia & Open-i for “${suggestion.query}”…`);
-  const [ba, rc, wm, oi] = await Promise.all([
-    searchNihBioArtImages(suggestion.query).catch(() => [] as OnlineImageHit[]),
-    searchReactomePathways(suggestion.query).catch(() => [] as OnlineImageHit[]),
-    suggestion.category === "bioart" || suggestion.category === "reactome"
-      ? Promise.resolve([] as OnlineImageHit[])
-      : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
-    searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
-  ]);
+  opts?.onStatus?.(`Searching Wikimedia, Wellcome Collection & Open-i for “${suggestion.query}”…`);
+  const { hits } = await searchOnlineMedicalImages(suggestion.query, suggestion.category);
   if (signal?.aborted) return null;
 
-  // Rank with exhibit scoring first so clean clinical images rise to the top, while still keeping NIH BioArt, Reactome & diagrams as fallbacks
-  const ranked = rankOnlineHits([...ba, ...rc, ...wm, ...oi], suggestion.query, usedRefs, preferStem ? "exhibit" : "explanation");
+  const ranked = rankOnlineHits(hits, suggestion.query, usedRefs, preferStem ? "exhibit" : "explanation");
   if (!ranked.length) return null;
 
   const hasVision = opts?.verifyWithVision !== false && !!imageAiConfig();
@@ -700,7 +741,6 @@ export async function findVerifiedOnlineImageForQuestion(
     if (signal?.aborted) return null;
     const hit = ranked[i];
 
-    // Download & downscale candidate before saving so rejected hits never pollute the Reservoir
     let dataUrl: string;
     let width = hit.width ?? 640;
     let height = hit.height ?? 480;
@@ -728,8 +768,8 @@ export async function findVerifiedOnlineImageForQuestion(
     if (signal?.aborted) return null;
 
     let placement: "stem" | "explanation" =
-      hit.source === "reactome" || DIAGRAM_SPOILER_RE.test(`${hit.title} ${hit.description}`) ? "explanation" : "stem";
-    let reason = placement === "explanation" ? "labelled diagram / pathway teaching figure" : "matched clinical image";
+      hit.suggestedKind === "diagram" || DIAGRAM_SPOILER_RE.test(`${hit.title} ${hit.description}`) ? "explanation" : "stem";
+    let reason = placement === "explanation" ? "labelled diagram / teaching figure" : "matched clinical image";
     let blindedCaption = defaultBlindedCaption(hit.suggestedKind);
     let visionChecked = false;
 
@@ -758,16 +798,20 @@ export async function findVerifiedOnlineImageForQuestion(
         reason = verdict.reason;
         if (verdict.blindedCaption) blindedCaption = verdict.blindedCaption;
       } catch {
-        // Vision check errored — fall back to heuristic only if we don't have a verified hit
         visionChecked = false;
       }
     }
 
     const saveAccepted = async (): Promise<MediaItem> => {
       if (existing) {
-        const updated = existing.usage !== (placement === "explanation" ? "teaching" : "exhibit")
-          ? await saveMedia({ ...existing, usage: placement === "explanation" ? "teaching" : "exhibit", caption: blindedCaption || existing.caption })
-          : existing;
+        const updated =
+          existing.usage !== (placement === "explanation" ? "teaching" : "exhibit")
+            ? await saveMedia({
+                ...existing,
+                usage: placement === "explanation" ? "teaching" : "exhibit",
+                caption: blindedCaption || existing.caption,
+              })
+            : existing;
         usedRefs.add(hit.pageUrl);
         return updated;
       }
@@ -784,14 +828,7 @@ export async function findVerifiedOnlineImageForQuestion(
           ...(input.hiddenDiagnosis ? input.hiddenDiagnosis.split(/\s+/) : []),
           ...(input.correctText ? input.correctText.split(/\s+/) : []),
         ]),
-        origin:
-          hit.source === "bioart"
-            ? "bioart"
-            : hit.source === "reactome"
-              ? "reactome"
-              : hit.source === "wikimedia"
-                ? "wikimedia"
-                : "openi",
+        origin: hit.source === "wellcome" ? "wellcome" : hit.source === "wikimedia" ? "wikimedia" : "openi",
         sourceRef: hit.pageUrl,
         attribution: hit.attribution,
         dataUrl,
@@ -809,7 +846,6 @@ export async function findVerifiedOnlineImageForQuestion(
       return { media: saved, placement, reason, visionChecked };
     }
 
-    // Found a good explanation image — keep it as our fallback while checking if a later candidate is an unlabelled stem exhibit
     if (!bestExplanation) {
       const saved = await saveAccepted();
       bestExplanation = { media: saved, placement: "explanation", reason, visionChecked };

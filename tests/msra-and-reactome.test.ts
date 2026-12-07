@@ -15,7 +15,7 @@ import {
   auditMsraQuestion,
   convertRawMsraItems,
 } from "../src/lib/ai/msraService";
-import { parseReactomeSearchResponse, rankOnlineHits } from "../src/lib/media/onlineSearch";
+import { parseWellcomeResponse, rankOnlineHits } from "../src/lib/media/onlineSearch";
 import type { Question } from "../src/lib/types";
 
 describe("MSRA CPS Blueprint & Scoring", () => {
@@ -216,48 +216,46 @@ describe("MSRA CPS Deterministic Alphabetiser & Critic Guard", () => {
   });
 });
 
-describe("Reactome Pathway Illustration Search", () => {
-  it("parses ContentService results, strips HTML highlights, builds EHLD PNG URLs, and deduplicates", () => {
+describe("Wellcome Collection Open Medical Images Search", () => {
+  it("parses IIIF image results, filters historical caricatures, and ranks medical hits cleanly", () => {
     const payload = {
       results: [
         {
-          typeName: "Pathway",
-          entries: [
+          id: "wc_img_1",
+          aspectRatio: 1.5,
+          source: { id: "work123", title: "Glomerulus histology micrograph, human kidney" },
+          locations: [
             {
-              stId: "R-HSA-70171",
-              name: '<span class="highlighting">Glycolysis</span>',
-              summation: "The breakdown of <b>glucose</b> to pyruvate yielding ATP.",
-            },
-            {
-              stId: "R-HSA-70171",
-              name: "Duplicate entry",
-              summation: "Should be skipped.",
-            },
-            {
-              stId: "R-MMU-12345",
-              name: "Mouse pathway should be ignored",
-            },
-            {
-              stId: "R-HSA-1428517",
-              name: "The citric acid (TCA) cycle and respiratory electron transport",
-              summation: "Mitochondrial oxidative phosphorylation.",
+              url: "https://iiif.wellcomecollection.org/image/B0001234/info.json",
+              credit: "Wellcome Collection · Anne Weston",
+              license: { id: "cc-by", label: "Attribution 4.0 International (CC BY 4.0)" },
             },
           ],
+        },
+        {
+          id: "wc_img_1",
+          source: { id: "work123", title: "Duplicate id should be skipped" },
+          locations: [{ url: "https://iiif.wellcomecollection.org/image/B0001234/info.json" }],
+        },
+        {
+          id: "wc_caricature",
+          source: { id: "work999", title: "Satirical caricature of a 18th century physician" },
+          locations: [{ url: "https://iiif.wellcomecollection.org/image/V0009999/info.json" }],
         },
       ],
     };
 
-    const hits = parseReactomeSearchResponse(payload);
-    assert.equal(hits.length, 2);
-    assert.equal(hits[0].source, "reactome");
-    assert.equal(hits[0].id, "rc_R-HSA-70171");
-    assert.equal(hits[0].title, "Glycolysis (Reactome)");
-    assert.ok(hits[0].fullUrl.includes("reactome.org/ContentService/exporter/diagram/R-HSA-70171.png"));
-    assert.ok(hits[0].fullUrl.includes("ehld=true"));
-    assert.ok(!hits[0].description.includes("<b>"));
+    const hits = parseWellcomeResponse(payload, "histology");
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].source, "wellcome");
+    assert.equal(hits[0].id, "wc_wc_img_1");
+    assert.equal(hits[0].thumbUrl, "https://iiif.wellcomecollection.org/image/B0001234/full/640,/0/default.jpg");
+    assert.equal(hits[0].fullUrl, "https://iiif.wellcomecollection.org/image/B0001234/full/1200,/0/default.jpg");
+    assert.equal(hits[0].pageUrl, "https://wellcomecollection.org/works/work123");
+    assert.equal(hits[0].suggestedKind, "histology");
 
-    const ranked = rankOnlineHits(hits, "glycolysis", new Set(), "explanation");
-    assert.ok(ranked.length >= 1, "expected Reactome hit to survive explanation ranking");
-    assert.equal(ranked[0].id, "rc_R-HSA-70171");
+    const ranked = rankOnlineHits(hits, "glomerulus kidney", new Set(), "exhibit");
+    assert.equal(ranked.length, 1);
+    assert.equal(ranked[0].id, "wc_wc_img_1");
   });
 });

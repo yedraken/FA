@@ -2,8 +2,8 @@
 // from the sliders and checkboxes. The model then plans each slot (prompts/itemWriter.ts).
 
 import { TASK_MIX_PRESETS, TASK_SHORT, apportion } from "../data/step2Blueprint";
-import type { BlockSettings, Discipline, ExtractedFact, FactKind, ItemFormat, ItemStyle, PhysicianTask } from "../types";
-import type { BlueprintSlot } from "./schemas";
+import type { BlockSettings, ConceptProgression, Discipline, ExtractedFact, FactKind, ItemFormat, ItemStyle, PhysicianTask } from "../types";
+import type { BlueprintSlot, DifficultyTier } from "./schemas";
 
 /** Small seeded PRNG so allocation is reproducible in tests. */
 export function mulberry32(seed: number): () => number {
@@ -34,7 +34,7 @@ function spread<T>(n: number, aCount: number, a: T, b: T, rnd: () => number): T[
 
 export function allocateSlots(
   facts: ExtractedFact[],
-  settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "formats" | "exam" | "step2">,
+  settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "progression" | "formats" | "exam" | "step2">,
   seed = Date.now(),
 ): BlueprintSlot[] {
   const slots = settings.exam === "step2ck" ? allocateStep2(facts, settings, seed) : allocateStep1(facts, settings, seed);
@@ -99,24 +99,47 @@ export function addVariety<T extends BlueprintSlot>(slots: T[], rnd: () => numbe
   });
 }
 
+function rampDifficultyTier(index: number, total: number): DifficultyTier {
+  if (total <= 1) return "foundation";
+  const ratio = index / Math.max(1, total - 1);
+  if (ratio < 0.45) return "foundation";
+  if (ratio < 0.8) return "clinical";
+  return "niche";
+}
+
 function allocateStep1(
   facts: ExtractedFact[],
-  settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "formats">,
+  settings: Pick<BlockSettings, "count" | "uworldPercent" | "nichePercent" | "progression" | "formats">,
   seed: number,
 ): BlueprintSlot[] {
   const rnd = mulberry32(seed);
   const selected = facts.filter((f) => f.selected);
   if (!selected.length) throw new Error("Select at least one fact to test.");
   const n = Math.max(1, Math.min(40, Math.round(settings.count)));
+  const progression: ConceptProgression = settings.progression ?? "big_first";
 
   const pools: Partial<Record<FactKind, ExtractedFact[]>> = {
     big_concept: selected.filter((f) => f.kind === "big_concept"),
     niche_pearl: selected.filter((f) => f.kind === "niche_pearl"),
   };
+
   let nicheCount = Math.round((n * settings.nichePercent) / 100);
+  if (progression === "foundations_only") nicheCount = 0;
+  else if (progression === "niche_drill") nicheCount = Math.max(nicheCount, Math.round(n * 0.75));
   if (!pools.niche_pearl!.length) nicheCount = 0;
   if (!pools.big_concept!.length) nicheCount = n;
-  const granularities = spread<FactKind>(n, nicheCount, "niche_pearl", "big_concept", rnd);
+  nicheCount = Math.max(0, Math.min(n, nicheCount));
+  const bigCount = n - nicheCount;
+
+  // Big Ideas First orders ALL big_concept slots strictly before niche_pearl slots so learners build the core mental model first.
+  let granularities: FactKind[];
+  if (progression === "big_first") {
+    granularities = [...Array<FactKind>(bigCount).fill("big_concept"), ...Array<FactKind>(nicheCount).fill("niche_pearl")];
+  } else if (progression === "foundations_only") {
+    granularities = Array<FactKind>(n).fill(pools.big_concept!.length ? "big_concept" : "niche_pearl");
+  } else {
+    granularities = spread<FactKind>(n, nicheCount, "niche_pearl", "big_concept", rnd);
+  }
 
   const uworldCount = Math.round((n * settings.uworldPercent) / 100);
   const styles = spread<ItemStyle>(n, uworldCount, "uworld", "free120", rnd);
@@ -143,7 +166,28 @@ function allocateStep1(
     let format = formatCycle[i % formatCycle.length];
     // EHR charts are a Free 120 convention; UWorld-style slots render the same case as a full vignette.
     if (format === "ehr" && style === "uworld") format = formats.includes("vignette") ? "vignette" : formats.find((f) => f !== "ehr") ?? "vignette";
-    slots.push({ slot: i + 1, factId: fact.id, style, format, granularity: g, exam: "step1" });
+
+    let difficultyTier: DifficultyTier;
+    if (progression === "foundations_only") {
+      difficultyTier = "foundation";
+    } else if (progression === "niche_drill") {
+      difficultyTier = "niche";
+    } else if (progression === "big_first") {
+      if (g === "niche_pearl") {
+        // If the entire pool was niche pearls (0 big concepts), still ramp progressively from foundation -> niche.
+        difficultyTier = bigCount === 0 ? rampDifficultyTier(i, n) : "niche";
+      } else if (nicheCount === 0) {
+        // Pure big concepts: start with core foundations, then escalate to clinical & nuanced applications.
+        difficultyTier = rampDifficultyTier(i, n);
+      } else {
+        // Mixed big_concept -> niche_pearl: first half of big concepts are foundation, second half clinical, then niche.
+        difficultyTier = i < Math.ceil(bigCount / 2) ? "foundation" : "clinical";
+      }
+    } else {
+      difficultyTier = g === "niche_pearl" ? "niche" : "clinical";
+    }
+
+    slots.push({ slot: i + 1, factId: fact.id, style, format, granularity: g, difficultyTier, exam: "step1" });
   }
   return slots;
 }
@@ -188,20 +232,35 @@ function gapFillFact(task: PhysicianTask, discipline: Discipline | undefined, hi
   };
 }
 
+/** Step 2 CK cognitive depth bucket: 0 = Core Diagnosis/First-Line Mgmt, 1 = Mimics/Thresholds/Screening, 2 = Overrides/Ethics/QI/EBM. */
+function step2DepthBucket(slot: BlueprintSlot): 0 | 1 | 2 {
+  if (slot.format === "abstract" || slot.task === "ebm") return 2;
+  if (slot.granularity === "contraindication") return 2;
+  if (slot.task === "ethics" || slot.task === "safety") return 2;
+  if (slot.task === "prevention" || slot.granularity === "threshold") return 1;
+  if (slot.granularity === "mimic") return 1;
+  return 0;
+}
+
 function allocateStep2(
   facts: ExtractedFact[],
-  settings: Pick<BlockSettings, "count" | "uworldPercent" | "formats" | "step2">,
+  settings: Pick<BlockSettings, "count" | "uworldPercent" | "progression" | "formats" | "step2">,
   seed: number,
 ): BlueprintSlot[] {
   const rnd = mulberry32(seed);
   const cfg = settings.step2 ?? { taskMix: "official", discipline: "all", injectEthicsQI: true };
+  const progression: ConceptProgression = settings.progression ?? "big_first";
   const selected = facts.filter((f) => f.selected);
   const n = Math.max(1, Math.min(40, Math.round(settings.count)));
   const fixedDiscipline = cfg.discipline === "all" ? undefined : cfg.discipline;
 
   // Linked drug-ad / abstract sets take 2 questions each.
   // Drug-ad sets belong to the full-exam mix, not to targeted drills (diagnosis-only, QI/ethics…).
-  const wantSets = settings.formats.includes("abstract") && n >= 3 && (cfg.taskMix === "official" || cfg.taskMix === "nbsim");
+  const wantSets =
+    settings.formats.includes("abstract") &&
+    n >= 3 &&
+    progression !== "foundations_only" &&
+    (cfg.taskMix === "official" || cfg.taskMix === "nbsim");
   const sets = wantSets ? Math.max(1, Math.round(n / 10)) : 0;
   const m = n - sets * 2;
 
@@ -227,7 +286,10 @@ function allocateStep2(
     }
     return undefined;
   };
-  const anyFact = () => take(["management", "mimic", "contraindication", "threshold"]);
+  const anyFact = () =>
+    progression === "niche_drill"
+      ? take(["contraindication", "mimic", "threshold", "management"])
+      : take(["management", "mimic", "threshold", "contraindication"]);
 
   const uworldCount = Math.round((n * settings.uworldPercent) / 100);
   const styles = spread<ItemStyle>(m + sets, Math.round((uworldCount * (m + sets)) / n), "uworld", "free120", rnd);
@@ -237,7 +299,12 @@ function allocateStep2(
 
   const slots: BlueprintSlot[] = [];
   tasks.forEach((task, i) => {
-    const prefs = TASK_FACT_PREFERENCE[task];
+    let prefs = TASK_FACT_PREFERENCE[task];
+    if (progression === "foundations_only" && (task === "diagnosis" || task === "management")) {
+      prefs = task === "management" ? ["management", "mimic", "threshold"] : ["mimic", "management", "threshold"];
+    } else if (progression === "niche_drill" && (task === "diagnosis" || task === "management")) {
+      prefs = ["contraindication", "mimic", "threshold", "management"];
+    }
     let fact = prefs.length ? take(prefs) : undefined;
     // Diagnosis/management slots fall back to any note before inventing content.
     if (!fact && (task === "diagnosis" || task === "management")) fact = anyFact();
@@ -273,7 +340,37 @@ function allocateStep2(
       syntheticFact: synthetic,
     });
   }
-  return shuffle(slots, rnd).map((s, i) => ({ ...s, slot: i + 1 }));
+
+  let ordered: BlueprintSlot[];
+  if (progression === "big_first" || progression === "foundations_only") {
+    // Shuffle within each depth tier, then place Tier 0 (core management/diagnosis) → Tier 1 (mimics/screening) → Tier 2 (overrides/ethics/EBM)
+    const b0 = shuffle(slots.filter((s) => step2DepthBucket(s) === 0), rnd);
+    const b1 = shuffle(slots.filter((s) => step2DepthBucket(s) === 1), rnd);
+    const b2 = shuffle(slots.filter((s) => step2DepthBucket(s) === 2), rnd);
+    ordered = [...b0, ...b1, ...b2];
+  } else {
+    ordered = shuffle(slots, rnd);
+  }
+
+  const distinctBuckets = new Set(ordered.map((s) => step2DepthBucket(s))).size;
+  return ordered.map((s, i) => {
+    const bucket = step2DepthBucket(s);
+    let difficultyTier: DifficultyTier;
+    if (progression === "foundations_only") {
+      difficultyTier = "foundation";
+    } else if (progression === "niche_drill") {
+      difficultyTier = "niche";
+    } else if (progression === "big_first") {
+      if (distinctBuckets <= 1) {
+        difficultyTier = rampDifficultyTier(i, ordered.length);
+      } else {
+        difficultyTier = bucket === 0 ? "foundation" : bucket === 1 ? "clinical" : "niche";
+      }
+    } else {
+      difficultyTier = bucket === 2 ? "niche" : "clinical";
+    }
+    return { ...s, slot: i + 1, difficultyTier };
+  });
 }
 
 /** How many questions a slot produces (linked sets produce 2). */

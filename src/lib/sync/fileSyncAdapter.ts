@@ -19,7 +19,22 @@ import {
 } from "./fileSync";
 import { loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs } from "./backup";
 
+import { getOne, putOne } from "../db/qbankDb";
+import { indexPdf } from "../pdf/pdfLibrary";
+import type { PdfDoc } from "../types";
+
 export type FileSyncPlatform = "electron" | "web_fsa" | "capacitor_saf" | "universal_manual";
+
+export interface FolderPdfItem {
+  docId: string;
+  fileName: string;
+  name: string;
+  size: number;
+  pageCount: number;
+  pageOffset: number;
+  addedAt: number;
+  mtimeMs: number;
+}
 
 interface NativeFileSyncBridge {
   fileSyncPick?: (kind: "file" | "create_file" | "folder") => Promise<{
@@ -57,6 +72,26 @@ interface NativeFileSyncBridge {
     size: number;
     cleanedConflicts: string[];
   }>;
+  fileSyncPdfList?: (target: { mode: "file" | "folder"; targetPath: string }) => Promise<FolderPdfItem[]>;
+  fileSyncPdfWrite?: (req: {
+    mode: "file" | "folder";
+    targetPath: string;
+    docId: string;
+    bytes: Uint8Array;
+    meta: { name: string; pageCount: number; pageOffset: number; addedAt: number };
+  }) => Promise<FolderPdfItem>;
+  fileSyncPdfRead?: (req: {
+    mode: "file" | "folder";
+    targetPath: string;
+    docId: string;
+    fileName?: string;
+  }) => Promise<{ docId: string; bytes: Uint8Array; meta?: Partial<FolderPdfItem> }>;
+  fileSyncPdfDelete?: (req: {
+    mode: "file" | "folder";
+    targetPath: string;
+    docId: string;
+    fileName?: string;
+  }) => Promise<{ ok: boolean }>;
 }
 
 interface CapacitorSafPlugin {
@@ -73,7 +108,7 @@ interface FsaFileHandle {
   kind: "file";
   name: string;
   getFile(): Promise<File>;
-  createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void> }>;
+  createWritable(): Promise<{ write(data: string | Blob | Uint8Array): Promise<void>; close(): Promise<void> }>;
   queryPermission?(opts?: FsaPermissionOpts): Promise<"granted" | "denied" | "prompt">;
   requestPermission?(opts?: FsaPermissionOpts): Promise<"granted" | "denied" | "prompt">;
 }
@@ -81,6 +116,7 @@ interface FsaDirHandle {
   kind: "directory";
   name: string;
   getFileHandle(name: string, opts?: { create?: boolean }): Promise<FsaFileHandle>;
+  getDirectoryHandle?(name: string, opts?: { create?: boolean }): Promise<FsaDirHandle>;
   removeEntry(name: string): Promise<void>;
   entries(): AsyncIterableIterator<[string, FsaFileHandle | FsaDirHandle]>;
   queryPermission?(opts?: FsaPermissionOpts): Promise<"granted" | "denied" | "prompt">;
@@ -522,3 +558,241 @@ export async function mergeUploadedSyncFile(
     message: formatFileSyncSummary(res.summary),
   };
 }
+
+// ---------- Selective PDF Sync via Linked Sync Folder (Zero OAuth) ----------
+
+export function canSyncPdfsToFolder(fsPrefs?: FileSyncPrefs): boolean {
+  if (!fsPrefs?.targetPath) return false;
+  const plat = detectFileSyncPlatform();
+  if (plat === "electron") return !!getNativeBridge()?.fileSyncPdfList;
+  if (plat === "web_fsa") return fsPrefs.mode === "folder";
+  return false;
+}
+
+export async function listFolderSyncedPdfs(interactive = false): Promise<FolderPdfItem[]> {
+  const fsPrefs = loadSyncPrefs().fileSync;
+  if (!fsPrefs?.targetPath) return [];
+  const plat = detectFileSyncPlatform();
+
+  if (plat === "electron") {
+    const bridge = getNativeBridge();
+    if (!bridge?.fileSyncPdfList) return [];
+    return bridge.fileSyncPdfList({ mode: fsPrefs.mode, targetPath: fsPrefs.targetPath });
+  }
+
+  if (plat === "web_fsa" && fsPrefs.mode === "folder") {
+    const handle = await loadWebHandle();
+    if (!handle || handle.kind !== "directory" || !handle.getDirectoryHandle) return [];
+    const perm = await checkWebHandlePermission(interactive);
+    if (perm !== "granted") return [];
+    let pdfDir: FsaDirHandle;
+    try {
+      pdfDir = await handle.getDirectoryHandle("pdfs", { create: false });
+    } catch {
+      return [];
+    }
+    const metaById = new Map<string, Partial<FolderPdfItem>>();
+    const pdfEntries: { docId: string; fileName: string; fh: FsaFileHandle }[] = [];
+    for await (const [name, entry] of pdfDir.entries()) {
+      if (entry.kind !== "file") continue;
+      const mm = name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.meta\.json$/i);
+      if (mm) {
+        try {
+          const f = await entry.getFile();
+          metaById.set(mm[1], JSON.parse(await f.text()) as Partial<FolderPdfItem>);
+        } catch {
+          /* ignore */
+        }
+        continue;
+      }
+      const pm = name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.pdf$/i);
+      if (pm) pdfEntries.push({ docId: pm[1], fileName: name, fh: entry });
+    }
+    const out: FolderPdfItem[] = [];
+    for (const item of pdfEntries) {
+      try {
+        const f = await item.fh.getFile();
+        const meta = metaById.get(item.docId);
+        out.push({
+          docId: item.docId,
+          fileName: item.fileName,
+          name: (typeof meta?.name === "string" && meta.name.trim()) ? meta.name.trim() : `${item.docId}.pdf`,
+          size: f.size,
+          pageCount: Number(meta?.pageCount) || 0,
+          pageOffset: typeof meta?.pageOffset === "number" ? meta.pageOffset : 0,
+          addedAt: Number(meta?.addedAt) || f.lastModified,
+          mtimeMs: f.lastModified,
+        });
+      } catch {
+        /* skip */
+      }
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  return [];
+}
+
+export async function uploadSelectedPdfToSyncFolder(
+  docId: string,
+  onStatus?: (msg: string) => void,
+): Promise<FolderPdfItem> {
+  const fsPrefs = loadSyncPrefs().fileSync;
+  if (!fsPrefs?.targetPath) throw new Error("Link a Sync Folder above first.");
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc) throw new Error("PDF not found locally.");
+
+  const plat = detectFileSyncPlatform();
+  onStatus?.(`Copying ${doc.name} (${(doc.size / 1024 / 1024).toFixed(1)} MB) to sync folder…`);
+
+  if (plat === "electron") {
+    const bridge = getNativeBridge();
+    if (!bridge?.fileSyncPdfWrite) throw new Error("Update the desktop app to enable native folder PDF sync.");
+    const bytes = new Uint8Array(await doc.blob.arrayBuffer());
+    return bridge.fileSyncPdfWrite({
+      mode: fsPrefs.mode,
+      targetPath: fsPrefs.targetPath,
+      docId: doc.id,
+      bytes,
+      meta: {
+        name: doc.name,
+        pageCount: doc.pageCount,
+        pageOffset: doc.pageOffset,
+        addedAt: doc.addedAt,
+      },
+    });
+  }
+
+  if (plat === "web_fsa" && fsPrefs.mode === "folder") {
+    const handle = await loadWebHandle();
+    if (!handle || handle.kind !== "directory" || !handle.getDirectoryHandle) {
+      throw new Error("Re-link your Sync Folder to grant browser write access.");
+    }
+    const perm = await checkWebHandlePermission(true);
+    if (perm !== "granted") throw new Error("Browser folder permission was not granted.");
+    const pdfDir = await handle.getDirectoryHandle("pdfs", { create: true });
+    const fileName = `mqb-pdf-${doc.id}.pdf`;
+    const metaName = `mqb-pdf-${doc.id}.meta.json`;
+
+    const pdfFh = await pdfDir.getFileHandle(fileName, { create: true });
+    const wPdf = await pdfFh.createWritable();
+    await wPdf.write(doc.blob);
+    await wPdf.close();
+
+    const metaFh = await pdfDir.getFileHandle(metaName, { create: true });
+    const wMeta = await metaFh.createWritable();
+    await wMeta.write(
+      JSON.stringify({
+        id: doc.id,
+        name: doc.name,
+        size: doc.size,
+        pageCount: doc.pageCount,
+        pageOffset: doc.pageOffset,
+        addedAt: doc.addedAt,
+      }),
+    );
+    await wMeta.close();
+
+    const savedFile = await pdfFh.getFile();
+    return {
+      docId: doc.id,
+      fileName,
+      name: doc.name,
+      size: savedFile.size,
+      pageCount: doc.pageCount,
+      pageOffset: doc.pageOffset,
+      addedAt: doc.addedAt,
+      mtimeMs: savedFile.lastModified,
+    };
+  }
+
+  throw new Error("Link a Sync Folder (not a single file) to sync PDFs without Google Drive.");
+}
+
+export async function downloadFolderPdfToDevice(
+  item: FolderPdfItem,
+  onStatus?: (msg: string) => void,
+): Promise<PdfDoc> {
+  const fsPrefs = loadSyncPrefs().fileSync;
+  if (!fsPrefs?.targetPath) throw new Error("No Sync Folder linked.");
+  const plat = detectFileSyncPlatform();
+  onStatus?.(`Loading ${item.name} from sync folder…`);
+
+  let blob: Blob;
+  let meta: Partial<FolderPdfItem> = item;
+
+  if (plat === "electron") {
+    const bridge = getNativeBridge();
+    if (!bridge?.fileSyncPdfRead) throw new Error("Native folder PDF read not available.");
+    const res = await bridge.fileSyncPdfRead({
+      mode: fsPrefs.mode,
+      targetPath: fsPrefs.targetPath,
+      docId: item.docId,
+      fileName: item.fileName,
+    });
+    const copy = new Uint8Array(res.bytes.byteLength);
+    copy.set(res.bytes);
+    blob = new Blob([copy], { type: "application/pdf" });
+    if (res.meta) meta = { ...item, ...res.meta };
+  } else if (plat === "web_fsa" && fsPrefs.mode === "folder") {
+    const handle = await loadWebHandle();
+    if (!handle || handle.kind !== "directory" || !handle.getDirectoryHandle) {
+      throw new Error("Re-link your Sync Folder to read PDFs.");
+    }
+    const perm = await checkWebHandlePermission(true);
+    if (perm !== "granted") throw new Error("Browser folder permission was not granted.");
+    const pdfDir = await handle.getDirectoryHandle("pdfs", { create: false });
+    const fh = await pdfDir.getFileHandle(item.fileName, { create: false });
+    const f = await fh.getFile();
+    blob = new Blob([await f.arrayBuffer()], { type: "application/pdf" });
+  } else {
+    throw new Error("Sync Folder PDF import requires a linked folder.");
+  }
+
+  const { openPdf } = await import("../pdf/pdfProcessor");
+  const pdf = await openPdf(item.docId, blob);
+  const doc: PdfDoc = {
+    id: item.docId,
+    name: meta.name || item.name,
+    size: blob.size,
+    pageCount: pdf.numPages,
+    addedAt: meta.addedAt || Date.now(),
+    indexedPages: 0,
+    pageOffset: typeof meta.pageOffset === "number" ? meta.pageOffset : item.pageOffset,
+    blob,
+  };
+  await putOne("pdfDocs", doc);
+  onStatus?.(`Indexing ${doc.name} (0/${doc.pageCount} pages)…`);
+  return indexPdf(doc, (done, total) => onStatus?.(`Indexing ${doc.name} (${done}/${total} pages)…`));
+}
+
+export async function deleteFolderSyncedPdf(item: Pick<FolderPdfItem, "docId" | "fileName">): Promise<void> {
+  const fsPrefs = loadSyncPrefs().fileSync;
+  if (!fsPrefs?.targetPath) return;
+  const plat = detectFileSyncPlatform();
+
+  if (plat === "electron") {
+    await getNativeBridge()?.fileSyncPdfDelete?.({
+      mode: fsPrefs.mode,
+      targetPath: fsPrefs.targetPath,
+      docId: item.docId,
+      fileName: item.fileName,
+    });
+    return;
+  }
+
+  if (plat === "web_fsa" && fsPrefs.mode === "folder") {
+    const handle = await loadWebHandle();
+    if (!handle || handle.kind !== "directory" || !handle.getDirectoryHandle) return;
+    const perm = await checkWebHandlePermission(true);
+    if (perm !== "granted") return;
+    try {
+      const pdfDir = await handle.getDirectoryHandle("pdfs", { create: false });
+      await pdfDir.removeEntry(item.fileName).catch(() => {});
+      await pdfDir.removeEntry(item.fileName.replace(/\.pdf$/i, ".meta.json")).catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }
+}
+

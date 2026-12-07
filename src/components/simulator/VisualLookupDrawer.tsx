@@ -8,10 +8,7 @@ import {
   cacheOnlineImageToReservoir,
   findVerifiedOnlineImageForQuestion,
   ONLINE_CATEGORIES,
-  searchNihBioArtImages,
-  searchOpenIImages,
-  searchReactomePathways,
-  searchWikimediaImages,
+  searchOnlineMedicalImages,
   type OnlineImageHit,
   type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
@@ -146,26 +143,9 @@ export function VisualLookupDrawer({
     setSearchingOnline(true);
     setOnlineErr(null);
     try {
-      const [ba, rc, wm, oi] = await Promise.all([
-        cat === "all" || cat === "bioart"
-          ? searchNihBioArtImages(qStr).catch(() => [] as OnlineImageHit[])
-          : Promise.resolve([] as OnlineImageHit[]),
-        cat === "all" || cat === "reactome"
-          ? searchReactomePathways(qStr).catch(() => [] as OnlineImageHit[])
-          : Promise.resolve([] as OnlineImageHit[]),
-        cat === "bioart" || cat === "reactome"
-          ? Promise.resolve([] as OnlineImageHit[])
-          : searchWikimediaImages(qStr, cat).catch((e) => {
-              setOnlineErr((e as Error).message);
-              return [] as OnlineImageHit[];
-            }),
-        searchOpenIImages(qStr, cat),
-      ]);
-      const combined = [...ba, ...rc, ...wm, ...oi.hits];
-      setHits(combined);
-      if (!combined.length) {
-        setOnlineErr(oi.error || `No open-access medical images matched “${qStr}”. Try broader medical keywords.`);
-      }
+      const res = await searchOnlineMedicalImages(qStr, cat);
+      setHits(res.hits);
+      if (res.note) setOnlineErr(res.note);
     } catch (e) {
       setOnlineErr((e as Error).message);
     } finally {
@@ -363,7 +343,7 @@ export function VisualLookupDrawer({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => e.stopPropagation()}
-                placeholder={tab === "reservoir" ? "Filter your Reservoir (e.g. ECG, glomerulus, rash)…" : "Search Wikimedia & NIH Open-i (e.g. Auer rods, torsades)…"}
+                placeholder={tab === "reservoir" ? "Filter your Reservoir (e.g. ECG, glomerulus, rash)…" : "Search Wikimedia, Wellcome & Open-i (e.g. nephron, Auer rods)…"}
                 className="min-w-0 flex-1 rounded border border-ex-border bg-ex-bg px-2.5 py-1.5 text-sm text-ex-text focus:outline-none"
                 aria-label="Search visuals"
               />
@@ -516,7 +496,7 @@ export function VisualLookupDrawer({
                 {onlineErr && <p className="rounded bg-amber-500/10 px-2.5 py-2 text-xs text-amber-800 dark:text-amber-300">{onlineErr}</p>}
                 {!hits.length && !searchingOnline && !onlineErr && (
                   <p className="py-6 text-center text-xs text-ex-muted">
-                    Search Wikimedia Commons &amp; NIH Open-i for free clinical photos, histology, ECGs, and radiographs.
+                    Search Wikimedia Commons (incl. SVG anatomy diagrams), Wellcome Collection &amp; NIH Open-i for free clinical photos, histology, ECGs, and radiographs.
                     {reveal && chips.length > 0 ? " Or click a suggested topic above." : ""}
                   </p>
                 )}

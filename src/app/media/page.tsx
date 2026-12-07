@@ -14,10 +14,8 @@ import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import {
   cacheOnlineImageToReservoir,
   ONLINE_CATEGORIES,
-  searchNihBioArtImages,
-  searchOpenIImages,
-  searchReactomePathways,
-  searchWikimediaImages,
+  ONLINE_SOURCE_LABELS,
+  searchOnlineMedicalImages,
   type OnlineImageHit,
   type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
@@ -355,33 +353,16 @@ export default function MediaStudioPage() {
     }
   };
 
-  const runOnlineSearch = async () => {
+  const runOnlineSearch = async (catOverride?: OnlineSearchCategory) => {
     if (!onlineQ.trim()) return;
     setSearching(true);
     setOnlineErr(null);
     try {
-      const [ba, rc, wm, oi] = await Promise.all([
-        onlineCat === "all" || onlineCat === "bioart"
-          ? searchNihBioArtImages(onlineQ).catch(() => [] as OnlineImageHit[])
-          : Promise.resolve([] as OnlineImageHit[]),
-        onlineCat === "all" || onlineCat === "reactome"
-          ? searchReactomePathways(onlineQ).catch(() => [] as OnlineImageHit[])
-          : Promise.resolve([] as OnlineImageHit[]),
-        onlineCat === "bioart" || onlineCat === "reactome"
-          ? Promise.resolve([] as OnlineImageHit[])
-          : searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
-              setOnlineErr((e as Error).message);
-              return [] as OnlineImageHit[];
-            }),
-        searchOpenIImages(onlineQ, onlineCat),
-      ]);
-      const combined = [...ba, ...rc, ...wm, ...oi.hits];
-      setOnlineHits(combined);
-      if (!combined.length) {
-        setOnlineErr(oi.error ?? "No matching open-access medical images found. Try another keyword.");
-      } else if (oi.error && !oi.hits.length) {
-        setOnlineErr(oi.error);
-      }
+      const res = await searchOnlineMedicalImages(onlineQ, catOverride ?? onlineCat);
+      setOnlineHits(res.hits);
+      if (res.note) setOnlineErr(res.note);
+    } catch (e) {
+      setOnlineErr((e as Error).message);
     } finally {
       setSearching(false);
     }
@@ -437,7 +418,7 @@ export default function MediaStudioPage() {
           [
             ["reservoir", `My Reservoir (${items.length})`],
             ["crop", "From a PDF"],
-            ["online", "Find Online (BioArt, Reactome, Wikimedia & Open-i)"],
+            ["online", "Find Online (Wikimedia, Wellcome & Open-i)"],
             ["graphs", "Graph & ECG Studio ($0 API)"],
           ] as [MediaTab, string][]
         ).map(([id, label]) => (
@@ -895,13 +876,13 @@ export default function MediaStudioPage() {
           <div>
             <h2 className="text-base font-semibold">Search Free Open-Access Medical Images</h2>
             <p className="mt-0.5 text-xs text-app-muted">
-              Queries Wikimedia Commons (histology, dermatology, gross path, microbiology, ECGs) and NIH/NLM Open-i (PubMed Central open-access figures). Images are cached locally in your Reservoir with blinded exam captions and explanation-only attribution.
+              Queries Wikimedia Commons (including OpenStax &amp; Servier SVG→PNG anatomy diagrams, CDC PHIL, histology, radiology &amp; ECGs), Wellcome Collection Open Medical Images, and NIH Open-i. Cached locally in your Reservoir with blinded exam captions and explanation-only attribution.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <input
               className={`${input} min-w-56 flex-1`}
-              placeholder="Search e.g. 'psoriasis plaque', 'Reed-Sternberg', 'pneumothorax chest x-ray', 'gram positive diplococci'…"
+              placeholder="Search e.g. 'nephron', 'psoriasis plaque', 'Reed-Sternberg', 'pneumothorax chest x-ray', 'gram positive diplococci'…"
               value={onlineQ}
               onChange={(e) => setOnlineQ(e.target.value)}
               onKeyDown={(e) => {
@@ -920,7 +901,10 @@ export default function MediaStudioPage() {
               <button
                 key={c.id}
                 type="button"
-                onClick={() => setOnlineCat(c.id)}
+                onClick={() => {
+                  setOnlineCat(c.id);
+                  if (onlineQ.trim()) void runOnlineSearch(c.id);
+                }}
                 className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                   onlineCat === c.id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"
                 }`}
@@ -944,7 +928,7 @@ export default function MediaStudioPage() {
                       <div className="line-clamp-2 text-xs font-semibold">{hit.title}</div>
                       <p className="line-clamp-2 text-[11px] text-app-muted">{hit.description}</p>
                       <div className="text-[10px] text-app-muted">
-                        {hit.source === "wikimedia" ? "Wikimedia Commons" : "NIH Open-i"} · {hit.license}
+                        {ONLINE_SOURCE_LABELS[hit.source]} · {hit.license}
                       </div>
                       <button
                         type="button"

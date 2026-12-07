@@ -90,10 +90,35 @@ Output JSON shape:
 { "items": [ { "slot": 1, "testedConcept": "", "hiddenDiagnosis": "", "clinicalDisguise": "", "forbiddenBuzzwords": [""], "leadIn": "", "correctAnswer": "", "answerCategory": "", "distractors": [{ "option": "", "trap": "" }], "arrowHeaders": [], "imageQuery": null } ] }
 ${JSON_ONLY}`;
 
+export function difficultyTierLine(tier: BlueprintSlot["difficultyTier"], exam: Exam | undefined): string {
+  if (!tier) return "";
+  const step2 = exam === "step2ck";
+  if (tier === "foundation") {
+    return step2
+      ? "Cognitive depth: FOUNDATION (Big Idea first) — Test the core clinical diagnosis or standard first-line next step cleanly. Avoid obscure exceptions or stacked contraindications so the learner locks in the primary algorithm first."
+      : "Cognitive depth: FOUNDATION (Big Idea first) — Test the core physiological mechanism, hallmark clinical presentation, or primary drug mechanism cleanly. Do NOT bury the question in obscure trivia or rare exceptions; reinforce the big-picture mental model first.";
+  }
+  if (tier === "niche") {
+    return step2
+      ? "Cognitive depth: NICHE / HIGH-DIFFICULTY (3rd-order trap) — Test a contraindication override, subtle clinical pivot, rare complication, or second-line rescue branch that separates top scorers."
+      : "Cognitive depth: NICHE / HIGH-DIFFICULTY (3rd-order trap) — Test a fine granular detail, specific molecular/enzymatic target, classic exam trap, or 3rd-order perturbation.";
+  }
+  return step2
+    ? "Cognitive depth: CLINICAL APPLICATION (2nd-order) — Test board-level discrimination between close mimics, diagnostic thresholds, or next-step branching."
+    : "Cognitive depth: CLINICAL APPLICATION (2nd-order) — Test board-level cause-and-effect reasoning, perturbation/compensation, or close-mimic discrimination.";
+}
+
 export function blueprintPrompt(slots: BlueprintSlot[], facts: Map<string, ExtractedFact>, notes?: string): string {
   const lines = slots.map((s) => {
     const f = slotFact(s, facts);
-    const extra = [s.task ? `task=${s.task}` : "", s.discipline ? `discipline=${s.discipline}` : "", s.pivot ? `PIVOT=${s.pivot}` : ""].filter(Boolean).join("; ");
+    const extra = [
+      s.difficultyTier ? `depth=${s.difficultyTier}` : "",
+      s.task ? `task=${s.task}` : "",
+      s.discipline ? `discipline=${s.discipline}` : "",
+      s.pivot ? `PIVOT=${s.pivot}` : "",
+    ]
+      .filter(Boolean)
+      .join("; ");
     return `Slot ${s.slot}: style=${s.style}; format=${s.format}; granularity=${s.granularity}${extra ? `; ${extra}` : ""}\n  Fact: ${f ? factLine(f) : "(missing)"}`;
   });
   return `Plan these ${slots.length} item(s):\n\n${lines.join("\n\n")}${notes ? `\n\nAdditional instructions:\n${notes}` : ""}\n\nReturn the blueprint JSON.`;
@@ -213,6 +238,7 @@ Incorporate this exhibit naturally into the vignette (e.g. "A biopsy specimen is
   return [
     `Style: ${styleSpec(plan.exam, plan.style)}`,
     `Format: ${formatSpec(plan.exam, plan.format)}`,
+    difficultyTierLine(plan.difficultyTier, plan.exam),
     step2
       ? taskLine(plan.task)
       : `Granularity: ${plan.granularity === "niche_pearl" ? "Niche FA pearl — recognisable vignette, lead-in zooms in on the niche detail." : "Core mechanism — test cause-and-effect / perturbation reasoning."}`,

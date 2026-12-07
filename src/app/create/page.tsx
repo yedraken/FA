@@ -36,11 +36,13 @@ import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
 import { buildAttempts, summarize } from "@/lib/stats";
 import {
+  CONCEPT_PROGRESSION_OPTIONS,
   EXAM_LABELS,
   examOf,
   examOfKind,
   type Block,
   type BlockSettings,
+  type ConceptProgression,
   type Discipline,
   type Exam,
   type ExtractedFact,
@@ -1008,6 +1010,7 @@ export default function CreatePage() {
         count: plans.length,
         uworldPercent: runSettings.uworldPercent,
         nichePercent: runSettings.nichePercent,
+        progression: runSettings.progression ?? "big_first",
         formats: runSettings.formats,
         criticOnEveryItem: runSettings.llmReview,
         reservoirImages: runSettings.useReservoirImages !== false,
@@ -1018,7 +1021,7 @@ export default function CreatePage() {
     );
     log.info(
       `Slots assigned (no AI): ${plans.length} from ${selectedFacts.length} fact(s)`,
-      plans.map((p) => `#${p.slot} ${p.style}/${p.format}/${p.granularity}${p.task ? `/${p.task}` : ""} · ${slotFact(p, selectedFacts)?.title.slice(0, 60) ?? "?"}${p.angle ? ` · angle: ${p.angle}` : ""}`).join("\n"),
+      plans.map((p) => `#${p.slot} ${p.style}/${p.format}/${p.granularity}${p.difficultyTier ? `/${p.difficultyTier}` : ""}${p.task ? `/${p.task}` : ""} · ${slotFact(p, selectedFacts)?.title.slice(0, 60) ?? "?"}${p.angle ? ` · angle: ${p.angle}` : ""}`).join("\n"),
     );
 
     upsertBackgroundJob({
@@ -1524,11 +1527,61 @@ export default function CreatePage() {
                   </label>
                 </>
               )}
-              <label className={`block text-sm ${step2 ? "hidden" : ""}`}>
+              <fieldset className="text-sm">
+                <legend className="mb-1.5 flex w-full items-center justify-between gap-2 font-medium">
+                  <span>Concept progression &amp; depth</span>
+                  <span className="text-xs font-normal text-app-muted">
+                    {CONCEPT_PROGRESSION_OPTIONS.find((o) => o.id === (settings.progression ?? "big_first"))?.short}
+                  </span>
+                </legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {CONCEPT_PROGRESSION_OPTIONS.map((opt) => {
+                    const active = (settings.progression ?? "big_first") === opt.id;
+                    return (
+                      <label
+                        key={opt.id}
+                        className={`cursor-pointer rounded-lg border p-2.5 transition ${
+                          active ? "border-app-accent bg-app-accent-soft" : "border-app-border hover:bg-app-bg"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="progression"
+                          className="sr-only"
+                          checked={active}
+                          onChange={() => {
+                            const nextProg: ConceptProgression = opt.id;
+                            let nextNiche = settings.nichePercent;
+                            if (nextProg === "foundations_only") nextNiche = 0;
+                            else if (nextProg === "niche_drill" && nextNiche < 70) nextNiche = 80;
+                            else if (nextProg === "big_first" && (nextNiche === 0 || nextNiche === 100)) nextNiche = 40;
+                            setSettings({ ...settings, progression: nextProg, nichePercent: nextNiche });
+                          }}
+                        />
+                        <span className="block text-xs font-semibold leading-tight">{opt.label}</span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-app-muted">{opt.hint}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+              <label className={`block text-sm ${step2 ? "hidden" : ""} ${(settings.progression ?? "big_first") === "foundations_only" ? "opacity-55" : ""}`}>
                 <span className="mb-1 flex justify-between font-medium">
-                  Fact granularity <span className="text-app-muted">{granLabel(settings.nichePercent)}</span>
+                  Niche share{" "}
+                  <span className="text-app-muted">
+                    {(settings.progression ?? "big_first") === "foundations_only" ? "0% (Core Big Ideas only)" : granLabel(settings.nichePercent)}
+                  </span>
                 </span>
-                <input type="range" min={0} max={100} step={10} value={settings.nichePercent} onChange={(e) => setSettings({ ...settings, nichePercent: Number(e.target.value) })} className="w-full" />
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={10}
+                  disabled={(settings.progression ?? "big_first") === "foundations_only"}
+                  value={(settings.progression ?? "big_first") === "foundations_only" ? 0 : settings.nichePercent}
+                  onChange={(e) => setSettings({ ...settings, nichePercent: Number(e.target.value) })}
+                  className="w-full"
+                />
                 <span className="flex justify-between text-xs text-app-muted">
                   <span>Big mechanisms</span>
                   <span>Heavy niche FA traps</span>
@@ -1646,7 +1699,7 @@ export default function CreatePage() {
                       onChange={(e) => setSettings({ ...settings, autoSearchOnlineImages: e.target.checked })}
                     />
                     <span>
-                      <span className="font-medium">Online exhibit search + Vision AI check (BioArt, Reactome, Wikimedia, Open-i)</span>
+                      <span className="font-medium">Online exhibit search + Vision AI check (Wikimedia, Wellcome &amp; Open-i)</span>
                       <span className="block text-xs text-app-muted">Searches open medical images, checks fit with Vision AI, and skips poor matches.</span>
                     </span>
                   </label>
@@ -1659,7 +1712,7 @@ export default function CreatePage() {
                     />
                     <span>
                       <span className="font-medium">Search online for an explanation diagram</span>
-                      <span className="block text-xs text-app-muted">Saves matching BioArt/Reactome/Wikimedia diagrams to your Reservoir as teaching figures.</span>
+                      <span className="block text-xs text-app-muted">Saves matching Wikimedia SVG→PNG anatomy diagrams &amp; Wellcome figures to your Reservoir as teaching figures.</span>
                     </span>
                   </label>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

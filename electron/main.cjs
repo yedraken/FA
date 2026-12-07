@@ -176,6 +176,22 @@ app.whenReady().then(() => {
     return fileSyncBridge.writeSyncTargetAtomic(req || {});
   });
 
+  ipcMain.handle("fa:file-sync-pdf-list", async (_event, target) => {
+    return fileSyncBridge.listFolderPdfs(target || {});
+  });
+
+  ipcMain.handle("fa:file-sync-pdf-write", async (_event, req) => {
+    return fileSyncBridge.writeFolderPdf(req || {});
+  });
+
+  ipcMain.handle("fa:file-sync-pdf-read", async (_event, req) => {
+    return fileSyncBridge.readFolderPdf(req || {});
+  });
+
+  ipcMain.handle("fa:file-sync-pdf-delete", async (_event, req) => {
+    return fileSyncBridge.deleteFolderPdf(req || {});
+  });
+
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       { label: "File", submenu: [{ role: "quit" }] },

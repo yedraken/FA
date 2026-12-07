@@ -244,6 +244,144 @@ async function pickSyncTarget(dialog, win, kind) {
   };
 }
 
+function resolvePdfSubdir(target) {
+  const { dir } = resolveSyncFilePath(target);
+  return path.join(dir, "pdfs");
+}
+
+function sanitizeDocId(docId) {
+  const clean = String(docId || "").replace(/[^a-zA-Z0-9._-]/g, "");
+  if (!clean) throw new Error("Invalid PDF document ID.");
+  return clean;
+}
+
+async function listFolderPdfs(target) {
+  const pdfDir = resolvePdfSubdir(target);
+  let entries = [];
+  try {
+    entries = await fs.promises.readdir(pdfDir, { withFileTypes: true });
+  } catch (e) {
+    if (e && e.code === "ENOENT") return [];
+    throw e;
+  }
+
+  const out = [];
+  for (const e of entries) {
+    if (!e.isFile()) continue;
+    const m = e.name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.pdf$/i);
+    if (!m) continue;
+    const docId = m[1];
+    const pdfPath = path.join(pdfDir, e.name);
+    const metaPath = path.join(pdfDir, e.name.replace(/\.pdf$/i, ".meta.json"));
+    try {
+      const st = await fs.promises.stat(pdfPath);
+      let meta = {};
+      try {
+        meta = JSON.parse(await fs.promises.readFile(metaPath, "utf8"));
+      } catch {
+        /* fallback to filename */
+      }
+      out.push({
+        docId,
+        fileName: e.name,
+        name: typeof meta.name === "string" && meta.name.trim() ? meta.name.trim() : `${docId}.pdf`,
+        size: st.size,
+        pageCount: Number(meta.pageCount) || 0,
+        pageOffset: typeof meta.pageOffset === "number" ? meta.pageOffset : 0,
+        addedAt: Number(meta.addedAt) || st.mtimeMs,
+        mtimeMs: st.mtimeMs,
+      });
+    } catch {
+      /* skip unreadable file */
+    }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function writeFolderPdf(req) {
+  const { mode, targetPath, docId, bytes, meta } = req || {};
+  const safeId = sanitizeDocId(docId);
+  const pdfDir = resolvePdfSubdir({ mode, targetPath });
+  await fs.promises.mkdir(pdfDir, { recursive: true });
+
+  const fileName = `mqb-pdf-${safeId}.pdf`;
+  const pdfPath = path.join(pdfDir, fileName);
+  const metaPath = path.join(pdfDir, `mqb-pdf-${safeId}.meta.json`);
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes || []);
+  if (!buf.length) throw new Error("PDF data is empty.");
+
+  const rand = crypto.randomBytes(6).toString("hex");
+  const tmpPdf = path.join(pdfDir, `.${fileName}.tmp.${process.pid}.${rand}`);
+  try {
+    await fs.promises.writeFile(tmpPdf, buf);
+    await renameWithRetry(tmpPdf, pdfPath);
+  } catch (e) {
+    await fs.promises.unlink(tmpPdf).catch(() => {});
+    throw e;
+  }
+
+  const metaJson = JSON.stringify({
+    id: safeId,
+    name: meta?.name || `${safeId}.pdf`,
+    size: buf.length,
+    pageCount: Number(meta?.pageCount) || 0,
+    pageOffset: typeof meta?.pageOffset === "number" ? meta.pageOffset : 0,
+    addedAt: Number(meta?.addedAt) || Date.now(),
+  });
+  const tmpMeta = path.join(pdfDir, `.${safeId}.meta.tmp.${process.pid}.${rand}`);
+  try {
+    await fs.promises.writeFile(tmpMeta, metaJson, "utf8");
+    await renameWithRetry(tmpMeta, metaPath);
+  } catch (e) {
+    await fs.promises.unlink(tmpMeta).catch(() => {});
+    throw e;
+  }
+
+  const st = await fs.promises.stat(pdfPath);
+  return {
+    docId: safeId,
+    fileName,
+    name: meta?.name || `${safeId}.pdf`,
+    size: st.size,
+    pageCount: Number(meta?.pageCount) || 0,
+    pageOffset: typeof meta?.pageOffset === "number" ? meta.pageOffset : 0,
+    addedAt: Number(meta?.addedAt) || st.mtimeMs,
+    mtimeMs: st.mtimeMs,
+  };
+}
+
+async function readFolderPdf(req) {
+  const { mode, targetPath, docId, fileName } = req || {};
+  const safeId = sanitizeDocId(docId);
+  const pdfDir = resolvePdfSubdir({ mode, targetPath });
+  const preferred = fileName && !fileName.includes("/") && !fileName.includes("\\") ? fileName : `mqb-pdf-${safeId}.pdf`;
+  const pdfPath = path.join(pdfDir, preferred);
+  const metaPath = path.join(pdfDir, preferred.replace(/\.pdf$/i, ".meta.json"));
+
+  const buf = await fs.promises.readFile(pdfPath);
+  let meta = {};
+  try {
+    meta = JSON.parse(await fs.promises.readFile(metaPath, "utf8"));
+  } catch {
+    /* ignore */
+  }
+  return {
+    docId: safeId,
+    bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+    meta,
+  };
+}
+
+async function deleteFolderPdf(req) {
+  const { mode, targetPath, docId, fileName } = req || {};
+  const safeId = sanitizeDocId(docId);
+  const pdfDir = resolvePdfSubdir({ mode, targetPath });
+  const preferred = fileName && !fileName.includes("/") && !fileName.includes("\\") ? fileName : `mqb-pdf-${safeId}.pdf`;
+  await fs.promises.unlink(path.join(pdfDir, preferred)).catch(() => {});
+  await fs.promises.unlink(path.join(pdfDir, preferred.replace(/\.pdf$/i, ".meta.json"))).catch(() => {});
+  return { ok: true };
+}
+
 module.exports = {
   DEFAULT_SYNC_FILENAME,
   isConflictFilename,
@@ -252,4 +390,8 @@ module.exports = {
   readSyncTarget,
   writeSyncTargetAtomic,
   pickSyncTarget,
+  listFolderPdfs,
+  writeFolderPdf,
+  readFolderPdf,
+  deleteFolderPdf,
 };

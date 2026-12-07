@@ -15,4 +15,8 @@ contextBridge.exposeInMainWorld("faNative", {
   fileSyncStat: (target) => ipcRenderer.invoke("fa:file-sync-stat", target),
   fileSyncRead: (target) => ipcRenderer.invoke("fa:file-sync-read", target),
   fileSyncWrite: (req) => ipcRenderer.invoke("fa:file-sync-write", req),
+  fileSyncPdfList: (target) => ipcRenderer.invoke("fa:file-sync-pdf-list", target),
+  fileSyncPdfWrite: (req) => ipcRenderer.invoke("fa:file-sync-pdf-write", req),
+  fileSyncPdfRead: (req) => ipcRenderer.invoke("fa:file-sync-pdf-read", req),
+  fileSyncPdfDelete: (req) => ipcRenderer.invoke("fa:file-sync-pdf-delete", req),
 });

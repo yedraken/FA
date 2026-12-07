@@ -9,10 +9,8 @@ import type { GraphSpec } from "@/lib/media/graphTypes";
 import {
   cacheOnlineImageToReservoir,
   ONLINE_CATEGORIES,
-  searchNihBioArtImages,
-  searchOpenIImages,
-  searchReactomePathways,
-  searchWikimediaImages,
+  ONLINE_SOURCE_LABELS,
+  searchOnlineMedicalImages,
   type OnlineImageHit,
   type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
@@ -102,31 +100,16 @@ export function MediaPickerModal({
     });
   }, [pool, query, kindFilter]);
 
-  const runOnlineSearch = async () => {
+  const runOnlineSearch = async (catOverride?: OnlineSearchCategory) => {
     if (!onlineQ.trim()) return;
     setSearching(true);
     setOnlineErr(null);
     try {
-      const [ba, rc, wm, oi] = await Promise.all([
-        onlineCat === "all" || onlineCat === "bioart"
-          ? searchNihBioArtImages(onlineQ).catch(() => [] as OnlineImageHit[])
-          : Promise.resolve([] as OnlineImageHit[]),
-        onlineCat === "all" || onlineCat === "reactome"
-          ? searchReactomePathways(onlineQ).catch(() => [] as OnlineImageHit[])
-          : Promise.resolve([] as OnlineImageHit[]),
-        onlineCat === "bioart" || onlineCat === "reactome"
-          ? Promise.resolve([] as OnlineImageHit[])
-          : searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
-              setOnlineErr((e as Error).message);
-              return [] as OnlineImageHit[];
-            }),
-        searchOpenIImages(onlineQ, onlineCat),
-      ]);
-      const combined = [...ba, ...rc, ...wm, ...oi.hits];
-      setOnlineHits(combined);
-      if (!combined.length) {
-        setOnlineErr(oi.error ?? "No free medical images found for that query. Try broader medical terms.");
-      }
+      const res = await searchOnlineMedicalImages(onlineQ, catOverride ?? onlineCat);
+      setOnlineHits(res.hits);
+      if (res.note) setOnlineErr(res.note);
+    } catch (e) {
+      setOnlineErr((e as Error).message);
     } finally {
       setSearching(false);
     }
@@ -327,7 +310,7 @@ export function MediaPickerModal({
                 }}
               />
               <button type="button" className={btn.primary} disabled={searching || !onlineQ.trim()} onClick={() => void runOnlineSearch()}>
-                {searching ? "Searching…" : "Search Wikimedia & NIH Open-i"}
+                {searching ? "Searching…" : "Search Wikimedia, Wellcome & Open-i"}
               </button>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -335,7 +318,10 @@ export function MediaPickerModal({
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => setOnlineCat(c.id)}
+                  onClick={() => {
+                    setOnlineCat(c.id);
+                    if (onlineQ.trim()) void runOnlineSearch(c.id);
+                  }}
                   className={`rounded-full px-2.5 py-1 text-xs font-medium ${
                     onlineCat === c.id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"
                   }`}
@@ -356,7 +342,7 @@ export function MediaPickerModal({
                     <div className="flex flex-1 flex-col gap-1 border-t border-app-border p-2">
                       <div className="line-clamp-2 text-xs font-semibold">{hit.title}</div>
                       <div className="text-[10px] text-app-muted">
-                        {hit.source === "wikimedia" ? "Wikimedia Commons" : "NIH Open-i"} · {hit.license}
+                        {ONLINE_SOURCE_LABELS[hit.source]} · {hit.license}
                       </div>
                       <button
                         type="button"
