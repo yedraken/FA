@@ -10,7 +10,8 @@ import { MSRA_DEMO_BLOCK_ID, STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
 import { getAll, listPdfDocs } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { blockScore, buildAttempts, summarize, type Attempt, type StatsSummary } from "@/lib/stats";
-import { examOf, type Block, type Question, type Session } from "@/lib/types";
+import { computeDailyProgress, DEFAULT_STUDY_GOAL, loadStudyGoal, saveStudyGoal, type StudyGoalConfig } from "@/lib/studyPlan";
+import { EXAM_LABELS, examOf, type Block, type Question, type Session } from "@/lib/types";
 
 export default function Dashboard() {
   const ai = useAiSettings();
@@ -20,13 +21,17 @@ export default function Dashboard() {
   const exam = useExam();
   const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const [allSessions, setAllSessions] = useState<Session[]>([]);
-  const stats: StatsSummary | null = attempts ? summarize(attempts.filter((a) => examOf(a.q) === exam), allSessions) : null;
+  const examAttempts = attempts ? attempts.filter((a) => examOf(a.q) === exam) : [];
+  const stats: StatsSummary | null = attempts ? summarize(examAttempts, allSessions) : null;
   const demoId = exam === "msra_cps" ? MSRA_DEMO_BLOCK_ID : exam === "step2ck" ? STEP2_DEMO_BLOCK_ID : DEMO_BLOCK_ID;
   const [due, setDue] = useState(0);
   const [pdfCount, setPdfCount] = useState(0);
   const [mediaCount, setMediaCount] = useState(0);
+  const [goal, setGoal] = useState<StudyGoalConfig>(() => ({ ...DEFAULT_STUDY_GOAL, examDates: {} }));
+  const [editingGoal, setEditingGoal] = useState(false);
 
   useEffect(() => {
+    setGoal(loadStudyGoal());
     void (async () => {
       const [b, s, q, cards, pdfs, media] = await Promise.all([
         getAll("blocks"),
@@ -48,9 +53,41 @@ export default function Dashboard() {
     })();
   }, []);
 
+  const updateGoal = (next: StudyGoalConfig) => {
+    setGoal(next);
+    saveStudyGoal(next);
+  };
+
   const keyed = hasKey(ai);
   const examBlocks = blocks.filter((b) => examOf(b) === exam);
   const inProgress = examBlocks.filter((b) => sessions.get(b.id)?.status === "in_progress");
+  const daily = computeDailyProgress(attempts ?? [], goal.dailyTarget, goal.examDates[exam]);
+  const weakSystems = (stats?.bySystem ?? []).filter((b) => b.total >= 2).slice(0, 3);
+
+  // Context-aware primary next action for today's study session
+  const smartAction = inProgress.length > 0
+    ? {
+        href: `/exam/?id=${encodeURIComponent(inProgress[0].id)}`,
+        label: `Resume "${inProgress[0].title.slice(0, 28)}${inProgress[0].title.length > 28 ? "…" : ""}"`,
+        hint: "Pick up right where you left off",
+      }
+    : due >= 5
+      ? {
+          href: "/review/",
+          label: `Review ${due} Due FSRS Cards`,
+          hint: "Lock in missed concepts before adding new blocks",
+        }
+      : examBlocks.length > 0
+        ? {
+            href: "/blocks/",
+            label: `Start Today's ${goal.dailyTarget}Q Mixed Block`,
+            hint: "Random Timed or Tutor drill from your QBank",
+          }
+        : {
+            href: "/create/",
+            label: `Create Your First ${EXAM_LABELS[exam]} Block`,
+            hint: "Synthesize from your PDFs, notes, or blueprint",
+          };
 
   const setupSteps = [
     {
@@ -78,7 +115,7 @@ export default function Dashboard() {
     },
     {
       done: blocks.some((b) => b.kind === "generated"),
-      label: "Generate your first NBME-style block",
+      label: "Generate your first practice block",
       action: (
         <Link className="font-medium text-app-accent hover:underline" href="/create/" prefetch={false}>
           Create
@@ -99,9 +136,29 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
+      {/* Daily Command Center */}
       <section className={`${card} overflow-hidden`}>
-        <div className="grid gap-6 p-6 md:grid-cols-[1.45fr_1fr] md:p-8">
-          <div>
+        <div className="grid grid-cols-1 gap-5 p-4 sm:p-5 md:grid-cols-[1.4fr_1fr] md:p-6">
+          <div className="min-w-0 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-app-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-app-accent">
+                {EXAM_LABELS[exam]} Command Center
+              </span>
+              {daily.daysUntilExam !== null && (
+                <span className="rounded-full border border-app-border bg-app-bg px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-app-text">
+                  {daily.daysUntilExam > 0
+                    ? `${daily.daysUntilExam}d until exam`
+                    : daily.daysUntilExam === 0
+                      ? "Exam day!"
+                      : `${Math.abs(daily.daysUntilExam)}d past target`}
+                </span>
+              )}
+              {daily.streakDays > 0 && (
+                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                  🔥 {daily.streakDays}-day streak
+                </span>
+              )}
+            </div>
             <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
               {exam === "msra_cps"
                 ? "NICE / BNF → MSRA CPS practice"
@@ -109,55 +166,138 @@ export default function Dashboard() {
                   ? "Your notes → Step 2 CK questions"
                   : "First Aid → Step 1 questions"}
             </h1>
-            <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-app-muted sm:text-[15px]">
+            <p className="max-w-xl text-sm leading-relaxed text-app-muted">
               {exam === "msra_cps"
-                ? "Authentic UK FY2 Clinical Problem Solving (86 items · 75 min · 52 s/Q) with 50/50 SBAs (5–8 options) & linked EMQs (7–10 options), strict NICE/CKS/BNF/UKMEC guidance, UK SI lab ranges, and Band 1–4 scaled scoring."
+                ? "UK FY2 Clinical Problem Solving (86 items · 75 min · 52 s/Q) with 50/50 SBAs & linked EMQs, NICE/BNF/UKMEC guidance, UK SI labs, and Band 1–4 scoring."
                 : exam === "step2ck"
-                  ? "Turn Inner Circle, AMBOSS, Mehlman, UWorld notes — or just a shelf topic — into blueprint-weighted Step 2 CK blocks with ECGs, survival curves, and your image reservoir. Drill mistakes with FSRS on this device."
-                  : "Turn First Aid pages into NBME-style blocks with P-V loops, flow-volume curves, and your histology/radiology reservoir — Free 120 realism with UWorld-depth explanations."}
+                  ? "Synthesize across your indexed PDFs, shelf notes, or blueprint into Step 2 CK blocks with anti-repetition memory, error tracking, and FSRS."
+                  : "Synthesize across First Aid and all indexed PDFs into NBME-style blocks with anti-repetition memory, graphs, exhibits, and FSRS."}
             </p>
-            <div className="mt-5 flex flex-wrap gap-2.5">
-              <Link href="/blocks/" prefetch={false} className={btn.primary}>
-                Block &amp; Mock Mode
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Link href={smartAction.href} prefetch={false} className={`${btn.primary} max-w-full`}>
+                <span className="truncate">{smartAction.label}</span>
               </Link>
               <Link href="/create/" prefetch={false} className={btn.secondary}>
-                Create questions
+                Create block
               </Link>
-              <Link href="/import/" prefetch={false} className={btn.secondary}>
-                Import questions
-              </Link>
-              <Link href="/media/" prefetch={false} className={btn.secondary}>
-                Media &amp; Graphs
+              <Link href="/blocks/" prefetch={false} className={btn.secondary}>
+                Block &amp; Mock
               </Link>
               <Link href={`/exam/?id=${demoId}`} prefetch={false} className={btn.ghost}>
                 Try demo (tutor)
               </Link>
-              <Link href={`/exam/?id=${demoId}&mode=timed`} prefetch={false} className={btn.ghost}>
-                Demo (timed)
-              </Link>
             </div>
+            <p className="text-xs text-app-muted">{smartAction.hint}</p>
           </div>
 
-          <div className="rounded-xl border border-app-border bg-app-bg/55 p-4">
-            <div className="mb-3 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-app-muted">
-              <span>Quick Start</span>
-              <span className="tabular-nums">{setupDoneCount}/{setupSteps.length}</span>
+          {/* Today's Pace & Target Box */}
+          <div className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-app-border bg-app-bg/55 p-4">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-app-muted">Today&apos;s Goal</span>
+                <button
+                  type="button"
+                  onClick={() => setEditingGoal((v) => !v)}
+                  className="text-xs font-medium text-app-accent hover:underline"
+                >
+                  {editingGoal ? "Done" : "Set date / goal"}
+                </button>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-2xl font-bold tabular-nums">
+                  {daily.todayCount} <span className="text-sm font-normal text-app-muted">/ {daily.dailyTarget} Qs</span>
+                </span>
+                <span className={`text-xs font-semibold tabular-nums ${daily.pctOfGoal >= 100 ? "text-app-good" : "text-app-muted"}`}>
+                  {daily.pctOfGoal}%
+                </span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-app-surface">
+                <div
+                  className={`h-full transition-all ${daily.pctOfGoal >= 100 ? "bg-app-good" : "bg-app-accent"}`}
+                  style={{ width: `${Math.max(daily.todayCount ? 4 : 0, daily.pctOfGoal)}%` }}
+                />
+              </div>
+
+              {editingGoal && (
+                <div className="grid grid-cols-2 gap-2 rounded-lg border border-app-border bg-app-surface p-2.5 text-xs">
+                  <label className="space-y-1">
+                    <span className="block font-medium text-app-muted">{EXAM_LABELS[exam]} date</span>
+                    <input
+                      type="date"
+                      value={goal.examDates[exam] ?? ""}
+                      onChange={(e) =>
+                        updateGoal({
+                          ...goal,
+                          examDates: { ...goal.examDates, [exam]: e.target.value || undefined },
+                        })
+                      }
+                      className="w-full rounded border border-app-border bg-app-bg px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block font-medium text-app-muted">Daily target Qs</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={200}
+                      value={goal.dailyTarget}
+                      onChange={(e) =>
+                        updateGoal({
+                          ...goal,
+                          dailyTarget: Math.max(5, Math.min(200, Number(e.target.value) || 20)),
+                        })
+                      }
+                      className="w-full rounded border border-app-border bg-app-bg px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
-            <ol className="space-y-2.5 text-sm">
-              {setupSteps.map((s, i) => (
-                <li key={i} className="flex items-start gap-2.5">
-                  <span
-                    className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full text-[11px] font-bold ${
-                      s.done ? "bg-app-good text-white" : "border border-app-border bg-app-surface text-app-muted"
-                    }`}
-                  >
-                    {s.done ? "✓" : i + 1}
-                  </span>
-                  <span className={`flex-1 leading-snug ${s.done ? "text-app-muted line-through" : "text-app-text"}`}>{s.label}</span>
-                  <span className="shrink-0 text-xs">{s.action}</span>
-                </li>
-              ))}
-            </ol>
+
+            {weakSystems.length > 0 ? (
+              <div className="space-y-1.5 border-t border-app-border/70 pt-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-app-muted">Focus areas</span>
+                  <Link href="/stats/" prefetch={false} className="text-app-accent hover:underline">
+                    Drill weaknesses →
+                  </Link>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {weakSystems.map((w) => (
+                    <span
+                      key={w.key}
+                      className="rounded-full border border-app-bad/30 bg-app-bad-soft px-2 py-0.5 text-[11px] font-medium text-app-bad"
+                    >
+                      {w.key} · {w.pct}%
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              setupDoneCount < setupSteps.length && (
+                <div className="border-t border-app-border/70 pt-2.5">
+                  <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-app-muted">
+                    <span>Quick Start</span>
+                    <span className="tabular-nums">{setupDoneCount}/{setupSteps.length}</span>
+                  </div>
+                  <ol className="space-y-1.5 text-xs">
+                    {setupSteps.map((s, i) => (
+                      <li key={i} className="flex items-center gap-2">
+                        <span
+                          className={`grid h-4 w-4 shrink-0 place-items-center rounded-full text-[10px] font-bold ${
+                            s.done ? "bg-app-good text-white" : "border border-app-border bg-app-surface text-app-muted"
+                          }`}
+                        >
+                          {s.done ? "✓" : i + 1}
+                        </span>
+                        <span className={`min-w-0 flex-1 truncate ${s.done ? "text-app-muted line-through" : "text-app-text"}`}>{s.label}</span>
+                        <span className="shrink-0">{s.action}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )
+            )}
           </div>
         </div>
       </section>
@@ -175,10 +315,10 @@ export default function Dashboard() {
           <div className="text-xs font-medium text-app-muted">Review cards due</div>
           <div className={`mt-1 text-2xl font-bold tabular-nums ${due ? "text-app-bad" : ""}`}>{due}</div>
         </Link>
-        <Link href="/media/" prefetch={false} className={`${card} px-4 py-3.5 transition hover:border-app-accent`}>
-          <div className="text-xs font-medium text-app-muted">Reservoir &amp; Weakest</div>
-          <div className="mt-1 truncate text-lg font-semibold">
-            {stats?.bySystem.find((b) => b.total >= 2)?.key ?? `${mediaCount} figure${mediaCount === 1 ? "" : "s"}`}
+        <Link href="/pdf/" prefetch={false} className={`${card} px-4 py-3.5 transition hover:border-app-accent`}>
+          <div className="text-xs font-medium text-app-muted">Library &amp; Media</div>
+          <div className="mt-1 truncate text-lg font-semibold tabular-nums">
+            {pdfCount} PDF{pdfCount === 1 ? "" : "s"} · {mediaCount} fig{mediaCount === 1 ? "" : "s"}
           </div>
         </Link>
       </div>

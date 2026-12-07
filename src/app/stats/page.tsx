@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { btn, card } from "@/components/ui/buttons";
+import { drillMissedQuestions } from "@/lib/ai/drillMistakes";
 import { getAll } from "@/lib/db/qbankDb";
 import { buildAttempts, summarize, summarizeSrs, weakness, type Attempt, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
 import { useExam } from "@/lib/exam";
@@ -83,10 +85,13 @@ function Trend({ daily }: { daily: StatsSummary["daily"] }) {
 }
 
 export default function StatsPage() {
+  const router = useRouter();
   const globalExam = useExam();
   const [exam, setExam] = useState<Exam | "all">(globalExam);
   const [data, setData] = useState<{ attempts: Attempt[]; sessions: Session[] } | null>(null);
   const [srs, setSrs] = useState<SrsSummary | null>(null);
+  const [drillBusy, setDrillBusy] = useState<string | null>(null);
+  const [drillErr, setDrillErr] = useState<string | null>(null);
   useEffect(() => setExam(globalExam), [globalExam]);
 
   useEffect(() => {
@@ -98,10 +103,40 @@ export default function StatsPage() {
     })();
   }, []);
 
+  const scopedAttempts = useMemo(
+    () => (data ? (exam === "all" ? data.attempts : data.attempts.filter((a) => examOf(a.q) === exam)) : []),
+    [data, exam],
+  );
   const stats: StatsSummary | null = useMemo(() => {
     if (!data) return null;
-    return summarize(exam === "all" ? data.attempts : data.attempts.filter((a) => examOf(a.q) === exam), data.sessions);
-  }, [data, exam]);
+    return summarize(scopedAttempts, data.sessions);
+  }, [data, scopedAttempts]);
+
+  const missedAttempts = useMemo(
+    () => [...scopedAttempts].filter((a) => !a.correct).sort((a, b) => b.at - a.at),
+    [scopedAttempts],
+  );
+
+  const runQuickMistakeDrill = async () => {
+    if (!missedAttempts.length || drillBusy) return;
+    setDrillErr(null);
+    setDrillBusy("Generating fresh drill variants from your missed concepts…");
+    try {
+      const { block } = await drillMissedQuestions(
+        missedAttempts.map((a) => ({ q: a.q, missedChoiceId: a.selected })),
+        {
+          count: Math.min(5, missedAttempts.length),
+          title: `${exam === "all" ? "Weakness" : EXAM_LABELS[exam]} Mistake Drill`,
+          onStatus: setDrillBusy,
+        },
+      );
+      router.push(`/exam/?id=${encodeURIComponent(block.id)}`);
+    } catch (e) {
+      setDrillErr((e as Error).message);
+    } finally {
+      setDrillBusy(null);
+    }
+  };
 
   const weakSystems = useMemo(() => (stats ? stats.bySystem.filter((b) => b.total >= 2).slice(0, 3) : []), [stats]);
   const examPicker = (
@@ -121,7 +156,7 @@ export default function StatsPage() {
         <div className={`${card} p-10 text-center`}>
           <div className="mb-3 flex justify-center">{examPicker}</div>
           <h1 className="text-xl font-semibold">No {exam === "all" ? "" : EXAM_LABELS[exam] + " "}statistics yet</h1>
-          <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, topic area, and accuracy shows up here.</p>
+          <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, topic area, error breakdown, and accuracy shows up here.</p>
           <Link
             href={exam === "msra_cps" ? "/exam/?id=demo_msra_cps" : exam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"}
             prefetch={false}
@@ -145,13 +180,20 @@ export default function StatsPage() {
             Weakest areas first (ranked by accuracy, adjusted for how many questions you have seen).
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {examPicker}
-          <Link href={`/create/?weak=1${exam !== "all" ? `&exam=${exam}` : ""}`} prefetch={false} className={btn.primary}>
-            Generate a block on my weak topics
+          {missedAttempts.length > 0 && (
+            <button type="button" className={btn.primary} disabled={!!drillBusy} onClick={() => void runQuickMistakeDrill()}>
+              {drillBusy ? drillBusy : `⚡ Drill Top Mistakes (${Math.min(5, missedAttempts.length)} Fresh Qs)`}
+            </button>
+          )}
+          <Link href={`/create/?weak=1${exam !== "all" ? `&exam=${exam}` : ""}`} prefetch={false} className={btn.secondary}>
+            Open weak topics in Create
           </Link>
         </div>
       </div>
+
+      {drillErr && <p className="rounded-xl border border-app-bad/30 bg-red-500/10 px-4 py-2.5 text-sm text-app-bad">{drillErr}</p>}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {[
@@ -179,6 +221,40 @@ export default function StatsPage() {
           ))}
         </div>
       )}
+
+      {/* Error-Type Breakdown (Why You Missed Questions) */}
+      <section className={`${card} p-5`}>
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-semibold">Error Breakdown (Why You Missed Questions)</h2>
+          <span className="text-xs text-app-muted">Tag misses right after answering to spot score-killing habits</span>
+        </div>
+        {stats.byMissReason.length === 0 ? (
+          <p className="text-sm text-app-muted">
+            No error reasons tagged yet — after missing a question in Tutor or Review mode, click a tag (<strong>Knowledge gap</strong>, <strong>Misread stem</strong>, <strong>2nd-order trap</strong>, or <strong>Changed right → wrong</strong>) to track your patterns here.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <ul className="space-y-2">
+              {stats.byMissReason.map((m) => (
+                <li key={m.reason} className="text-sm">
+                  <div className="mb-1 flex items-baseline justify-between gap-3">
+                    <span className="font-medium">{m.label}</span>
+                    <span className="shrink-0 tabular-nums text-app-muted">
+                      <strong className="text-app-text">{m.pct}%</strong> · {m.count} miss{m.count === 1 ? "" : "es"}
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-app-bg">
+                    <div className="h-full bg-app-bad" style={{ width: `${Math.max(4, m.pct)}%` }} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <p className="rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-xs text-app-muted">
+              <strong className="text-app-text">Top coaching lever ({stats.byMissReason[0].label}):</strong> {stats.byMissReason[0].tip}
+            </p>
+          </div>
+        )}
+      </section>
 
       <section className={`${card} p-5`}>
         <div className="mb-3 flex items-baseline justify-between gap-3">

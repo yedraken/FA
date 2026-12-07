@@ -1435,82 +1435,89 @@ export default function ImportPage() {
               </label>
             )}
 
-            <div className="space-y-2">
-              <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={extractPdfFigs}
-                  onChange={(e) => setExtractPdfFigs(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  <span className="font-medium">Extract embedded PDF figures automatically</span>{" "}
-                  <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good">⚡ Xberg / Offline</span>
-                  <span className="mt-0.5 block text-xs text-app-muted">
-                    Uses native Rust Xberg image extraction on PC (with pdf.js fallback) to pull ECGs, pathology, radiology &amp; explanation diagrams, filters out logos/watermarks, and attaches them to matching questions.
-                  </span>
+            <details className="rounded-xl border border-app-border bg-app-bg/40 p-3 text-sm">
+              <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-semibold text-app-text">
+                <span>Advanced PDF parsing &amp; Vision options</span>
+                <span className="text-xs font-normal text-app-muted">
+                  {[
+                    extractPdfFigs ? "Figures ON" : "Figures OFF",
+                    !pick.vision && autoFixPages ? "Auto-fix Vision" : null,
+                    !pick.vision && useAiAssemble ? "AI Assemble" : null,
+                    localOcr?.on ? "Local OCR" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </span>
-              </label>
-
-              {localOcr && (
-                <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
+              </summary>
+              <div className="mt-3 space-y-2 border-t border-app-border/70 pt-3">
+                <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-surface/70 px-3 py-2 text-sm">
                   <input
                     type="checkbox"
-                    className="mt-0.5"
-                    checked={localOcr.on}
-                    disabled={/unavailable/.test(localOcr.note)}
-                    onChange={(e) => {
-                      setLocalOcrEnabled(e.target.checked);
-                      setLocalOcr({ ...localOcr, on: e.target.checked });
-                    }}
-                  />
-                  <span>
-                    <span className="font-medium">Read page pictures on this device first (OCR)</span>
-                    <span className="mt-0.5 block text-xs text-app-muted">
-                      Free, no API cost, for big screenshot / scanned PDFs and screenshots: every page is read on this device (Windows OCR on PC, Tesseract
-                      elsewhere), the AI works on that text, and only pages with answer choices (for the ✓ key and struck-through choices), pages OCR
-                      wasn&apos;t sure about, or pages that don&apos;t make sense go to your vision model. Figures between the text are cut out too.{" "}
-                      <span className="italic">{localOcr.note}.</span>
-                    </span>
-                  </span>
-                </label>
-              )}
-              {!pick.vision && (
-                <label className="flex items-start gap-2 rounded-lg border border-app-accent/40 bg-app-accent-soft/40 px-3 py-2 text-sm">
-                  <input type="checkbox" className="mt-0.5" checked={autoFixPages} onChange={(e) => updateImportState({ autoFixPages: e.target.checked })} />
-                  <span>
-                    <span className="font-medium">Fast parse + fix broken pages with Vision</span>{" "}
-                    <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">Recommended</span>
-                    <span className="mt-0.5 block text-xs text-app-muted">
-                      Reads the PDF text instantly, checks every question makes sense (real stem, lead-in, normal options, no garbage), and sends only the pages
-                      that fail — or look like questions but didn&apos;t parse — to your vision model, several at a time, skipping repeated pages. Scanned /
-                      screenshot PDFs go straight to Vision. Figures and explanation tables are cropped from the page, not re-typed.
-                    </span>
-                  </span>
-                </label>
-              )}
-              {!pick.vision && (
-                <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={useAiAssemble}
-                    onChange={(e) => setUseAiAssemble(e.target.checked)}
+                    checked={extractPdfFigs}
+                    onChange={(e) => setExtractPdfFigs(e.target.checked)}
                     className="mt-0.5"
                   />
                   <span>
-                    <span className="font-medium">AI Smart Piece-Together (Xberg + AI)</span>{" "}
-                    <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">Messy PDFs</span>
+                    <span className="font-medium">Extract embedded PDF figures automatically</span>{" "}
+                    <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good">⚡ Xberg / Offline</span>
                     <span className="mt-0.5 block text-xs text-app-muted">
-                      Feeds Xberg&apos;s fast extracted text + embedded image inventory to your AI model to cleanly stitch tricky layouts, multi-page explanations, and exact figure matches (faster &amp; cheaper than Vision-only).
+                      Pulls ECGs, pathology, radiology &amp; explanation diagrams, filters out logos/watermarks, and attaches them to matching questions.
                     </span>
                   </span>
                 </label>
-              )}
-            </div>
 
-            <p className="text-xs text-app-muted">
-              Digital UWorld/AMBOSS/NBME PDFs parse offline at $0 (with embedded images &amp; later-page explanations). Tick <strong>Vision mode</strong> above to send rendered pages + Xberg text hints to your vision model so it sees every layout, highlight, and diagram directly.
-            </p>
+                {localOcr && (
+                  <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-surface/70 px-3 py-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={localOcr.on}
+                      disabled={/unavailable/.test(localOcr.note)}
+                      onChange={(e) => {
+                        setLocalOcrEnabled(e.target.checked);
+                        setLocalOcr({ ...localOcr, on: e.target.checked });
+                      }}
+                    />
+                    <span>
+                      <span className="font-medium">Read page pictures on this device first (OCR)</span>
+                      <span className="mt-0.5 block text-xs text-app-muted">
+                        Free local OCR for big screenshot/scanned PDFs; only uncertain pages or choice marks go to your vision model.{" "}
+                        <span className="italic">{localOcr.note}.</span>
+                      </span>
+                    </span>
+                  </label>
+                )}
+                {!pick.vision && (
+                  <label className="flex items-start gap-2 rounded-lg border border-app-accent/40 bg-app-accent-soft/40 px-3 py-2 text-sm">
+                    <input type="checkbox" className="mt-0.5" checked={autoFixPages} onChange={(e) => updateImportState({ autoFixPages: e.target.checked })} />
+                    <span>
+                      <span className="font-medium">Fast parse + fix broken pages with Vision</span>{" "}
+                      <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">Recommended</span>
+                      <span className="mt-0.5 block text-xs text-app-muted">
+                        Parses digital text instantly and sends only broken or scanned pages to your vision model.
+                      </span>
+                    </span>
+                  </label>
+                )}
+                {!pick.vision && (
+                  <label className="flex items-start gap-2 rounded-lg border border-app-border bg-app-surface/70 px-3 py-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={useAiAssemble}
+                      onChange={(e) => setUseAiAssemble(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span className="font-medium">AI Smart Piece-Together (Xberg + AI)</span>{" "}
+                      <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">Messy PDFs</span>
+                      <span className="mt-0.5 block text-xs text-app-muted">
+                        Combines fast extracted text + embedded image inventory with AI stitching for tricky multi-page layouts.
+                      </span>
+                    </span>
+                  </label>
+                )}
+              </div>
+            </details>
           </div>
         )}
         {tab === "images" && (

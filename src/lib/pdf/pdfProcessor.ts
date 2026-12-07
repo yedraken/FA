@@ -54,7 +54,7 @@ export function closePdf(key: string): void {
   p?.then((d) => d.loadingTask.destroy()).catch(() => undefined);
 }
 
-interface TextItemLike {
+export interface TextItemLike {
   str: string;
   hasEOL?: boolean;
   transform: number[];
@@ -66,23 +66,143 @@ function isTextItem(x: unknown): x is TextItemLike {
   return !!x && typeof (x as TextItemLike).str === "string" && Array.isArray((x as TextItemLike).transform);
 }
 
-/** Page text with line breaks reconstructed from pdf.js EOL markers and vertical jumps. */
+/**
+ * Coordinate-aware PDF page text reconstruction ($0 API cost):
+ * - Groups text spans by visual baseline (Y) and sorts left-to-right (X) within each row.
+ * - Detects contiguous multi-column table blocks (2+ wide horizontal gaps across 3+ consecutive rows)
+ *   and formats those rows with ` | ` cell separators so dense medical tables stay readable for
+ *   both full-text search and AI question generation without mangling normal prose.
+ */
+export function reconstructPageText(items: readonly TextItemLike[]): string {
+  const spans = items
+    .filter((it) => it && typeof it.str === "string" && it.str.length > 0 && Array.isArray(it.transform) && it.transform.length >= 6)
+    .map((it) => ({
+      str: it.str,
+      x: Number(it.transform[4]) || 0,
+      y: Number(it.transform[5]) || 0,
+      w: Math.max(0, Number(it.width) || 0),
+      h: Math.max(6, Math.abs(Number(it.height) || Math.hypot(Number(it.transform[2]) || 0, Number(it.transform[3]) || 0) || 10)),
+    }));
+  if (!spans.length) return "";
+
+  // Group into visual rows (descending Y in PDF coordinate space, tolerance ~0.45 * line height)
+  const rows: { y: number; h: number; cells: typeof spans }[] = [];
+  for (const s of spans) {
+    if (!s.str.trim()) continue;
+    let matched: (typeof rows)[number] | undefined;
+    for (let i = rows.length - 1; i >= Math.max(0, rows.length - 8); i--) {
+      const tol = Math.max(2.5, Math.min(rows[i].h, s.h) * 0.45);
+      if (Math.abs(rows[i].y - s.y) <= tol) {
+        matched = rows[i];
+        break;
+      }
+    }
+    if (matched) {
+      matched.cells.push(s);
+    } else {
+      rows.push({ y: s.y, h: s.h, cells: [s] });
+    }
+  }
+  if (!rows.length) return "";
+
+  // Sort rows top-to-bottom (higher Y first in PDF coordinates) and cells left-to-right
+  rows.sort((a, b) => b.y - a.y);
+
+  interface BuiltRow {
+    y: number;
+    h: number;
+    columns: string[];
+    plain: string;
+  }
+
+  const built: BuiltRow[] = rows.map((row) => {
+    row.cells.sort((a, b) => a.x - b.x);
+    const cols: string[] = [];
+    let curCol = "";
+    let prevRight = -Infinity;
+    let avgCharW = 5;
+    let totalChars = 0;
+    let totalW = 0;
+    for (const c of row.cells) {
+      if (c.str.length > 0 && c.w > 0) {
+        totalChars += c.str.length;
+        totalW += c.w;
+      }
+    }
+    if (totalChars > 0) avgCharW = Math.max(3, Math.min(12, totalW / totalChars));
+
+    for (const c of row.cells) {
+      const gap = prevRight === -Infinity ? 0 : c.x - prevRight;
+      const colGapThreshold = Math.max(22, avgCharW * 4.2);
+      if (prevRight !== -Infinity && gap >= colGapThreshold && curCol.trim()) {
+        cols.push(curCol.trim().replace(/\s{2,}/g, " "));
+        curCol = c.str;
+      } else {
+        const needsSpace =
+          prevRight !== -Infinity &&
+          gap > Math.max(1.2, avgCharW * 0.28) &&
+          curCol.length > 0 &&
+          !curCol.endsWith(" ") &&
+          !c.str.startsWith(" ");
+        curCol += (needsSpace ? " " : "") + c.str;
+      }
+      prevRight = Math.max(prevRight, c.x + (c.w || c.str.length * avgCharW));
+    }
+    if (curCol.trim()) cols.push(curCol.trim().replace(/\s{2,}/g, " "));
+    return { y: row.y, h: row.h, columns: cols, plain: cols.join(" ") };
+  });
+
+  // Mark runs of >= 3 consecutive rows that have >= 2 columns as structured table rows
+  const isTableRow = new Array<boolean>(built.length).fill(false);
+  let i = 0;
+  while (i < built.length) {
+    if (built[i].columns.length >= 2) {
+      let j = i;
+      while (j < built.length && built[j].columns.length >= 2) j++;
+      if (j - i >= 3) {
+        for (let k = i; k < j; k++) isTableRow[k] = true;
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+
+  const lines: string[] = [];
+  for (let idx = 0; idx < built.length; idx++) {
+    const row = built[idx];
+    if (idx > 0) {
+      const prev = built[idx - 1];
+      const vGap = prev.y - row.y;
+      // Preserve paragraph breaks when vertical spacing is notably larger than line height
+      if (vGap > Math.max(16, prev.h * 1.9) && !(isTableRow[idx] && isTableRow[idx - 1])) {
+        lines.push("");
+      }
+    }
+    if (isTableRow[idx]) {
+      lines.push(`| ${row.columns.join(" | ")} |`);
+    } else {
+      lines.push(row.plain);
+    }
+  }
+
+  return lines
+    .join("\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Page text with coordinate-aware line breaks and local table column preservation. */
 export async function getPageText(doc: PDFDocumentProxy, pageNumber: number): Promise<string> {
   const page = await doc.getPage(pageNumber);
   try {
     const content = await page.getTextContent();
-    let out = "";
-    let lastY: number | null = null;
+    const items: TextItemLike[] = [];
     for (const raw of content.items) {
-      if (!isTextItem(raw)) continue;
-      const y = raw.transform[5];
-      if (lastY !== null && Math.abs(y - lastY) > Math.max(2, raw.height * 0.6) && !out.endsWith("\n")) out += "\n";
-      out += raw.str;
-      if (raw.hasEOL) out += "\n";
-      else if (raw.str && !raw.str.endsWith(" ")) out += " ";
-      lastY = y;
+      if (isTextItem(raw)) items.push(raw);
     }
-    return out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/ {2,}/g, " ").trim();
+    return reconstructPageText(items);
   } finally {
     page.cleanup();
   }

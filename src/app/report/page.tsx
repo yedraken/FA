@@ -169,6 +169,22 @@ function Report() {
     }
     const pool = remediationPool.slice(0, cap);
     setRem({ busy: true, done: 0, total: pool.length });
+    if (block.exam === "msra_cps") {
+      try {
+        const { drillMissedQuestions } = await import("@/lib/ai/drillMistakes");
+        const { block: nb } = await drillMissedQuestions(
+          pool.map((q) => {
+            const st = session.items[q.id];
+            return { q, missedChoiceId: st?.selected !== q.correctChoiceId ? st?.selected : undefined };
+          }),
+          { count: pool.length, title: `Remediation: ${block.title}` },
+        );
+        setRem({ busy: false, done: pool.length, total: pool.length, blockId: nb.id, failed: 0 });
+      } catch (e) {
+        setRem({ busy: false, done: 0, total: pool.length, error: (e as Error).message });
+      }
+      return;
+    }
     const made: Question[] = [];
     const newId = uid("blk");
     let failed = 0;
@@ -369,11 +385,22 @@ function Report() {
               const st = session.items[q.id];
               if (st?.selected === q.correctChoiceId) return null;
               return (
-                <li key={q.id} className="flex items-center gap-3 py-2">
+                <li key={q.id} className="flex flex-wrap items-center gap-2 sm:gap-3 py-2">
                   <span className="w-10 shrink-0 tabular-nums text-app-muted">#{i + 1}</span>
                   <span className="min-w-0 flex-1 truncate">
                     {q.sourceFact.fact || q.sourceFact.title} <span className="text-app-muted">· {q.system}</span>
                   </span>
+                  {st?.missReason && (
+                    <span className="shrink-0 rounded-full bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-app-bad">
+                      {st.missReason === "second_guessed"
+                        ? "Second-guessed"
+                        : st.missReason === "trap"
+                          ? "2nd-order trap"
+                          : st.missReason === "misread"
+                            ? "Misread"
+                            : "Knowledge gap"}
+                    </span>
+                  )}
                   <span className="shrink-0 text-xs text-app-muted">{st?.selected ? `You: ${st.selected} · Key: ${q.correctChoiceId}` : "Omitted"}</span>
                   <Link href={`/exam/?id=${encodeURIComponent(block.id)}&q=${encodeURIComponent(q.id)}`} prefetch={false} className="shrink-0 text-app-accent underline">
                     Review

@@ -1,6 +1,6 @@
 // Performance analytics from sessions (+ FSRS review logs). Pure functions over loaded data.
 
-import { FACT_KIND_META, type Block, type Question, type ReviewLog, type Session, type SrsCard } from "./types";
+import { FACT_KIND_META, MISS_REASON_META, type Block, type MissReason, type Question, type ReviewLog, type Session, type SrsCard } from "./types";
 import { TASK_SHORT } from "./data/step2Blueprint";
 
 export interface Attempt {
@@ -10,6 +10,8 @@ export interface Attempt {
   timeMs: number;
   at: number;
   q: Question;
+  selected?: string;
+  missReason?: MissReason;
 }
 
 export function buildAttempts(sessions: Session[], questions: Map<string, Question>): Attempt[] {
@@ -18,7 +20,16 @@ export function buildAttempts(sessions: Session[], questions: Map<string, Questi
     for (const [qid, st] of Object.entries(s.items)) {
       const q = questions.get(qid);
       if (!q || !st.answeredAt || !st.selected) continue;
-      out.push({ questionId: qid, blockId: s.blockId, correct: st.selected === q.correctChoiceId, timeMs: st.timeSpentMs, at: st.answeredAt, q });
+      out.push({
+        questionId: qid,
+        blockId: s.blockId,
+        correct: st.selected === q.correctChoiceId,
+        timeMs: st.timeSpentMs,
+        at: st.answeredAt,
+        q,
+        selected: st.selected,
+        missReason: st.missReason,
+      });
     }
   }
   return out.sort((a, b) => a.at - b.at);
@@ -57,6 +68,14 @@ export function weakness(b: Bucket, prior = 0.65, weight = 3): number {
   return 1 - acc;
 }
 
+export interface MissReasonBucket {
+  reason: MissReason;
+  label: string;
+  tip: string;
+  count: number;
+  pct: number;
+}
+
 export interface StatsSummary {
   totalAnswered: number;
   totalCorrect: number;
@@ -69,6 +88,7 @@ export interface StatsSummary {
   byFormat: Bucket[];
   byTask: Bucket[];
   byDiscipline: Bucket[];
+  byMissReason: MissReasonBucket[];
   weakestTopics: (Bucket & { system: string; yieldTag: string; lastMissed?: number })[];
   daily: { day: string; total: number; pct: number }[];
   blocksCompleted: number;
@@ -80,6 +100,8 @@ export const FORMAT_LABEL: Record<string, string> = {
   arrow: "Arrow table",
   experimental: "Experimental",
   abstract: "Drug ad / abstract set",
+  msra_sba: "MSRA SBA",
+  msra_emq: "MSRA EMQ",
 };
 
 const dayKey = (t: number) => {
@@ -109,6 +131,21 @@ export function summarize(attempts: Attempt[], sessions: Session[], days = 30): 
     .map((b) => ({ day: b.key, total: b.total, pct: b.pct }))
     .sort((a, b) => a.day.localeCompare(b.day));
 
+  const taggedMisses = attempts.filter((a) => !a.correct && a.missReason);
+  const missCounts = new Map<MissReason, number>();
+  for (const a of taggedMisses) {
+    missCounts.set(a.missReason!, (missCounts.get(a.missReason!) ?? 0) + 1);
+  }
+  const byMissReason: MissReasonBucket[] = ([...missCounts.entries()] as [MissReason, number][])
+    .sort((a, b) => b[1] - a[1])
+    .map(([reason, count]) => ({
+      reason,
+      label: MISS_REASON_META[reason].label,
+      tip: MISS_REASON_META[reason].tip,
+      count,
+      pct: taggedMisses.length ? Math.round((count / taggedMisses.length) * 100) : 0,
+    }));
+
   const sortWeak = (xs: Bucket[]) => xs.sort((a, b) => weakness(b) - weakness(a));
   return {
     totalAnswered: attempts.length,
@@ -122,6 +159,7 @@ export function summarize(attempts: Attempt[], sessions: Session[], days = 30): 
     byDiscipline: sortWeak(bucketize(attempts.filter((a) => a.q.discipline), (a) => a.q.discipline!)),
     byStyle: bucketize(attempts, (a) => (a.q.style === "uworld" ? "UWorld 3rd-order" : "Free 120")),
     byFormat: bucketize(attempts, (a) => FORMAT_LABEL[a.q.format] ?? a.q.format),
+    byMissReason,
     weakestTopics,
     daily,
     blocksCompleted: sessions.filter((s) => s.status === "completed").length,

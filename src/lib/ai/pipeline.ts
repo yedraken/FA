@@ -126,10 +126,18 @@ export async function runExtraction(
 }
 
 /** Topic / blueprint-only mode: testable facts from the model's own knowledge (no notes needed). */
-export async function runTopicPlan(cfg: AiConfig, topic: string, exam: Exam, discipline?: string, signal?: AbortSignal): Promise<ExtractionResult> {
+export async function runTopicPlan(
+  cfg: AiConfig,
+  topic: string,
+  exam: Exam,
+  discipline?: string,
+  signal?: AbortSignal,
+  avoidBlock?: string,
+): Promise<ExtractionResult> {
+  const base = topicPlannerPrompt(topic, discipline);
   const raw = await callJson<unknown>(cfg, {
     system: topicPlannerSystem(exam),
-    prompt: topicPlannerPrompt(topic, discipline),
+    prompt: avoidBlock ? `${base}\n\n${avoidBlock}` : base,
     maxTokens: 16000,
     thinkingBudget: 1024,
     reasoningEffort: "low",
@@ -410,10 +418,11 @@ export async function writeCoreItem(
   cfg: AiConfig,
   plan: BlueprintPlan,
   fact: ExtractedFact,
-  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void },
+  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; avoidBlock?: string; signal?: AbortSignal; onStatus?: (msg: string) => void },
 ): Promise<CoreWritten> {
   const allowGraphs = opts.allowGraphs ?? true;
-  const basePrompt = coreWriterPrompt(plan, fact, { style: styleSpec(plan.exam, plan.style), format: formatSpec(plan.exam, plan.format) }, { attachedMedia: opts.attachedMedia, allowGraphs });
+  const rawBase = coreWriterPrompt(plan, fact, { style: styleSpec(plan.exam, plan.style), format: formatSpec(plan.exam, plan.format) }, { attachedMedia: opts.attachedMedia, allowGraphs });
+  const basePrompt = opts.avoidBlock ? `${rawBase}\n\n${opts.avoidBlock}` : rawBase;
   let raw: unknown;
   let draft: DraftItem | null = null;
   let lastErr: unknown;
@@ -513,7 +522,7 @@ export async function writeItem(
   cfg: AiConfig,
   plan: BlueprintPlan,
   fact: ExtractedFact,
-  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void; explanationCfg?: AiConfig },
+  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; avoidBlock?: string; signal?: AbortSignal; onStatus?: (msg: string) => void; explanationCfg?: AiConfig },
 ): Promise<WrittenItem> {
   if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
   const core = await writeCoreItem(cfg, plan, fact, opts);

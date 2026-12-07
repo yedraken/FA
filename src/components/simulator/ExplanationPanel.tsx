@@ -2,14 +2,16 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { QuestionNotes } from "@/components/notes/QuestionNotes";
 import { Markdown } from "@/components/ui/Markdown";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { CLINICAL_PIVOTS, TASK_SHORT } from "@/lib/data/step2Blueprint";
-import { FACT_KIND_META, IMPORT_SOURCE_LABELS, examOf, isImported } from "@/lib/types";
-import type { Question } from "@/lib/types";
+import { addFlashcards, quickDraftQuestionFlashcards } from "@/lib/notes";
+import { FACT_KIND_META, IMPORT_SOURCE_LABELS, MISS_REASON_META, examOf, isImported } from "@/lib/types";
+import type { MissReason, Question } from "@/lib/types";
 import { normalizeQuestionTags } from "@/lib/util/questionSearch";
 import { WardLaunchBar } from "@/components/ward/WardLaunchBar";
 import type { WardTab } from "@/components/ward/WardDrawer";
@@ -18,6 +20,8 @@ import type { WardPersona } from "@/lib/ward/types";
 export function ExplanationPanel({
   q,
   selected,
+  missReason,
+  onSetMissReason,
   inDeck,
   onAddToDeck,
   onSimilar,
@@ -32,6 +36,8 @@ export function ExplanationPanel({
 }: {
   q: Question;
   selected?: string;
+  missReason?: MissReason;
+  onSetMissReason?: (reason: MissReason) => void;
   inDeck: boolean;
   onAddToDeck: () => void;
   onSimilar: (count: number, pivot?: string) => void;
@@ -49,6 +55,7 @@ export function ExplanationPanel({
   const [showSource, setShowSource] = useState(false);
   const [fcOpen, setFcOpen] = useState(false);
   const [fcToast, setFcToast] = useState<string | null>(null);
+  const [quickSaved, setQuickSaved] = useState(false);
   const [count, setCount] = useState(3);
   const [tagDraft, setTagDraft] = useState("");
   const step2 = examOf(q) === "step2ck";
@@ -62,6 +69,24 @@ export function ExplanationPanel({
   const pending = q.explanationStatus === "pending";
   const hasAiExplanation = !pending && (!imported || q.explanationStatus === "generated");
   const qTags = q.tags ?? [];
+
+  const saveQuickPearlCard = async () => {
+    if (quickSaved) return;
+    const drafts = quickDraftQuestionFlashcards(q, selected && !correct ? selected : undefined);
+    const first = drafts[0] ?? {
+      front: `${q.msra?.header || q.sourceFact.title}: key clinical takeaway?`,
+      back: ex.educationalObjective || q.sourceFact.fact || correctChoice?.text || "",
+      tier: "key_fact" as const,
+    };
+    if (!first.back.trim()) return;
+    await addFlashcards(
+      [{ front: first.front, back: first.back, tier: first.tier ?? "key_fact", context: first.context }],
+      { questionId: q.id, topic: q.msra?.header || q.sourceFact.title, system: q.system, deck: "clinical_pearls" },
+    );
+    setQuickSaved(true);
+    setFcToast("Saved 1 pearl card straight to FSRS Review");
+    window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+  };
 
   return (
     <section className="mt-6 border-t-2 border-ex-border pt-5" aria-label="Explanation">
@@ -117,6 +142,29 @@ export function ExplanationPanel({
           )}
         </span>
       </div>
+      {!correct && selected && onSetMissReason && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-md border border-red-500/25 bg-red-500/5 px-3 py-2 text-xs">
+          <span className="font-semibold text-ex-muted">Why did you miss this?</span>
+          {(Object.keys(MISS_REASON_META) as MissReason[]).map((r) => {
+            const active = missReason === r;
+            return (
+              <button
+                key={r}
+                type="button"
+                title={MISS_REASON_META[r].tip}
+                onClick={() => onSetMissReason(r)}
+                className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
+                  active
+                    ? "border-red-600 bg-red-600 text-white"
+                    : "border-ex-border bg-ex-bg text-ex-text hover:border-red-500/50"
+                }`}
+              >
+                {MISS_REASON_META[r].label}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {q.msra?.ukGuidelineRef && (
         <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
           🇬🇧 UK Guideline Anchor: {q.msra.ukGuidelineRef}
@@ -184,7 +232,21 @@ export function ExplanationPanel({
         </div>
         {ex.educationalObjective.trim() && (
           <div className="rounded-md border border-sky-400/50 bg-sky-500/10 px-4 py-3">
-            <div className="mb-1 text-xs font-bold uppercase tracking-wide text-sky-700 dark:text-sky-300">Educational objective</div>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wide text-sky-700 dark:text-sky-300">Educational objective</span>
+              <button
+                type="button"
+                onClick={() => void saveQuickPearlCard()}
+                disabled={quickSaved}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                  quickSaved
+                    ? "border-green-600/40 bg-green-500/15 text-green-700 dark:text-green-300"
+                    : "border-sky-500/40 bg-ex-bg text-sky-700 hover:bg-sky-500/15 dark:text-sky-300"
+                }`}
+              >
+                {quickSaved ? "✓ Saved to FSRS Pearls" : "⚡ 1-Click Pearl Card"}
+              </button>
+            </div>
             <Markdown text={ex.educationalObjective} />
           </div>
         )}

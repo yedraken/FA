@@ -67,8 +67,10 @@ export function extract(
   return runExtraction(helperAiConfig(), input, exam, signal);
 }
 
-export function topicPlan(topic: string, exam: Exam, discipline?: string, signal?: AbortSignal): Promise<ExtractionResult> {
-  return runTopicPlan(activeAiConfig(), topic, exam, discipline, signal);
+export async function topicPlan(topic: string, exam: Exam, discipline?: string, signal?: AbortSignal): Promise<ExtractionResult> {
+  const { loadAntiRepetitionBlock } = await import("./antiRepetition");
+  const avoidBlock = await loadAntiRepetitionBlock({ exam, topicKeywords: [topic] });
+  return runTopicPlan(activeAiConfig(), topic, exam, discipline, signal, avoidBlock);
 }
 
 export function directBlueprint(facts: ExtractedFact[], settings: BlockSettings): BlueprintPlan[] {
@@ -92,7 +94,7 @@ export function write(
   plan: BlueprintPlan,
   fact: ExtractedFact,
   llmReview: boolean,
-  opts?: { attachedMedia?: MediaItem; allowGraphs?: boolean; signal?: AbortSignal; onStatus?: (msg: string) => void },
+  opts?: { attachedMedia?: MediaItem; allowGraphs?: boolean; avoidBlock?: string; signal?: AbortSignal; onStatus?: (msg: string) => void },
 ): Promise<WrittenItem> {
   return writeItem(activeAiConfig(), plan, fact, { llmReview, ...opts });
 }

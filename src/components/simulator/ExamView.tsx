@@ -626,6 +626,8 @@ export function ExamView() {
               <ExplanationPanel
                 q={q}
                 selected={item.selected}
+                missReason={item.missReason}
+                onSetMissReason={(r) => patchItem(q.id, (s) => ({ ...s, missReason: s.missReason === r ? undefined : r }))}
                 inDeck={deckIds.has(q.id)}
                 onAddToDeck={addToDeck}
                 onSimilar={(n, pivot) => void runSimilar(n, pivot)}

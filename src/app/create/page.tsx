@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { FactSelector } from "@/components/ingestion/FactSelector";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
+import { MultiPdfTopicGatherer } from "@/components/ingestion/MultiPdfTopicGatherer";
 import { SourceTray, combineSnippets, newSnippet, type SourceSnippet } from "@/components/ingestion/SourceTray";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
 import { MediaPickerModal } from "@/components/media/MediaPickerModal";
@@ -13,6 +14,7 @@ import { MsraCreateStudio } from "@/components/msra/MsraCreateStudio";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { activeAiConfig, activeVision, hasKey, helperAiConfig, imageAiConfig, useAiSettings } from "@/lib/ai/client";
+import { loadAntiRepetitionBlock } from "@/lib/ai/antiRepetition";
 import { detachExplanationLog, enqueueExplanations, explanationQueueStats, explanationsDrained, setExplanationCap } from "@/lib/ai/explanationQueue";
 import { writeCoreItem } from "@/lib/ai/pipeline";
 import { ImportLogPanel } from "@/components/import/ImportLogPanel";
@@ -28,7 +30,7 @@ import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/q
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
 import { getMedia, listMedia, rankReservoirMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
 import { canAutoLabel } from "@/lib/media/pdfFigures";
-import { getPageTexts, getPdfDoc, loadPageTexts, takeSelection } from "@/lib/pdf/pdfLibrary";
+import { getPageTexts, getPdfDoc, loadPageTexts, takeSelection, type MultiPdfSelectionItem } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
@@ -151,6 +153,9 @@ export default function CreatePage() {
   const openSlots = useMemo(() => new Set(openSlotsArr), [openSlotsArr]);
   const [reservoirPool, setReservoirPool] = useState<MediaItem[]>([]);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [pdfMode, setPdfMode] = useState<"multi" | "single">("multi");
+  const [multiPdfSelection, setMultiPdfSelection] = useState<MultiPdfSelectionItem[]>([]);
+  const [autoVisionTables, setAutoVisionTables] = useState(true);
   const [pdfTopicQuery, setPdfTopicQuery] = useState("");
   const [pdfSearchMsg, setPdfSearchMsg] = useState<string | null>(null);
   const [searchingPdf, setSearchingPdf] = useState(false);
@@ -346,7 +351,8 @@ export default function CreatePage() {
 
   const keyed = hasKey(ai);
   const selectedCount = facts.filter((f) => f.selected).length;
-  const canExtract = keyed && !extracting && (text.trim().length > 40 || pdfPick.pages.length > 0 || images.length > 0);
+  const multiPdfPageCount = multiPdfSelection.reduce((sum, s) => sum + s.pages.length, 0);
+  const canExtract = keyed && !extracting && (text.trim().length > 40 || pdfPick.pages.length > 0 || multiPdfPageCount > 0 || images.length > 0);
   const step2 = exam === "step2ck";
   // Step 2 CK can build a block purely from the blueprint (no notes): every slot is gap-filled.
   const canGenerate = keyed && settings.formats.length > 0 && (selectedCount > 0 || step2);
@@ -411,7 +417,84 @@ export default function CreatePage() {
     let pdfMetaForText: PdfEnrichContext | undefined;
     const pdfNotes: string[] = [];
 
-    if (pdfPick.docId && pdfPick.pages.length) {
+    // Multi-PDF topic synthesis: combine selected pages across multiple indexed PDFs
+    if (pdfMode === "multi" && multiPdfSelection.length > 0) {
+      const providerSupportsVision = activeVision();
+      const multiTextParts: string[] = [];
+      for (const item of multiPdfSelection) {
+        if (!item.pages.length) continue;
+        const doc = await getPdfDoc(item.docId);
+        if (!doc) continue;
+        const pageTexts = await getPageTexts(doc.id, item.pages);
+        const pageTextMap = new Map(pageTexts.map((pt) => [pt.page, pt.text]));
+        const shortName = doc.name.replace(/\.pdf$/i, "");
+        const visionPages =
+          autoVisionTables && providerSupportsVision
+            ? item.pages.filter((p) => {
+                const rec = pageTexts.find((pt) => pt.page === p);
+                return !rec || (rec.textSource !== "ai" && rec.textSource !== "user" && pageQualityOf(rec).quality !== "good");
+              })
+            : [];
+        const textPages = item.pages.filter((p) => !visionPages.includes(p));
+        pdfNotes.push(
+          `Multi-PDF "${doc.name}": ${textPages.length} text page(s), ${visionPages.length} Vision table/diagram page(s)`,
+        );
+        if (visionPages.length) {
+          const pdf = await openPdf(doc.id, doc.blob);
+          for (let i = 0; i < visionPages.length; i += VISION_PAGES_PER_CALL) {
+            const group = visionPages.slice(i, i + VISION_PAGES_PER_CALL);
+            const imgs = await Promise.all(group.map(async (p) => ({ mimeType: "image/png", base64: await renderPagePng(pdf, p) })));
+            const t = pageTexts
+              .filter((pt) => group.includes(pt.page))
+              .map((pt) => `[${shortName} · p.${pt.page}]\n${pt.text}`)
+              .join("\n\n");
+            if (t.trim()) visionTexts.push(t);
+            jobs.push({
+              text: t,
+              images: imgs,
+              label: `${shortName} pp. ${group.join(", ")} (Vision table/diagram read)`,
+              pdfMeta: {
+                docId: doc.id,
+                docName: doc.name,
+                pages: group,
+                pageCount: doc.pageCount,
+                pageOffset: doc.pageOffset ?? 0,
+                pageTextMap,
+              },
+            });
+          }
+        }
+        if (textPages.length) {
+          const joined = pageTexts
+            .filter((pt) => textPages.includes(pt.page))
+            .map((pt) => `[${shortName} · p.${pt.page}]\n${pt.text}`)
+            .join("\n\n");
+          if (joined.trim()) {
+            multiTextParts.push(joined);
+            if (!pdfMetaForText) {
+              pdfMetaForText = {
+                docId: doc.id,
+                docName: doc.name,
+                pages: textPages,
+                pageCount: doc.pageCount,
+                pageOffset: doc.pageOffset ?? 0,
+                pageTextMap,
+              };
+            }
+          }
+        }
+      }
+      if (multiTextParts.length) {
+        pdfText = multiTextParts.join("\n\n");
+      }
+      if (!sourceTitle && multiPdfSelection.length) {
+        setSourceTitle(
+          multiPdfSelection.length === 1
+            ? `${multiPdfSelection[0].docName.replace(/\.pdf$/i, "")} (${multiPdfPageCount}p)`
+            : `${multiPdfSelection.length} PDFs synthesized (${multiPdfPageCount} pages)`,
+        );
+      }
+    } else if (pdfPick.docId && pdfPick.pages.length) {
       const doc = await getPdfDoc(pdfPick.docId);
       if (doc) {
         let pageTexts = await getPageTexts(doc.id, pdfPick.pages);
@@ -745,7 +828,13 @@ export default function CreatePage() {
    * answers with a small patch), it's saved right away, and its explanation is queued for the background writer.
    * Linked sets (drug ads / abstracts) are still written whole.
    */
-  const writeSlot = async (plan: BlueprintPlan, index: number, signal: AbortSignal, mediaPromise?: Promise<PickedSlotMedia | undefined>) => {
+  const writeSlot = async (
+    plan: BlueprintPlan,
+    index: number,
+    signal: AbortSignal,
+    mediaPromise?: Promise<PickedSlotMedia | undefined>,
+    avoidBlock?: string,
+  ) => {
     const rt = getCreateRuntime();
     const curState = getCreateState();
     const log = genLogRef.current;
@@ -787,7 +876,7 @@ export default function CreatePage() {
       let qs: Question[];
       let repaired = false;
       if (plan.format === "abstract") {
-        const r = await writeOne(plan, fact, curState.settings.llmReview, { attachedMedia, allowGraphs: curState.settings.generateGraphs !== false, signal, onStatus });
+        const r = await writeOne(plan, fact, curState.settings.llmReview, { attachedMedia, allowGraphs: curState.settings.generateGraphs !== false, avoidBlock, signal, onStatus });
         qs = r.questions.map((x) => ({ ...x, blockId: getCreateState().block!.id }));
         repaired = r.repaired;
         log?.info(`Slot ${index + 1}: linked set of ${qs.length} question(s) written (with explanations)`);
@@ -796,6 +885,7 @@ export default function CreatePage() {
           llmReview: curState.settings.llmReview,
           attachedMedia,
           allowGraphs: curState.settings.generateGraphs !== false,
+          avoidBlock,
           signal,
           onStatus,
         });
@@ -1002,8 +1092,18 @@ export default function CreatePage() {
 
     try {
       setPhase("writing");
+      const avoidBlock = await loadAntiRepetitionBlock({
+        exam,
+        systems: Array.from(new Set(selectedFacts.map((f) => f.system))),
+        topicKeywords: selectedFacts.slice(0, 8).map((f) => f.title),
+      });
+      if (avoidBlock) log.info("Anti-repetition memory loaded from existing QBank to keep vignettes fresh.");
       pushLog(`Writing ${plans.length} question(s), ${MAX_WRITERS} at a time — explanations follow in the background…`);
-      await Promise.all(plans.map((plan, idx) => runWriter(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, mediaPromises.get(idx))))));
+      await Promise.all(
+        plans.map((plan, idx) =>
+          runWriter(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, mediaPromises.get(idx), avoidBlock))),
+        ),
+      );
       const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
       const failedN = getCreateState().slots.filter((s) => s.state === "error").length;
       if (!ctrl.signal.aborted) {
@@ -1191,56 +1291,90 @@ export default function CreatePage() {
         )}
         {tab === "pdf" && (
           <div className="space-y-3">
-            <div className="rounded-lg border border-app-border/80 bg-app-bg/50 p-3 text-xs space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold text-app-text">
-                  ✨ Generate UWorld-style questions from First Aid or any reference PDF in your library
-                </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  {([
-                    { pct: 100, label: "🎯 100% UWorld" },
-                    { pct: 50, label: "⚖️ Hybrid" },
-                    { pct: 0, label: "📋 Free 120" },
-                  ] as const).map((preset) => (
-                    <button
-                      key={preset.pct}
-                      type="button"
-                      onClick={() => setSettings((s) => ({ ...s, uworldPercent: preset.pct }))}
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        Math.abs(settings.uworldPercent - preset.pct) <= 10
-                          ? "border-app-accent bg-app-accent text-white"
-                          : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <form
-                className="flex flex-wrap gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void findTopicPagesInPdf();
-                }}
-              >
-                <input
-                  className={`${input} min-w-[200px] flex-1 text-xs`}
-                  placeholder="Find topic pages in the selected PDF (e.g. DKA, glucose transport, nephrotic syndrome)…"
-                  value={pdfTopicQuery}
-                  onChange={(e) => setPdfTopicQuery(e.target.value)}
-                />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5 text-xs">
                 <button
-                  type="submit"
-                  className={btn.secondary}
-                  disabled={!pdfPick.docId || !pdfTopicQuery.trim() || searchingPdf}
+                  type="button"
+                  onClick={() => setPdfMode("multi")}
+                  className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                    pdfMode === "multi"
+                      ? "border-app-accent bg-app-accent-soft text-app-accent"
+                      : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
+                  }`}
                 >
-                  {searchingPdf ? "Searching PDF…" : "🔍 Find topic pages"}
+                  🔍 Search across all PDFs (Multi-PDF)
                 </button>
-              </form>
-              {pdfSearchMsg && <p className="text-xs text-app-accent">{pdfSearchMsg}</p>}
+                <button
+                  type="button"
+                  onClick={() => setPdfMode("single")}
+                  className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                    pdfMode === "single"
+                      ? "border-app-accent bg-app-accent-soft text-app-accent"
+                      : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
+                  }`}
+                >
+                  📄 Pick pages in 1 PDF
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {([
+                  { pct: 100, label: "🎯 UWorld" },
+                  { pct: 50, label: "⚖️ Hybrid" },
+                  { pct: 0, label: "📋 Free 120" },
+                ] as const).map((preset) => (
+                  <button
+                    key={preset.pct}
+                    type="button"
+                    onClick={() => setSettings((s) => ({ ...s, uworldPercent: preset.pct }))}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      Math.abs(settings.uworldPercent - preset.pct) <= 10
+                        ? "border-app-accent bg-app-accent text-white"
+                        : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <PdfRangePicker value={pdfPick} onChange={setPdfPick} what="First Aid or any reference PDF" />
+
+            {pdfMode === "multi" ? (
+              <MultiPdfTopicGatherer
+                selection={multiPdfSelection}
+                onChange={setMultiPdfSelection}
+                autoVisionTables={autoVisionTables}
+                onAutoVisionTablesChange={setAutoVisionTables}
+                onTopicPicked={(q) => {
+                  setBlockTitle((t) => t || `${q} — Multi-PDF`);
+                }}
+              />
+            ) : (
+              <div className="space-y-3">
+                <form
+                  className="flex flex-wrap gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void findTopicPagesInPdf();
+                  }}
+                >
+                  <input
+                    className={`${input} min-w-0 flex-1 text-xs`}
+                    placeholder="Find topic pages in the selected PDF (e.g. DKA, nephrotic syndrome)…"
+                    value={pdfTopicQuery}
+                    onChange={(e) => setPdfTopicQuery(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className={btn.secondary}
+                    disabled={!pdfPick.docId || !pdfTopicQuery.trim() || searchingPdf}
+                  >
+                    {searchingPdf ? "Searching…" : "🔍 Find pages"}
+                  </button>
+                </form>
+                {pdfSearchMsg && <p className="text-xs text-app-accent">{pdfSearchMsg}</p>}
+                <PdfRangePicker value={pdfPick} onChange={setPdfPick} what="First Aid or any reference PDF" />
+              </div>
+            )}
           </div>
         )}
         {tab === "images" && <ImageDropzone images={images} onChange={setImages} active={tab === "images"} />}
@@ -1443,125 +1577,119 @@ export default function CreatePage() {
                   ))}
                 </div>
               </fieldset>
-              <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/40 p-3 text-sm">
-                <span className="block font-semibold text-app-text">Speed &amp; Quality</span>
-                <p className="text-xs text-app-muted">
-                  Each question is planned and written in one call and is playable as soon as it passes the checks; its explanation is written in the
-                  background while you take the block.
-                </p>
-                <label className="flex items-start gap-2">
-                  <input type="checkbox" className="mt-0.5" checked={settings.llmReview} onChange={(e) => setSettings({ ...settings, llmReview: e.target.checked })} />
-                  <span>
-                    <span className="font-medium">AI critic reviews every item (recommended)</span>
-                    <span className="block text-xs text-app-muted">
-                      Automated NBME checks + AI repair on hard issues always run. With this on, the critic also reviews clean items for medical accuracy — it
-                      only returns what it changes, so a pass costs a few seconds.
-                    </span>
+              <details className="rounded-xl border border-app-border bg-app-bg/40 p-3 text-sm">
+                <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-semibold text-app-text">
+                  <span>Advanced quality &amp; visual options</span>
+                  <span className="text-xs font-normal text-app-muted">
+                    {[
+                      settings.llmReview ? "Critic ON" : "Fast checks",
+                      settings.useReservoirImages !== false ? `Reservoir (${reservoirPool.length})` : null,
+                      settings.generateGraphs !== false ? "SVG Graphs" : null,
+                      settings.autoSearchOnlineImages ? "Online Visuals" : null,
+                      pinnedMedia.length ? `${pinnedMedia.length} pinned` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
-                </label>
-              </div>
-
-              <div className="space-y-2.5 rounded-xl border border-app-border bg-app-bg/60 p-3.5 text-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-app-text">Visuals &amp; Exhibits</span>
-                  <Link href="/media/" prefetch={false} className="text-xs font-medium text-app-accent hover:underline">
-                    Open Media &amp; Graphs →
-                  </Link>
-                </div>
-                <label className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={settings.useReservoirImages !== false}
-                    onChange={(e) => setSettings({ ...settings, useReservoirImages: e.target.checked })}
-                  />
-                  <span>
-                    <span className="font-medium">Match &amp; attach Reservoir images ({reservoirPool.length} saved)</span>
-                    <span className="block text-xs text-app-muted">
-                      Zero-API-cost local matching attaches matching microscopy, radiology, ECG, or First Aid crops from your Reservoir.
+                </summary>
+                <div className="mt-3 space-y-3 border-t border-app-border/70 pt-3">
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-0.5" checked={settings.llmReview} onChange={(e) => setSettings({ ...settings, llmReview: e.target.checked })} />
+                    <span>
+                      <span className="font-medium">AI critic reviews every item (recommended)</span>
+                      <span className="block text-xs text-app-muted">
+                        Checks medical accuracy and returns compact patches; automated NBME checks + anti-repetition memory always run.
+                      </span>
                     </span>
-                  </span>
-                </label>
-                <label className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={!!settings.autoSearchOnlineImages}
-                    onChange={(e) => setSettings({ ...settings, autoSearchOnlineImages: e.target.checked })}
-                  />
-                  <span>
-                    <span className="font-medium">Optional online image search + quick Vision AI check (Wikimedia &amp; NIH Open-i)</span>
-                    <span className="block text-xs text-app-muted">
-                      Searches free open-access medical images, quickly checks each candidate with Vision AI, and attaches unlabelled findings to the question stem or labelled diagrams to the explanation (skipping poor matches).
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={settings.useReservoirImages !== false}
+                      onChange={(e) => setSettings({ ...settings, useReservoirImages: e.target.checked })}
+                    />
+                    <span>
+                      <span className="font-medium">Match Reservoir exhibits ({reservoirPool.length} saved · $0 API)</span>
+                      <span className="block text-xs text-app-muted">Attaches matching microscopy, radiology, ECG, or First Aid crops from your Reservoir.</span>
                     </span>
-                  </span>
-                </label>
-                <label className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={settings.faExplanationFigures !== false}
-                    onChange={(e) => setSettings({ ...settings, faExplanationFigures: e.target.checked })}
-                  />
-                  <span>
-                    <span className="font-medium">Add First Aid figures to explanations</span>
-                    <span className="block text-xs text-app-muted">
-                      Takes the figure from the First Aid page each fact came from (your saved crops from that page first) and shows it in the explanation
-                      after answering. With a vision model, the figure that matches the topic is picked when a page has several.
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={settings.generateGraphs !== false}
+                      onChange={(e) => setSettings({ ...settings, generateGraphs: e.target.checked })}
+                    />
+                    <span>
+                      <span className="font-medium">Auto-generate medical graphs &amp; ECGs (22 SVG engines)</span>
+                      <span className="block text-xs text-app-muted">P-V loops, ECGs, action potentials, JVP, lung compliance, spirograms, pathways &amp; more.</span>
                     </span>
-                  </span>
-                </label>
-                <label className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={!!settings.onlineExplanationImages}
-                    onChange={(e) => setSettings({ ...settings, onlineExplanationImages: e.target.checked })}
-                  />
-                  <span>
-                    <span className="font-medium">Also search online for an explanation image (Wikimedia &amp; NIH Open-i)</span>
-                    <span className="block text-xs text-app-muted">
-                      Finds a related open-licence image or diagram for each explanation (attribution kept) and saves it to your Reservoir as a teaching
-                      figure — never used as a question exhibit.
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={settings.faExplanationFigures !== false}
+                      onChange={(e) => setSettings({ ...settings, faExplanationFigures: e.target.checked })}
+                    />
+                    <span>
+                      <span className="font-medium">Add source PDF figures to explanations</span>
+                      <span className="block text-xs text-app-muted">Shows the figure from each fact&apos;s source page inside the explanation after answering.</span>
                     </span>
-                  </span>
-                </label>
-                <label className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={settings.generateGraphs !== false}
-                    onChange={(e) => setSettings({ ...settings, generateGraphs: e.target.checked })}
-                  />
-                  <span>
-                    <span className="font-medium">Auto-generate medical graphs &amp; ECGs (19 SVG engines, API-cheap)</span>
-                    <span className="block text-xs text-app-muted">
-                      P-V loops, ECGs, action potentials, JVP, autonomic tracings, lung compliance, spirograms, PCT TF/P, PK curves &amp; more.
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={!!settings.autoSearchOnlineImages}
+                      onChange={(e) => setSettings({ ...settings, autoSearchOnlineImages: e.target.checked })}
+                    />
+                    <span>
+                      <span className="font-medium">Online exhibit search + Vision AI check (BioArt, Reactome, Wikimedia, Open-i)</span>
+                      <span className="block text-xs text-app-muted">Searches open medical images, checks fit with Vision AI, and skips poor matches.</span>
                     </span>
-                  </span>
-                </label>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button type="button" className={btn.secondary} onClick={() => setMediaModalOpen(true)}>
-                    Pin Reservoir exhibits
-                  </button>
-                  {pinnedMedia.map((m) => (
-                    <span
-                      key={m.id}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-app-border bg-app-surface px-2.5 py-1 text-xs"
-                    >
-                      <span className="max-w-[140px] truncate font-medium">{m.title}</span>
-                      <button
-                        type="button"
-                        className="text-app-muted hover:text-app-bad"
-                        aria-label={`Unpin ${m.title}`}
-                        onClick={() => setPinnedMedia((prev) => prev.filter((x) => x.id !== m.id))}
-                      >
-                        ×
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={!!settings.onlineExplanationImages}
+                      onChange={(e) => setSettings({ ...settings, onlineExplanationImages: e.target.checked })}
+                    />
+                    <span>
+                      <span className="font-medium">Search online for an explanation diagram</span>
+                      <span className="block text-xs text-app-muted">Saves matching BioArt/Reactome/Wikimedia diagrams to your Reservoir as teaching figures.</span>
+                    </span>
+                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" className={btn.secondary} onClick={() => setMediaModalOpen(true)}>
+                        Pin Reservoir exhibits
                       </button>
-                    </span>
-                  ))}
+                      {pinnedMedia.map((m) => (
+                        <span
+                          key={m.id}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-app-border bg-app-surface px-2.5 py-1 text-xs"
+                        >
+                          <span className="max-w-[140px] truncate font-medium">{m.title}</span>
+                          <button
+                            type="button"
+                            className="text-app-muted hover:text-app-bad"
+                            aria-label={`Unpin ${m.title}`}
+                            onClick={() => setPinnedMedia((prev) => prev.filter((x) => x.id !== m.id))}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <Link href="/media/" prefetch={false} className="text-xs font-medium text-app-accent hover:underline">
+                      Open Media &amp; Graphs →
+                    </Link>
+                  </div>
                 </div>
-              </div>
+              </details>
             </div>
           </div>
 

@@ -282,6 +282,106 @@ export async function searchPdf(docId: string, query: string): Promise<SearchHit
   return searchPageTexts(await loadPageTexts(docId), query);
 }
 
+export interface MultiPdfHit extends SearchHit {
+  printedPage: number;
+  quality: "good" | "check" | "poor";
+}
+
+export interface MultiPdfSearchGroup {
+  docId: string;
+  docName: string;
+  pageCount: number;
+  indexedPages: number;
+  pageOffset: number;
+  hits: MultiPdfHit[];
+}
+
+export interface MultiPdfSelectionItem {
+  docId: string;
+  docName: string;
+  pages: number[];
+  /** Subset of pages flagged as tabular/poor where Vision reading is recommended */
+  visionPages?: number[];
+}
+
+/**
+ * Searches across ALL indexed PDFs in parallel for a medical topic (phrase bonus + term density),
+ * returning top matching pages grouped cleanly by book with extraction quality metadata.
+ */
+export async function searchAllPdfs(
+  query: string,
+  opts?: { docIds?: string[]; maxPerDoc?: number },
+): Promise<MultiPdfSearchGroup[]> {
+  const q = query.trim();
+  const terms = parseQuery(q);
+  if (!terms.length) return [];
+
+  const maxPerDoc = opts?.maxPerDoc ?? 5;
+  const allDocs = (await getAll("pdfDocs")).sort((a, b) => b.addedAt - a.addedAt);
+  const docs = opts?.docIds?.length ? allDocs.filter((d) => opts.docIds!.includes(d.id)) : allDocs;
+  const phrase = q.toLowerCase();
+  const { pageQualityOf } = await import("./pageQuality");
+
+  const groups = await Promise.all(
+    docs.map(async (doc): Promise<MultiPdfSearchGroup> => {
+      const pages = await loadPageTexts(doc.id);
+      const rawHits: MultiPdfHit[] = [];
+      for (const p of pages) {
+        const lower = p.text.toLowerCase();
+        if (!lower) continue;
+        let score = lower.includes(phrase) ? 12 : 0;
+        let matchedTerms = 0;
+        let firstIdx = -1;
+        for (const t of terms) {
+          let count = 0;
+          let i = lower.indexOf(t);
+          if (i >= 0) {
+            matchedTerms++;
+            if (firstIdx < 0) firstIdx = i;
+          }
+          while (i >= 0 && count < 40) {
+            count++;
+            i = lower.indexOf(t, i + t.length);
+          }
+          score += Math.min(8, count * 2);
+        }
+        // Require all terms for 1–2 term queries, or at least 60% of terms for longer multi-word queries
+        const minTerms = terms.length <= 2 ? terms.length : Math.ceil(terms.length * 0.6);
+        if (matchedTerms < minTerms || score <= 0) continue;
+        const hitAt = firstIdx >= 0 ? firstIdx : 0;
+        const start = Math.max(0, hitAt - 70);
+        const end = Math.min(p.text.length, hitAt + terms[0].length + 110);
+        const qual = pageQualityOf(p).quality;
+        rawHits.push({
+          docId: doc.id,
+          page: p.page,
+          printedPage: printedPage(p.page, doc.pageOffset ?? 0),
+          quality: qual,
+          score,
+          snippet: {
+            before: (start > 0 ? "…" : "") + p.text.slice(start, hitAt).replace(/\s+/g, " "),
+            match: p.text.slice(hitAt, hitAt + terms[0].length),
+            after: p.text.slice(hitAt + terms[0].length, end).replace(/\s+/g, " ") + (end < p.text.length ? "…" : ""),
+          },
+        });
+      }
+      rawHits.sort((a, b) => b.score - a.score || a.page - b.page);
+      return {
+        docId: doc.id,
+        docName: doc.name,
+        pageCount: doc.pageCount,
+        indexedPages: doc.indexedPages,
+        pageOffset: doc.pageOffset ?? 0,
+        hits: rawHits.slice(0, maxPerDoc),
+      };
+    }),
+  );
+
+  return groups
+    .filter((g) => g.hits.length > 0)
+    .sort((a, b) => (b.hits[0]?.score ?? 0) - (a.hits[0]?.score ?? 0));
+}
+
 export async function listDocsFull(): Promise<PdfDoc[]> {
   return (await getAll("pdfDocs")).sort((a, b) => b.addedAt - a.addedAt);
 }

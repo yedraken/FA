@@ -6,13 +6,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { openSettings } from "@/components/AppShell";
+import { MultiPdfTopicGatherer } from "@/components/ingestion/MultiPdfTopicGatherer";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
-import { hasKey, useAiSettings } from "@/lib/ai/client";
+import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
 import { generateMsraCpsSet } from "@/lib/ai/msraService";
+import type { ImagePart } from "@/lib/ai/providers";
 import { MSRA_DEMO_BLOCK_ID, MSRA_DOMAIN_META, MSRA_SECONDS_PER_ITEM } from "@/lib/data/msraBlueprint";
 import { saveBlockWithQuestions } from "@/lib/db/qbankDb";
-import { getPageTexts, getPdfDoc } from "@/lib/pdf/pdfLibrary";
+import { getPageTexts, getPdfDoc, type MultiPdfSelectionItem } from "@/lib/pdf/pdfLibrary";
+import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import {
   MSRA_DOMAINS,
   MSRA_TOPIC_AREAS,
@@ -33,6 +36,9 @@ export function MsraCreateStudio() {
 
   const [sourceTab, setSourceTab] = useState<SourceTab>("blueprint");
   const [notes, setNotes] = useState("");
+  const [pdfMode, setPdfMode] = useState<"multi" | "single">("multi");
+  const [multiPdf, setMultiPdf] = useState<MultiPdfSelectionItem[]>([]);
+  const [autoVisionTables, setAutoVisionTables] = useState(true);
   const [pdfPick, setPdfPick] = useState<PdfPick>({ docId: "", pages: [], vision: false });
 
   const [sbaCount, setSbaCount] = useState(3);
@@ -73,8 +79,31 @@ export function MsraCreateStudio() {
     try {
       let sourceNotes = notes.trim();
       let sourceRef: { docId?: string; docName?: string; pdfPage?: number } | undefined;
+      const visionImages: ImagePart[] = [];
 
-      if (sourceTab === "pdf" && pdfPick.docId && pdfPick.pages.length) {
+      if (sourceTab === "pdf" && pdfMode === "multi" && multiPdf.length > 0) {
+        const totalPages = multiPdf.reduce((s, item) => s + item.pages.length, 0);
+        setStatus(`Synthesizing ${totalPages} page(s) across ${multiPdf.length} PDF(s)…`);
+        const sections: string[] = [];
+        const canVision = autoVisionTables && activeVision();
+        for (const item of multiPdf) {
+          if (!item.pages.length) continue;
+          const [doc, pageRows] = await Promise.all([getPdfDoc(item.docId), getPageTexts(item.docId, item.pages)]);
+          const shortName = (doc?.name || item.docName).replace(/\.pdf$/i, "");
+          const joined = pageRows.map((p) => `[${shortName} · p.${p.page}]\n${p.text}`).join("\n\n").trim();
+          if (joined) sections.push(joined);
+          if (!sourceRef && doc) sourceRef = { docId: doc.id, docName: doc.name, pdfPage: item.pages[0] };
+          if (canVision && doc && item.visionPages?.length && visionImages.length < 4) {
+            const pdf = await openPdf(doc.id, doc.blob);
+            for (const vp of item.visionPages) {
+              if (visionImages.length >= 4) break;
+              const base64 = await renderPagePng(pdf, vp, 1200);
+              visionImages.push({ mimeType: "image/png", base64 });
+            }
+          }
+        }
+        if (sections.length) sourceNotes = [sourceNotes, ...sections].filter(Boolean).join("\n\n");
+      } else if (sourceTab === "pdf" && pdfPick.docId && pdfPick.pages.length) {
         setStatus(`Reading ${pdfPick.pages.length} page(s) from reference PDF…`);
         const [doc, pageRows] = await Promise.all([getPdfDoc(pdfPick.docId), getPageTexts(pdfPick.docId, pdfPick.pages)]);
         const joined = pageRows.map((p) => `[p. ${p.page}]\n${p.text}`).join("\n\n").trim();
@@ -96,6 +125,7 @@ export function MsraCreateStudio() {
         {
           blockId,
           criticPass,
+          images: visionImages.length ? visionImages : undefined,
           sourceRef,
           onProgress: (msg, soFar) => {
             setStatus(msg);
@@ -214,7 +244,45 @@ export function MsraCreateStudio() {
           />
         )}
         {sourceTab === "pdf" && (
-          <PdfRangePicker value={pdfPick} onChange={setPdfPick} what="NICE CKS / Oxford Handbook / First Aid / any reference PDF" />
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setPdfMode("multi")}
+                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                  pdfMode === "multi"
+                    ? "border-app-accent bg-app-accent-soft text-app-accent"
+                    : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
+                }`}
+              >
+                🔍 Search across all PDFs (Multi-PDF)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPdfMode("single")}
+                className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                  pdfMode === "single"
+                    ? "border-app-accent bg-app-accent-soft text-app-accent"
+                    : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
+                }`}
+              >
+                📄 Pick pages in 1 PDF
+              </button>
+            </div>
+            {pdfMode === "multi" ? (
+              <MultiPdfTopicGatherer
+                selection={multiPdf}
+                onChange={setMultiPdf}
+                autoVisionTables={autoVisionTables}
+                onAutoVisionTablesChange={setAutoVisionTables}
+                onTopicPicked={(t) => {
+                  if (!blockTitle.trim()) setBlockTitle(`MSRA CPS · ${t}`);
+                }}
+              />
+            ) : (
+              <PdfRangePicker value={pdfPick} onChange={setPdfPick} what="NICE CKS / Oxford Handbook / First Aid / any reference PDF" />
+            )}
+          </div>
         )}
       </section>
 

@@ -412,6 +412,31 @@ export interface Highlight {
   end: number;
 }
 
+export type MissReason = "knowledge" | "misread" | "trap" | "second_guessed";
+
+export const MISS_REASON_META: Record<MissReason, { label: string; short: string; tip: string }> = {
+  knowledge: {
+    label: "Knowledge gap",
+    short: "Knowledge",
+    tip: "Didn't know the fact, mechanism, or guideline cutoff — turn into a 1-click pearl flashcard.",
+  },
+  misread: {
+    label: "Misread stem",
+    short: "Misread",
+    tip: "Missed a key qualifier (age, pregnancy, timing, lab unit, 'NOT/EXCEPT') — slow down on the last 2 lines.",
+  },
+  trap: {
+    label: "2nd-order trap",
+    short: "2nd-order trap",
+    tip: "Recognised the diagnosis but fell for a mimic, contraindication, or wrong treatment line.",
+  },
+  second_guessed: {
+    label: "Changed right → wrong",
+    short: "Second-guessed",
+    tip: "Picked the right answer first then talked yourself out of it — only switch with concrete stem proof.",
+  },
+};
+
 export interface ItemState {
   selected?: string;
   struck: string[];
@@ -423,6 +448,8 @@ export interface ItemState {
   timeSpentMs: number;
   /** When the answer was locked in (tutor submit / block end) — drives statistics */
   answeredAt?: number;
+  /** Student self-tag explaining why they missed this item */
+  missReason?: MissReason;
 }
 
 export interface Session {

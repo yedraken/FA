@@ -511,6 +511,12 @@ export async function generateMsraCpsSet(
 ): Promise<Question[]> {
   const cfg = activeAiConfig();
   const collected: Question[] = [];
+  const { loadAntiRepetitionBlock } = await import("./antiRepetition");
+  const avoidBlock = await loadAntiRepetitionBlock({
+    exam: "msra_cps",
+    topicKeywords: req.topicAreas,
+    maxItems: 22,
+  });
 
   // Split into compact batches (max 3 SBAs or 1 EMQ set + 2 SBAs per call) to guarantee fast, never-truncated JSON
   const batches: { sba: number; emq: number }[] = [];
@@ -531,13 +537,14 @@ export async function generateMsraCpsSet(
       `Writing batch ${i + 1}/${batches.length} (${[b.sba ? `${b.sba} SBA` : "", b.emq ? `${b.emq} EMQ set` : ""].filter(Boolean).join(" + ")})…`,
       collected,
     );
+    const baseUserPrompt = msraWriterUserPrompt({
+      ...req,
+      sbaCount: b.sba,
+      emqSetCount: b.emq,
+    });
     const res = await callJson<{ items?: RawMsraItem[] }>(cfg, {
       system: MSRA_CPS_WRITER_SYSTEM,
-      prompt: msraWriterUserPrompt({
-        ...req,
-        sbaCount: b.sba,
-        emqSetCount: b.emq,
-      }),
+      prompt: avoidBlock ? `${baseUserPrompt}\n\n${avoidBlock}` : baseUserPrompt,
       images: i === 0 ? opts.images : undefined,
       maxTokens: 6500,
       thinkingBudget: 0,
