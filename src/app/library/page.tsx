@@ -305,7 +305,14 @@ export default function LibraryPage() {
         {loaded && blocks.length === 0 ? (
           <div className="px-5 py-8 text-center text-sm text-app-muted">
             No blocks yet. <Link href="/create/" prefetch={false} className="text-app-accent underline">Create one</Link> or try the{" "}
-            <Link href={globalExam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"} prefetch={false} className="text-app-accent underline">demo block</Link>.
+            <Link
+              href={globalExam === "msra_cps" ? "/exam/?id=demo_msra_cps" : globalExam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"}
+              prefetch={false}
+              className="text-app-accent underline"
+            >
+              demo block
+            </Link>
+            .
           </div>
         ) : (
           <ul className="divide-y divide-app-border">
@@ -389,9 +396,10 @@ export default function LibraryPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select className={`${inputBase} w-auto`} value={examFilter} onChange={(e) => setExamFilter(e.target.value as Exam | "all")} aria-label="Exam">
-              <option value="all">Both exams</option>
+              <option value="all">All exams</option>
               <option value="step1">{EXAM_LABELS.step1}</option>
               <option value="step2ck">{EXAM_LABELS.step2ck}</option>
+              <option value="msra_cps">{EXAM_LABELS.msra_cps}</option>
             </select>
             {(examFilter === "step2ck"
               ? ([["all", "All tasks"], ...(Object.keys(TASK_SHORT) as PhysicianTask[]).map((t) => [t, TASK_SHORT[t]])] as [GranFilter, string][])

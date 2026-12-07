@@ -51,8 +51,10 @@ interface QStatus {
 const MOCK_PRESET_IDS = [
   "step1_mock_2026",
   "step2ck_mock_2026",
+  "msra_cps_mock",
   "step1_half_mock_2026",
   "step2ck_half_mock_2026",
+  "msra_cps_half",
   "nbme",
   "free120",
   "shelf",
@@ -73,13 +75,13 @@ export default function BlockModePage() {
   const [selectedSystems, setSelectedSystems] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState<string>("all");
 
-  // Single-block / Tutor / Random Timed settings (default: May 2026 20 Q · 30 min)
+  // Single-block / Tutor / Random Timed settings (default: May 2026 20 Q · 30 min, or 20 Q · 17 min for MSRA)
   const [blockSize, setBlockSize] = useState(20);
-  const [blockMinutes, setBlockMinutes] = useState(30);
+  const [blockMinutes, setBlockMinutes] = useState(globalExam === "msra_cps" ? 17 : 30);
   const [shuffleTutor, setShuffleTutor] = useState(true);
   const [titleDraft, setTitleDraft] = useState("");
 
-  // Mock Exam settings (default: May 2026 Step 1 14×20 or Step 2 CK 16×18-20)
+  // Mock Exam settings (default: May 2026 Step 1 14×20, Step 2 CK 16×18-20, or MSRA CPS 86Q · 75m)
   const [mockPresetId, setMockPresetId] = useState<string>(() => defaultMockPresetForExam(globalExam).id);
   const [customMockBlocks, setCustomMockBlocks] = useState(14);
   const [customMockPerBlock, setCustomMockPerBlock] = useState(20);
@@ -96,6 +98,7 @@ export default function BlockModePage() {
     setCustomMockPerBlock(def.perSection);
     setCustomMockMinutes(def.minutes);
     setCustomMockBreak(def.breakMinutes ?? 45);
+    setBlockMinutes(globalExam === "msra_cps" ? Math.max(1, Math.round((blockSize * 52) / 60)) : Math.max(1, Math.round(blockSize * 1.5)));
     setSelectedSystems([]);
   }, [globalExam]);
 
@@ -353,7 +356,8 @@ export default function BlockModePage() {
   };
 
   const loadDemoToBank = async () => {
-    const key = globalExam === "step2ck" ? "demo_step2ck" : "demo_cardio_renal";
+    const key =
+      globalExam === "msra_cps" ? "demo_msra_cps" : globalExam === "step2ck" ? "demo_step2ck" : "demo_cardio_renal";
     const demo = DEMO_BLOCKS[key];
     if (!demo) return;
     await saveBlockWithQuestions(demo.block, demo.questions);
@@ -372,11 +376,19 @@ export default function BlockModePage() {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-semibold tracking-tight">Block &amp; Mock Mode</h1>
             <span className="rounded-full bg-app-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-app-accent">
-              May 2026 USMLE Format
+              {globalExam === "msra_cps" ? "NHS England MSRA CPS (86Q · 75m)" : "May 2026 USMLE & MSRA"}
             </span>
           </div>
           <p className="mt-1 text-sm text-app-muted">
-            Launch <strong>Tutor</strong>, <strong>Random Timed</strong> (20 Q · 30 min), or authentic <strong>Full Mock</strong> exams (Step 1: 14 × 20 Q · 30 min · Step 2 CK: 16 × 18–20 Q · 30 min) from your QBank.
+            {globalExam === "msra_cps" ? (
+              <>
+                Launch <strong>Tutor</strong>, <strong>Random Timed</strong> (52s/item), or full <strong>MSRA CPS Mock</strong> papers (86 Q · 75 min · Band 1–4 scaled scoring) from your QBank.
+              </>
+            ) : (
+              <>
+                Launch <strong>Tutor</strong>, <strong>Random Timed</strong> (20 Q · 30 min), or authentic <strong>Full Mock</strong> exams (Step 1: 14 × 20 Q · 30 min · Step 2 CK: 16 × 18–20 Q · 30 min · MSRA CPS: 86 Q · 75 min) from your QBank.
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -397,19 +409,24 @@ export default function BlockModePage() {
               id: "tutor" as const,
               title: "Tutor Mode",
               badge: "Untimed · Instant Review",
-              desc: "Answer one item at a time with immediate UWorld-depth explanations, Socratic Tutor, Visual Lookup, and flashcards.",
+              desc: "Answer one item at a time with immediate UWorld/NICE-depth explanations, Socratic Tutor, Visual Lookup, and flashcards.",
             },
             {
               id: "random_timed" as const,
               title: "Random Timed Mode",
-              badge: "20 Q · 30 min (May 2026)",
-              desc: "Randomly shuffled timed block with Prometric countdown. Tutor, Visuals, and explanations unlock after submission.",
+              badge: globalExam === "msra_cps" ? "20 Q · 17 min (52s/Q)" : "20 Q · 30 min (May 2026)",
+              desc: "Randomly shuffled timed block with strict exam countdown. Tutor, Visuals, and explanations unlock after submission.",
             },
             {
               id: "mock" as const,
               title: "Full Mock Exam",
-              badge: globalExam === "step2ck" ? "16 × 18–20Q · 30m" : "14 × 20Q · 30m",
-              desc: "Multi-block exam simulation with locked sections, pooled 45-min break timer between blocks, and full Score Report.",
+              badge:
+                globalExam === "msra_cps"
+                  ? "86Q · 75m (52s/Q)"
+                  : globalExam === "step2ck"
+                    ? "16 × 18–20Q · 30m"
+                    : "14 × 20Q · 30m",
+              desc: "Authentic exam simulation with locked sections, break timer when applicable, and full Score Report.",
             },
           ] as const
         ).map((m) => {
@@ -445,7 +462,7 @@ export default function BlockModePage() {
               ? "Tutor Block Setup"
               : practiceMode === "random_timed"
                 ? "Random Timed Block Setup"
-                : "Mock Exam Format (May 2026 USMLE & NBME)"}
+                : "Mock Exam Format (USMLE, NBME & MSRA CPS)"}
           </h2>
           <select
             className={`${inputBase} w-auto text-xs`}
@@ -455,7 +472,8 @@ export default function BlockModePage() {
           >
             <option value="step1">{EXAM_LABELS.step1} pool</option>
             <option value="step2ck">{EXAM_LABELS.step2ck} pool</option>
-            <option value="all">Both Step 1 + Step 2 CK</option>
+            <option value="msra_cps">{EXAM_LABELS.msra_cps} pool</option>
+            <option value="all">All exams</option>
           </select>
         </div>
 
@@ -465,11 +483,13 @@ export default function BlockModePage() {
               <span className="font-medium text-app-muted">Quick block sizes:</span>
               {[
                 { q: 10, m: 15, label: "10Q · 15m (Quick)" },
+                { q: 20, m: 17, label: "20Q · 17m (MSRA 52s/Q)" },
                 { q: 20, m: 30, label: "20Q · 30m (May 2026 Official)" },
                 { q: 40, m: 60, label: "40Q · 60m (Legacy)" },
+                { q: 86, m: 75, label: "86Q · 75m (Full MSRA CPS)" },
               ].map((p) => (
                 <button
-                  key={p.q}
+                  key={`${p.q}-${p.m}`}
                   type="button"
                   onClick={() => {
                     setBlockSize(p.q);
@@ -491,13 +511,15 @@ export default function BlockModePage() {
                 <input
                   type="number"
                   min={1}
-                  max={60}
+                  max={90}
                   className={input}
                   value={blockSize}
                   onChange={(e) => {
-                    const q = Math.max(1, Math.min(60, Number(e.target.value) || 20));
+                    const q = Math.max(1, Math.min(90, Number(e.target.value) || 20));
                     setBlockSize(q);
-                    setBlockMinutes(Math.max(1, Math.round(q * 1.5)));
+                    setBlockMinutes(
+                      examFilter === "msra_cps" ? Math.max(1, Math.round((q * 52) / 60)) : Math.max(1, Math.round(q * 1.5)),
+                    );
                   }}
                 />
               </label>
@@ -658,10 +680,10 @@ export default function BlockModePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <label className="flex items-center gap-1.5">
-            <span className="text-xs font-medium text-app-muted">Source:</span>
+          <label className="flex min-w-0 max-w-full items-center gap-1.5">
+            <span className="shrink-0 text-xs font-medium text-app-muted">Source:</span>
             <select
-              className={`${inputBase} w-auto py-1 text-xs`}
+              className={`${inputBase} min-w-0 max-w-full w-auto py-1 text-xs`}
               value={poolOrigin}
               onChange={(e) => setPoolOrigin(e.target.value as PoolOrigin)}
               aria-label="Question origin"
@@ -672,10 +694,10 @@ export default function BlockModePage() {
             </select>
           </label>
           {availableTags.length > 0 && (
-            <label className="flex items-center gap-1.5">
-              <span className="text-xs font-medium text-app-muted">Tag:</span>
+            <label className="flex min-w-0 max-w-full items-center gap-1.5">
+              <span className="shrink-0 text-xs font-medium text-app-muted">Tag:</span>
               <select
-                className={`${inputBase} w-auto py-1 text-xs`}
+                className={`${inputBase} min-w-0 max-w-full w-auto py-1 text-xs`}
                 value={selectedTag}
                 onChange={(e) => setSelectedTag(e.target.value)}
                 aria-label="Filter by tag"

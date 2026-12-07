@@ -23,6 +23,15 @@ export const SOURCE_KINDS: Record<Exam, string[]> = {
     "My notes",
     "Other",
   ],
+  msra_cps: [
+    "NICE CKS / NICE Guideline",
+    "BNF / MHRA",
+    "FSRH UKMEC",
+    "Passmedicine / Quesmed notes",
+    "Oxford Handbook of Clinical Medicine",
+    "My notes",
+    "Other",
+  ],
 };
 
 export function newSnippet(exam: Exam): SourceSnippet {

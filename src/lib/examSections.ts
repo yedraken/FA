@@ -117,6 +117,30 @@ export const EXAM_PRESETS: ExamPreset[] = [
     targetTotal: 110,
   },
   {
+    id: "msra_cps_mock",
+    label: "MSRA CPS Full Paper (86Q · 75 min)",
+    hint: "Official NHS England spec: 1 paper × 86 items (50/50 EMQ + SBA), 75 min (~52 s/item)",
+    perSection: 86,
+    sections: 1,
+    minutes: 75,
+    format: "self_assessment",
+    breakMinutes: 0,
+    exam: "msra_cps",
+    targetTotal: 86,
+  },
+  {
+    id: "msra_cps_half",
+    label: "MSRA CPS Half-Paper (43Q · 38 min)",
+    hint: "Half operational paper: 43 items, 38 min (~52 s/item)",
+    perSection: 43,
+    sections: 1,
+    minutes: 38,
+    format: "self_assessment",
+    breakMinutes: 0,
+    exam: "msra_cps",
+    targetTotal: 43,
+  },
+  {
     id: "prometric",
     label: "Legacy Single Block (40Q · 60 min)",
     hint: "Pre-May 2026 format: 1 block × 40 questions, 60 min",
@@ -137,7 +161,7 @@ export const EXAM_PRESETS: ExamPreset[] = [
 ];
 
 export function defaultMockPresetForExam(exam: Exam): ExamPreset {
-  const id = exam === "step2ck" ? "step2ck_mock_2026" : "step1_mock_2026";
+  const id = exam === "msra_cps" ? "msra_cps_mock" : exam === "step2ck" ? "step2ck_mock_2026" : "step1_mock_2026";
   return EXAM_PRESETS.find((p) => p.id === id)!;
 }
 

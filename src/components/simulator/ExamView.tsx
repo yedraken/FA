@@ -564,6 +564,27 @@ export function ExamView() {
             </section>
           )}
           <div className={`exam-stem mx-auto px-3 py-4 sm:px-6 sm:py-6 ${q.stimulus ? "max-w-3xl" : "max-w-4xl"}`}>
+            {q.msra && (
+              <div className="mb-4 rounded-md border border-ex-border bg-ex-panel px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="rounded bg-ex-bar px-1.5 py-0.5 font-bold text-ex-bar-text">
+                    {q.msra.format === "EMQ" ? "MSRA CPS · EMQ" : "MSRA CPS · SBA"}
+                  </span>
+                  <span className="font-bold text-sm text-ex-text">{q.msra.header}</span>
+                  {q.msra.format === "EMQ" && q.setSize && q.setIndex != null && (
+                    <span className="rounded bg-sky-500/15 px-2 py-0.5 font-semibold text-sky-700 dark:text-sky-300">
+                      Case {q.setIndex + 1} of {q.setSize}
+                    </span>
+                  )}
+                  <span className="ml-auto text-[11px] text-ex-muted">
+                    {q.msra.topicArea} · {q.msra.domain}
+                  </span>
+                </div>
+                {q.msra.format === "EMQ" && q.msra.instruction && (
+                  <p className="mt-1.5 text-xs italic text-ex-muted">{q.msra.instruction}</p>
+                )}
+              </div>
+            )}
             <HighlightArea highlights={item.highlights} onChange={setHighlights} enabled={highlighter}>
               {q.stem &&
                 splitStemBlocks(q.stem).map((p, i) =>

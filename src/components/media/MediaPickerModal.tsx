@@ -11,6 +11,7 @@ import {
   ONLINE_CATEGORIES,
   searchNihBioArtImages,
   searchOpenIImages,
+  searchReactomePathways,
   searchWikimediaImages,
   type OnlineImageHit,
   type OnlineSearchCategory,
@@ -106,11 +107,14 @@ export function MediaPickerModal({
     setSearching(true);
     setOnlineErr(null);
     try {
-      const [ba, wm, oi] = await Promise.all([
+      const [ba, rc, wm, oi] = await Promise.all([
         onlineCat === "all" || onlineCat === "bioart"
           ? searchNihBioArtImages(onlineQ).catch(() => [] as OnlineImageHit[])
           : Promise.resolve([] as OnlineImageHit[]),
-        onlineCat === "bioart"
+        onlineCat === "all" || onlineCat === "reactome"
+          ? searchReactomePathways(onlineQ).catch(() => [] as OnlineImageHit[])
+          : Promise.resolve([] as OnlineImageHit[]),
+        onlineCat === "bioart" || onlineCat === "reactome"
           ? Promise.resolve([] as OnlineImageHit[])
           : searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
               setOnlineErr((e as Error).message);
@@ -118,7 +122,7 @@ export function MediaPickerModal({
             }),
         searchOpenIImages(onlineQ, onlineCat),
       ]);
-      const combined = [...ba, ...wm, ...oi.hits];
+      const combined = [...ba, ...rc, ...wm, ...oi.hits];
       setOnlineHits(combined);
       if (!combined.length) {
         setOnlineErr(oi.error ?? "No free medical images found for that query. Try broader medical terms.");

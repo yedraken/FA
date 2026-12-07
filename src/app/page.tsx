@@ -6,7 +6,7 @@ import { openSettings } from "@/components/AppShell";
 import { btn, card } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { DEMO_BLOCK_ID } from "@/lib/data/demoBlock";
-import { STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
+import { MSRA_DEMO_BLOCK_ID, STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
 import { getAll, listPdfDocs } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { blockScore, buildAttempts, summarize, type Attempt, type StatsSummary } from "@/lib/stats";
@@ -21,7 +21,7 @@ export default function Dashboard() {
   const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const [allSessions, setAllSessions] = useState<Session[]>([]);
   const stats: StatsSummary | null = attempts ? summarize(attempts.filter((a) => examOf(a.q) === exam), allSessions) : null;
-  const demoId = exam === "step2ck" ? STEP2_DEMO_BLOCK_ID : DEMO_BLOCK_ID;
+  const demoId = exam === "msra_cps" ? MSRA_DEMO_BLOCK_ID : exam === "step2ck" ? STEP2_DEMO_BLOCK_ID : DEMO_BLOCK_ID;
   const [due, setDue] = useState(0);
   const [pdfCount, setPdfCount] = useState(0);
   const [mediaCount, setMediaCount] = useState(0);
@@ -103,12 +103,18 @@ export default function Dashboard() {
         <div className="grid gap-6 p-6 md:grid-cols-[1.45fr_1fr] md:p-8">
           <div>
             <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-              {exam === "step2ck" ? "Your notes → Step 2 CK questions" : "First Aid → Step 1 questions"}
+              {exam === "msra_cps"
+                ? "NICE / BNF → MSRA CPS practice"
+                : exam === "step2ck"
+                  ? "Your notes → Step 2 CK questions"
+                  : "First Aid → Step 1 questions"}
             </h1>
             <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-app-muted sm:text-[15px]">
-              {exam === "step2ck"
-                ? "Turn Inner Circle, AMBOSS, Mehlman, UWorld notes — or just a shelf topic — into blueprint-weighted Step 2 CK blocks with ECGs, survival curves, and your image reservoir. Drill mistakes with FSRS on this device."
-                : "Turn First Aid pages into NBME-style blocks with P-V loops, flow-volume curves, and your histology/radiology reservoir — Free 120 realism with UWorld-depth explanations."}
+              {exam === "msra_cps"
+                ? "Authentic UK FY2 Clinical Problem Solving (86 items · 75 min · 52 s/Q) with 50/50 SBAs (5–8 options) & linked EMQs (7–10 options), strict NICE/CKS/BNF/UKMEC guidance, UK SI lab ranges, and Band 1–4 scaled scoring."
+                : exam === "step2ck"
+                  ? "Turn Inner Circle, AMBOSS, Mehlman, UWorld notes — or just a shelf topic — into blueprint-weighted Step 2 CK blocks with ECGs, survival curves, and your image reservoir. Drill mistakes with FSRS on this device."
+                  : "Turn First Aid pages into NBME-style blocks with P-V loops, flow-volume curves, and your histology/radiology reservoir — Free 120 realism with UWorld-depth explanations."}
             </p>
             <div className="mt-5 flex flex-wrap gap-2.5">
               <Link href="/blocks/" prefetch={false} className={btn.primary}>

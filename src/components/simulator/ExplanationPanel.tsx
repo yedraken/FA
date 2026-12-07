@@ -52,6 +52,7 @@ export function ExplanationPanel({
   const [count, setCount] = useState(3);
   const [tagDraft, setTagDraft] = useState("");
   const step2 = examOf(q) === "step2ck";
+  const msra = examOf(q) === "msra_cps" || !!q.msra;
   const [pivot, setPivot] = useState<string>(CLINICAL_PIVOTS[0]);
   const [customPivot, setCustomPivot] = useState("");
   const correct = !!selected && selected === q.correctChoiceId;
@@ -75,27 +76,52 @@ export function ExplanationPanel({
         </span>
         <span className="ml-auto flex flex-wrap gap-1.5 text-[11px] font-semibold">
           <span className="rounded bg-ex-bar px-2 py-0.5 text-ex-bar-text">
-            {step2 ? "Step 2 CK · " : ""}
-            {imported
-              ? `Imported · ${IMPORT_SOURCE_LABELS[q.importInfo?.source ?? "other"]}${q.importInfo?.number ? ` #${q.importInfo.number}` : ""}`
-              : q.style === "uworld" ? (step2 ? "UWorld" : "UWorld 3rd-Order") : q.format === "ehr" ? "Free 120 EHR" : step2 ? "Free 120 / CMS" : "Free 120"}
+            {msra
+              ? `MSRA CPS · ${q.msra?.format ?? (q.format === "msra_emq" ? "EMQ" : "SBA")}`
+              : `${step2 ? "Step 2 CK · " : ""}${
+                  imported
+                    ? `Imported · ${IMPORT_SOURCE_LABELS[q.importInfo?.source ?? "other"]}${q.importInfo?.number ? ` #${q.importInfo.number}` : ""}`
+                    : q.style === "uworld"
+                      ? step2
+                        ? "UWorld"
+                        : "UWorld 3rd-Order"
+                      : q.format === "ehr"
+                        ? "Free 120 EHR"
+                        : step2
+                          ? "Free 120 / CMS"
+                          : "Free 120"
+                }`}
           </span>
-          {imported ? null : step2 ? (
+          {msra && q.msra ? (
+            <>
+              <span className="rounded bg-sky-200 px-2 py-0.5 text-sky-900">{q.msra.domain}</span>
+              <span className="rounded bg-ex-panel px-2 py-0.5 text-ex-muted">{q.msra.topicArea}</span>
+            </>
+          ) : imported ? null : step2 ? (
             <>
               {q.physicianTask && <span className="rounded bg-sky-200 px-2 py-0.5 text-sky-900">{TASK_SHORT[q.physicianTask]}</span>}
               {q.discipline && <span className="rounded bg-violet-200 px-2 py-0.5 text-violet-900">{q.discipline}</span>}
+              <span className="rounded bg-ex-panel px-2 py-0.5 text-ex-muted">
+                {q.system} · {FACT_KIND_META[q.granularity]?.short ?? ""}
+              </span>
             </>
           ) : (
-            <span className={`rounded px-2 py-0.5 ${q.granularity === "niche_pearl" ? "bg-amber-200 text-amber-900" : "bg-sky-200 text-sky-900"}`}>
-              {q.granularity === "niche_pearl" ? "Niche FA Pearl" : "Core Mechanism"}
-            </span>
+            <>
+              <span className={`rounded px-2 py-0.5 ${q.granularity === "niche_pearl" ? "bg-amber-200 text-amber-900" : "bg-sky-200 text-sky-900"}`}>
+                {q.granularity === "niche_pearl" ? "Niche FA Pearl" : "Core Mechanism"}
+              </span>
+              <span className="rounded bg-ex-panel px-2 py-0.5 text-ex-muted">
+                {q.system} · {q.yieldTag}
+              </span>
+            </>
           )}
-          <span className="rounded bg-ex-panel px-2 py-0.5 text-ex-muted">
-            {q.system}
-            {step2 ? ` · ${FACT_KIND_META[q.granularity]?.short ?? ""}` : ` · ${q.yieldTag}`}
-          </span>
         </span>
       </div>
+      {q.msra?.ukGuidelineRef && (
+        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+          🇬🇧 UK Guideline Anchor: {q.msra.ukGuidelineRef}
+        </div>
+      )}
 
       <div className="mt-5 space-y-6 text-[15px]">
         {q.keyNote && (

@@ -10,6 +10,7 @@ import {
   ONLINE_CATEGORIES,
   searchNihBioArtImages,
   searchOpenIImages,
+  searchReactomePathways,
   searchWikimediaImages,
   type OnlineImageHit,
   type OnlineSearchCategory,
@@ -145,11 +146,14 @@ export function VisualLookupDrawer({
     setSearchingOnline(true);
     setOnlineErr(null);
     try {
-      const [ba, wm, oi] = await Promise.all([
+      const [ba, rc, wm, oi] = await Promise.all([
         cat === "all" || cat === "bioart"
           ? searchNihBioArtImages(qStr).catch(() => [] as OnlineImageHit[])
           : Promise.resolve([] as OnlineImageHit[]),
-        cat === "bioart"
+        cat === "all" || cat === "reactome"
+          ? searchReactomePathways(qStr).catch(() => [] as OnlineImageHit[])
+          : Promise.resolve([] as OnlineImageHit[]),
+        cat === "bioart" || cat === "reactome"
           ? Promise.resolve([] as OnlineImageHit[])
           : searchWikimediaImages(qStr, cat).catch((e) => {
               setOnlineErr((e as Error).message);
@@ -157,7 +161,7 @@ export function VisualLookupDrawer({
             }),
         searchOpenIImages(qStr, cat),
       ]);
-      const combined = [...ba, ...wm, ...oi.hits];
+      const combined = [...ba, ...rc, ...wm, ...oi.hits];
       setHits(combined);
       if (!combined.length) {
         setOnlineErr(oi.error || `No open-access medical images matched “${qStr}”. Try broader medical keywords.`);

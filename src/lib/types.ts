@@ -13,8 +13,53 @@ export interface AiConfig {
   baseUrl?: string;
 }
 
-export type Exam = "step1" | "step2ck";
-export const EXAM_LABELS: Record<Exam, string> = { step1: "Step 1", step2ck: "Step 2 CK" };
+export type Exam = "step1" | "step2ck" | "msra_cps";
+export const EXAM_LABELS: Record<Exam, string> = { step1: "Step 1", step2ck: "Step 2 CK", msra_cps: "MSRA CPS" };
+
+/** The 12 official NHS England MSRA Clinical Problem Solving (CPS) clinical topic areas. */
+export const MSRA_TOPIC_AREAS = [
+  "Cardiovascular",
+  "Dermatology / ENT / Eyes",
+  "Endocrinology / Metabolic",
+  "Gastroenterology / Nutrition",
+  "Infectious disease / Haematology / Immunology / Allergies / Genetics",
+  "Musculoskeletal",
+  "Paediatrics",
+  "Pharmacology and therapeutics",
+  "Psychiatry / Neurology",
+  "Renal / Urology",
+  "Reproductive",
+  "Respiratory",
+] as const;
+export type MsraTopicArea = (typeof MSRA_TOPIC_AREAS)[number];
+
+/** The 5 official NHS England MSRA CPS competency domains. */
+export const MSRA_DOMAINS = [
+  "Diagnosis",
+  "Investigation",
+  "Emergency",
+  "Prescribing",
+  "Management (non-prescribing)",
+] as const;
+export type MsraDomain = (typeof MSRA_DOMAINS)[number];
+
+export interface MsraQuestionMeta {
+  format: "SBA" | "EMQ";
+  topicArea: MsraTopicArea;
+  domain: MsraDomain;
+  /** Neutral SBA header (e.g. "Ear problem") or EMQ Theme Title (e.g. "Side effects of antibiotics") */
+  header: string;
+  /** Mandatory EMQ instruction ("Select one option only from the list. Each option may be selected once, more than once, or not at all.") */
+  instruction?: string;
+  /** UK guideline citation (NICE NG/CG/CKS, BNF, FSRH UKMEC, BTS/SIGN, Resus Council UK, DVLA) */
+  ukGuidelineRef?: string;
+  /** 1-2 sentence clinical discriminator in the stem */
+  keyPivot?: string;
+  /** Brief clinical hooks for key unused options in EMQs */
+  unusedOptionPearls?: string;
+  /** Band difficulty target used during generation */
+  difficulty?: "band3" | "band4";
+}
 
 /** Step 1 facts: big concepts / niche pearls. Step 2 CK facts: the four clinical decision primitives. */
 export type FactKind = "big_concept" | "niche_pearl" | "management" | "mimic" | "contraindication" | "threshold";
@@ -131,8 +176,8 @@ export interface ExtractedFact {
 }
 
 export type ItemStyle = "uworld" | "free120";
-/** abstract = Step 2 CK drug-ad / trial-abstract linked set (2 items sharing one stimulus) */
-export type ItemFormat = "vignette" | "ehr" | "arrow" | "experimental" | "abstract";
+/** abstract = Step 2 CK drug-ad / trial-abstract linked set; msra_sba / msra_emq = UK MSRA CPS formats */
+export type ItemFormat = "vignette" | "ehr" | "arrow" | "experimental" | "abstract" | "msra_sba" | "msra_emq";
 
 export interface Stimulus {
   kind: "drug_ad" | "abstract";
@@ -142,7 +187,7 @@ export interface Stimulus {
 export type ExamMode = "tutor" | "timed";
 
 export interface Choice {
-  id: string; // "A".."F"
+  id: string; // "A".."J" (MSRA EMQs use up to 10 options A–J)
   text: string; // arrow tables: cells joined with " / " for search & export
   cells?: string[]; // arrow tables only: one symbol (↑ ↓ ↔) per column
 }
@@ -187,11 +232,13 @@ export interface Question {
   explanation: Explanation;
   sourceFact: { title: string; fact: string; ref?: SourceRef };
   qualityFlags: string[];
-  /** Missing on items created before Step 2 CK support → treat as Step 1 */
+  /** Missing on items created before Step 2 CK / MSRA support → treat as Step 1 */
   exam?: Exam;
   physicianTask?: PhysicianTask;
   discipline?: Discipline;
-  /** Linked sets (drug ad / abstract): shared stimulus shown split-screen */
+  /** UK MSRA CPS metadata (SBA / EMQ format, 12 topic areas, 5 domains, NICE/BNF ref, key pivot) */
+  msra?: MsraQuestionMeta;
+  /** Linked sets (drug ad / abstract / MSRA EMQ theme): shared stimulus or linked cases */
   stimulus?: Stimulus;
   setId?: string;
   setIndex?: number;
@@ -240,7 +287,7 @@ export type MediaKind =
   | "diagram"
   | "other";
 
-export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "openi" | "bioart" | "generated_graph";
+export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "openi" | "bioart" | "reactome" | "generated_graph";
 
 export interface MediaItem {
   id: string;

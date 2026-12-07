@@ -108,7 +108,8 @@ export default function StatsPage() {
     <select className="rounded-lg border border-app-border bg-app-surface px-2 py-1.5 text-sm" value={exam} onChange={(e) => setExam(e.target.value as Exam | "all")} aria-label="Exam">
       <option value="step1">{EXAM_LABELS.step1}</option>
       <option value="step2ck">{EXAM_LABELS.step2ck}</option>
-      <option value="all">Both exams</option>
+      <option value="msra_cps">{EXAM_LABELS.msra_cps}</option>
+      <option value="all">All exams</option>
     </select>
   );
 
@@ -120,8 +121,12 @@ export default function StatsPage() {
         <div className={`${card} p-10 text-center`}>
           <div className="mb-3 flex justify-center">{examPicker}</div>
           <h1 className="text-xl font-semibold">No {exam === "all" ? "" : EXAM_LABELS[exam] + " "}statistics yet</h1>
-          <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, yield type and First Aid topic shows up here.</p>
-          <Link href={exam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"} prefetch={false} className={`${btn.primary} mt-4`}>
+          <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, topic area, and accuracy shows up here.</p>
+          <Link
+            href={exam === "msra_cps" ? "/exam/?id=demo_msra_cps" : exam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"}
+            prefetch={false}
+            className={`${btn.primary} mt-4`}
+          >
             Try the demo block
           </Link>
         </div>

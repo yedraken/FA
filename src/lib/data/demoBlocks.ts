@@ -378,10 +378,15 @@ export const STEP2_DEMO_BLOCK: Block = {
   kind: "demo",
 };
 
+import { MSRA_DEMO_BLOCK, MSRA_DEMO_BLOCK_ID, MSRA_DEMO_QUESTIONS } from "./msraBlueprint";
+
 const STEP1_DEMO_BLOCK: Block = { ...DEMO_BLOCK, exam: "step1" };
 const STEP1_DEMO_QUESTIONS: Question[] = DEMO_QUESTIONS.map((q) => ({ ...q, exam: "step1" }));
+
+export { MSRA_DEMO_BLOCK_ID };
 
 export const DEMO_BLOCKS: Record<string, { block: Block; questions: Question[] }> = {
   [DEMO_BLOCK.id]: { block: STEP1_DEMO_BLOCK, questions: STEP1_DEMO_QUESTIONS },
   [STEP2_DEMO_BLOCK_ID]: { block: STEP2_DEMO_BLOCK, questions: STEP2_DEMO_QUESTIONS },
+  [MSRA_DEMO_BLOCK_ID]: { block: MSRA_DEMO_BLOCK, questions: MSRA_DEMO_QUESTIONS },
 };

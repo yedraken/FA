@@ -16,6 +16,7 @@ import {
   ONLINE_CATEGORIES,
   searchNihBioArtImages,
   searchOpenIImages,
+  searchReactomePathways,
   searchWikimediaImages,
   type OnlineImageHit,
   type OnlineSearchCategory,
@@ -359,11 +360,14 @@ export default function MediaStudioPage() {
     setSearching(true);
     setOnlineErr(null);
     try {
-      const [ba, wm, oi] = await Promise.all([
+      const [ba, rc, wm, oi] = await Promise.all([
         onlineCat === "all" || onlineCat === "bioart"
           ? searchNihBioArtImages(onlineQ).catch(() => [] as OnlineImageHit[])
           : Promise.resolve([] as OnlineImageHit[]),
-        onlineCat === "bioart"
+        onlineCat === "all" || onlineCat === "reactome"
+          ? searchReactomePathways(onlineQ).catch(() => [] as OnlineImageHit[])
+          : Promise.resolve([] as OnlineImageHit[]),
+        onlineCat === "bioart" || onlineCat === "reactome"
           ? Promise.resolve([] as OnlineImageHit[])
           : searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
               setOnlineErr((e as Error).message);
@@ -371,7 +375,7 @@ export default function MediaStudioPage() {
             }),
         searchOpenIImages(onlineQ, onlineCat),
       ]);
-      const combined = [...ba, ...wm, ...oi.hits];
+      const combined = [...ba, ...rc, ...wm, ...oi.hits];
       setOnlineHits(combined);
       if (!combined.length) {
         setOnlineErr(oi.error ?? "No matching open-access medical images found. Try another keyword.");
@@ -433,7 +437,7 @@ export default function MediaStudioPage() {
           [
             ["reservoir", `My Reservoir (${items.length})`],
             ["crop", "From a PDF"],
-            ["online", "Find Online (Wikimedia & NIH Open-i)"],
+            ["online", "Find Online (BioArt, Reactome, Wikimedia & Open-i)"],
             ["graphs", "Graph & ECG Studio ($0 API)"],
           ] as [MediaTab, string][]
         ).map(([id, label]) => (

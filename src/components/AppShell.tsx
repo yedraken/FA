@@ -260,8 +260,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         <div className="px-3 pt-3">
-          <div className="grid grid-cols-2 rounded-lg border border-app-border bg-app-bg p-0.5 text-xs font-semibold" role="radiogroup" aria-label="Exam">
-            {(["step1", "step2ck"] as Exam[]).map((e) => (
+          <div className="grid grid-cols-3 rounded-lg border border-app-border bg-app-bg p-0.5 text-[11px] font-semibold" role="radiogroup" aria-label="Exam">
+            {(["step1", "step2ck", "msra_cps"] as Exam[]).map((e) => (
               <button
                 key={e}
                 type="button"
@@ -272,7 +272,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   exam === e ? "bg-app-surface text-app-accent shadow-xs" : "text-app-muted hover:text-app-text"
                 }`}
               >
-                {EXAM_LABELS[e]}
+                {e === "msra_cps" ? "MSRA" : EXAM_LABELS[e]}
               </button>
             ))}
           </div>
@@ -385,19 +385,19 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="hidden text-sm font-bold sm:inline">Medical Question Bank</span>
           </Link>
 
-          <div className="flex shrink-0 rounded-lg bg-app-bg p-0.5 text-xs font-semibold" role="radiogroup" aria-label="Exam">
-            {(["step1", "step2ck"] as Exam[]).map((e) => (
+          <div className="flex shrink-0 rounded-lg bg-app-bg p-0.5 text-[11px] font-semibold" role="radiogroup" aria-label="Exam">
+            {(["step1", "step2ck", "msra_cps"] as Exam[]).map((e) => (
               <button
                 key={e}
                 type="button"
                 role="radio"
                 aria-checked={exam === e}
                 onClick={() => setExam(e)}
-                className={`whitespace-nowrap rounded-md px-2 py-1 ${
+                className={`whitespace-nowrap rounded-md px-1.5 py-1 ${
                   exam === e ? "bg-app-surface text-app-accent shadow-xs" : "text-app-muted"
                 }`}
               >
-                {EXAM_LABELS[e]}
+                {e === "msra_cps" ? "MSRA" : e === "step2ck" ? "Step 2" : "Step 1"}
               </button>
             ))}
           </div>

@@ -9,6 +9,7 @@ import { defaultBlindedCaption, downscaleDataUrl, newMediaId, normalizeTags, sav
 export type OnlineSearchCategory =
   | "all"
   | "bioart"
+  | "reactome"
   | "histology"
   | "radiology"
   | "ecg"
@@ -19,6 +20,7 @@ export type OnlineSearchCategory =
 export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind: MediaKind; queryBoost: string }[] = [
   { id: "all", label: "All Medical", kind: "other", queryBoost: "" },
   { id: "bioart", label: "🧬 NIH BioArt", kind: "diagram", queryBoost: "" },
+  { id: "reactome", label: "🔬 Reactome Pathways", kind: "diagram", queryBoost: "" },
   { id: "histology", label: "Histology", kind: "histology", queryBoost: "histopathology H&E stain" },
   { id: "radiology", label: "Radiology", kind: "radiology", queryBoost: "radiograph CT MRI" },
   { id: "ecg", label: "ECG", kind: "ecg", queryBoost: "ECG electrocardiogram" },
@@ -29,7 +31,7 @@ export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind:
 
 export interface OnlineImageHit {
   id: string;
-  source: "wikimedia" | "openi" | "bioart";
+  source: "wikimedia" | "openi" | "bioart" | "reactome";
   title: string;
   thumbUrl: string;
   fullUrl: string;
@@ -294,9 +296,72 @@ export async function searchNihBioArtImages(query: string): Promise<OnlineImageH
   return parseNihBioArtResponse(JSON.parse(res.text));
 }
 
+export function parseReactomeSearchResponse(rawJson: unknown): OnlineImageHit[] {
+  if (!rawJson || typeof rawJson !== "object") return [];
+  const results = Array.isArray((rawJson as { results?: unknown[] }).results)
+    ? (rawJson as { results: { typeName?: string; entries?: Record<string, unknown>[] }[] }).results
+    : [];
+  const hits: OnlineImageHit[] = [];
+  const seen = new Set<string>();
+
+  for (const group of results) {
+    const entries = Array.isArray(group?.entries) ? group.entries : [];
+    for (const entry of entries) {
+      const stId = String(entry.stId ?? "").trim();
+      if (!stId || !/^R-HSA-\d+$/i.test(stId) || seen.has(stId)) continue;
+      seen.add(stId);
+      const name = stripHtml(String(entry.name ?? "Human biological pathway")).slice(0, 120);
+      const summation = stripHtml(String(entry.summation ?? entry.exactType ?? "")).slice(0, 260);
+      if (!name) continue;
+      // ehld=true automatically serves Reactome's textbook-style Enhanced High Level Diagram when available, else detailed pathway diagram
+      const thumbUrl = `https://reactome.org/ContentService/exporter/diagram/${encodeURIComponent(stId)}.png?quality=5&title=true&ehld=true&diagramProfile=Modern`;
+      const fullUrl = `https://reactome.org/ContentService/exporter/diagram/${encodeURIComponent(stId)}.png?quality=8&title=true&ehld=true&diagramProfile=Modern`;
+      const pageUrl = `https://reactome.org/PathwayBrowser/#/${encodeURIComponent(stId)}`;
+      hits.push({
+        id: `rc_${stId}`,
+        source: "reactome",
+        title: `${name} (Reactome)`,
+        thumbUrl,
+        fullUrl,
+        pageUrl,
+        description: summation || `${name} — curated human biological pathway diagram (${stId})`,
+        attribution: `Reactome Pathway Knowledgebase (${stId}) · CC0 / CC-BY 4.0`,
+        license: "CC0 / CC-BY 4.0 (Reactome)",
+        suggestedKind: "diagram",
+        suggestedCaption: defaultBlindedCaption("diagram"),
+        width: 1000,
+        height: 700,
+      });
+      if (hits.length >= 12) return hits;
+    }
+  }
+  return hits;
+}
+
+/**
+ * Searches Reactome's open-access human pathway knowledgebase (EMBL-EBI / OICR / NYU)
+ * and returns textbook-style EHLD & molecular pathway diagram PNGs via ContentService.
+ */
+export async function searchReactomePathways(query: string): Promise<OnlineImageHit[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const params = new URLSearchParams({
+    query: q,
+    species: "Homo sapiens",
+    types: "Pathway",
+    cluster: "true",
+  });
+  const url = `https://reactome.org/ContentService/search/query?${params.toString()}`;
+  const res = await getText(url);
+  if (res.status === 404) return []; // Reactome returns 404 when zero entries match
+  if (res.status < 200 || res.status >= 300) throw new Error(`Reactome search returned HTTP ${res.status}`);
+  return parseReactomeSearchResponse(JSON.parse(res.text));
+}
+
 const OPENI_IT_MAP: Record<OnlineSearchCategory, string> = {
   all: "",
   bioart: "",
+  reactome: "",
   histology: "mc",
   radiology: "xg,ct,mr",
   ecg: "",
@@ -310,7 +375,7 @@ export async function searchOpenIImages(
   category: OnlineSearchCategory = "all",
 ): Promise<{ hits: OnlineImageHit[]; error?: string }> {
   const q = query.trim();
-  if (!q || category === "bioart") return { hits: [] };
+  if (!q || category === "bioart" || category === "reactome") return { hits: [] };
   const params = new URLSearchParams({ query: q, m: "1", n: "16" });
   const it = OPENI_IT_MAP[category];
   if (it) params.set("it", it);
@@ -324,7 +389,7 @@ export async function searchOpenIImages(
   } catch (e) {
     return {
       hits: [],
-      error: `NIH Open-i blocked browser CORS (${(e as Error).message}). Wikimedia Commons & NIH BioArt results still work in browser, or use the Windows/Android app for Open-i.`,
+      error: `NIH Open-i blocked browser CORS (${(e as Error).message}). Wikimedia Commons, NIH BioArt & Reactome results still work in browser, or use the Windows/Android app for Open-i.`,
     };
   }
 }
@@ -349,7 +414,14 @@ export async function cacheOnlineImageToReservoir(
   }
   const scaled = await downscaleDataUrl(rawDataUrl, 1200);
   const kind = overrides?.kind ?? hit.suggestedKind;
-  const origin: MediaOrigin = hit.source === "bioart" ? "bioart" : hit.source === "wikimedia" ? "wikimedia" : "openi";
+  const origin: MediaOrigin =
+    hit.source === "bioart"
+      ? "bioart"
+      : hit.source === "reactome"
+        ? "reactome"
+        : hit.source === "wikimedia"
+          ? "wikimedia"
+          : "openi";
   const item: MediaItem = {
     id: newMediaId(),
     title: (overrides?.title || hit.title).trim().slice(0, 120),
@@ -451,6 +523,10 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
         // NIH BioArt Source: vetted public-domain medical illustrator art — great for explanations and clean unlabelled biological exhibits
         score += purpose === "explanation" ? 3 : 1.5;
       }
+      if (h.source === "reactome") {
+        // Reactome Knowledgebase: curated human biological pathway & EHLD textbook diagrams — great for explanations
+        score += purpose === "explanation" ? 3 : -1;
+      }
       if (h.suggestedKind === "histology" || h.suggestedKind === "radiology" || h.suggestedKind === "dermatology" || h.suggestedKind === "microbiology" || h.suggestedKind === "pathology") {
         score += 1.5;
       }
@@ -463,7 +539,7 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
 }
 
 /**
- * Searches free open-access medical repositories (NIH BioArt Source + Wikimedia Commons + NIH Open-i),
+ * Searches free open-access medical repositories (NIH BioArt Source + Reactome Pathways + Wikimedia Commons + NIH Open-i),
  * picks the best exam-safe image, caches it locally into the Reservoir with a blinded caption,
  * and returns the saved MediaItem (or null gracefully if none match or offline).
  */
@@ -489,14 +565,19 @@ export async function findAndCacheBestOnlineMedia(
       : suggestOnlineImageQuery(input);
   if (!suggestion || !suggestion.query) return null;
 
-  const [ba, wm, oi] = await Promise.all([
+  const [ba, rc, wm, oi] = await Promise.all([
     searchNihBioArtImages(suggestion.query).catch(() => [] as OnlineImageHit[]),
-    suggestion.category === "bioart" ? Promise.resolve([] as OnlineImageHit[]) : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
+    purpose === "explanation" || suggestion.category === "reactome"
+      ? searchReactomePathways(suggestion.query).catch(() => [] as OnlineImageHit[])
+      : Promise.resolve([] as OnlineImageHit[]),
+    suggestion.category === "bioart" || suggestion.category === "reactome"
+      ? Promise.resolve([] as OnlineImageHit[])
+      : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
     searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
   ]);
   if (signal?.aborted) return null;
 
-  const ranked = rankOnlineHits([...ba, ...wm, ...oi], suggestion.query, usedRefs, purpose);
+  const ranked = rankOnlineHits([...ba, ...rc, ...wm, ...oi], suggestion.query, usedRefs, purpose);
   for (const hit of ranked.slice(0, 3)) {
     if (signal?.aborted) return null;
     // Reuse already-cached Reservoir item if same pageUrl exists
@@ -533,7 +614,7 @@ export interface VerifiedOnlineImageResult {
 }
 
 /**
- * Searches NIH BioArt Source + Wikimedia Commons + NIH Open-i for a medical figure matching a generated OR imported question,
+ * Searches NIH BioArt Source + Reactome Pathways + Wikimedia Commons + NIH Open-i for a medical figure matching a generated OR imported question,
  * then runs a fast Vision AI triage pass (when a vision model is configured) to decide whether the image
  * is exam-safe for the question stem, better placed in the explanation (labelled diagram/pathway), or should
  * be rejected. Caches the accepted image locally into the Media Reservoir.
@@ -597,16 +678,19 @@ export async function findVerifiedOnlineImageForQuestion(
   }
   if (!suggestion || !suggestion.query) return null;
 
-  opts?.onStatus?.(`Searching NIH BioArt, Wikimedia & Open-i for “${suggestion.query}”…`);
-  const [ba, wm, oi] = await Promise.all([
+  opts?.onStatus?.(`Searching NIH BioArt, Reactome, Wikimedia & Open-i for “${suggestion.query}”…`);
+  const [ba, rc, wm, oi] = await Promise.all([
     searchNihBioArtImages(suggestion.query).catch(() => [] as OnlineImageHit[]),
-    suggestion.category === "bioart" ? Promise.resolve([] as OnlineImageHit[]) : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
+    searchReactomePathways(suggestion.query).catch(() => [] as OnlineImageHit[]),
+    suggestion.category === "bioart" || suggestion.category === "reactome"
+      ? Promise.resolve([] as OnlineImageHit[])
+      : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
     searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
   ]);
   if (signal?.aborted) return null;
 
-  // Rank with exhibit scoring first so clean clinical images rise to the top, while still keeping NIH BioArt & diagrams as fallbacks
-  const ranked = rankOnlineHits([...ba, ...wm, ...oi], suggestion.query, usedRefs, preferStem ? "exhibit" : "explanation");
+  // Rank with exhibit scoring first so clean clinical images rise to the top, while still keeping NIH BioArt, Reactome & diagrams as fallbacks
+  const ranked = rankOnlineHits([...ba, ...rc, ...wm, ...oi], suggestion.query, usedRefs, preferStem ? "exhibit" : "explanation");
   if (!ranked.length) return null;
 
   const hasVision = opts?.verifyWithVision !== false && !!imageAiConfig();
@@ -643,8 +727,9 @@ export async function findVerifiedOnlineImageForQuestion(
     }
     if (signal?.aborted) return null;
 
-    let placement: "stem" | "explanation" = DIAGRAM_SPOILER_RE.test(`${hit.title} ${hit.description}`) ? "explanation" : "stem";
-    let reason = placement === "explanation" ? "labelled diagram / teaching figure" : "matched clinical image";
+    let placement: "stem" | "explanation" =
+      hit.source === "reactome" || DIAGRAM_SPOILER_RE.test(`${hit.title} ${hit.description}`) ? "explanation" : "stem";
+    let reason = placement === "explanation" ? "labelled diagram / pathway teaching figure" : "matched clinical image";
     let blindedCaption = defaultBlindedCaption(hit.suggestedKind);
     let visionChecked = false;
 
@@ -699,7 +784,14 @@ export async function findVerifiedOnlineImageForQuestion(
           ...(input.hiddenDiagnosis ? input.hiddenDiagnosis.split(/\s+/) : []),
           ...(input.correctText ? input.correctText.split(/\s+/) : []),
         ]),
-        origin: hit.source === "bioart" ? "bioart" : hit.source === "wikimedia" ? "wikimedia" : "openi",
+        origin:
+          hit.source === "bioart"
+            ? "bioart"
+            : hit.source === "reactome"
+              ? "reactome"
+              : hit.source === "wikimedia"
+                ? "wikimedia"
+                : "openi",
         sourceRef: hit.pageUrl,
         attribution: hit.attribution,
         dataUrl,

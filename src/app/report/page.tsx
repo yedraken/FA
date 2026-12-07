@@ -10,6 +10,7 @@ import { similar } from "@/lib/ai/service";
 import { TASK_LABEL } from "@/lib/data/step2Blueprint";
 import { getOne, getQuestions, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { blockSections, sectionRange } from "@/lib/examSections";
+import { estimateMsraScore } from "@/lib/data/msraBlueprint";
 import { EXAM_LABELS, IMPORT_SOURCE_LABELS, isImported, type Block, type Question, type Session } from "@/lib/types";
 import { uid } from "@/lib/util/id";
 
@@ -248,6 +249,30 @@ function Report() {
           <div className="mt-1 text-sm text-app-muted">
             {data.correct}/{qs.length} correct · {data.omitted} omitted (scored as incorrect)
           </div>
+          {block.exam === "msra_cps" && (() => {
+            const msra = estimateMsraScore(data.pct);
+            const toneCls =
+              msra.tone === "good"
+                ? "border-app-good/40 bg-app-good/10 text-app-good"
+                : msra.tone === "accent"
+                  ? "border-app-accent/40 bg-app-accent-soft text-app-accent"
+                  : msra.tone === "amber"
+                    ? "border-app-amber/40 bg-app-amber/10 text-app-amber"
+                    : "border-app-bad/40 bg-app-bad/10 text-app-bad";
+            return (
+              <div className={`mt-4 rounded-xl border p-3 text-left ${toneCls}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide">MSRA CPS Scaled Estimate</span>
+                  <span className="rounded-full bg-app-surface/80 px-2 py-0.5 text-[11px] font-bold">{msra.bandLabel}</span>
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-3xl font-bold tabular-nums">{msra.scaledScore}</span>
+                  <span className="text-[11px] opacity-80">Cohort mean 250 · SD 40 · Band 1 ≤ 185</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-app-text/90">{msra.summary}</p>
+              </div>
+            );
+          })()}
         </div>
         <div>
           <div className="mb-1 flex items-center justify-between text-sm">

@@ -9,6 +9,7 @@ import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDro
 import { SourceTray, combineSnippets, newSnippet, type SourceSnippet } from "@/components/ingestion/SourceTray";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
 import { MediaPickerModal } from "@/components/media/MediaPickerModal";
+import { MsraCreateStudio } from "@/components/msra/MsraCreateStudio";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { activeAiConfig, activeVision, hasKey, helperAiConfig, imageAiConfig, useAiSettings } from "@/lib/ai/client";
@@ -75,9 +76,17 @@ const FORMAT_OPTIONS: Record<Exam, { id: ItemFormat; label: string; hint: string
     { id: "ehr", label: "Multi-tab EHR chart", hint: "ED triage / vital-sign trend / labs & imaging / home meds" },
     { id: "abstract", label: "Drug ad / abstract sets", hint: "Split-screen stimulus + 2 linked biostats/EBM questions" },
   ],
+  msra_cps: [
+    { id: "msra_sba", label: "MSRA SBA (5–8 options)", hint: "Single Best Answer, 25–75 words, UK FY2 / NICE / BNF" },
+    { id: "msra_emq", label: "MSRA EMQ (7–10 options)", hint: "Extended Matching Question set (2–3 linked stems per theme)" },
+  ],
 };
 
-const DEFAULT_FORMATS: Record<Exam, ItemFormat[]> = { step1: ["vignette", "ehr", "arrow"], step2ck: ["vignette", "ehr", "abstract"] };
+const DEFAULT_FORMATS: Record<Exam, ItemFormat[]> = {
+  step1: ["vignette", "ehr", "arrow"],
+  step2ck: ["vignette", "ehr", "abstract"],
+  msra_cps: ["msra_sba", "msra_emq"],
+};
 
 type SlotStatus = CreateSlotStatus;
 
@@ -1081,6 +1090,10 @@ export default function CreatePage() {
     : !canExtract && !extracting
       ? "Paste ≥ 40 characters of notes, pick PDF pages, or drop screenshots to enable extraction."
       : null;
+
+  if (exam === "msra_cps") {
+    return <MsraCreateStudio />;
+  }
 
   return (
     <div className="space-y-6">

@@ -28,6 +28,8 @@ export const FORMAT_SPECS: Record<ItemFormat, string> = {
   experimental:
     "Experimental/bench vignette: a researcher manipulates a system (knockout mouse, cell culture, isolated organ, drug infusion, receptor blockade) and measures an outcome; the lead-in asks for the mechanism or the expected finding.",
   abstract: "Linked set: a pharmaceutical ad or trial abstract with 2 questions (written by the set writer).",
+  msra_sba: "UK NHS England MSRA CPS Single Best Answer (SBA): lean 25–75 word FY2 vignette, 5–8 strictly alphabetised options, NICE/BNF/UKMEC keyed.",
+  msra_emq: "UK NHS England MSRA CPS Extended Matching Question (EMQ): theme title, 7–10 strictly alphabetised homogeneous options, and 2–3 linked lean FY2 vignettes.",
 };
 
 const STEP2_EHR =
