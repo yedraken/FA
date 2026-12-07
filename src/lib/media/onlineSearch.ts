@@ -8,6 +8,7 @@ import { defaultBlindedCaption, downscaleDataUrl, newMediaId, normalizeTags, sav
 
 export type OnlineSearchCategory =
   | "all"
+  | "bioart"
   | "histology"
   | "radiology"
   | "ecg"
@@ -17,6 +18,7 @@ export type OnlineSearchCategory =
 
 export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind: MediaKind; queryBoost: string }[] = [
   { id: "all", label: "All Medical", kind: "other", queryBoost: "" },
+  { id: "bioart", label: "🧬 NIH BioArt", kind: "diagram", queryBoost: "" },
   { id: "histology", label: "Histology", kind: "histology", queryBoost: "histopathology H&E stain" },
   { id: "radiology", label: "Radiology", kind: "radiology", queryBoost: "radiograph CT MRI" },
   { id: "ecg", label: "ECG", kind: "ecg", queryBoost: "ECG electrocardiogram" },
@@ -27,7 +29,7 @@ export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind:
 
 export interface OnlineImageHit {
   id: string;
-  source: "wikimedia" | "openi";
+  source: "wikimedia" | "openi" | "bioart";
   title: string;
   thumbUrl: string;
   fullUrl: string;
@@ -195,8 +197,106 @@ export async function searchWikimediaImages(query: string, category: OnlineSearc
   return parseWikimediaResponse(JSON.parse(res.text), category);
 }
 
+export function parseNihBioArtResponse(rawJson: unknown): OnlineImageHit[] {
+  if (!rawJson || typeof rawJson !== "object") return [];
+  const pages = ((rawJson as { query?: { pages?: Record<string, unknown> } }).query?.pages) ?? {};
+  const hits: OnlineImageHit[] = [];
+  const seenBioArtIds = new Set<string>();
+
+  for (const val of Object.values(pages)) {
+    const p = val as {
+      pageid?: number;
+      title?: string;
+      imageinfo?: {
+        url?: string;
+        thumburl?: string;
+        descriptionurl?: string;
+        width?: number;
+        height?: number;
+        mime?: string;
+        extmetadata?: Record<string, { value?: string }>;
+      }[];
+    };
+    const info = p.imageinfo?.[0];
+    if (!info?.url) continue;
+    const mime = (info.mime || "").toLowerCase();
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(mime)) continue;
+    if ((info.width ?? 0) < 160 || (info.height ?? 0) < 120) continue;
+
+    const rawTitle = String(p.title || "")
+      .replace(/^File:/i, "")
+      .replace(/\.[a-z0-9]+$/i, "")
+      .replace(/[_]+/g, " ")
+      .trim();
+
+    // Deduplicate multiple color variants of the exact same NIH BioArt illustration ID (e.g. "(NIH BioArt 111 - 628840)")
+    const idMatch = rawTitle.match(/\(\s*NIH\s+BioArt\s+(\d+)(?:\s*[-–]\s*\d+)?\s*\)/i);
+    const bioArtId = idMatch?.[1];
+    if (bioArtId) {
+      if (seenBioArtIds.has(bioArtId)) continue;
+      seenBioArtIds.add(bioArtId);
+    }
+
+    const cleanTitle = rawTitle
+      .replace(/\(\s*NIH\s+BioArt[^)]*\)/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const meta = info.extmetadata ?? {};
+    const desc = stripHtml(meta.ImageDescription?.value ?? meta.ObjectName?.value ?? "").slice(0, 260);
+    // Filter out non-medical lab glassware/equipment icons when searching clinical concepts unless explicitly requested
+    if (/\b(well plate|flask|beaker|cryotube|pipette|centrifuge|petri dish|eppendorf)\b/i.test(cleanTitle)) continue;
+
+    const pageUrl = bioArtId ? `https://bioart.niaid.nih.gov/bioart/${bioArtId}` : (info.descriptionurl || info.url);
+    hits.push({
+      id: `ba_${bioArtId ?? p.pageid ?? cleanTitle}`,
+      source: "bioart",
+      title: `${cleanTitle || "Biomedical illustration"} (NIH BioArt)`,
+      thumbUrl: info.thumburl || info.url,
+      fullUrl: info.url,
+      pageUrl,
+      description: desc || `${cleanTitle} — NIAID NIH BioArt Source vector illustration`,
+      attribution: `NIAID NIH BioArt Source${bioArtId ? ` (BIOART-${bioArtId.padStart(6, "0")})` : ""} · Public Domain`,
+      license: "Public Domain (NIH NIAID)",
+      suggestedKind: "diagram",
+      suggestedCaption: defaultBlindedCaption("diagram"),
+      width: info.width,
+      height: info.height,
+    });
+  }
+  return hits;
+}
+
+/**
+ * Searches the public-domain NIH NIAID BioArt Source collection (6,800+ professional medical illustrator
+ * vectors of organs, cells, nephrons, immune cells, microbes, and anatomical structures) via Wikimedia Commons'
+ * CORS-enabled index (`intitle:"NIH BioArt"`), deduplicating color variants per BioArt ID.
+ */
+export async function searchNihBioArtImages(query: string): Promise<OnlineImageHit[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const fullQuery = `intitle:"NIH BioArt" ${q} filetype:bitmap`.trim();
+  const params = new URLSearchParams({
+    action: "query",
+    format: "json",
+    origin: "*",
+    generator: "search",
+    gsrnamespace: "6",
+    gsrsearch: fullQuery,
+    gsrlimit: "24",
+    prop: "imageinfo",
+    iiprop: "url|size|mime|extmetadata",
+    iiurlwidth: "640",
+  });
+  const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
+  const res = await getText(url);
+  if (res.status < 200 || res.status >= 300) throw new Error(`NIH BioArt search returned HTTP ${res.status}`);
+  return parseNihBioArtResponse(JSON.parse(res.text));
+}
+
 const OPENI_IT_MAP: Record<OnlineSearchCategory, string> = {
   all: "",
+  bioart: "",
   histology: "mc",
   radiology: "xg,ct,mr",
   ecg: "",
@@ -210,7 +310,7 @@ export async function searchOpenIImages(
   category: OnlineSearchCategory = "all",
 ): Promise<{ hits: OnlineImageHit[]; error?: string }> {
   const q = query.trim();
-  if (!q) return { hits: [] };
+  if (!q || category === "bioart") return { hits: [] };
   const params = new URLSearchParams({ query: q, m: "1", n: "16" });
   const it = OPENI_IT_MAP[category];
   if (it) params.set("it", it);
@@ -224,7 +324,7 @@ export async function searchOpenIImages(
   } catch (e) {
     return {
       hits: [],
-      error: `NIH Open-i blocked browser CORS (${(e as Error).message}). Wikimedia Commons results still work in browser, or use the Windows/Android app for Open-i.`,
+      error: `NIH Open-i blocked browser CORS (${(e as Error).message}). Wikimedia Commons & NIH BioArt results still work in browser, or use the Windows/Android app for Open-i.`,
     };
   }
 }
@@ -249,7 +349,7 @@ export async function cacheOnlineImageToReservoir(
   }
   const scaled = await downscaleDataUrl(rawDataUrl, 1200);
   const kind = overrides?.kind ?? hit.suggestedKind;
-  const origin: MediaOrigin = hit.source === "wikimedia" ? "wikimedia" : "openi";
+  const origin: MediaOrigin = hit.source === "bioart" ? "bioart" : hit.source === "wikimedia" ? "wikimedia" : "openi";
   const item: MediaItem = {
     id: newMediaId(),
     title: (overrides?.title || hit.title).trim().slice(0, 120),
@@ -347,6 +447,10 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
       if (purpose === "exhibit" && DIAGRAM_SPOILER_RE.test(h.title)) score -= 5;
       if (purpose === "exhibit" && DIAGRAM_SPOILER_RE.test(h.description)) score -= 2;
       if (purpose === "explanation" && DIAGRAM_SPOILER_RE.test(`${h.title} ${h.description}`)) score += 2;
+      if (h.source === "bioart") {
+        // NIH BioArt Source: vetted public-domain medical illustrator art — great for explanations and clean unlabelled biological exhibits
+        score += purpose === "explanation" ? 3 : 1.5;
+      }
       if (h.suggestedKind === "histology" || h.suggestedKind === "radiology" || h.suggestedKind === "dermatology" || h.suggestedKind === "microbiology" || h.suggestedKind === "pathology") {
         score += 1.5;
       }
@@ -359,7 +463,7 @@ export function rankOnlineHits(hits: OnlineImageHit[], query: string, usedRefs: 
 }
 
 /**
- * Searches free open-access medical repositories (Wikimedia Commons + NIH Open-i),
+ * Searches free open-access medical repositories (NIH BioArt Source + Wikimedia Commons + NIH Open-i),
  * picks the best exam-safe image, caches it locally into the Reservoir with a blinded caption,
  * and returns the saved MediaItem (or null gracefully if none match or offline).
  */
@@ -385,13 +489,14 @@ export async function findAndCacheBestOnlineMedia(
       : suggestOnlineImageQuery(input);
   if (!suggestion || !suggestion.query) return null;
 
-  const [wm, oi] = await Promise.all([
-    searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
+  const [ba, wm, oi] = await Promise.all([
+    searchNihBioArtImages(suggestion.query).catch(() => [] as OnlineImageHit[]),
+    suggestion.category === "bioart" ? Promise.resolve([] as OnlineImageHit[]) : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
     searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
   ]);
   if (signal?.aborted) return null;
 
-  const ranked = rankOnlineHits([...wm, ...oi], suggestion.query, usedRefs, purpose);
+  const ranked = rankOnlineHits([...ba, ...wm, ...oi], suggestion.query, usedRefs, purpose);
   for (const hit of ranked.slice(0, 3)) {
     if (signal?.aborted) return null;
     // Reuse already-cached Reservoir item if same pageUrl exists
@@ -428,7 +533,7 @@ export interface VerifiedOnlineImageResult {
 }
 
 /**
- * Searches Wikimedia Commons + NIH Open-i for a medical figure matching a generated OR imported question,
+ * Searches NIH BioArt Source + Wikimedia Commons + NIH Open-i for a medical figure matching a generated OR imported question,
  * then runs a fast Vision AI triage pass (when a vision model is configured) to decide whether the image
  * is exam-safe for the question stem, better placed in the explanation (labelled diagram/pathway), or should
  * be rejected. Caches the accepted image locally into the Media Reservoir.
@@ -492,15 +597,16 @@ export async function findVerifiedOnlineImageForQuestion(
   }
   if (!suggestion || !suggestion.query) return null;
 
-  opts?.onStatus?.(`Searching Wikimedia & Open-i for “${suggestion.query}”…`);
-  const [wm, oi] = await Promise.all([
-    searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
+  opts?.onStatus?.(`Searching NIH BioArt, Wikimedia & Open-i for “${suggestion.query}”…`);
+  const [ba, wm, oi] = await Promise.all([
+    searchNihBioArtImages(suggestion.query).catch(() => [] as OnlineImageHit[]),
+    suggestion.category === "bioart" ? Promise.resolve([] as OnlineImageHit[]) : searchWikimediaImages(suggestion.query, suggestion.category).catch(() => [] as OnlineImageHit[]),
     searchOpenIImages(suggestion.query, suggestion.category).then((r) => r.hits).catch(() => [] as OnlineImageHit[]),
   ]);
   if (signal?.aborted) return null;
 
-  // Rank with exhibit scoring first so clean clinical images rise to the top, while still keeping diagrams as fallbacks
-  const ranked = rankOnlineHits([...wm, ...oi], suggestion.query, usedRefs, preferStem ? "exhibit" : "explanation");
+  // Rank with exhibit scoring first so clean clinical images rise to the top, while still keeping NIH BioArt & diagrams as fallbacks
+  const ranked = rankOnlineHits([...ba, ...wm, ...oi], suggestion.query, usedRefs, preferStem ? "exhibit" : "explanation");
   if (!ranked.length) return null;
 
   const hasVision = opts?.verifyWithVision !== false && !!imageAiConfig();
@@ -593,7 +699,7 @@ export async function findVerifiedOnlineImageForQuestion(
           ...(input.hiddenDiagnosis ? input.hiddenDiagnosis.split(/\s+/) : []),
           ...(input.correctText ? input.correctText.split(/\s+/) : []),
         ]),
-        origin: hit.source === "wikimedia" ? "wikimedia" : "openi",
+        origin: hit.source === "bioart" ? "bioart" : hit.source === "wikimedia" ? "wikimedia" : "openi",
         sourceRef: hit.pageUrl,
         attribution: hit.attribution,
         dataUrl,

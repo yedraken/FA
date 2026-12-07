@@ -1,6 +1,7 @@
-// Markdown → sanitized HTML for explanations, rich stems, and structured pathway flowcharts.
+// Markdown → sanitized HTML for explanations, rich stems, and structured 2D biological/clinical diagrams.
 import DOMPurify from "dompurify";
 import { marked } from "marked";
+import { isRich2dDiagram, renderDiagram2dSvg } from "./diagram2d";
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -90,6 +91,8 @@ export function renderFlowchartHtml(raw: string): string {
     for (const part of parts) {
       const clean = part.replace(/^\[(.*)\]$/, "$1").trim();
       if (!clean) continue;
+      const prev = items[items.length - 1];
+      if (prev && prev.kind === "node" && prev.text.toLowerCase() === clean.toLowerCase()) continue; // skip accidental duplicate line
       items.push({
         kind: "node",
         text: clean,
@@ -129,7 +132,7 @@ export function renderFlowchartHtml(raw: string): string {
   return htmlParts.join("");
 }
 
-const FLOWCHART_FENCE_RE = /```(?:flowchart|pathway|algorithm)\s*\n([\s\S]*?)```/gi;
+const FLOWCHART_FENCE_RE = /```(flowchart|pathway|algorithm|diagram|mermaid)\s*\n([\s\S]*?)```/gi;
 
 /** Splits a question stem into paragraph/rich blocks while keeping fenced blocks and markdown tables intact. */
 export function splitStemBlocks(stem: string): string[] {
@@ -173,11 +176,11 @@ export function splitStemBlocks(stem: string): string[] {
   return blocks;
 }
 
-/** True when a stem block contains a Markdown table or fenced flowchart/pathway block that needs <Markdown />. */
+/** True when a stem block contains a Markdown table or fenced diagram/flowchart/pathway block that needs <Markdown />. */
 export function isRichStemBlock(block: string): boolean {
   const s = (block ?? "").trim();
   if (!s) return false;
-  if (/^```(?:flowchart|pathway|algorithm)\b/i.test(s)) return true;
+  if (/^```(?:flowchart|pathway|algorithm|diagram|mermaid)\b/i.test(s)) return true;
   const lines = s.split("\n").map((l) => l.trim()).filter(Boolean);
   // Standard GFM table: header row with pipes + separator row like | --- | --- |
   const hasSep = lines.some((l) => /^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$/.test(l));
@@ -192,8 +195,14 @@ export function hasRichMarkdown(text: string): boolean {
 
 export function renderMarkdown(md: string): string {
   const placeholders: string[] = [];
-  const pre = (md ?? "").replace(FLOWCHART_FENCE_RE, (_m, body: string) => {
-    const rendered = renderFlowchartHtml(body);
+  const pre = (md ?? "").replace(FLOWCHART_FENCE_RE, (_m, lang: string, body: string) => {
+    const force2d = /^(?:diagram|mermaid)$/i.test(lang) || isRich2dDiagram(body);
+    let rendered = "";
+    if (force2d) {
+      const svg = renderDiagram2dSvg(body);
+      if (svg) rendered = `<div class="fc-diagram-wrap" role="region" aria-label="Biological pathway diagram">${svg}</div>`;
+    }
+    if (!rendered) rendered = renderFlowchartHtml(body);
     if (!rendered) return "";
     const token = `@@FCBLOCK${placeholders.length}@@`;
     placeholders.push(rendered);
@@ -211,7 +220,10 @@ export function renderMarkdown(md: string): string {
   }
 
   if (typeof DOMPurify?.sanitize === "function") {
-    return DOMPurify.sanitize(html);
+    return DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true, svg: true },
+      ADD_ATTR: ["viewBox", "text-anchor", "stroke-dasharray", "stroke-linecap", "stroke-width", "rx", "ry", "role", "aria-label"],
+    });
   }
   return html;
 }

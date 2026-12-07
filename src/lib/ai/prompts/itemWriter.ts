@@ -137,7 +137,12 @@ export const GRAPH_SPEC_GUIDE = `Optional visual exhibit ("figureSpec"): ONLY in
 - {"kind":"bar_chart","caption":"Experimental assay","yLabel":"...","groups":[{"category":"Wild-type","values":[{"series":"Control","value":20,"sem":3},{"series":"Treated","value":90,"sem":8}]}]}
 - {"kind":"pedigree","caption":"Family pedigree","preset":"autosomal_dominant|autosomal_recessive|x_linked_recessive|x_linked_dominant|mitochondrial"}
 - {"kind":"acid_base","caption":"Acid-base nomogram","points":[{"label":"A","ph":7.22,"hco3":12},{"label":"B","ph":7.56,"hco3":19}]}
-- {"kind":"wiggers","caption":"Cardiac cycle tracing","markers":[{"timeSec":0.14,"label":"A"},{"timeSec":0.42,"label":"B"}]}`;
+- {"kind":"wiggers","caption":"Cardiac cycle tracing","markers":[{"timeSec":0.14,"label":"A"},{"timeSec":0.42,"label":"B"}]}
+- {"kind":"membrane_transport","caption":"Epithelial membrane transport","lumenLabel":"Tubular Lumen","cellLabel":"TAL Cell","bloodLabel":"Interstitium","transporters":[{"side":"apical","name":"NKCC2","blindedLabel":"A","solutes":[{"label":"Na⁺","dir":"in"},{"label":"K⁺","dir":"in"},{"label":"2Cl⁻","dir":"in"}],"inhibitedBy":"Loop diuretic"},{"side":"basolateral","name":"Na⁺/K⁺-ATPase","atp":true,"solutes":[{"label":"3Na⁺","dir":"out"},{"label":"2K⁺","dir":"in"}]}]}
+- {"kind":"metabolic_cycle","caption":"Biochemical pathway cycle","centerLabel":"Urea Cycle","steps":[{"metabolite":"Ornithine","enzyme":"OTC","entry":"Carbamoyl-P"},{"metabolite":"Citrulline","entry":"Aspartate"},{"metabolite":"Argininosuccinate","exit":"Fumarate"},{"metabolite":"Arginine","enzyme":"Arginase","exit":"Urea"}]}
+- {"kind":"feedback_axis","caption":"Endocrine feedback axis","tiers":[{"organ":"Hypothalamus","hormone":"TRH","status":"high"},{"organ":"Anterior Pituitary","hormone":"TSH","status":"high"},{"organ":"Thyroid Gland","hormone":"Free T4","status":"low"}],"feedbackLabel":"Negative feedback (−)"}
+
+In explanation.walkthrough: when a multi-organ biochemical pathway, metabolic cycle, signaling cascade, or clinical algorithm helps learning, include a clean 2D fenced \`\`\`diagram block using @compartment groups, labeled arrows (A -->|enzyme| B), reversible arrows (<->), and inhibition (-|).`;
 
 export const ITEM_WRITER_SYSTEM = `${examRules("step1")}
 

@@ -9,6 +9,7 @@ import type { GraphSpec } from "@/lib/media/graphTypes";
 import {
   cacheOnlineImageToReservoir,
   ONLINE_CATEGORIES,
+  searchNihBioArtImages,
   searchOpenIImages,
   searchWikimediaImages,
   type OnlineImageHit,
@@ -105,15 +106,21 @@ export function MediaPickerModal({
     setSearching(true);
     setOnlineErr(null);
     try {
-      const [wm, oi] = await Promise.all([
-        searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
-          setOnlineErr((e as Error).message);
-          return [] as OnlineImageHit[];
-        }),
+      const [ba, wm, oi] = await Promise.all([
+        onlineCat === "all" || onlineCat === "bioart"
+          ? searchNihBioArtImages(onlineQ).catch(() => [] as OnlineImageHit[])
+          : Promise.resolve([] as OnlineImageHit[]),
+        onlineCat === "bioart"
+          ? Promise.resolve([] as OnlineImageHit[])
+          : searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
+              setOnlineErr((e as Error).message);
+              return [] as OnlineImageHit[];
+            }),
         searchOpenIImages(onlineQ, onlineCat),
       ]);
-      setOnlineHits([...wm, ...oi.hits]);
-      if (!wm.length && !oi.hits.length) {
+      const combined = [...ba, ...wm, ...oi.hits];
+      setOnlineHits(combined);
+      if (!combined.length) {
         setOnlineErr(oi.error ?? "No free medical images found for that query. Try broader medical terms.");
       }
     } finally {

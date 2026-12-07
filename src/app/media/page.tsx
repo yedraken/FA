@@ -14,6 +14,7 @@ import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import {
   cacheOnlineImageToReservoir,
   ONLINE_CATEGORIES,
+  searchNihBioArtImages,
   searchOpenIImages,
   searchWikimediaImages,
   type OnlineImageHit,
@@ -358,14 +359,19 @@ export default function MediaStudioPage() {
     setSearching(true);
     setOnlineErr(null);
     try {
-      const [wm, oi] = await Promise.all([
-        searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
-          setOnlineErr((e as Error).message);
-          return [] as OnlineImageHit[];
-        }),
+      const [ba, wm, oi] = await Promise.all([
+        onlineCat === "all" || onlineCat === "bioart"
+          ? searchNihBioArtImages(onlineQ).catch(() => [] as OnlineImageHit[])
+          : Promise.resolve([] as OnlineImageHit[]),
+        onlineCat === "bioart"
+          ? Promise.resolve([] as OnlineImageHit[])
+          : searchWikimediaImages(onlineQ, onlineCat).catch((e) => {
+              setOnlineErr((e as Error).message);
+              return [] as OnlineImageHit[];
+            }),
         searchOpenIImages(onlineQ, onlineCat),
       ]);
-      const combined = [...wm, ...oi.hits];
+      const combined = [...ba, ...wm, ...oi.hits];
       setOnlineHits(combined);
       if (!combined.length) {
         setOnlineErr(oi.error ?? "No matching open-access medical images found. Try another keyword.");

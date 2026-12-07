@@ -130,7 +130,7 @@ test("Fix with AI supports tables_flowcharts focus mode", () => {
     "tables_flowcharts",
   );
   assert.match(p, /PRIORITY FOCUS/);
-  assert.match(p, /```flowchart/);
+  assert.match(p, /```diagram/);
 });
 
 test("Flashcard decks default cleanly and export deck:: tags in Anki TSV", () => {

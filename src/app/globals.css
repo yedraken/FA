@@ -203,7 +203,20 @@ mark.hl {
   font-size: 0.9em;
 }
 
-/* ---------- Clinical pathway flowcharts (```flowchart) ---------- */
+/* ---------- Clinical & biological pathway diagrams (```diagram / ```flowchart) ---------- */
+.md .fc-diagram-wrap {
+  margin: 0.65em 0 1em;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+  border-radius: 10px;
+}
+.md .fc-svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
 .md .fc-flow {
   display: flex;
   flex-direction: column;

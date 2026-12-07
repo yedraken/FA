@@ -15,10 +15,10 @@ const { resolveAppFile } = require("../electron/resolveAppFile.cjs") as {
   resolveAppFile: (outDir: string, urlPath: string) => { filePath: string | null; status: number; mime: string };
 };
 
-test("GRAPH_PRESETS cover all 19 graph kinds and render clean, NaN-free SVG", () => {
+test("GRAPH_PRESETS cover all 22 graph kinds and render clean, NaN-free SVG", () => {
   const kinds = new Set(GRAPH_PRESETS.map((p) => p.spec.kind));
-  assert.equal(GRAPH_KINDS.length, 19);
-  assert.equal(kinds.size, 19);
+  assert.equal(GRAPH_KINDS.length, 22);
+  assert.equal(kinds.size, 22);
   for (const gk of GRAPH_KINDS) {
     assert.ok(kinds.has(gk), `Missing preset for graph kind ${gk}`);
   }

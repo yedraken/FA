@@ -1210,7 +1210,7 @@ export default function ImportPage() {
       );
       const pages = loaded.filter((p): p is { label: string; dataUrl: string } => !!p);
       const problems = validateDraft(d);
-      const r = await fixQuestionWithAi(d, problems, pages, undefined, focus);
+      const r = await fixQuestionWithAi({ ...d, hasVisualExhibit: d.figures.length > 0 }, problems, pages, undefined, focus);
       const latest = getImportState().drafts.find((x) => x.key === d.key);
       if (!latest) return;
       setUndoFix((u) => ({ ...u, [d.key]: latest }));
@@ -1856,7 +1856,28 @@ export default function ImportPage() {
                 </div>
                 {showOrig && (
                   <div className="mt-3 min-w-0 lg:sticky lg:top-2 lg:mt-0 lg:self-start">
-                    <OriginalPages refs={originalsFor(d)} />
+                    <OriginalPages
+                      refs={originalsFor(d)}
+                      onAttachCrop={(crop) => {
+                        patch(d.key, (x) => ({
+                          ...x,
+                          figures: [
+                            ...x.figures,
+                            {
+                              id: uid("fig"),
+                              sourceIndex: -1,
+                              bbox: crop.bbox,
+                              caption: crop.placement === "explanation" ? `Explanation diagram (${crop.label})` : `Figure (${crop.label})`,
+                              dataUrl: crop.dataUrl,
+                              width: crop.width,
+                              height: crop.height,
+                              placement: crop.placement,
+                              placementSure: true,
+                            },
+                          ],
+                        }));
+                      }}
+                    />
                   </div>
                 )}
               </article>

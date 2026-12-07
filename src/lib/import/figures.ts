@@ -130,3 +130,146 @@ export function thumbsNearlyIdentical(a: { srcW: number; srcH: number; data: Uin
   for (let i = 0; i < a.data.length; i++) sum += Math.abs(a.data[i] - b.data[i]);
   return sum / a.data.length < 1.0;
 }
+
+/**
+ * Pure pixel-based detector for UWorld/QBank "Exhibit Display" modals and central diagram regions.
+ * Scans an RGBA image buffer (typically downscaled to ~320px wide) to locate the inner light canvas
+ * inside a blue/dark modal frame, then trims excess blank white margin around the actual biological artwork.
+ */
+export function findExhibitBoxFromPixels(rgba: Uint8ClampedArray, w: number, h: number): BBox | null {
+  if (w < 24 || h < 24 || rgba.length < w * h * 4) return null;
+
+  const isBlueChrome = (x: number, y: number): boolean => {
+    const i = (y * w + x) * 4;
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    return b > 105 && b - r > 32 && b - g > 14;
+  };
+  const isNearWhite = (x: number, y: number): boolean => {
+    const i = (y * w + x) * 4;
+    return rgba[i] > 236 && rgba[i + 1] > 236 && rgba[i + 2] > 236;
+  };
+
+  // Pass 1: Detect horizontal blue chrome bars (UWorld top bar, Exhibit Display title bar, bottom bar)
+  const rowBlueFrac = new Float32Array(h);
+  for (let y = 0; y < h; y++) {
+    let cnt = 0;
+    for (let x = 0; x < w; x++) if (isBlueChrome(x, y)) cnt++;
+    rowBlueFrac[y] = cnt / w;
+  }
+
+  // Find inner modal top (lowest blue bar in top 35% of image) and bottom (highest blue bar in bottom 35%)
+  let modalTop = 0;
+  let foundTopModalBar = false;
+  const topLimit = Math.floor(h * 0.35);
+  for (let y = 0; y < topLimit; y++) {
+    if (rowBlueFrac[y] >= 0.35) {
+      modalTop = y + 1;
+      foundTopModalBar = true;
+    }
+  }
+  let modalBottom = h - 1;
+  let foundBotModalBar = false;
+  const botStart = Math.floor(h * 0.65);
+  for (let y = h - 1; y >= botStart; y--) {
+    if (rowBlueFrac[y] >= 0.35) {
+      modalBottom = y - 1;
+      foundBotModalBar = true;
+    }
+  }
+
+  // Find inner modal left/right bounds inside [modalTop, modalBottom]
+  let modalLeft = 0;
+  let modalRight = w - 1;
+  if (foundTopModalBar && foundBotModalBar && modalBottom - modalTop > h * 0.25) {
+    const midY0 = Math.floor(modalTop + (modalBottom - modalTop) * 0.15);
+    const midY1 = Math.floor(modalTop + (modalBottom - modalTop) * 0.85);
+    const spanY = Math.max(1, midY1 - midY0);
+    const colBlueFrac = new Float32Array(w);
+    for (let x = 0; x < w; x++) {
+      let cnt = 0;
+      for (let y = midY0; y < midY1; y++) if (isBlueChrome(x, y)) cnt++;
+      colBlueFrac[x] = cnt / spanY;
+    }
+    const leftLimit = Math.floor(w * 0.3);
+    for (let x = 0; x < leftLimit; x++) {
+      if (colBlueFrac[x] >= 0.25) modalLeft = x + 1;
+    }
+    const rightStart = Math.floor(w * 0.7);
+    for (let x = w - 1; x >= rightStart; x--) {
+      if (colBlueFrac[x] >= 0.25) modalRight = x - 1;
+    }
+    // Trim a tiny inset (2% height at bottom for Exhibit zoom toolbar, 1% sides)
+    const insetX = Math.max(2, Math.round((modalRight - modalLeft) * 0.015));
+    const insetTop = Math.max(2, Math.round((modalBottom - modalTop) * 0.02));
+    const insetBot = Math.max(3, Math.round((modalBottom - modalTop) * 0.075));
+    modalLeft = Math.min(w - 2, modalLeft + insetX);
+    modalRight = Math.max(modalLeft + 10, modalRight - insetX);
+    modalTop = Math.min(h - 2, modalTop + insetTop);
+    modalBottom = Math.max(modalTop + 10, modalBottom - insetBot);
+  } else {
+    // Pass 2: General PDF page — ignore top/bottom 5% headers/footers and scan for non-white content
+    modalTop = Math.floor(h * 0.05);
+    modalBottom = Math.floor(h * 0.95);
+    modalLeft = Math.floor(w * 0.04);
+    modalRight = Math.floor(w * 0.96);
+  }
+
+  // Tight-trim empty white space around the actual diagram artwork inside [modalLeft..modalRight, modalTop..modalBottom]
+  let minX = modalRight;
+  let maxX = modalLeft;
+  let minY = modalBottom;
+  let maxY = modalTop;
+  let inkPixels = 0;
+  for (let y = modalTop; y <= modalBottom; y++) {
+    for (let x = modalLeft; x <= modalRight; x++) {
+      if (!isNearWhite(x, y) && !isBlueChrome(x, y)) {
+        inkPixels++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (inkPixels < 25 || maxX <= minX || maxY <= minY) {
+    // Fall back to the modal bounds themselves if modal bars were found
+    if (foundTopModalBar && foundBotModalBar) {
+      return clampBox([modalLeft / w, modalTop / h, modalRight / w, modalBottom / h]);
+    }
+    return null;
+  }
+
+  // Add a crisp 2.5% breathing margin around the artwork
+  const padX = Math.max(4, Math.round(w * 0.025));
+  const padY = Math.max(4, Math.round(h * 0.025));
+  const bx0 = Math.max(modalLeft, minX - padX) / w;
+  const by0 = Math.max(modalTop, minY - padY) / h;
+  const bx1 = Math.min(modalRight, maxX + padX) / w;
+  const by1 = Math.min(modalBottom, maxY + padY) / h;
+
+  if (bx1 - bx0 < 0.08 || by1 - by0 < 0.08) return null;
+  return clampBox([bx0, by0, bx1, by1]);
+}
+
+/** Browser helper: detects the best bounding box for an Exhibit Display modal or diagram on a rendered page. */
+export async function detectExhibitModalBox(dataUrl: string): Promise<BBox | null> {
+  try {
+    const img = await loadImage(dataUrl);
+    const scale = Math.min(1, 360 / Math.max(1, img.naturalWidth));
+    const w = Math.max(32, Math.round(img.naturalWidth * scale));
+    const h = Math.max(32, Math.round(img.naturalHeight * scale));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const rgba = ctx.getImageData(0, 0, w, h).data;
+    return findExhibitBoxFromPixels(rgba, w, h);
+  } catch {
+    return null;
+  }
+}

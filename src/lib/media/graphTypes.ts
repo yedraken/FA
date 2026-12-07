@@ -19,7 +19,10 @@ export type GraphKind =
   | "lung_compliance"
   | "spirogram"
   | "jvp_waveform"
-  | "pk_curve";
+  | "pk_curve"
+  | "membrane_transport"
+  | "metabolic_cycle"
+  | "feedback_axis";
 
 export interface GraphBase {
   kind: GraphKind;
@@ -357,6 +360,52 @@ export interface PkCurveSpec extends GraphBase {
   labelCurves?: string[];
 }
 
+export interface MembraneTransporter {
+  side: "apical" | "basolateral";
+  name: string;
+  solutes: { label: string; dir: "in" | "out" }[];
+  atp?: boolean;
+  inhibitedBy?: string;
+  blindedLabel?: string; // e.g. "A", "B" for unlabelled stem mode
+}
+
+export interface MembraneTransportSpec extends GraphBase {
+  kind: "membrane_transport";
+  lumenLabel?: string;
+  cellLabel?: string;
+  bloodLabel?: string;
+  transporters: MembraneTransporter[];
+  note?: string;
+}
+
+export interface MetabolicCycleStep {
+  metabolite: string;
+  enzyme?: string;
+  entry?: string;
+  exit?: string;
+  defect?: string;
+  blindedLabel?: string;
+}
+
+export interface MetabolicCycleSpec extends GraphBase {
+  kind: "metabolic_cycle";
+  centerLabel?: string;
+  steps: MetabolicCycleStep[];
+}
+
+export interface FeedbackTier {
+  organ: string;
+  hormone?: string;
+  status?: "high" | "low" | "normal";
+}
+
+export interface FeedbackAxisSpec extends GraphBase {
+  kind: "feedback_axis";
+  tiers: FeedbackTier[];
+  feedbackLabel?: string;
+  defectNote?: string;
+}
+
 export type GraphSpec =
   | XyCurvesSpec
   | PvLoopSpec
@@ -376,4 +425,7 @@ export type GraphSpec =
   | LungComplianceSpec
   | SpirogramSpec
   | JvpWaveformSpec
-  | PkCurveSpec;
+  | PkCurveSpec
+  | MembraneTransportSpec
+  | MetabolicCycleSpec
+  | FeedbackAxisSpec;

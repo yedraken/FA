@@ -240,7 +240,7 @@ export type MediaKind =
   | "diagram"
   | "other";
 
-export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "openi" | "generated_graph";
+export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "openi" | "bioart" | "generated_graph";
 
 export interface MediaItem {
   id: string;

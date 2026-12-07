@@ -271,11 +271,26 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const [sbarB, setSbarB] = useState("");
   const [sbarA, setSbarA] = useState("");
   const [sbarR, setSbarR] = useState("");
-  // Granular bedside ROS system drawer
+  // Granular bedside ROS system drawer + optional scratchpad toggle
   const [activeRosGroup, setActiveRosGroup] = useState<string>("general");
+  const [scratchpadOpen, setScratchpadOpen] = useState<boolean>(false);
   const logRef = useRef<HTMLDivElement>(null);
+  const actionBarRef = useRef<HTMLDivElement>(null);
   const truth = enc.truth!;
   const done = enc.status === "done";
+
+  const jumpToTab = (next: Tab) => {
+    setTab(next);
+    setText("");
+    actionBarRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  const askCount = useMemo(() => enc.turns.filter((t) => t.kind === "ask").length, [enc.turns]);
+  const examCount = useMemo(() => enc.turns.filter((t) => t.kind === "examine").length, [enc.turns]);
+  const treatCount = useMemo(
+    () => enc.turns.filter((t) => t.kind === "treat" || t.kind === "escalate" || t.kind === "medrec").length + (enc.medRec?.length ?? 0),
+    [enc.turns, enc.medRec],
+  );
 
   const liveVitals = enc.revealedVitals ?? truth.vitals;
   const liveNews2 = useMemo(() => (liveVitals ? computeNews2(liveVitals) : null), [liveVitals]);
@@ -604,6 +619,61 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
         </button>
       </div>
 
+      {/* Interactive Clinical Workflow Strip: makes History, Exam, Ordering Tests, Treating, and Commit immediately obvious */}
+      {!done && (
+        <nav className={`${card} flex flex-wrap items-center gap-1.5 px-3 py-2 text-xs`} aria-label="Encounter workflow steps">
+          <span className="mr-1 font-semibold uppercase tracking-wide text-app-muted">Workup:</span>
+          {(
+            [
+              { id: "ask" as Tab, label: "1. 💬 History", count: askCount },
+              { id: "examine" as Tab, label: "2. 🩺 Examine", count: examCount },
+              { id: "order" as Tab, label: "3. 🧪 Order Tests", count: enc.orders.length, alert: pending.length + unreadExhibits.length },
+              { id: "treat" as Tab, label: "4. 💉 Treat & Meds", count: treatCount },
+              { id: "commit" as Tab, label: "5. ✅ Commit & Debrief", count: 0 },
+            ]
+          ).map((step) => {
+            const activeStep = tab === step.id;
+            return (
+              <button
+                key={step.id}
+                type="button"
+                onClick={() => jumpToTab(step.id)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-medium transition ${
+                  activeStep
+                    ? "border-app-accent bg-app-accent text-white"
+                    : step.count > 0
+                      ? "border-app-good/40 bg-app-good-soft/60 text-app-text hover:border-app-accent"
+                      : "border-app-border bg-app-bg text-app-text hover:border-app-accent hover:text-app-accent"
+                }`}
+              >
+                <span>{step.label}</span>
+                {step.count > 0 && (
+                  <span className={`rounded-full px-1.5 text-[10px] font-bold ${activeStep ? "bg-white/20 text-white" : "bg-app-surface text-app-good"}`}>
+                    {step.count}
+                  </span>
+                )}
+                {step.alert ? (
+                  <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white" title="Pending tests or unread bedside exhibits">
+                    {step.alert}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+          {pending.length > 0 && nextEvent != null && (
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={() => void wait(nextEvent)}
+              className="ml-auto rounded-full bg-amber-500 px-2.5 py-1 font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
+              title="Advance the ward clock to receive pending lab/imaging results"
+            >
+              ⏱ Get pending results ({fmtDuration(nextEvent)})
+            </button>
+          )}
+        </nav>
+      )}
+
       <div className="grid gap-3 lg:grid-cols-[1fr_1.4fr_1fr] [&>*]:min-w-0">
         {/* Chart */}
         <section className={`${card} space-y-3 p-4 text-sm`} aria-label="Chart">
@@ -675,8 +745,24 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           </div>
 
           <div>
-            <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Results &amp; Bedside Exhibits</div>
-            {results.length === 0 && unreadExhibits.length === 0 && pending.length === 0 && <p className="text-app-muted">Nothing ordered yet.</p>}
+            <div className="mb-1 flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wide text-app-muted">
+              <span>Results &amp; Bedside Exhibits</span>
+              {!done && (
+                <button type="button" onClick={() => jumpToTab("order")} className="text-[11px] font-semibold normal-case text-app-accent hover:underline">
+                  + Order test
+                </button>
+              )}
+            </div>
+            {results.length === 0 && unreadExhibits.length === 0 && pending.length === 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs text-app-muted">Nothing ordered yet.</p>
+                {!done && (
+                  <button type="button" className={`${btn.secondary} text-xs`} onClick={() => jumpToTab("order")}>
+                    🧪 Order labs / ECG / imaging →
+                  </button>
+                )}
+              </div>
+            )}
             <ul className="space-y-2">
               {/* Unread bedside exhibits awaiting formal report (Feature 2) */}
               {unreadExhibits.map((o) => (
@@ -757,12 +843,41 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 </li>
               ))}
             </ul>
+            {!done && pending.length > 0 && nextEvent != null && (
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => void wait(nextEvent)}
+                className="mt-2 w-full rounded-md bg-amber-500 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
+              >
+                ⏱ Fast-forward {fmtDuration(nextEvent)} to receive results
+              </button>
+            )}
           </div>
         </section>
 
         {/* Transcript + actions */}
         <section className={`${card} flex min-h-[520px] flex-col`} aria-label="Encounter">
           <div ref={logRef} className="thin-scroll max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-4 text-sm">
+            {enc.turns.length === 0 && !done && (
+              <div className="rounded-lg border border-app-accent/30 bg-app-accent-soft/40 p-3 text-xs space-y-2">
+                <div className="font-semibold text-app-text">🩺 You&apos;re the on-call doctor — work up this patient step by step</div>
+                <p className="text-app-muted">
+                  Use the tabs below (or the Workup bar above) to <strong>Ask</strong> focused history, <strong>Examine</strong> systems, <strong>Order</strong> labs/ECG/imaging, <strong>Treat &amp; reconcile home meds</strong>, advance the <strong>Clock</strong> for results, and <strong>Commit &amp; debrief</strong> when ready.
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void aiTurn("ask", ASK_CHIPS[0])}>
+                    💬 Ask what brought them in
+                  </button>
+                  <button type="button" className={btn.secondary} onClick={() => jumpToTab("examine")}>
+                    🩺 Examine patient
+                  </button>
+                  <button type="button" className={btn.primary} onClick={() => jumpToTab("order")}>
+                    🧪 Order labs / ECG / CXR
+                  </button>
+                </div>
+              </div>
+            )}
             {enc.turns.map((t) => (
               <div key={t.id} className={t.kind === "system" ? "rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2" : "group"}>
                 {t.kind !== "system" && (
@@ -806,7 +921,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           </div>
 
           {!done && (
-            <div className="border-t border-app-border p-3">
+            <div ref={actionBarRef} className="border-t border-app-border p-3">
               <div className="mb-2 flex flex-wrap gap-1" role="tablist">
                 {(
                   [
@@ -1269,26 +1384,65 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
             </>
           ) : (
             <>
-              <div>
-                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Working problem representation</div>
-                <textarea className={`${input} min-h-20`} value={commit.problemRepresentation} onChange={(e) => setCommit({ ...commit, problemRepresentation: e.target.value })} placeholder="Update it as you learn more…" />
+              <div className="space-y-2">
+                <div className="text-xs font-bold uppercase tracking-wide text-app-muted">Quick clinical actions</div>
+                <p className="text-xs text-app-muted">
+                  Work up the patient in the center panel — order tests, examine systems, and treat before committing your diagnosis.
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("examine")}>
+                    🩺 Examine ({examCount})
+                  </button>
+                  <button type="button" className={`${btn.primary} justify-center text-xs`} onClick={() => jumpToTab("order")}>
+                    🧪 Order Tests ({enc.orders.length})
+                  </button>
+                  <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("treat")}>
+                    💉 Treat / Meds ({treatCount})
+                  </button>
+                  <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("commit")}>
+                    ✅ Commit &amp; Debrief
+                  </button>
+                </div>
               </div>
-              <div>
-                <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">Working differential</div>
-                <textarea
-                  className={`${input} min-h-24`}
-                  value={likelyText}
-                  onChange={(e) => {
-                    setLikelyText(e.target.value);
-                    setCommit((c) => ({ ...c, likely: toList(e.target.value) }));
-                  }}
-                  placeholder="One per line — most likely first"
-                />
+
+              <div className="rounded-lg border border-app-border/80 bg-app-bg/40 p-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setScratchpadOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 text-left text-xs font-semibold text-app-text hover:text-app-accent"
+                >
+                  <span>📝 Optional working scratchpad</span>
+                  <span className="text-[11px] font-normal text-app-muted">{scratchpadOpen ? "Hide ▴" : "Open ▾"}</span>
+                </button>
+                <p className="text-[11px] text-app-muted">
+                  Not required before testing — jot rough ideas anytime and they auto-fill your final <strong>Commit &amp; Debrief</strong>.
+                </p>
+                {scratchpadOpen && (
+                  <div className="space-y-2 pt-1">
+                    <div>
+                      <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-app-muted">Problem representation (optional)</div>
+                      <textarea className={`${input} min-h-16 text-xs`} value={commit.problemRepresentation} onChange={(e) => setCommit({ ...commit, problemRepresentation: e.target.value })} placeholder="1-line summary (age/sex + tempo + key syndrome)…" />
+                    </div>
+                    <div>
+                      <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-app-muted">Working differential (optional)</div>
+                      <textarea
+                        className={`${input} min-h-20 text-xs`}
+                        value={likelyText}
+                        onChange={(e) => {
+                          setLikelyText(e.target.value);
+                          setCommit((c) => ({ ...c, likely: toList(e.target.value) }));
+                        }}
+                        placeholder="One per line — most likely first"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
+
               {atlas && (
                 <div>
                   <button type="button" className="text-xs font-semibold text-app-accent underline" onClick={() => setShowAtlas((v) => !v)}>
-                    {showAtlas ? "Hide" : "Open"} your DDx for “{atlas.presentingProblem}”
+                    {showAtlas ? "Hide" : "Open"} your DDx reference for “{atlas.presentingProblem}”
                   </button>
                   {showAtlas && (
                     <div className="mt-2 max-h-[50vh] overflow-y-auto rounded-md border border-app-border p-2">

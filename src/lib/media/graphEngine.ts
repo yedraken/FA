@@ -49,6 +49,9 @@ export const GRAPH_KINDS: readonly GraphKind[] = [
   "spirogram",
   "jvp_waveform",
   "pk_curve",
+  "membrane_transport",
+  "metabolic_cycle",
+  "feedback_axis",
 ];
 
 export function escXml(s: unknown): string {

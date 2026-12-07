@@ -7,12 +7,18 @@ import type {
   ActionPotentialSpec,
   AutonomicDrugPresetId,
   AutonomicTracingSpec,
+  FeedbackAxisSpec,
+  FeedbackTier,
   GraphKind,
   GraphSpec,
   JvpPatternId,
   JvpWaveformSpec,
   LungComplianceCurveId,
   LungComplianceSpec,
+  MembraneTransporter,
+  MembraneTransportSpec,
+  MetabolicCycleSpec,
+  MetabolicCycleStep,
   NephronSoluteId,
   NephronTfpSpec,
   PkCurveSpec,
@@ -787,6 +793,234 @@ export function renderPkCurve(spec: PkCurveSpec): string {
   return wrapSvg(w, h, parts.join(""), spec.title);
 }
 
+// ---------- 8. Epithelial / Cell Membrane Transport ----------
+
+function renderMembraneTransport(spec: MembraneTransportSpec): string {
+  const w = 680;
+  const h = 390;
+  const parts: string[] = [];
+
+  const lumenLabel = spec.lumenLabel || "Apical Lumen";
+  const cellLabel = spec.cellLabel || "Epithelial Cell";
+  const bloodLabel = spec.bloodLabel || "Interstitium / Blood";
+
+  // 3 compartments: Lumen (left), Cell (center with bilayer walls), Blood (right)
+  parts.push(`<rect x="18" y="48" width="166" height="296" rx="10" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1.4"/>`);
+  parts.push(`<rect x="196" y="48" width="288" height="296" rx="12" fill="#fefce8" stroke="#eab308" stroke-width="2.6"/>`);
+  parts.push(`<rect x="496" y="48" width="166" height="296" rx="10" fill="#ffe4e6" stroke="#fda4af" stroke-width="1.4"/>`);
+
+  // Subtle lipid bilayer double-lines on apical (x=196) & basolateral (x=484) borders
+  parts.push(`<line x1="201" y1="54" x2="201" y2="338" stroke="#ca8a04" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.55"/>`);
+  parts.push(`<line x1="479" y1="54" x2="479" y2="338" stroke="#ca8a04" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.55"/>`);
+
+  parts.push(`<text x="101" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#0369a1">${escXml(lumenLabel)}</text>`);
+  parts.push(`<text x="340" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#854d0e">${escXml(cellLabel)}</text>`);
+  parts.push(`<text x="579" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#be123c">${escXml(bloodLabel)}</text>`);
+
+  const apical = (spec.transporters || []).filter((t) => t.side !== "basolateral").slice(0, 3);
+  const baso = (spec.transporters || []).filter((t) => t.side === "basolateral").slice(0, 3);
+
+  const drawChannel = (t: MembraneTransporter, idx: number, total: number, isBaso: boolean) => {
+    const cx = isBaso ? 484 : 196;
+    const span = 232;
+    const cy = 96 + ((idx + 0.5) * span) / Math.max(1, total);
+    const label = t.blindedLabel ? `Transporter ${t.blindedLabel}` : t.name;
+
+    // Channel protein oval sitting across the lipid bilayer
+    parts.push(`<ellipse cx="${cx}" cy="${cy.toFixed(1)}" rx="30" ry="20" fill="${t.atp ? "#ede9fe" : "#ffffff"}" stroke="${t.atp ? "#7c3aed" : "#0284c7"}" stroke-width="2.2"/>`);
+    parts.push(`<text x="${cx}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">${escXml(label.slice(0, 14))}</text>`);
+    if (t.atp) {
+      parts.push(`<rect x="${cx - 16}" y="${(cy + 16).toFixed(1)}" width="32" height="14" rx="7" fill="#7c3aed"/>`);
+      parts.push(`<text x="${cx}" y="${(cy + 26).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">ATP</text>`);
+    }
+
+    // Draw solute flux arrows crossing the membrane
+    const solutes = (t.solutes || []).slice(0, 3);
+    solutes.forEach((sol, si) => {
+      const oy = cy + (si - (solutes.length - 1) / 2) * 18;
+      // "in" = into cell: apical goes left->right, basolateral goes right->left
+      const leftToRight = isBaso ? sol.dir === "out" : sol.dir === "in";
+      const xStart = leftToRight ? cx - 72 : cx + 72;
+      const xEnd = leftToRight ? cx + 72 : cx - 72;
+      const col = sol.dir === "in" ? "#0369a1" : "#b45309";
+      parts.push(`<line x1="${xStart}" y1="${oy.toFixed(1)}" x2="${xEnd}" y2="${oy.toFixed(1)}" stroke="${col}" stroke-width="2" opacity="0.85"/>`);
+      const tipDir = leftToRight ? 1 : -1;
+      parts.push(`<polygon points="${xEnd},${oy.toFixed(1)} ${xEnd - tipDir * 7},${(oy - 4).toFixed(1)} ${xEnd - tipDir * 7},${(oy + 4).toFixed(1)}" fill="${col}"/>`);
+      const lblX = leftToRight ? xStart - 4 : xStart + 4;
+      const anchor = leftToRight ? "end" : "start";
+      parts.push(`<text x="${lblX}" y="${(oy + 4).toFixed(1)}" text-anchor="${anchor}" font-size="10.5" font-weight="600" fill="#0f172a">${escXml(sol.label)}</text>`);
+    });
+
+    // Optional drug / genetic inhibition T-bar
+    if (t.inhibitedBy) {
+      const ix = isBaso ? cx + 36 : cx - 36;
+      const iy = cy - 34;
+      parts.push(`<line x1="${ix}" y1="${iy.toFixed(1)}" x2="${cx}" y2="${(cy - 21).toFixed(1)}" stroke="#dc2626" stroke-width="2"/>`);
+      parts.push(`<line x1="${cx - 7}" y1="${(cy - 21).toFixed(1)}" x2="${cx + 7}" y2="${(cy - 21).toFixed(1)}" stroke="#dc2626" stroke-width="2.5"/>`);
+      parts.push(`<text x="${ix}" y="${(iy - 3).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#dc2626">⊖ ${escXml(t.inhibitedBy.slice(0, 22))}</text>`);
+    }
+  };
+
+  apical.forEach((t, i) => drawChannel(t, i, apical.length, false));
+  baso.forEach((t, i) => drawChannel(t, i, baso.length, true));
+
+  if (spec.note) {
+    parts.push(`<text x="${w / 2}" y="${h - 14}" text-anchor="middle" font-size="11" fill="#475569">${escXml(spec.note)}</text>`);
+  }
+
+  return wrapSvg(w, h, parts.join(""), spec.title || spec.caption);
+}
+
+// ---------- 9. Circular Metabolic / Organ Cycle Wheel ----------
+
+function renderMetabolicCycle(spec: MetabolicCycleSpec): string {
+  const w = 680;
+  const h = 420;
+  const cx = w / 2;
+  const cy = 222;
+  const R = 122;
+  const steps = (spec.steps || []).slice(0, 8);
+  if (steps.length < 3) return wrapSvg(w, h, `<text x="${cx}" y="${cy}" text-anchor="middle" font-size="12" fill="#475569">Need at least 3 cycle steps</text>`, spec.title);
+
+  const parts: string[] = [];
+
+  // Subtle cycle ring guide + center hub title
+  parts.push(`<circle cx="${cx}" cy="${cy}" r="${R}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>`);
+  if (spec.centerLabel) {
+    parts.push(`<circle cx="${cx}" cy="${cy}" r="48" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>`);
+    parts.push(`<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#164e63">${escXml(spec.centerLabel.slice(0, 18))}</text>`);
+  }
+
+  const pts = steps.map((_, i) => {
+    const a = -Math.PI / 2 + (i * 2 * Math.PI) / steps.length;
+    return { a, x: cx + R * Math.cos(a), y: cy + R * Math.sin(a) };
+  });
+
+  // Draw clockwise arcs between consecutive metabolites
+  for (let i = 0; i < steps.length; i++) {
+    const cur = steps[i];
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % steps.length];
+    const midA = p1.a + Math.PI / steps.length;
+    const ctrlR = R + 22;
+    const ctrlX = cx + ctrlR * Math.cos(midA);
+    const ctrlY = cy + ctrlR * Math.sin(midA);
+    const col = cur.defect ? "#dc2626" : "#0284c7";
+    parts.push(
+      `<path d="M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}" fill="none" stroke="${col}" stroke-width="2.2" ${cur.defect ? 'stroke-dasharray="4 3"' : ""}/>`,
+    );
+
+    // Midpoint label for enzyme or defect
+    const mx = 0.25 * p1.x + 0.5 * ctrlX + 0.25 * p2.x;
+    const my = 0.25 * p1.y + 0.5 * ctrlY + 0.25 * p2.y;
+    // Arrowhead at ~65% along arc
+    const tangAngle = Math.atan2(p2.y - ctrlY, p2.x - ctrlX);
+    parts.push(
+      `<polygon points="${(mx + 4 * Math.cos(tangAngle)).toFixed(1)},${(my + 4 * Math.sin(tangAngle)).toFixed(1)} ${(mx - 6 * Math.cos(tangAngle) + 4 * Math.sin(tangAngle)).toFixed(1)},${(my - 6 * Math.sin(tangAngle) - 4 * Math.cos(tangAngle)).toFixed(1)} ${(mx - 6 * Math.cos(tangAngle) - 4 * Math.sin(tangAngle)).toFixed(1)},${(my - 6 * Math.sin(tangAngle) + 4 * Math.cos(tangAngle)).toFixed(1)}" fill="${col}"/>`,
+    );
+
+    if (cur.defect) {
+      parts.push(`<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="9" fill="#dc2626"/>`);
+      parts.push(`<text x="${mx.toFixed(1)}" y="${(my + 3.5).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">✕</text>`);
+      const dx = cx + (R + 58) * Math.cos(midA);
+      const dy = cy + (R + 52) * Math.sin(midA);
+      parts.push(`<text x="${dx.toFixed(1)}" y="${dy.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#b91c1c">${escXml(cur.defect.slice(0, 26))}</text>`);
+    } else if (cur.enzyme) {
+      const ex = cx + (R + 48) * Math.cos(midA);
+      const ey = cy + (R + 42) * Math.sin(midA);
+      parts.push(`<text x="${ex.toFixed(1)}" y="${ey.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#475569">${escXml(cur.enzyme.slice(0, 22))}</text>`);
+    }
+  }
+
+  // Draw metabolite nodes & entry/exit side-branches
+  steps.forEach((st, i) => {
+    const p = pts[i];
+    const lbl = st.blindedLabel ? `Metabolite ${st.blindedLabel}` : st.metabolite;
+    const bw = Math.max(88, Math.min(148, lbl.length * 6.8 + 20));
+    const bh = 28;
+    parts.push(`<rect x="${(p.x - bw / 2).toFixed(1)}" y="${(p.y - bh / 2).toFixed(1)}" width="${bw}" height="${bh}" rx="14" fill="#ffffff" stroke="${st.defect ? "#e11d48" : "#334155"}" stroke-width="1.8"/>`);
+    parts.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">${escXml(lbl.slice(0, 20))}</text>`);
+
+    if (st.entry) {
+      const ix = cx + (R + 72) * Math.cos(p.a - 0.14);
+      const iy = cy + (R + 62) * Math.sin(p.a - 0.14);
+      parts.push(`<text x="${ix.toFixed(1)}" y="${iy.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#047857">+ ${escXml(st.entry.slice(0, 18))}</text>`);
+    }
+    if (st.exit) {
+      const ox = cx + (R + 72) * Math.cos(p.a + 0.14);
+      const oy = cy + (R + 62) * Math.sin(p.a + 0.14);
+      parts.push(`<text x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#b45309">→ ${escXml(st.exit.slice(0, 18))}</text>`);
+    }
+  });
+
+  return wrapSvg(w, h, parts.join(""), spec.title || spec.caption);
+}
+
+// ---------- 10. Endocrine / Homeostatic Multi-Tier Feedback Axis ----------
+
+function renderFeedbackAxis(spec: FeedbackAxisSpec): string {
+  const w = 640;
+  const tiers = (spec.tiers || []).slice(0, 4);
+  const h = Math.max(300, 95 + tiers.length * 78);
+  const parts: string[] = [];
+  const boxW = 240;
+  const boxH = 44;
+  const bx = 135;
+
+  const statusBadge = (st?: "high" | "low" | "normal") =>
+    st === "high" ? { txt: "↑ HIGH", fill: "#fee2e2", col: "#b91c1c" } : st === "low" ? { txt: "↓ LOW", fill: "#dbeafe", col: "#1d4ed8" } : null;
+
+  const centers: { x: number; y: number }[] = [];
+  tiers.forEach((tier, i) => {
+    const y = 56 + i * 76;
+    centers.push({ x: bx + boxW / 2, y: y + boxH / 2 });
+    const bg = i === 0 ? "#f5f3ff" : i === tiers.length - 1 ? "#ecfdf5" : "#eff6ff";
+    const stroke = i === 0 ? "#8b5cf6" : i === tiers.length - 1 ? "#10b981" : "#3b82f6";
+    parts.push(`<rect x="${bx}" y="${y}" width="${boxW}" height="${boxH}" rx="10" fill="${bg}" stroke="${stroke}" stroke-width="2"/>`);
+    parts.push(`<text x="${bx + boxW / 2}" y="${y + (tier.hormone ? 19 : 26)}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${escXml(tier.organ)}</text>`);
+    if (tier.hormone) {
+      parts.push(`<text x="${bx + boxW / 2}" y="${y + 35}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">${escXml(tier.hormone)}</text>`);
+    }
+    const badge = statusBadge(tier.status);
+    if (badge) {
+      parts.push(`<rect x="${bx - 76}" y="${y + 11}" width="64" height="22" rx="11" fill="${badge.fill}"/>`);
+      parts.push(`<text x="${bx - 44}" y="${y + 26}" text-anchor="middle" font-size="10" font-weight="700" fill="${badge.col}">${badge.txt}</text>`);
+    }
+    if (i < tiers.length - 1) {
+      const ay1 = y + boxH;
+      const ay2 = y + 76;
+      parts.push(`<line x1="${bx + boxW / 2}" y1="${ay1}" x2="${bx + boxW / 2}" y2="${ay2 - 6}" stroke="#059669" stroke-width="2.2"/>`);
+      parts.push(`<polygon points="${bx + boxW / 2},${ay2} ${bx + boxW / 2 - 5},${ay2 - 9} ${bx + boxW / 2 + 5},${ay2 - 9}" fill="#059669"/>`);
+      parts.push(`<text x="${bx + boxW / 2 + 12}" y="${(ay1 + ay2) / 2 + 4}" font-size="11" font-weight="700" fill="#059669">+</text>`);
+    }
+  });
+
+  // Negative feedback loop curving up the right side from bottom tier back to tier 0 & tier 1
+  if (centers.length >= 2) {
+    const bot = centers[centers.length - 1];
+    const top = centers[0];
+    const loopX = bx + boxW + 105;
+    parts.push(
+      `<path d="M ${bx + boxW} ${bot.y} C ${loopX} ${bot.y}, ${loopX} ${top.y}, ${bx + boxW + 6} ${top.y}" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-dasharray="6 4"/>`,
+    );
+    // T-bar negative feedback head on top tier
+    parts.push(`<line x1="${bx + boxW + 6}" y1="${top.y - 7}" x2="${bx + boxW + 6}" y2="${top.y + 7}" stroke="#dc2626" stroke-width="2.8"/>`);
+    if (centers.length >= 3) {
+      const mid = centers[1];
+      parts.push(`<line x1="${loopX - 24}" y1="${mid.y}" x2="${bx + boxW + 6}" y2="${mid.y}" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="5 3"/>`);
+      parts.push(`<line x1="${bx + boxW + 6}" y1="${mid.y - 6}" x2="${bx + boxW + 6}" y2="${mid.y + 6}" stroke="#dc2626" stroke-width="2.5"/>`);
+    }
+    const fbLabel = spec.feedbackLabel || "Negative feedback (−)";
+    parts.push(`<text x="${loopX + 10}" y="${(top.y + bot.y) / 2}" font-size="10.5" font-weight="700" fill="#dc2626">${escXml(fbLabel.slice(0, 24))}</text>`);
+  }
+
+  if (spec.defectNote) {
+    parts.push(`<text x="${w / 2}" y="${h - 14}" text-anchor="middle" font-size="11" font-weight="600" fill="#b91c1c">${escXml(spec.defectNote)}</text>`);
+  }
+
+  return wrapSvg(w, h, parts.join(""), spec.title || spec.caption);
+}
+
 // ---------- Normalization for Extended Graph Kinds ----------
 
 export function renderExtraGraphSvg(spec: GraphSpec): string | null {
@@ -805,6 +1039,12 @@ export function renderExtraGraphSvg(spec: GraphSpec): string | null {
       return renderJvpWaveform(spec);
     case "pk_curve":
       return renderPkCurve(spec);
+    case "membrane_transport":
+      return renderMembraneTransport(spec);
+    case "metabolic_cycle":
+      return renderMetabolicCycle(spec);
+    case "feedback_axis":
+      return renderFeedbackAxis(spec);
     default:
       return null;
   }
@@ -950,6 +1190,84 @@ export function normalizeExtraGraphSpec(
       caption,
       pattern,
       labelCurves,
+    };
+  }
+
+  if (kind === "membrane_transport") {
+    const rawList = Array.isArray(o.transporters) ? o.transporters : [];
+    const transporters: MembraneTransporter[] = rawList
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+      .slice(0, 6)
+      .map((t) => ({
+        side: t.side === "basolateral" ? "basolateral" : "apical",
+        name: String(t.name ?? "Channel").slice(0, 24),
+        solutes: Array.isArray(t.solutes)
+          ? t.solutes
+              .filter((s): s is Record<string, unknown> => !!s && typeof s === "object")
+              .slice(0, 3)
+              .map((s) => ({
+                label: String(s.label ?? "Solute").slice(0, 18),
+                dir: s.dir === "out" ? "out" : "in",
+              }))
+          : [{ label: "Na⁺", dir: "in" }],
+        atp: t.atp === true,
+        inhibitedBy: typeof t.inhibitedBy === "string" && t.inhibitedBy.trim() ? t.inhibitedBy.trim().slice(0, 28) : undefined,
+        blindedLabel: typeof t.blindedLabel === "string" && t.blindedLabel.trim() ? t.blindedLabel.trim().slice(0, 4) : undefined,
+      }));
+    if (!transporters.length) return null;
+    return {
+      kind,
+      title,
+      caption,
+      lumenLabel: typeof o.lumenLabel === "string" ? o.lumenLabel.slice(0, 28) : undefined,
+      cellLabel: typeof o.cellLabel === "string" ? o.cellLabel.slice(0, 28) : undefined,
+      bloodLabel: typeof o.bloodLabel === "string" ? o.bloodLabel.slice(0, 28) : undefined,
+      transporters,
+      note: typeof o.note === "string" ? o.note.slice(0, 90) : undefined,
+    };
+  }
+
+  if (kind === "metabolic_cycle") {
+    const rawSteps = Array.isArray(o.steps) ? o.steps : [];
+    const steps: MetabolicCycleStep[] = rawSteps
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+      .slice(0, 8)
+      .map((s) => ({
+        metabolite: String(s.metabolite ?? "Intermediate").slice(0, 24),
+        enzyme: typeof s.enzyme === "string" && s.enzyme.trim() ? s.enzyme.trim().slice(0, 28) : undefined,
+        entry: typeof s.entry === "string" && s.entry.trim() ? s.entry.trim().slice(0, 24) : undefined,
+        exit: typeof s.exit === "string" && s.exit.trim() ? s.exit.trim().slice(0, 24) : undefined,
+        defect: typeof s.defect === "string" && s.defect.trim() ? s.defect.trim().slice(0, 32) : undefined,
+        blindedLabel: typeof s.blindedLabel === "string" && s.blindedLabel.trim() ? s.blindedLabel.trim().slice(0, 4) : undefined,
+      }));
+    if (steps.length < 3) return null;
+    return {
+      kind,
+      title,
+      caption,
+      centerLabel: typeof o.centerLabel === "string" ? o.centerLabel.slice(0, 24) : undefined,
+      steps,
+    };
+  }
+
+  if (kind === "feedback_axis") {
+    const rawTiers = Array.isArray(o.tiers) ? o.tiers : [];
+    const tiers: FeedbackTier[] = rawTiers
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+      .slice(0, 4)
+      .map((t) => ({
+        organ: String(t.organ ?? "Gland").slice(0, 32),
+        hormone: typeof t.hormone === "string" && t.hormone.trim() ? t.hormone.trim().slice(0, 32) : undefined,
+        status: t.status === "high" || t.status === "low" || t.status === "normal" ? t.status : undefined,
+      }));
+    if (tiers.length < 2) return null;
+    return {
+      kind,
+      title,
+      caption,
+      tiers,
+      feedbackLabel: typeof o.feedbackLabel === "string" ? o.feedbackLabel.slice(0, 30) : undefined,
+      defectNote: typeof o.defectNote === "string" ? o.defectNote.slice(0, 80) : undefined,
     };
   }
 
