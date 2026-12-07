@@ -116,6 +116,40 @@ export function tutorReply(q: Question, state: TutorStudentState, messages: Chat
   });
 }
 
+export function pdfPageTutorReply(
+  ctx: {
+    docName: string;
+    page: number;
+    printedPage?: number;
+    chapterTitle?: string;
+    pageText: string;
+    pageImage?: ImagePart;
+  },
+  messages: ChatMessage[],
+  signal?: AbortSignal,
+): Promise<string> {
+  const system = [
+    "You are an expert medical educator and Socratic tutor helping a medical student deeply understand a specific textbook/reference PDF page BEFORE they generate practice questions on it.",
+    "STYLE: Clear, concise, high-yield Markdown. Explain underlying physiology/mechanisms first, connect to clinical presentations, highlight classic mimics & exam traps, and end with 1 quick active-recall check question when the student asks to be quizzed.",
+    `SOURCE CONTEXT: "${ctx.docName}" · PDF p.${ctx.page}${ctx.printedPage && ctx.printedPage !== ctx.page ? ` (printed p.${ctx.printedPage})` : ""}${ctx.chapterTitle ? ` · Section: ${ctx.chapterTitle}` : ""}`,
+    ctx.pageText.trim()
+      ? `PAGE TEXT:\n${ctx.pageText.slice(0, 12000)}`
+      : "PAGE TEXT: (Sparse or diagram-only page — rely on the attached page snapshot if provided, plus medical knowledge of the section topic.)",
+  ].join("\n\n");
+
+  return callText(tutorAiConfig(), {
+    system,
+    prompt: "",
+    messages,
+    images: ctx.pageImage ? [ctx.pageImage] : undefined,
+    maxTokens: 3072,
+    thinkingBudget: 512,
+    reasoningEffort: "low",
+    timeoutMs: 90_000,
+    signal,
+  });
+}
+
 export async function extractInsights(q: Question, messages: ChatMessage[]): Promise<{ title: string; text: string }[]> {
   const transcript = messages.map((m) => `${m.role === "user" ? "Student" : "Tutor"}: ${m.content}`).join("\n\n");
   const out = await callJson<{ insights?: { title?: string; text?: string }[] }>(tutorAiConfig(), {

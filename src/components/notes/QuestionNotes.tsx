@@ -6,7 +6,7 @@ import { Markdown } from "@/components/ui/Markdown";
 import { NOTES_CHANGED_EVENT, createNote, deleteNote, notesForQuestion, updateNote } from "@/lib/notes";
 import type { Note, Question } from "@/lib/types";
 
-const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor", insight: "Insight", ward: "Ward" };
+const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor", insight: "Insight", ward: "Ward", pdf: "PDF note" };
 
 /** Per-question notes: write your own, see saved tutor insights, star, and make flashcards. */
 export function QuestionNotes({ q }: { q: Question }) {

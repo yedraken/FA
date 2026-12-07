@@ -188,22 +188,28 @@ export function MultiPdfTopicGatherer({
                 {g.hits.map((h) => {
                   const active = isSelected(g.docId, h.page);
                   const needsVision = h.quality !== "good";
+                  const tooltip = `${h.sectionTitle ? `[${h.sectionTitle}] ` : ""}${h.snippet.before}${h.snippet.match}${h.snippet.after}`;
                   return (
                     <button
                       key={`${g.docId}:${h.page}`}
                       type="button"
                       onClick={() => togglePage(g, h.page, h.quality)}
-                      title={`${h.snippet.before}${h.snippet.match}${h.snippet.after}`}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                      title={tooltip}
+                      className={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
                         active
                           ? "border-app-accent bg-app-accent-soft font-semibold text-app-accent"
                           : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
                       }`}
                     >
                       <span>{active ? "☑" : "☐"}</span>
-                      <span>p.{h.printedPage}</span>
+                      <span className="shrink-0">p.{h.printedPage}</span>
+                      {h.sectionTitle && (
+                        <span className="max-w-[160px] truncate text-[11px] font-normal opacity-80">
+                          · {h.sectionTitle}
+                        </span>
+                      )}
                       {needsVision && (
-                        <span className="rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
                           table/fig
                         </span>
                       )}

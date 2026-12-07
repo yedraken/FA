@@ -5,13 +5,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PdfDropzone } from "@/components/pdf/PdfDropzone";
 import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
+import { PdfStudyDrawer } from "@/components/pdf/PdfStudyDrawer";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { deletePdfDoc, listPdfDocs } from "@/lib/db/qbankDb";
+import { NOTES_CHANGED_EVENT, notesForPdfDoc } from "@/lib/notes";
 import { getPdfDoc, indexPdf, loadPageTexts, parseQuery, printedPage, reindexPdf, searchPageTexts, setPageOffset, stashSelection, type SearchHit } from "@/lib/pdf/pdfLibrary";
+import { ensurePdfOutline, findSectionForPage, searchPdfOutline } from "@/lib/pdf/pdfOutline";
 import { closePdf, formatPageList, openPdf } from "@/lib/pdf/pdfProcessor";
 import { DEFAULT_XBERG_CONFIG, getXbergStatus, loadXbergConfig, saveXbergConfig, type XbergConfig, type XbergStatus } from "@/lib/pdf/xbergClient";
-import type { PdfDoc, PdfPageText } from "@/lib/types";
+import type { PdfDoc, PdfOutlineNode, PdfPageText } from "@/lib/types";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { canReadPagesWithAi, confirmPageText, readPageWithAi, restoreOriginalPageText, savePageTextEdit } from "@/lib/pdf/aiPageReader";
 
@@ -24,6 +27,11 @@ export default function PdfLibraryPage() {
   const [docId, setDocId] = useState<string | null>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [pages, setPages] = useState<PdfPageText[]>([]);
+  const [outline, setOutline] = useState<PdfOutlineNode[]>([]);
+  const [sideTab, setSideTab] = useState<"outline" | "search">("outline");
+  const [outlineFilter, setOutlineFilter] = useState("");
+  const [docNoteCounts, setDocNoteCounts] = useState<Map<number, number>>(new Map());
+  const [studyDrawer, setStudyDrawer] = useState<"notes" | "tutor" | null>(null);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
@@ -95,6 +103,7 @@ export default function PdfLibraryPage() {
     let alive = true;
     setPdf(null);
     setPages([]);
+    setOutline([]);
     setSelected([]);
     if (!docId) return;
     void (async () => {
@@ -105,21 +114,61 @@ export default function PdfLibraryPage() {
       if (!alive) return;
       setPdf(p);
       setPages(texts);
+      const nodes = await ensurePdfOutline(full, p, texts).catch(() => full.outline ?? []);
+      if (!alive) return;
+      setOutline(nodes);
+      setSideTab(nodes.length > 0 ? "outline" : "search");
     })();
     return () => {
       alive = false;
     };
   }, [docId]);
 
+  const refreshDocNotes = useCallback(async () => {
+    if (!docId) {
+      setDocNoteCounts(new Map());
+      return;
+    }
+    const list = await notesForPdfDoc(docId);
+    const counts = new Map<number, number>();
+    for (const n of list) {
+      const pg = n.sourceRef?.pdfPage;
+      if (pg) counts.set(pg, (counts.get(pg) ?? 0) + 1);
+    }
+    setDocNoteCounts(counts);
+  }, [docId]);
+
+  useEffect(() => {
+    void refreshDocNotes();
+    window.addEventListener(NOTES_CHANGED_EVENT, refreshDocNotes);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refreshDocNotes);
+  }, [refreshDocNotes]);
+
   useEffect(() => {
     const el = viewerRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setViewerW(Math.max(320, Math.min(980, el.clientWidth - 2))));
+    const ro = new ResizeObserver(() => setViewerW(Math.max(300, Math.min(980, el.clientWidth - 2))));
     ro.observe(el);
     return () => ro.disconnect();
   }, [pdf]);
 
   const hits: SearchHit[] = useMemo(() => (submitted ? searchPageTexts(pages, submitted) : []), [pages, submitted]);
+  const outlineSearchHits = useMemo(
+    () => (submitted ? searchPdfOutline(outline, submitted) : []),
+    [outline, submitted],
+  );
+  const filteredOutline = useMemo(
+    () => (outlineFilter.trim() ? searchPdfOutline(outline, outlineFilter) : outline),
+    [outline, outlineFilter],
+  );
+  const activeSection = useMemo(() => findSectionForPage(outline, page), [outline, page]);
+  const totalDocNotes = useMemo(() => {
+    let sum = 0;
+    for (const v of docNoteCounts.values()) sum += v;
+    return sum;
+  }, [docNoteCounts]);
+  const currentPageNoteCount = docNoteCounts.get(page) ?? 0;
+
   const terms = useMemo(() => parseQuery(submitted), [submitted]);
   const pageRec = pages.find((p) => p.page === page);
   const pageText = pageRec?.text ?? "";
@@ -183,6 +232,21 @@ export default function PdfLibraryPage() {
 
   const toggleSel = (p: number) => setSelected((s) => (s.includes(p) ? s.filter((x) => x !== p) : [...s, p].sort((a, b) => a - b)));
 
+  const selectRange = (startPage: number, endPage: number) => {
+    const cappedEnd = Math.min(endPage, startPage + 24);
+    const range: number[] = [];
+    for (let p = startPage; p <= cappedEnd; p++) range.push(p);
+    setSelected((s) => [...new Set([...s, ...range])].sort((a, b) => a - b));
+  };
+
+  const countNotesInRange = (startPage: number, endPage: number) => {
+    let n = 0;
+    for (const [pg, count] of docNoteCounts.entries()) {
+      if (pg >= startPage && pg <= endPage) n += count;
+    }
+    return n;
+  };
+
   const resumeIndex = async () => {
     if (!docId) return;
     const full = await getPdfDoc(docId);
@@ -191,7 +255,13 @@ export default function PdfLibraryPage() {
     await indexPdf(full, (done, t) => setIndexing({ done, total: t }));
     setIndexing(null);
     await refresh();
-    setPages(await loadPageTexts(docId));
+    const texts = await loadPageTexts(docId);
+    setPages(texts);
+    const updatedFull = await getPdfDoc(docId);
+    if (updatedFull && pdf) {
+      const nodes = await ensurePdfOutline({ ...updatedFull, outline: updatedFull.outline?.some((n) => n.source === "bookmark") ? updatedFull.outline : undefined }, pdf, texts).catch(() => []);
+      setOutline(nodes);
+    }
   };
 
   const runXbergReindex = async () => {
@@ -212,7 +282,13 @@ export default function PdfLibraryPage() {
         },
       });
       await refresh();
-      setPages(await loadPageTexts(docId));
+      const texts = await loadPageTexts(docId);
+      setPages(texts);
+      const updatedFull = await getPdfDoc(docId);
+      if (updatedFull && pdf) {
+        const nodes = await ensurePdfOutline({ ...updatedFull, outline: updatedFull.outline?.some((n) => n.source === "bookmark") ? updatedFull.outline : undefined }, pdf, texts).catch(() => []);
+        setOutline(nodes);
+      }
       setXbergNotice(
         `Re-indexed all ${full.pageCount} page(s) using ${engineUsed}${elapsedMs != null ? ` in ${elapsedMs} ms` : ""}.`,
       );
@@ -237,8 +313,8 @@ export default function PdfLibraryPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">PDF library</h1>
-          <p className="mt-1 text-sm text-app-muted">Add whole books once (First Aid, White Coat Companion, Mehlman PDFs…). Every page is indexed locally so you can search it, read it, and send pages to the question generator.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">PDF study workspace</h1>
+          <p className="mt-1 text-sm text-app-muted">Browse chapters &amp; topics, understand pages with the Socratic Tutor, take page-linked notes &amp; flashcards, and send sections straight to the question generator.</p>
         </div>
         {docs.length > 1 && (
           <select
@@ -390,7 +466,7 @@ export default function PdfLibraryPage() {
             <span className="flex-1" />
             <details className="relative">
               <summary className={`${btn.ghost} cursor-pointer list-none`}>Add another PDF</summary>
-              <div className="absolute right-0 z-20 mt-2 w-96 rounded-xl border border-app-border bg-app-surface p-3 shadow-xl">
+              <div className="absolute right-0 z-20 mt-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-app-border bg-app-surface p-3 shadow-xl">
                 <PdfDropzone
                   compact
                   listenPaste={false}
@@ -494,6 +570,7 @@ export default function PdfLibraryPage() {
                 onClick={() => {
                   setQuery(originHint);
                   setSubmitted(originHint);
+                  setSideTab("search");
                 }}
               >
                 Search in PDF
@@ -505,63 +582,234 @@ export default function PdfLibraryPage() {
           )}
 
           <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
-            {/* Search + selection */}
-            <div className="space-y-4">
-              <form
-                className={`${card} p-4`}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setSubmitted(query);
-                }}
-              >
-                <label className="mb-1 block text-sm font-medium">Search all pages</label>
-                <div className="flex gap-2">
-                  <input className={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder='e.g. avidin   or   "branchial pouch"' />
-                  <button className={btn.primary} type="submit">
-                    Search
+            {/* Chapters/Topics + Search + Selection */}
+            <div className="min-w-0 space-y-4">
+              <div className={`${card} p-4`}>
+                {/* 2-tab sidebar switcher */}
+                <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-app-bg p-1 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setSideTab("outline")}
+                    className={`rounded-md px-2.5 py-1.5 transition ${
+                      sideTab === "outline" ? "bg-app-surface text-app-text shadow-sm" : "text-app-muted hover:text-app-text"
+                    }`}
+                  >
+                    📑 Chapters ({outline.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSideTab("search")}
+                    className={`rounded-md px-2.5 py-1.5 transition ${
+                      sideTab === "search" ? "bg-app-surface text-app-text shadow-sm" : "text-app-muted hover:text-app-text"
+                    }`}
+                  >
+                    🔍 Search{submitted ? ` (${hits.length})` : ""}
                   </button>
                 </div>
-                {submitted && (
-                  <p className="mt-2 text-xs text-app-muted">
-                    {hits.length} page(s) contain {terms.map((t) => `“${t}”`).join(" + ")}
-                  </p>
-                )}
-                {hits.length > 0 && (
-                  <div className="mt-2 flex gap-2">
-                    <button type="button" className={btn.ghost} onClick={() => setSelected((s) => [...new Set([...s, ...hits.map((h) => h.page)])].sort((a, b) => a - b))}>
-                      Select all hits
-                    </button>
+
+                {sideTab === "outline" ? (
+                  <div>
+                    <input
+                      className={`${input} text-xs`}
+                      value={outlineFilter}
+                      onChange={(e) => setOutlineFilter(e.target.value)}
+                      placeholder="Filter chapters, subchapters & topics…"
+                    />
+                    {outline.length === 0 ? (
+                      <p className="mt-3 text-xs leading-relaxed text-app-muted">
+                        No chapter bookmarks or headings detected yet.
+                        {doc.indexedPages < doc.pageCount ? " Click “Finish indexing” above to auto-detect headings, or switch to Search." : " Use the Search tab to jump to any keyword."}
+                      </p>
+                    ) : filteredOutline.length === 0 ? (
+                      <div className="mt-3 space-y-2 text-xs text-app-muted">
+                        <p>No chapter titles matched &ldquo;{outlineFilter}&rdquo;.</p>
+                        <button
+                          type="button"
+                          className={`${btn.secondary} py-1 text-xs`}
+                          onClick={() => {
+                            setQuery(outlineFilter);
+                            setSubmitted(outlineFilter);
+                            setSideTab("search");
+                          }}
+                        >
+                          Search full text for &ldquo;{outlineFilter}&rdquo; →
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="mt-2 flex items-center justify-between text-[11px] text-app-muted">
+                          <span>
+                            {filteredOutline.length} section{filteredOutline.length === 1 ? "" : "s"}
+                            {outline[0]?.source === "inferred" ? " · auto-detected" : " · PDF TOC"}
+                          </span>
+                          {outlineFilter && (
+                            <button type="button" className="text-app-accent hover:underline" onClick={() => setOutlineFilter("")}>
+                              Clear filter
+                            </button>
+                          )}
+                        </div>
+                        <ul className="thin-scroll mt-2 max-h-[46vh] space-y-0.5 overflow-y-auto pr-0.5">
+                          {filteredOutline.map((node) => {
+                            const isActive =
+                              activeSection.subchapter?.id === node.id ||
+                              (!activeSection.subchapter && activeSection.chapter?.id === node.id);
+                            const spanPages = node.endPage - node.startPage + 1;
+                            const sectionNotes = countNotesInRange(node.startPage, node.endPage);
+                            const indent = node.level === 3 ? "pl-6" : node.level === 2 ? "pl-3" : "pl-1.5";
+                            const startPrinted = printedPage(node.startPage, offset);
+                            const endPrinted = printedPage(node.endPage, offset);
+                            const pageRangeLabel =
+                              node.startPage === node.endPage
+                                ? `p.${startPrinted}`
+                                : `pp.${startPrinted}–${endPrinted}`;
+                            return (
+                              <li
+                                key={node.id}
+                                className={`group flex items-center gap-1 rounded-lg py-1 pr-1.5 text-xs transition ${indent} ${
+                                  isActive ? "bg-app-accent-soft text-app-accent" : "hover:bg-app-bg"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => goto(node.startPage)}
+                                  className="min-w-0 flex-1 text-left"
+                                  title={`${node.title} (PDF pp. ${node.startPage}–${node.endPage})`}
+                                >
+                                  <div className={`truncate ${node.level === 1 ? "font-semibold" : node.level === 2 ? "font-medium" : "text-app-muted"}`}>
+                                    {node.title}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-[10px] text-app-muted">
+                                    <span>{pageRangeLabel}</span>
+                                    {sectionNotes > 0 && (
+                                      <span className="rounded bg-app-bg px-1 font-medium text-app-text">
+                                        📝 {sectionNotes}
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => selectRange(node.startPage, node.endPage)}
+                                  title={
+                                    spanPages > 25
+                                      ? `Select first 25 pages of "${node.title}" (pp. ${node.startPage}–${node.startPage + 24}) for question generation`
+                                      : `Select all ${spanPages} page(s) of "${node.title}" for question generation`
+                                  }
+                                  className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-80 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
+                                >
+                                  + {Math.min(spanPages, 25)}p
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </>
+                    )}
                   </div>
-                )}
-                <ul className="thin-scroll mt-2 max-h-[46vh] space-y-1 overflow-y-auto">
-                  {hits.map((h) => (
-                    <li key={h.page}>
-                      <button
-                        type="button"
-                        onClick={() => goto(h.page)}
-                        className={`w-full rounded-lg px-2.5 py-2 text-left text-sm hover:bg-app-bg ${h.page === page ? "bg-app-accent-soft" : ""}`}
-                      >
-                        <div className="mb-0.5 flex items-center gap-2 text-xs font-semibold text-app-muted">
-                          PDF p. {h.page}
-                          {offset ? ` · FA p. ${printedPage(h.page, offset)}` : ""}
-                          <span className="font-normal">· {h.score} match(es)</span>
-                          {selected.includes(h.page) && <span className="text-app-accent">✓ selected</span>}
-                        </div>
-                        <div className="line-clamp-3 text-[13px] leading-snug">
-                          {h.snippet.before}
-                          <mark className="rounded bg-yellow-200 px-0.5">{h.snippet.match}</mark>
-                          {h.snippet.after}
-                        </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setSubmitted(query);
+                    }}
+                  >
+                    <label className="mb-1 block text-xs font-medium text-app-muted">Search chapters &amp; every page</label>
+                    <div className="flex gap-2">
+                      <input className={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder='e.g. avidin   or   "nephrotic"' />
+                      <button className={btn.primary} type="submit">
+                        Search
                       </button>
-                    </li>
-                  ))}
-                </ul>
-              </form>
+                    </div>
+                    {submitted && (
+                      <p className="mt-2 text-xs text-app-muted">
+                        {outlineSearchHits.length > 0 && `${outlineSearchHits.length} topic(s) · `}
+                        {hits.length} page(s) contain {terms.map((t) => `“${t}”`).join(" + ")}
+                      </p>
+                    )}
+
+                    {/* Matching Chapters / Topics strip */}
+                    {outlineSearchHits.length > 0 && (
+                      <div className="mt-2 space-y-1 rounded-lg border border-app-border bg-app-bg/50 p-2">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-app-muted">
+                          📑 Matching chapters &amp; topics
+                        </div>
+                        <div className="space-y-1">
+                          {outlineSearchHits.slice(0, 6).map((node) => {
+                            const span = Math.min(25, node.endPage - node.startPage + 1);
+                            return (
+                              <div key={node.id} className="flex items-center gap-1.5 text-xs">
+                                <button
+                                  type="button"
+                                  onClick={() => goto(node.startPage)}
+                                  className="min-w-0 flex-1 truncate text-left font-medium text-app-accent hover:underline"
+                                >
+                                  {node.title}{" "}
+                                  <span className="font-normal text-app-muted">
+                                    (p.{printedPage(node.startPage, offset)})
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => selectRange(node.startPage, node.endPage)}
+                                  className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted hover:border-app-accent hover:text-app-accent"
+                                >
+                                  + {span}p
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {hits.length > 0 && (
+                      <div className="mt-2 flex gap-2">
+                        <button type="button" className={btn.ghost} onClick={() => setSelected((s) => [...new Set([...s, ...hits.map((h) => h.page)])].sort((a, b) => a - b))}>
+                          Select all hits
+                        </button>
+                      </div>
+                    )}
+                    <ul className="thin-scroll mt-2 max-h-[42vh] space-y-1 overflow-y-auto">
+                      {hits.map((h) => {
+                        const sec = findSectionForPage(outline, h.page);
+                        return (
+                          <li key={h.page}>
+                            <button
+                              type="button"
+                              onClick={() => goto(h.page)}
+                              className={`w-full rounded-lg px-2.5 py-2 text-left text-sm hover:bg-app-bg ${h.page === page ? "bg-app-accent-soft" : ""}`}
+                            >
+                              <div className="mb-0.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-app-muted">
+                                <span>
+                                  PDF p. {h.page}
+                                  {offset ? ` · FA p. ${printedPage(h.page, offset)}` : ""}
+                                </span>
+                                <span className="font-normal">· {h.score} match(es)</span>
+                                {selected.includes(h.page) && <span className="text-app-accent">✓ selected</span>}
+                              </div>
+                              {sec.breadcrumb && (
+                                <div className="mb-0.5 truncate text-[11px] font-medium text-app-accent">
+                                  📑 {sec.breadcrumb}
+                                </div>
+                              )}
+                              <div className="line-clamp-3 text-[13px] leading-snug">
+                                {h.snippet.before}
+                                <mark className="rounded bg-yellow-200 px-0.5">{h.snippet.match}</mark>
+                                {h.snippet.after}
+                              </div>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </form>
+                )}
+              </div>
 
               <div className={`${card} p-4`}>
                 <div className="mb-2 text-sm font-medium">Selected pages ({selected.length})</div>
                 {selected.length === 0 ? (
-                  <p className="text-xs text-app-muted">Tick “Select this page” in the viewer or select search hits, then send them to the generator.</p>
+                  <p className="text-xs text-app-muted">Click <strong>+ Select</strong> on any chapter/topic, tick “Select this page” in the viewer, or select search hits to send to Create.</p>
                 ) : (
                   <>
                     <div className="flex flex-wrap gap-1.5">
@@ -627,7 +875,7 @@ export default function PdfLibraryPage() {
                   ▶
                 </button>
                 <form
-                  className="ml-2 flex items-center gap-1"
+                  className="flex items-center gap-1 sm:ml-2"
                   onSubmit={(e) => {
                     e.preventDefault();
                     const n = Number(jump);
@@ -635,7 +883,7 @@ export default function PdfLibraryPage() {
                     setJump("");
                   }}
                 >
-                  <input className={`${inputBase} w-20 py-1`} inputMode="numeric" placeholder="Go to" value={jump} onChange={(e) => setJump(e.target.value)} />
+                  <input className={`${inputBase} w-16 py-1 sm:w-20`} inputMode="numeric" placeholder="Go to" value={jump} onChange={(e) => setJump(e.target.value)} />
                   {offset !== 0 && (
                     <select className={`${inputBase} w-auto py-1`} value={jumpPrinted ? "fa" : "pdf"} onChange={(e) => setJumpPrinted(e.target.value === "fa")}>
                       <option value="fa">FA page</option>
@@ -644,17 +892,31 @@ export default function PdfLibraryPage() {
                   )}
                 </form>
                 <span className="flex-1" />
-                <label className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className={studyDrawer === "notes" ? btn.primary : btn.secondary}
+                  onClick={() => setStudyDrawer((cur) => (cur === "notes" ? null : "notes"))}
+                >
+                  📝 Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : totalDocNotes > 0 ? ` · ${totalDocNotes}` : ""}
+                </button>
+                <button
+                  type="button"
+                  className={studyDrawer === "tutor" ? btn.primary : btn.secondary}
+                  onClick={() => setStudyDrawer((cur) => (cur === "tutor" ? null : "tutor"))}
+                >
+                  🎓 Socratic Tutor
+                </button>
+                <label className="flex items-center gap-1.5 text-xs sm:text-sm">
                   <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
-                  Select this page
+                  Select
                 </label>
                 <button type="button" className={btn.secondary} onClick={() => sendToCreate([page])}>
-                  Generate from this page
+                  Generate Qs
                 </button>
                 {docId && (
                   <button
                     type="button"
-                    className={btn.secondary}
+                    className={btn.ghost}
                     onClick={() => router.push(`/media/?tab=crop&doc=${encodeURIComponent(docId)}&page=${page}`)}
                   >
                     Crop figure
@@ -665,6 +927,46 @@ export default function PdfLibraryPage() {
                   {pageRec && (pageRec.needsCheck || pageQualityOf(pageRec).quality !== "good") && <span className="ml-1 text-app-amber" title="This page's text needs attention">⚠</span>}
                 </button>
               </div>
+
+              {/* Active Chapter / Subchapter Breadcrumb Bar */}
+              {activeSection.breadcrumb && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-app-border bg-app-surface px-3.5 py-2 text-xs">
+                  <div className="min-w-0 flex-1 truncate font-medium text-app-text">
+                    <span className="mr-1.5 text-app-muted">📑</span>
+                    {activeSection.breadcrumb}
+                  </div>
+                  {(activeSection.subchapter ?? activeSection.chapter) && (() => {
+                    const sec = (activeSection.subchapter ?? activeSection.chapter)!;
+                    const span = Math.min(25, sec.endPage - sec.startPage + 1);
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => selectRange(sec.startPage, sec.endPage)}
+                        className="shrink-0 rounded-lg border border-app-border bg-app-bg px-2 py-0.5 text-[11px] font-medium text-app-accent hover:border-app-accent"
+                      >
+                        + Select section ({span}p)
+                      </button>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Integrated Page Notes & Socratic Page Tutor Drawer */}
+              {studyDrawer && (
+                <PdfStudyDrawer
+                  doc={doc}
+                  pdf={pdf}
+                  page={page}
+                  printedPageNum={printedPage(page, offset)}
+                  chapterTitle={activeSection.breadcrumb}
+                  pageText={pageText}
+                  pageQualityPoor={!pageRec || pageRec.needsCheck === true || pageQualityOf(pageRec).quality !== "good"}
+                  initialTab={studyDrawer}
+                  onJumpToPage={goto}
+                  onClose={() => setStudyDrawer(null)}
+                />
+              )}
+
               {pdf ? (
                 <div className="overflow-x-auto rounded-xl border border-app-border bg-white shadow-sm">
                   <PdfPageCanvas key={`${docId}-${page}-${viewerW}`} pdf={pdf} page={page} width={viewerW} highlight={terms} lazy={false} />

@@ -482,6 +482,18 @@ export interface Source {
 
 // ---------- First Aid PDF library ----------
 
+export interface PdfOutlineNode {
+  id: string;
+  title: string;
+  /** 1 = chapter/section, 2 = subchapter/topic, 3 = subtopic */
+  level: 1 | 2 | 3;
+  /** 1-based PDF page where this section begins */
+  startPage: number;
+  /** 1-based PDF page where this section ends (inclusive) */
+  endPage: number;
+  source: "bookmark" | "inferred";
+}
+
 export interface PdfDoc {
   id: string;
   name: string;
@@ -494,6 +506,8 @@ export interface PdfDoc {
   textEngine?: "xberg" | "pdfjs";
   /** Printed page number = PDF page index + offset (First Aid front matter) */
   pageOffset: number;
+  /** Extracted chapter / subchapter / topic outline (from PDF bookmarks or inferred headings) */
+  outline?: PdfOutlineNode[];
   blob: Blob;
 }
 
@@ -590,11 +604,17 @@ export interface Note {
   id: string;
   title: string;
   text: string; // markdown
-  source: "tutor" | "user" | "insight" | "ward";
+  source: "tutor" | "user" | "insight" | "ward" | "pdf";
   starred: boolean;
   questionId?: string;
   system?: OrganSystem;
-  topic?: string; // First Aid fact title of the source question
+  topic?: string; // First Aid fact title of the source question or PDF topic
+  /** Optional anchor back to a specific PDF page (for notes written while reading a PDF) */
+  sourceRef?: SourceRef;
+  /** Chapter / subchapter breadcrumb when linked to a PDF section */
+  chapterTitle?: string;
+  /** User-defined tags for organizing imported & study notes */
+  tags?: string[];
   createdAt: number;
   updatedAt: number;
   flashcardIds: string[];

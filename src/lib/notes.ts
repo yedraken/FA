@@ -24,9 +24,13 @@ export async function createNote(input: {
   questionId?: string;
   system?: OrganSystem;
   topic?: string;
+  sourceRef?: SourceRef;
+  chapterTitle?: string;
+  tags?: string[];
   starred?: boolean;
 }): Promise<Note> {
   const now = Date.now();
+  const cleanTags = input.tags?.map((t) => t.trim().toLowerCase()).filter(Boolean);
   const note: Note = {
     id: uid("note"),
     title: input.title?.trim() || titleFrom(input.text, input.topic ?? input.q?.sourceFact.title ?? "Note"),
@@ -36,6 +40,9 @@ export async function createNote(input: {
     questionId: input.questionId ?? input.q?.id,
     system: input.system ?? input.q?.system,
     topic: input.topic ?? input.q?.sourceFact.title,
+    ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
+    ...(input.chapterTitle?.trim() ? { chapterTitle: input.chapterTitle.trim() } : {}),
+    ...(cleanTags?.length ? { tags: Array.from(new Set(cleanTags)) } : {}),
     createdAt: now,
     updatedAt: now,
     flashcardIds: [],
@@ -59,6 +66,18 @@ export async function deleteNote(id: string): Promise<void> {
 
 export async function notesForQuestion(questionId: string): Promise<Note[]> {
   return (await getByIndex("notes", "questionId", questionId)).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function notesForPdfDoc(docId: string): Promise<Note[]> {
+  const all = await getAll("notes");
+  return all
+    .filter((n) => n.sourceRef?.docId === docId)
+    .sort((a, b) => (a.sourceRef?.pdfPage ?? 0) - (b.sourceRef?.pdfPage ?? 0) || b.updatedAt - a.updatedAt);
+}
+
+export async function notesForPdfPage(docId: string, pdfPage: number): Promise<Note[]> {
+  const docNotes = await notesForPdfDoc(docId);
+  return docNotes.filter((n) => n.sourceRef?.pdfPage === pdfPage);
 }
 
 export async function allNotes(): Promise<Note[]> {

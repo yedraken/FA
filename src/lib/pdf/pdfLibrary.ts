@@ -33,7 +33,9 @@ export async function importPdf(file: File | Blob, name: string, onProgress?: (d
   const blob = file instanceof Blob ? file : new Blob([file]);
   const pdf = await openPdf(id, blob);
   const pageCount = pdf.numPages;
-  // Only needed for the page count: don't keep the whole file open in pdf.js while Xberg indexes a copy of it
+  const { extractPdfBookmarkOutline } = await import("./pdfOutline");
+  const outline = await extractPdfBookmarkOutline(pdf).catch(() => []);
+  // Only needed for the page count & outline: don't keep the whole file open in pdf.js while Xberg indexes a copy of it
   // (big PDFs were held 3× in memory at once). Indexing reopens it if Xberg isn't available.
   closePdf(id);
   const doc: PdfDoc = {
@@ -44,6 +46,7 @@ export async function importPdf(file: File | Blob, name: string, onProgress?: (d
     addedAt: Date.now(),
     indexedPages: 0,
     pageOffset: 0,
+    ...(outline.length ? { outline } : {}),
     blob,
   };
   await putOne("pdfDocs", doc);
@@ -285,6 +288,8 @@ export async function searchPdf(docId: string, query: string): Promise<SearchHit
 export interface MultiPdfHit extends SearchHit {
   printedPage: number;
   quality: "good" | "check" | "poor";
+  /** Chapter / subchapter breadcrumb containing this page, when indexed */
+  sectionTitle?: string;
 }
 
 export interface MultiPdfSearchGroup {
@@ -305,8 +310,8 @@ export interface MultiPdfSelectionItem {
 }
 
 /**
- * Searches across ALL indexed PDFs in parallel for a medical topic (phrase bonus + term density),
- * returning top matching pages grouped cleanly by book with extraction quality metadata.
+ * Searches across ALL indexed PDFs in parallel for a medical topic (outline chapter/subchapter boost
+ * + phrase bonus + term density), returning top matching pages grouped cleanly by book.
  */
 export async function searchAllPdfs(
   query: string,
@@ -320,25 +325,37 @@ export async function searchAllPdfs(
   const allDocs = (await getAll("pdfDocs")).sort((a, b) => b.addedAt - a.addedAt);
   const docs = opts?.docIds?.length ? allDocs.filter((d) => opts.docIds!.includes(d.id)) : allDocs;
   const phrase = q.toLowerCase();
-  const { pageQualityOf } = await import("./pageQuality");
+  const [{ pageQualityOf }, { findSectionForPage, inferOutlineFromPageTexts }] = await Promise.all([
+    import("./pageQuality"),
+    import("./pdfOutline"),
+  ]);
 
   const groups = await Promise.all(
     docs.map(async (doc): Promise<MultiPdfSearchGroup> => {
       const pages = await loadPageTexts(doc.id);
+      const outline = doc.outline?.length ? doc.outline : inferOutlineFromPageTexts(pages, doc.pageCount);
       const rawHits: MultiPdfHit[] = [];
       for (const p of pages) {
         const lower = p.text.toLowerCase();
-        if (!lower) continue;
-        let score = lower.includes(phrase) ? 12 : 0;
+        const section = findSectionForPage(outline, p.page);
+        const secLower = section.breadcrumb.toLowerCase();
+        if (!lower && !secLower) continue;
+
+        let score = 0;
+        if (secLower.includes(phrase)) score += 18;
+        if (lower.includes(phrase)) score += 12;
+
         let matchedTerms = 0;
         let firstIdx = -1;
         for (const t of terms) {
           let count = 0;
           let i = lower.indexOf(t);
-          if (i >= 0) {
+          const inSec = secLower.includes(t);
+          if (i >= 0 || inSec) {
             matchedTerms++;
-            if (firstIdx < 0) firstIdx = i;
+            if (i >= 0 && firstIdx < 0) firstIdx = i;
           }
+          if (inSec) score += 6;
           while (i >= 0 && count < 40) {
             count++;
             i = lower.indexOf(t, i + t.length);
@@ -357,6 +374,7 @@ export async function searchAllPdfs(
           page: p.page,
           printedPage: printedPage(p.page, doc.pageOffset ?? 0),
           quality: qual,
+          sectionTitle: section.breadcrumb || undefined,
           score,
           snippet: {
             before: (start > 0 ? "…" : "") + p.text.slice(start, hitAt).replace(/\s+/g, " "),

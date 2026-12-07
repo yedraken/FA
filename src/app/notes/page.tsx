@@ -13,8 +13,8 @@ import { NOTES_CHANGED_EVENT, allNotes, createNote, deleteFlashcard, deleteNote,
 import { formatInterval } from "@/lib/srs/fsrs";
 import { FLASHCARD_DECKS, FLASHCARD_TIERS, deckOfFlashcard, type Flashcard, type FlashcardDeck, type FlashcardTier, type Note, type Question, type SrsCard } from "@/lib/types";
 
-type Filter = "all" | "starred" | "user" | "tutor" | "insight" | "ward";
-const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight", ward: "Ward" };
+type Filter = "all" | "starred" | "pdf" | "user" | "tutor" | "insight" | "ward";
+const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight", ward: "Ward", pdf: "PDF note" };
 
 export default function NotesPage() {
   const [tab, setTab] = useState<"notes" | "cards">("notes");
@@ -50,7 +50,7 @@ export default function NotesPage() {
     return notes.filter((n) => {
       if (filter === "starred" && !n.starred) return false;
       if (filter !== "all" && filter !== "starred" && n.source !== filter) return false;
-      if (needle && !`${n.title} ${n.text} ${n.topic ?? ""}`.toLowerCase().includes(needle)) return false;
+      if (needle && !`${n.title} ${n.text} ${n.topic ?? ""} ${n.chapterTitle ?? ""} ${(n.tags ?? []).join(" ")} ${n.sourceRef?.docName ?? ""}`.toLowerCase().includes(needle)) return false;
       return true;
     });
   }, [notes, filter, query]);
@@ -83,7 +83,7 @@ export default function NotesPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Notes & flashcards</h1>
-          <p className="mt-1 text-sm text-app-muted">Your notes, ward debriefs, clinical pearls and extracted insights. Organize flashcards into separate decks — all scheduled by FSRS.</p>
+          <p className="mt-1 text-sm text-app-muted">Your PDF page notes, ward debriefs, clinical pearls and extracted insights. Organize flashcards into separate decks — all scheduled by FSRS.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <GuidelineStyleToggle />
@@ -103,6 +103,7 @@ export default function NotesPage() {
             [
               ["all", "All"],
               ["starred", "★ Starred"],
+              ["pdf", "📚 PDF Notes"],
               ["ward", "🏥 Ward"],
               ["user", "My notes"],
               ["tutor", "Tutor replies"],
@@ -125,7 +126,7 @@ export default function NotesPage() {
             ))}
           </>
         )}
-        <input className={`${inputBase} w-72`} placeholder="Search…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className={`${inputBase} w-full max-w-xs sm:w-72`} placeholder="Search notes, chapters, #tags…" value={query} onChange={(e) => setQuery(e.target.value)} />
         <span className="flex-1" />
         {tab === "cards" && (
           <button className={btn.primary} onClick={() => setMaker({ open: true })}>
@@ -153,20 +154,23 @@ export default function NotesPage() {
           </div>
           {shown.length === 0 ? (
             <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>
-              No notes yet. Use <strong>☆ Save insight</strong> in the tutor, <strong>☆ Save debrief</strong> in the Ward, or <strong>My notes</strong> under any explanation.
+              No notes yet. Take page-linked notes while reading in <strong>PDF Library</strong>, save replies from the <strong>Socratic Tutor</strong>, or use <strong>☆ Save debrief</strong> in the Ward.
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-2">
               {shown.map((n) => {
                 const q = n.questionId ? questions.get(n.questionId) : undefined;
                 return (
-                  <article key={n.id} className={`${card} flex flex-col p-4`}>
-                    <div className="mb-2 flex items-center gap-2 text-xs text-app-muted">
+                  <article key={n.id} className={`${card} flex min-w-0 flex-col p-4`}>
+                    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-app-muted">
                       <button onClick={() => void updateNote(n, { starred: !n.starred })} className={`text-base ${n.starred ? "text-amber-500" : "hover:text-app-text"}`} aria-label={n.starred ? "Unstar" : "Star"}>
                         {n.starred ? "★" : "☆"}
                       </button>
-                      <span className="rounded bg-app-bg px-1.5 py-0.5 font-semibold uppercase tracking-wide">{SOURCE_LABEL[n.source]}</span>
+                      <span className={`rounded px-1.5 py-0.5 font-semibold uppercase tracking-wide ${n.source === "pdf" ? "bg-app-accent-soft text-app-accent" : "bg-app-bg"}`}>
+                        {SOURCE_LABEL[n.source]}
+                      </span>
                       {n.system && <span>{n.system}</span>}
+                      {n.chapterTitle && <span className="max-w-[200px] truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] font-medium text-app-text" title={n.chapterTitle}>📑 {n.chapterTitle}</span>}
                       <span className="flex-1" />
                       <span>{new Date(n.updatedAt).toLocaleDateString()}</span>
                     </div>
@@ -193,6 +197,20 @@ export default function NotesPage() {
                       <>
                         {!(n.source === "user" && n.text.replace(/\s+/g, " ").startsWith(n.title.replace(/…$/, ""))) && <h3 className="mb-1 font-semibold">{n.title}</h3>}
                         <Markdown text={n.text} className="text-sm [&_p:last-child]:mb-0" />
+                        {n.tags && n.tags.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {n.tags.map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => setQuery(tag)}
+                                className="rounded-full bg-app-bg px-2 py-0.5 text-[11px] font-medium text-app-muted hover:text-app-text"
+                              >
+                                #{tag}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </>
                     )}
                     {editing !== n.id && (
@@ -211,7 +229,10 @@ export default function NotesPage() {
                       </div>
                     )}
                     <div className="mt-auto flex flex-wrap items-center gap-1 pt-3 text-sm">
-                      {n.topic && <span className="mr-2 truncate text-xs text-app-muted">Topic: {n.topic}</span>}
+                      {n.sourceRef && (
+                        <SourceAnchorLink sourceRef={n.sourceRef} titleHint={n.chapterTitle || n.topic || n.title} compact />
+                      )}
+                      {n.topic && !n.chapterTitle && <span className="mr-2 truncate text-xs text-app-muted">Topic: {n.topic}</span>}
                       <span className="flex-1" />
                       {(n.topic || n.title) && <ClinicalLinksButton topic={n.topic || n.title} context={n.text.slice(0, 800)} system={n.system} questionId={n.questionId} />}
                       {q && (
