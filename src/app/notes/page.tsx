@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
+import { GuidelineCheckBadge, GuidelineStyleToggle } from "@/components/ui/GuidelineCheckBadge";
 import { Markdown } from "@/components/ui/Markdown";
 import { ClinicalLinksButton } from "@/components/ward/ClinicalLinksButton";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
@@ -84,7 +85,8 @@ export default function NotesPage() {
           <h1 className="text-2xl font-semibold tracking-tight">Notes & flashcards</h1>
           <p className="mt-1 text-sm text-app-muted">Your notes, ward debriefs, clinical pearls and extracted insights. Organize flashcards into separate decks — all scheduled by FSRS.</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <GuidelineStyleToggle />
           <button className={chip(tab === "notes")} onClick={() => setTab("notes")}>
             Notes ({notes.length})
           </button>
@@ -192,6 +194,21 @@ export default function NotesPage() {
                         {!(n.source === "user" && n.text.replace(/\s+/g, " ").startsWith(n.title.replace(/…$/, ""))) && <h3 className="mb-1 font-semibold">{n.title}</h3>}
                         <Markdown text={n.text} className="text-sm [&_p:last-child]:mb-0" />
                       </>
+                    )}
+                    {editing !== n.id && (
+                      <div className="mt-2">
+                        <GuidelineCheckBadge
+                          text={n.text}
+                          title={n.title}
+                          topic={n.topic}
+                          compact
+                          onApplyCorrection={async (corrected) => {
+                            await updateNote(n, { text: corrected });
+                            setMsg("Updated note with guideline-verified pearl.");
+                            setTimeout(() => setMsg(null), 3000);
+                          }}
+                        />
+                      </div>
                     )}
                     <div className="mt-auto flex flex-wrap items-center gap-1 pt-3 text-sm">
                       {n.topic && <span className="mr-2 truncate text-xs text-app-muted">Topic: {n.topic}</span>}
@@ -313,6 +330,18 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
           <div className="font-medium">{f.front}</div>
           <div className="mt-1 border-t border-app-border pt-1 text-app-muted">{f.back}</div>
           {f.context && <div className="mt-1 text-xs italic text-app-muted">{f.context}</div>}
+          <div className="mt-2">
+            <GuidelineCheckBadge
+              text={`Q: ${f.front}\nA: ${f.back}`}
+              topic={f.topic}
+              context={f.context}
+              compact
+              onApplyCorrection={async (corrected) => {
+                await updateFlashcard(f, { back: corrected });
+                setBack(corrected);
+              }}
+            />
+          </div>
         </>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-app-muted">

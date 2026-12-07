@@ -97,22 +97,30 @@ export function setLocalOcrEnabled(on: boolean) {
   }
 }
 
-async function shrinkTo(dataUrl: string, maxDim: number): Promise<{ dataUrl: string; scale: number }> {
-  if (typeof document === "undefined") return { dataUrl, scale: 1 };
+async function shrinkTo(dataUrl: string, maxDim: number): Promise<{ dataUrl: string; scale: number; width: number; height: number }> {
+  if (typeof document === "undefined") return { dataUrl, scale: 1, width: 0, height: 0 };
   const img = await new Promise<HTMLImageElement>((res, rej) => {
     const i = new Image();
     i.onload = () => res(i);
     i.onerror = () => rej(new Error("image didn't load"));
     i.src = dataUrl;
   });
-  const big = Math.max(img.naturalWidth, img.naturalHeight);
-  if (big <= maxDim) return { dataUrl, scale: 1 };
+  const w0 = img.naturalWidth;
+  const h0 = img.naturalHeight;
+  const big = Math.max(w0, h0);
+  if (big <= maxDim) return { dataUrl, scale: 1, width: w0, height: h0 };
   const s = maxDim / big;
   const c = document.createElement("canvas");
-  c.width = Math.round(img.naturalWidth * s);
-  c.height = Math.round(img.naturalHeight * s);
-  c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-  return { dataUrl: c.toDataURL("image/png"), scale: s };
+  try {
+    c.width = Math.round(w0 * s);
+    c.height = Math.round(h0 * s);
+    c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+    return { dataUrl: c.toDataURL("image/png"), scale: s, width: w0, height: h0 };
+  } finally {
+    // Release the ~30 MB RGBA backing store immediately instead of waiting for GC
+    c.width = 0;
+    c.height = 0;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -204,10 +212,10 @@ async function tesseractRecognize(
       while (next < images.length && !opts.signal?.aborted) {
         const im = images[next++];
         try {
-          const { dataUrl, scale } = await shrinkTo(im.dataUrl, maxDim).catch(() => ({ dataUrl: im.dataUrl, scale: 1 }));
-          const size = await imageSize(im.dataUrl);
-          const { data } = await w.recognize(dataUrl, {}, { blocks: true, text: false });
-          const k = 1 / scale;
+          const shrunk = await shrinkTo(im.dataUrl, maxDim).catch(() => ({ dataUrl: im.dataUrl, scale: 1, width: 0, height: 0 }));
+          const size = shrunk.width && shrunk.height ? { w: shrunk.width, h: shrunk.height } : await imageSize(im.dataUrl);
+          const { data } = await w.recognize(shrunk.dataUrl, {}, { blocks: true, text: false });
+          const k = 1 / shrunk.scale;
           const lines: OcrLine[] = [];
           let confSum = 0;
           let confN = 0;

@@ -3,6 +3,7 @@
 // screenshots. Tabs for each page, fit-width or full-size, and open in a large view.
 
 import { useEffect, useRef, useState } from "react";
+import { isLowMemoryDevice } from "@/lib/util/device";
 
 export interface OriginalPageRef {
   key: string;
@@ -10,7 +11,6 @@ export interface OriginalPageRef {
   load: () => Promise<string>;
 }
 
-const MAX_CACHE = 40;
 const cache = new Map<string, Promise<string>>();
 
 export function clearOriginalCache() {
@@ -19,9 +19,11 @@ export function clearOriginalCache() {
 
 export function loadOriginal(ref: OriginalPageRef): Promise<string> {
   if (!cache.has(ref.key)) {
-    if (cache.size >= MAX_CACHE) {
+    const maxCache = isLowMemoryDevice() ? 8 : 24;
+    while (cache.size >= maxCache) {
       const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
+      if (oldest === undefined) break;
+      cache.delete(oldest);
     }
     const p = ref.load().catch((e) => {
       cache.delete(ref.key);

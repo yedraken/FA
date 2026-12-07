@@ -1,6 +1,7 @@
 // Ward clinical-reasoning engine: syndrome DDx catalog, causal "dominoes", ward encounters and quick drills.
 
 import type { Exam, OrganSystem } from "../types";
+import type { GraphSpec } from "../media/graphTypes";
 
 // ---------------------------------------------------------------------------------------------
 // Knowledge layer
@@ -87,6 +88,30 @@ export const PERSONA_LABEL: Record<WardPersona, string> = {
   rounds_attending: "🩺 Rounds attending",
 };
 
+export interface WardVitals {
+  hr: number;
+  bp: string;
+  rr: number;
+  spo2: number;
+  temp: number;
+  gcs?: number;
+  o2?: boolean;
+}
+
+export interface VitalsEntry extends WardVitals {
+  atMin: number;
+  note?: string;
+  news2: number;
+  mews: number;
+}
+
+export interface ClockBranch {
+  event: string;
+  findings: string[];
+  vitalsDelta?: Partial<WardVitals>;
+  labEffects?: string[];
+}
+
 export interface WardClockNode {
   /** minutes from admission */
   atMin: number;
@@ -95,6 +120,10 @@ export interface WardClockNode {
   /** what changes (vitals, symptoms, labs) */
   findings: string[];
   expectedActions: string[];
+  /** Optional dynamic branches keyed off stabilization vs missed/dangerous actions */
+  ifStabilized?: ClockBranch;
+  ifMissed?: ClockBranch;
+  vitals?: Partial<WardVitals>;
 }
 
 /** The hidden truth of a case. Fixed once compiled — the turn resolver may only reveal from it. */
@@ -106,7 +135,7 @@ export interface WardTruthSheet {
   chiefComplaint: string;
   age: number;
   sex: "M" | "F";
-  vitals: { hr: number; bp: string; rr: number; spo2: number; temp: number; gcs?: number };
+  vitals: WardVitals;
   history: { topic: string; answer: string }[];
   pmh: string[];
   meds: string[];
@@ -128,7 +157,7 @@ export interface WardTruthSheet {
   seededCausalLink?: CausalLink;
 }
 
-export type WardActionKind = "ask" | "examine" | "order" | "treat" | "advance" | "note" | "commit" | "system";
+export type WardActionKind = "ask" | "examine" | "order" | "treat" | "escalate" | "medrec" | "advance" | "note" | "commit" | "system";
 
 export interface WardTurn {
   id: string;
@@ -142,6 +171,8 @@ export interface WardTurn {
   safety?: string;
 }
 
+export type BedsideExhibitKind = "ecg" | "cxr" | "ct" | "us" | "abg" | "smear";
+
 export interface WardOrder {
   id: string;
   label: string;
@@ -149,6 +180,27 @@ export interface WardOrder {
   readyAtMin: number;
   result?: string;
   abnormal?: boolean;
+  /** For visual bedside orders: unlabelled exhibit unlocks early (T+5m), formal text report unlocks later (T+45-60m) */
+  exhibitReadyAtMin?: number;
+  formalReadyAtMin?: number;
+  exhibitKind?: BedsideExhibitKind;
+  exhibitGraphSpec?: GraphSpec;
+  exhibitDataUrl?: string;
+  exhibitCaption?: string;
+  /** Student's 1-line bedside read entered before the formal report arrives */
+  studentRead?: string;
+  /** Serial repeat tracking (2, 3, ...) and physiology trend note */
+  repeatNumber?: number;
+  trendNote?: string;
+}
+
+export type MedRecDecision = "continue" | "hold" | "adjust";
+
+export interface MedRecEntry {
+  med: string;
+  decision: MedRecDecision;
+  note?: string;
+  updatedAtMin: number;
 }
 
 export interface WardCommit {
@@ -157,6 +209,8 @@ export interface WardCommit {
   mustNotMiss: string[];
   mimics: string[];
   plan: string;
+  /** Optional 1-sentence jargon-free patient/family explanation & discharge red-flag safety-netting */
+  safetyNetting?: string;
 }
 
 export interface WardEvaluation {
@@ -187,7 +241,13 @@ export interface WardEncounter {
   clockMin: number;
   turns: WardTurn[];
   orders: WardOrder[];
-  revealedVitals?: WardTruthSheet["vitals"];
+  revealedVitals?: WardVitals;
+  /** Live timestamped Vitals + NEWS2/MEWS flowsheet */
+  vitalsLog?: VitalsEntry[];
+  /** Home medication reconciliation decisions (Continue / Hold / Dose-Adjust) */
+  medRec?: MedRecEntry[];
+  /** Hidden error pattern this encounter was engineered to drill */
+  blindSpotFocus?: string;
   commit?: WardCommit;
   evaluation?: WardEvaluation;
   /** quick-drill payloads */

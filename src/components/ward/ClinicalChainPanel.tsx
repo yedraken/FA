@@ -1,6 +1,7 @@
 "use client";
 // 🔗 Clinical links & DDx for any topic: mechanistic dominoes (what it causes / what sets it off on the wards),
-// where it sits on your DDx lists, ward pearls, and one-click domino flashcards or a ward simulation.
+// clickable multi-hop Step 1 → Ward → ICU cascades (up to 4 hops), where it sits on your DDx lists, ward pearls,
+// and one-click domino / cascade flashcards or a ward simulation.
 
 import { useEffect, useState } from "react";
 import { openSettings } from "@/components/AppShell";
@@ -15,6 +16,11 @@ import type { CausalLink, TopicClinicalBridge } from "@/lib/ward/types";
 import { CausalChainCard } from "./CausalChainCard";
 import { DdxSchemaView } from "./DdxSchemaView";
 import { wardTheme, type WardTheme } from "./theme";
+
+interface CascadeStep {
+  link: CausalLink;
+  nextLinks: CausalLink[];
+}
 
 export function ClinicalChainPanel({
   topic,
@@ -39,6 +45,9 @@ export function ClinicalChainPanel({
   const [open, setOpen] = useState<string | null>(null);
   const [deck, setDeck] = useState<FlashcardDeck>("ward_dominoes");
   const [toast, setToast] = useState<string | null>(null);
+  // Multi-hop Step 1 → Ward → ICU cascade trail (Feature 5)
+  const [cascade, setCascade] = useState<CascadeStep[]>([]);
+  const [chainingId, setChainingId] = useState<string | null>(null);
   const curated = curatedLinksFor(topic);
 
   const load = async (refresh = false) => {
@@ -66,6 +75,8 @@ export function ClinicalChainPanel({
     setMatches(null);
     setOpen(null);
     setErr(null);
+    setCascade([]);
+    setChainingId(null);
     void ddxMatchesFor(topic, context)
       .then((m) => {
         if (alive) setMatches(m);
@@ -88,13 +99,60 @@ export function ClinicalChainPanel({
   }, [topic, context]);
 
   const chains: CausalLink[] = bridge ? bridge.downstreamChains : curated;
-  const launch = (p: { linkId?: string; ddx?: string; mode?: "disclosure" | "trajectory_48h" }) => {
-    window.location.href = wardHref({ topic, q: questionId, ddx: p.ddx, link: p.linkId, chain: bridge?.id, mode: p.mode ?? "disclosure", modifier: p.linkId ? "causal_domino" : "realistic" });
+  const launch = (p: { linkId?: string; ddx?: string; mode?: "disclosure" | "trajectory_48h"; customTopic?: string }) => {
+    window.location.href = wardHref({
+      topic: p.customTopic ?? topic,
+      q: questionId,
+      ddx: p.ddx,
+      link: p.linkId,
+      chain: bridge?.id,
+      mode: p.mode ?? "disclosure",
+      modifier: p.linkId ? "causal_domino" : "realistic",
+    });
   };
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500);
+  };
+
+  /** Chains one more hop forward from `link.toCondition` (up to 4 hops deep). */
+  const chainNextHop = async (link: CausalLink, replaceFromDepth?: number) => {
+    const base = replaceFromDepth != null ? cascade.slice(0, replaceFromDepth) : cascade;
+    if (base.length >= 4) {
+      showToast("Maximum cascade depth (4 hops) reached — save or trim a hop to branch further");
+      return;
+    }
+    setErr(null);
+    setChainingId(link.id);
+    try {
+      const nextTopic = link.toCondition;
+      const localCurated = curatedLinksFor(nextTopic);
+      const cached = await getBridge(`chain_${slug(nextTopic)}`);
+      let nextLinks: CausalLink[] = cached ? cached.downstreamChains : localCurated;
+
+      if (!cached && hasKey()) {
+        const res = await buildTopicClinicalBridge({
+          topic: nextTopic,
+          context: `Multi-hop clinical cascade from ${link.fromTopic} → ${link.mechanismHop} → ${nextTopic}. Map downstream ward/ICU complications triggered by ${nextTopic}.`,
+          exam,
+          system,
+        });
+        nextLinks = res.bridge.downstreamChains;
+      } else if (!nextLinks.length && !hasKey()) {
+        openSettings();
+        return;
+      }
+
+      // Avoid looping straight back to already visited nodes
+      const visited = new Set([topic.toLowerCase(), ...base.map((s) => s.link.toCondition.toLowerCase()), nextTopic.toLowerCase()]);
+      const filtered = nextLinks.filter((nl) => !visited.has(nl.toCondition.toLowerCase()));
+      setCascade([...base, { link, nextLinks: filtered.length ? filtered : nextLinks }]);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setChainingId(null);
+    }
   };
 
   const makeCards = async () => {
@@ -114,9 +172,43 @@ export function ClinicalChainPanel({
     showToast(`Added ${made.length} domino card(s) to ${deckMeta?.label ?? "Review"}`);
   };
 
+  const saveCascadeCards = async () => {
+    if (!cascade.length) return;
+    const pathNodes = [cascade[0].link.fromTopic, ...cascade.map((s) => s.link.toCondition)];
+    const sequenceSummary = cascade
+      .map((s, idx) => `${idx + 1}. ${s.link.fromTopic} → (${s.link.mechanismHop}) → ${s.link.toCondition}${s.link.wardActionTrigger ? ` [Trigger: ${s.link.wardActionTrigger}]` : ""}`)
+      .join("\n");
+
+    const cards = [
+      // Master sequence card covering the full multi-organ cascade
+      {
+        tier: "causal_chain" as const,
+        deck,
+        front: `Trace the ${cascade.length}-hop clinical cascade: ${pathNodes[0]} → ${pathNodes.slice(1).map(() => "[…]").join(" → ")} (${pathNodes[pathNodes.length - 1]})`,
+        back: sequenceSummary,
+        context: `Multi-hop cascade · ${pathNodes.join(" → ")}`,
+      },
+      // Individual linked cloze cards per hop
+      ...cascade.map((s, idx) => ({
+        tier: "causal_chain" as const,
+        deck,
+        front: `Cascade hop ${idx + 1}/${cascade.length} (${pathNodes.join(" → ")}): How does ${s.link.fromTopic} trigger ${s.link.toCondition}, and what is the bedside pivot?`,
+        back: `${s.link.mechanismHop}.${s.link.labOrExamTrap ? ` Trap: ${s.link.labOrExamTrap}.` : ""} Trigger: ${s.link.wardActionTrigger}`,
+        context: `Cascade hop ${idx + 1} · ${topic}`,
+      })),
+    ];
+
+    const made = await addFlashcards(cards, { topic, system, questionId, deck });
+    const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deck);
+    showToast(`Saved ${made.length}-card cascade set to ${deckMeta?.label ?? "Ward Dominoes"}`);
+  };
+
   const savePearlsToNotes = async () => {
     const lines = [
       ...chains.map((l) => `- **${l.fromTopic} → ${l.toCondition}:** ${l.mechanismHop}. *Trigger:* ${l.wardActionTrigger}`),
+      ...(cascade.length
+        ? ["", "**Multi-hop cascade:**", ...cascade.map((s, i) => `${i + 1}. **${s.link.fromTopic} → ${s.link.toCondition}:** ${s.link.mechanismHop}`)]
+        : []),
       ...(bridge?.wardPearls ?? []).map((p) => `- ${p}`),
     ];
     if (!lines.length) return;
@@ -157,15 +249,106 @@ export function ClinicalChainPanel({
         <section className="space-y-1.5">
           <div className={`text-[11px] font-bold uppercase tracking-wide ${T.muted}`}>What it causes on the wards (dominoes)</div>
           {chains.map((l) => (
-            <CausalChainCard key={l.id} link={l} theme={theme} onSimulate={() => launch({ linkId: l.id })} />
+            <CausalChainCard
+              key={l.id}
+              link={l}
+              theme={theme}
+              chaining={chainingId === l.id}
+              onChainNext={() => void chainNextHop(l, 0)}
+              onSimulate={() => launch({ linkId: l.id })}
+            />
           ))}
         </section>
       )}
+
+      {/* Multi-Hop Clickable Domino Cascade (Feature 5) */}
+      {cascade.length > 0 && (
+        <section className="space-y-2 rounded-lg border border-sky-500/40 bg-sky-500/[0.04] p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wide text-sky-600">
+              ⛓ Multi-Hop Cascade ({cascade.length} hop{cascade.length === 1 ? "" : "s"})
+            </span>
+            <span className="flex-1" />
+            <button type="button" className={T.accentBtn} onClick={() => void saveCascadeCards()}>
+              Save cascade flashcards ({cascade.length + 1})
+            </button>
+            <button type="button" className={T.btn} onClick={() => setCascade([])} aria-label="Clear cascade">
+              Clear
+            </button>
+          </div>
+
+          {/* Interactive Breadcrumb Trail */}
+          <div className="flex flex-wrap items-center gap-1 text-xs">
+            <span className="rounded bg-app-surface px-2 py-0.5 font-semibold">{cascade[0].link.fromTopic}</span>
+            {cascade.map((step, idx) => (
+              <span key={`${step.link.id}-${idx}`} className="inline-flex items-center gap-1">
+                <span className={T.muted}>→</span>
+                <button
+                  type="button"
+                  onClick={() => setCascade((cur) => cur.slice(0, idx + 1))}
+                  className={`rounded px-2 py-0.5 font-semibold ${
+                    idx === cascade.length - 1 ? "bg-sky-600 text-white" : "bg-app-surface text-sky-600 hover:underline"
+                  }`}
+                  title="Jump back to this hop"
+                >
+                  {step.link.toCondition}
+                </button>
+              </span>
+            ))}
+          </div>
+
+          {/* Active Cascade Hops */}
+          <div className="space-y-1.5">
+            {cascade.map((step, idx) => (
+              <CausalChainCard
+                key={`hop-${step.link.id}-${idx}`}
+                link={step.link}
+                hopDepth={idx + 1}
+                theme={theme}
+                onSimulate={() => launch({ linkId: step.link.id, customTopic: step.link.fromTopic })}
+              />
+            ))}
+          </div>
+
+          {/* Next-hop branches from the tail condition */}
+          {(() => {
+            const tail = cascade[cascade.length - 1];
+            return (
+              <div className="space-y-1.5 border-t border-sky-500/20 pt-2">
+                <div className={`text-[11px] font-bold uppercase tracking-wide ${T.muted}`}>
+                  Next dominoes triggered by {tail.link.toCondition} ({tail.nextLinks.length})
+                </div>
+                {tail.nextLinks.length === 0 ? (
+                  <p className={`text-xs ${T.muted}`}>End of mapped cascade — save this sequence to your Ward Dominoes deck above.</p>
+                ) : (
+                  tail.nextLinks.map((nl) => (
+                    <CausalChainCard
+                      key={nl.id}
+                      link={nl}
+                      theme={theme}
+                      chaining={chainingId === nl.id}
+                      onChainNext={cascade.length < 4 ? () => void chainNextHop(nl) : undefined}
+                      onSimulate={() => launch({ linkId: nl.id, customTopic: nl.fromTopic })}
+                    />
+                  ))
+                )}
+              </div>
+            );
+          })()}
+        </section>
+      )}
+
       {bridge && bridge.upstreamTriggers.length > 0 && (
         <section className="space-y-1.5">
           <div className={`text-[11px] font-bold uppercase tracking-wide ${T.muted}`}>What sets it off or hides it</div>
           {bridge.upstreamTriggers.map((l) => (
-            <CausalChainCard key={l.id} link={l} theme={theme} />
+            <CausalChainCard
+              key={l.id}
+              link={l}
+              theme={theme}
+              chaining={chainingId === l.id}
+              onChainNext={() => void chainNextHop(l, 0)}
+            />
           ))}
         </section>
       )}

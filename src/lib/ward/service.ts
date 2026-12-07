@@ -6,6 +6,7 @@ import { callJson } from "../ai/providers";
 import {
   BAYES_SYSTEM,
   CAUSAL_BRIDGE_SYSTEM,
+  MIMIC_COMPARE_SYSTEM,
   SCT_SYSTEM,
   SYNTHESIS_GRADER_SYSTEM,
   TRUTH_SHEET_SYSTEM,
@@ -13,12 +14,14 @@ import {
   WARD_GRADER_SYSTEM,
   bayesPrompt,
   causalBridgePrompt,
+  mimicComparePrompt,
   sctPrompt,
   synthesisPrompt,
   truthSheetPrompt,
   turnPrompt,
   wardGradePrompt,
 } from "../ai/prompts/wardPrompts";
+import { getGuidelineStyle } from "../guidelines";
 import { getLabUnits } from "../units";
 import type { Exam, OrganSystem, Question } from "../types";
 import { uid } from "../util/id";
@@ -26,7 +29,22 @@ import { curatedLinksFor, matchTopicToDdx, parseDdxJson, slug, type DdxMatch } f
 import { ORDER_NAMES } from "./orderCatalog";
 import { normalizePanel } from "./scoring";
 import { getBridge, loadCatalog, putBridge } from "./store";
-import type { BayesianDrill, CausalLink, SctItem, SyndromeDdxSchema, SynthesisRecord, TopicClinicalBridge, WardCommit, WardEvaluation, WardModifier, WardTruthSheet, WardTurn } from "./types";
+import type {
+  BayesianDrill,
+  CausalLink,
+  ClockBranch,
+  MedRecEntry,
+  SctItem,
+  SyndromeDdxSchema,
+  SynthesisRecord,
+  TopicClinicalBridge,
+  WardCommit,
+  WardEvaluation,
+  WardModifier,
+  WardTruthSheet,
+  WardTurn,
+  WardVitals,
+} from "./types";
 
 const str = (x: unknown) => (typeof x === "string" ? x.trim() : x == null ? "" : String(x).trim());
 const strs = (x: unknown) => (Array.isArray(x) ? x.map(str).filter(Boolean) : []);
@@ -87,6 +105,7 @@ export async function buildTopicClinicalBridge(p: { topic: string; context?: str
       exam: p.exam,
       ddx: matches.slice(0, 10).map((m) => ({ complaint: m.schema.presentingProblem, entry: m.entry?.diagnosis, mustNotMiss: m.entry?.mustNotMiss })),
       curated: topicCurated,
+      guidelineStyle: getGuidelineStyle(),
     }),
     maxTokens: 4096,
     thinkingBudget: 0,
@@ -175,6 +194,35 @@ export async function generateBayesianDrill(topic: string, context?: string): Pr
 // ---------------------------------------------------------------------------------------------
 // Encounters
 
+function parseVitalsDelta(raw: unknown): Partial<WardVitals> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: Partial<WardVitals> = {};
+  if (o.hr != null && Number.isFinite(Number(o.hr))) out.hr = Math.round(Number(o.hr));
+  if (typeof o.bp === "string" && /\d+\s*\/\s*\d+/.test(o.bp)) out.bp = o.bp.trim();
+  if (o.rr != null && Number.isFinite(Number(o.rr))) out.rr = Math.round(Number(o.rr));
+  if (o.spo2 != null && Number.isFinite(Number(o.spo2))) out.spo2 = Math.round(Number(o.spo2));
+  if (o.temp != null && Number.isFinite(Number(o.temp))) out.temp = Number(o.temp);
+  if (o.gcs != null && Number.isFinite(Number(o.gcs))) out.gcs = Math.round(Number(o.gcs));
+  if (typeof o.o2 === "boolean") out.o2 = o.o2;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function parseClockBranch(raw: unknown): ClockBranch | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Record<string, unknown>;
+  const event = str(o.event);
+  if (!event) return undefined;
+  const vd = parseVitalsDelta(o.vitalsDelta ?? o.vitals);
+  const labEffects = strs(o.labEffects);
+  return {
+    event,
+    findings: strs(o.findings),
+    ...(vd ? { vitalsDelta: vd } : {}),
+    ...(labEffects.length ? { labEffects } : {}),
+  };
+}
+
 export async function compileWardEncounter(p: {
   mode: "disclosure" | "trajectory_48h";
   modifier: WardModifier;
@@ -183,11 +231,12 @@ export async function compileWardEncounter(p: {
   exam: Exam;
   schema?: SyndromeDdxSchema;
   link?: CausalLink;
+  blindSpotFocus?: string;
   signal?: AbortSignal;
 }): Promise<WardTruthSheet> {
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: TRUTH_SHEET_SYSTEM,
-    prompt: truthSheetPrompt({ ...p, orderNames: ORDER_NAMES, units: getLabUnits() }),
+    prompt: truthSheetPrompt({ ...p, orderNames: ORDER_NAMES, units: getLabUnits(), guidelineStyle: getGuidelineStyle() }),
     maxTokens: 12000,
     thinkingBudget: 0,
     signal: p.signal,
@@ -230,7 +279,19 @@ export async function compileWardEncounter(p: {
     clock: (Array.isArray(r.clock) ? r.clock : [])
       .map((x) => {
         const o = (x ?? {}) as Record<string, unknown>;
-        return { atMin: Math.max(0, Math.round(num(o.atMin))), label: str(o.label), event: str(o.event), findings: strs(o.findings), expectedActions: strs(o.expectedActions) };
+        const ifStabilized = parseClockBranch(o.ifStabilized);
+        const ifMissed = parseClockBranch(o.ifMissed);
+        const vitals = parseVitalsDelta(o.vitals);
+        return {
+          atMin: Math.max(0, Math.round(num(o.atMin))),
+          label: str(o.label),
+          event: str(o.event) || ifMissed?.event || ifStabilized?.event || "",
+          findings: strs(o.findings),
+          expectedActions: strs(o.expectedActions),
+          ...(ifStabilized ? { ifStabilized } : {}),
+          ...(ifMissed ? { ifMissed } : {}),
+          ...(vitals ? { vitals } : {}),
+        };
       })
       .filter((c) => c.event)
       .sort((a, b) => a.atMin - b.atMin),
@@ -244,7 +305,13 @@ export async function compileWardEncounter(p: {
   return truth;
 }
 
-export async function resolveWardTurn(truth: WardTruthSheet, turns: WardTurn[], action: { kind: string; input: string }, clockMin: number, signal?: AbortSignal): Promise<{ reply: string; revealed: string[]; safety?: string }> {
+export async function resolveWardTurn(
+  truth: WardTruthSheet,
+  turns: WardTurn[],
+  action: { kind: string; input: string },
+  clockMin: number,
+  signal?: AbortSignal,
+): Promise<{ reply: string; revealed: string[]; safety?: string; vitalsDelta?: Partial<WardVitals> }> {
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
     system: TURN_RESOLVER_SYSTEM,
     prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits()),
@@ -253,13 +320,25 @@ export async function resolveWardTurn(truth: WardTruthSheet, turns: WardTurn[], 
     signal,
     label: `ward:turn ${action.kind}`,
   });
-  return { reply: str(r.reply) || "…", revealed: strs(r.revealed), ...(str(r.safety) ? { safety: str(r.safety) } : {}) };
+  const vitalsDelta = parseVitalsDelta(r.vitalsDelta);
+  return {
+    reply: str(r.reply) || "…",
+    revealed: strs(r.revealed),
+    ...(str(r.safety) ? { safety: str(r.safety) } : {}),
+    ...(vitalsDelta ? { vitalsDelta } : {}),
+  };
 }
 
-export async function gradeWardEncounter(truth: WardTruthSheet, turns: WardTurn[], orders: { label: string; orderedAtMin: number }[], commit: WardCommit): Promise<WardEvaluation> {
+export async function gradeWardEncounter(
+  truth: WardTruthSheet,
+  turns: WardTurn[],
+  orders: { label: string; orderedAtMin: number; studentRead?: string; repeatNumber?: number }[],
+  commit: WardCommit,
+  medRec?: MedRecEntry[],
+): Promise<WardEvaluation> {
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: WARD_GRADER_SYSTEM,
-    prompt: wardGradePrompt(truth, turns, orders, commit),
+    prompt: wardGradePrompt(truth, turns, orders, commit, { medRec, guidelineStyle: getGuidelineStyle() }),
     maxTokens: 4000,
     thinkingBudget: 0,
     label: "ward:grade",
@@ -276,6 +355,111 @@ export async function gradeWardEncounter(truth: WardTruthSheet, turns: WardTurn[
     improvements: strs(r.improvements),
     debrief: str(r.debrief),
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mimic Showdown Discriminator Matrix (Feature 4, cached locally)
+
+export interface MimicMatrixRow {
+  diagnosis: string;
+  historyPivot: string;
+  bedsideExam: string;
+  firstTest: string;
+  wardTrap: string;
+}
+
+export interface MimicMatrixResult {
+  complaint: string;
+  diagnoses: string[];
+  rows: MimicMatrixRow[];
+  summaryPearl: string;
+  createdAt: number;
+}
+
+const MIMIC_CACHE_KEY = "fa-qbank:mimic-matrix:v1";
+
+function mimicCacheKey(complaint: string, diagnoses: string[]): string {
+  return `${slug(complaint)}::${[...diagnoses].map(slug).sort().join("|")}`;
+}
+
+function readMimicCache(): Record<string, MimicMatrixResult> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(MIMIC_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, MimicMatrixResult>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeMimicCache(key: string, value: MimicMatrixResult): void {
+  if (typeof window === "undefined") return;
+  try {
+    const map = readMimicCache();
+    map[key] = value;
+    // Keep cache bounded to the latest 40 matrices
+    const keys = Object.keys(map);
+    if (keys.length > 40) {
+      keys
+        .sort((a, b) => (map[a].createdAt ?? 0) - (map[b].createdAt ?? 0))
+        .slice(0, keys.length - 40)
+        .forEach((k) => delete map[k]);
+    }
+    window.localStorage.setItem(MIMIC_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+export async function compareMimicsWithAi(p: {
+  complaint: string;
+  diagnoses: string[];
+  exam?: Exam;
+  refresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<MimicMatrixResult> {
+  const cleanDiags = p.diagnoses.map((d) => d.trim()).filter(Boolean).slice(0, 3);
+  if (cleanDiags.length < 2) throw new Error("Select 2–3 diagnoses to compare.");
+  const key = mimicCacheKey(p.complaint, cleanDiags);
+  if (!p.refresh) {
+    const cached = readMimicCache()[key];
+    if (cached && cached.rows?.length >= 2) return cached;
+  }
+  const raw = await callJson<{ rows?: unknown[]; summaryPearl?: unknown }>(helperAiConfig(), {
+    system: MIMIC_COMPARE_SYSTEM,
+    prompt: mimicComparePrompt({
+      complaint: p.complaint,
+      diagnoses: cleanDiags,
+      exam: p.exam ?? "step2ck",
+      guidelineStyle: getGuidelineStyle(),
+    }),
+    maxTokens: 2500,
+    thinkingBudget: 0,
+    signal: p.signal,
+    label: "ward:mimic-compare",
+  });
+  const rows: MimicMatrixRow[] = (Array.isArray(raw.rows) ? raw.rows : [])
+    .map((x, idx) => {
+      const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+      return {
+        diagnosis: str(o.diagnosis) || cleanDiags[idx] || "",
+        historyPivot: str(o.historyPivot) || "—",
+        bedsideExam: str(o.bedsideExam) || "—",
+        firstTest: str(o.firstTest) || "—",
+        wardTrap: str(o.wardTrap) || "—",
+      };
+    })
+    .filter((r) => r.diagnosis);
+  if (rows.length < 2) throw new Error("The AI didn't return a usable comparison matrix — try again.");
+  const res: MimicMatrixResult = {
+    complaint: p.complaint,
+    diagnoses: cleanDiags,
+    rows,
+    summaryPearl: str(raw.summaryPearl),
+    createdAt: Date.now(),
+  };
+  writeMimicCache(key, res);
+  return res;
 }
 
 // ---------------------------------------------------------------------------------------------

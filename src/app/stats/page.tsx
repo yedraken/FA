@@ -7,6 +7,7 @@ import { getAll } from "@/lib/db/qbankDb";
 import { buildAttempts, summarize, summarizeSrs, weakness, type Attempt, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
 import { useExam } from "@/lib/exam";
 import { EXAM_LABELS, examOf, type Exam, type Session } from "@/lib/types";
+import { BlindSpotPanel } from "@/components/ward/BlindSpotPanel";
 import { summarizeWardStats, type WardStats } from "@/lib/ward/scoring";
 import { MODIFIER_LABEL } from "@/lib/ward/types";
 
@@ -251,10 +252,14 @@ export default function StatsPage() {
 }
 
 function WardTelemetry() {
+  const [encs, setEncs] = useState<import("@/lib/ward/types").WardEncounter[]>([]);
   const [w, setW] = useState<WardStats | null>(null);
   useEffect(() => {
     void getAll("wardEncounters")
-      .then((list) => setW(summarizeWardStats(list)))
+      .then((list) => {
+        setEncs(list);
+        setW(summarizeWardStats(list));
+      })
       .catch(() => setW(null));
   }, []);
   if (!w || (!w.encounters && !w.sctDrills && !w.bayesDrills && !w.synthesisDrills)) return null;
@@ -270,26 +275,29 @@ function WardTelemetry() {
     [`Blank-page A&P (${w.synthesisDrills})`, w.synthesisAvg != null ? `${w.synthesisAvg}/100` : "—"],
   ];
   return (
-    <section className={`${card} p-5`}>
-      <div className="mb-3 flex items-baseline justify-between">
-        <h2 className="text-base font-semibold">Ward reasoning</h2>
-        <Link href="/ward/" prefetch={false} className="text-sm font-medium text-app-accent underline">
-          Open the Ward →
-        </Link>
-      </div>
-      <div className="grid gap-2 sm:grid-cols-3">
-        {tiles.map(([l, v]) => (
-          <div key={l} className="rounded-lg bg-app-bg px-3 py-2">
-            <div className="text-[11px] text-app-muted">{l}</div>
-            <div className="text-lg font-bold tabular-nums">{v}</div>
-          </div>
-        ))}
-      </div>
-      {w.byModifier.length > 0 && (
-        <p className="mt-3 text-xs text-app-muted">
-          By twist: {w.byModifier.map((m) => `${MODIFIER_LABEL[m.modifier as keyof typeof MODIFIER_LABEL]?.split(" (")[0] ?? m.modifier} ${m.avg}/100 (${m.n})`).join(" · ")}
-        </p>
-      )}
-    </section>
+    <div className="space-y-4">
+      <section className={`${card} p-5`}>
+        <div className="mb-3 flex items-baseline justify-between">
+          <h2 className="text-base font-semibold">Ward reasoning</h2>
+          <Link href="/ward/" prefetch={false} className="text-sm font-medium text-app-accent underline">
+            Open the Ward →
+          </Link>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {tiles.map(([l, v]) => (
+            <div key={l} className="rounded-lg bg-app-bg px-3 py-2">
+              <div className="text-[11px] text-app-muted">{l}</div>
+              <div className="text-lg font-bold tabular-nums">{v}</div>
+            </div>
+          ))}
+        </div>
+        {w.byModifier.length > 0 && (
+          <p className="mt-3 text-xs text-app-muted">
+            By twist: {w.byModifier.map((m) => `${MODIFIER_LABEL[m.modifier as keyof typeof MODIFIER_LABEL]?.split(" (")[0] ?? m.modifier} ${m.avg}/100 (${m.n})`).join(" · ")}
+          </p>
+        )}
+      </section>
+      <BlindSpotPanel encounters={encs} />
+    </div>
   );
 }

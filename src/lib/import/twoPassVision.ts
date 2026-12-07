@@ -301,17 +301,29 @@ export async function runTwoPassVision(
       const CHUNK = budget.pageChunk;
       for (let s0 = 0; s0 < pages.length && !opts.signal?.aborted; s0 += CHUNK) {
         const ids = pages.slice(s0, s0 + CHUNK).map((_, k) => s0 + k);
-        for (const i of ids) images[i].dataUrl ||= await pages[i].image();
-        const part = await recognizePages(
-          ids.map((i) => ({ id: String(i), dataUrl: images[i].dataUrl })),
-          { signal: opts.signal, onProgress: (d) => opts.onStatus?.(`${prefix} on this device (${st.name}) — ${s0 + d}/${pages.length} page(s)…`) },
-        );
         for (const i of ids) {
-          const r = part.get(String(i));
+          if (!images[i].dataUrl) {
+            try {
+              images[i].dataUrl = await pages[i].image();
+            } catch (e) {
+              res.set(String(i), e instanceof Error ? e : new Error(String(e)));
+              images[i].dataUrl = "";
+            }
+          }
+        }
+        const readyIds = ids.filter((i) => !!images[i].dataUrl);
+        const part = readyIds.length
+          ? await recognizePages(
+              readyIds.map((i) => ({ id: String(i), dataUrl: images[i].dataUrl })),
+              { signal: opts.signal, onProgress: (d) => opts.onStatus?.(`${prefix} on this device (${st.name}) — ${s0 + d}/${pages.length} page(s)…`) },
+            )
+          : new Map<string, LocalOcrPage | Error>();
+        for (const i of ids) {
+          const r = part.get(String(i)) ?? res.get(String(i));
           if (r) res.set(String(i), r);
           const readable = r && !(r instanceof Error) && ocrPageText(r).replace(/\s/g, "").length >= 40;
           const toVision = !readable || (reader && ((r as LocalOcrPage).confidence != null && (r as LocalOcrPage).confidence! < 60 || hasAnswerChoices(r as LocalOcrPage)));
-          if (readable && !toVision) {
+          if (readable && !toVision && images[i].dataUrl) {
             const boxes = await findFigureRegions(images[i].dataUrl, r as LocalOcrPage, chrome).catch(() => [] as BBox[]);
             const withFp: { box: BBox; fp: string }[] = [];
             for (const box of boxes) withFp.push({ box, fp: await regionFingerprint(images[i].dataUrl, box).catch(() => "") });

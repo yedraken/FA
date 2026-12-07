@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { openSettings } from "@/components/AppShell";
+import { GuidelineStyleToggle } from "@/components/ui/GuidelineCheckBadge";
 import { btn, card, input } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
@@ -18,6 +19,7 @@ import { summarizeWardStats } from "@/lib/ward/scoring";
 import { structureDdxWithAi } from "@/lib/ward/service";
 import { WARD_CHANGED_EVENT, allBridges, allEncounters, deleteEncounter, getEncounter, hideSchema, loadCatalog, loadSeedCatalog, resetSchema, saveSchema, saveSchemas } from "@/lib/ward/store";
 import { MODIFIER_LABEL, type SyndromeDdxSchema, type TopicClinicalBridge, type WardEncounter, type WardModifier } from "@/lib/ward/types";
+import { BlindSpotPanel } from "./BlindSpotPanel";
 import { CausalChainCard } from "./CausalChainCard";
 import { ClinicalChainPanel } from "./ClinicalChainPanel";
 import { DdxSchemaView } from "./DdxSchemaView";
@@ -90,6 +92,7 @@ export function WardHub() {
       chainId: search.get("chain") ?? undefined,
       mode,
       modifier: (search.get("modifier") as WardModifier | "realistic" | null) ?? "realistic",
+      blindSpotFocus: search.get("blindspot") ?? undefined,
       exam,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -127,22 +130,25 @@ export function WardHub() {
             your own DDx atlas ({catalog.length} presenting complaints) behind every case.
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2 text-xs">
-          <span className="text-app-muted">Lab units:</span>
-          <div className="inline-flex overflow-hidden rounded border border-app-border" role="radiogroup" aria-label="Ward lab unit system">
-            {(["us", "uk"] as const).map((u) => (
-              <button
-                key={u}
-                type="button"
-                role="radio"
-                aria-checked={units === u}
-                onClick={() => setLabUnits(u)}
-                className={`px-2.5 py-1 font-medium ${units === u ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
-                title={u === "uk" ? "UK / SI reference ranges (mmol/L, g/L, µmol/L, kPa)" : "US / Conventional reference ranges (mg/dL, g/dL, mmHg)"}
-              >
-                {u === "uk" ? "UK (SI)" : "US"}
-              </button>
-            ))}
+        <div className="flex flex-wrap shrink-0 items-center gap-2 text-xs">
+          <GuidelineStyleToggle />
+          <div className="flex items-center gap-1.5">
+            <span className="text-app-muted">Lab units:</span>
+            <div className="inline-flex overflow-hidden rounded border border-app-border" role="radiogroup" aria-label="Ward lab unit system">
+              {(["us", "uk"] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  role="radio"
+                  aria-checked={units === u}
+                  onClick={() => setLabUnits(u)}
+                  className={`px-2.5 py-1 font-medium ${units === u ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+                  title={u === "uk" ? "UK / SI reference ranges (mmol/L, g/L, µmol/L, kPa)" : "US / Conventional reference ranges (mg/dL, g/dL, mmHg)"}
+                >
+                  {u === "uk" ? "UK (SI)" : "US"}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </header>
@@ -167,6 +173,13 @@ export function WardHub() {
           </div>
         ))}
       </div>
+
+      <BlindSpotPanel
+        encounters={encs}
+        onDrill={({ topic, modifier, blindSpotFocus }) =>
+          void begin({ topic, modifier, mode: "disclosure", blindSpotFocus, exam })
+        }
+      />
 
       <div className="flex gap-1" role="tablist">
         {(

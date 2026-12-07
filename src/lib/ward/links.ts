@@ -15,6 +15,8 @@ export interface WardLaunch {
   mode?: "disclosure" | "trajectory_48h";
   /** "realistic" = blind-rolled modifier */
   modifier?: WardModifier | "realistic";
+  /** Hidden blind-spot training focus engineered from recurring user errors */
+  blindspot?: string;
 }
 
 export function wardHref(p: WardLaunch): string {

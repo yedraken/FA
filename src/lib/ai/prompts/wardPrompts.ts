@@ -1,8 +1,9 @@
 // Prompts for the ward clinical-reasoning engine. Every call returns strict JSON.
 
 import { JSON_ONLY } from "./nbmeRules";
+import { guidelineStylePromptHint, type GuidelineStyle } from "../../guidelines";
 import { unitSystemPromptHint, type LabUnitSystem } from "../../units";
-import type { CausalLink, SyndromeDdxSchema, WardModifier, WardPersona, WardTruthSheet, WardTurn } from "../../ward/types";
+import type { CausalLink, MedRecEntry, SyndromeDdxSchema, WardModifier, WardPersona, WardTruthSheet, WardTurn } from "../../ward/types";
 
 const ACCURACY = `Medical accuracy is non-negotiable: use correct mechanisms, numbers and associations a USMLE examiner and a ward registrar would both accept. Never invent eponyms, drugs or cut-offs. Where evidence is uncertain, say so briefly.`;
 
@@ -22,16 +23,51 @@ ${ACCURACY}
 Output JSON: { "downstreamChains": [...], "upstreamTriggers": [...], "wardPearls": ["..."] }
 ${JSON_ONLY}`;
 
-export function causalBridgePrompt(p: { topic: string; context?: string; exam: string; ddx: { complaint: string; entry?: string; mustNotMiss?: boolean }[]; curated: CausalLink[] }): string {
+export function causalBridgePrompt(p: {
+  topic: string;
+  context?: string;
+  exam: string;
+  ddx: { complaint: string; entry?: string; mustNotMiss?: boolean }[];
+  curated: CausalLink[];
+  guidelineStyle?: GuidelineStyle;
+}): string {
   return [
     `Topic: ${p.topic}`,
     p.context ? `Context (fact / question being studied):\n${p.context.slice(0, 1500)}` : "",
     `Exam focus: ${p.exam === "step2ck" ? "USMLE Step 2 CK (management, next steps)" : "USMLE Step 1 (mechanism first, then the ward consequence)"}`,
+    p.guidelineStyle ? guidelineStylePromptHint(p.guidelineStyle) : "",
     p.ddx.length
       ? `Where this topic sits on the student's DDx lists:\n${p.ddx.map((d) => `- ${d.complaint}${d.entry ? ` → ${d.entry}${d.mustNotMiss ? " (must not miss)" : ""}` : " (presenting problem)"}`).join("\n")}`
       : "The topic isn't on the student's DDx lists — choose the ward problems it connects to.",
     p.curated.length ? `Already curated (don't repeat these; add different ones):\n${p.curated.map((c) => `- ${c.fromTopic} → ${c.toCondition}`).join("\n")}` : "",
     "Write the clinical bridge JSON.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mimic Showdown discriminator matrix (DDx atlas)
+
+export const MIMIC_COMPARE_SYSTEM = `You build a razor-sharp Bedside Discriminator Matrix comparing 2–3 diagnostic mimics that present with the same chief complaint.
+For EACH diagnosis provide:
+- "diagnosis": exact diagnosis name
+- "historyPivot": the single sharpest history discriminator (≤ 18 words)
+- "bedsideExam": the key bedside physical sign / vitals clue (≤ 18 words)
+- "firstTest": the immediate bedside/first-line test & classic finding (≤ 18 words)
+- "wardTrap": the classic intern trap or dangerous confusion (≤ 20 words)
+Also return "summaryPearl": 1 tight sentence comparing how to split them on a 2 AM admission.
+${ACCURACY}
+Output JSON: { "rows": [ { "diagnosis": "", "historyPivot": "", "bedsideExam": "", "firstTest": "", "wardTrap": "" } ], "summaryPearl": "" }
+${JSON_ONLY}`;
+
+export function mimicComparePrompt(p: { complaint: string; diagnoses: string[]; exam: string; guidelineStyle?: GuidelineStyle }): string {
+  return [
+    `Presenting complaint: ${p.complaint}`,
+    `Mimics to compare: ${p.diagnoses.join(" vs. ")}`,
+    `Level: ${p.exam === "step2ck" ? "USMLE Step 2 CK / ward intern" : "USMLE Step 1 → bedside transition"}`,
+    p.guidelineStyle ? guidelineStylePromptHint(p.guidelineStyle) : "",
+    "Build the discriminator matrix JSON.",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -107,22 +143,26 @@ const MODIFIER_RULES: Record<WardModifier, string> = {
     "FRAMING TRAP: the handoff confidently anchors on the WRONG diagnosis (chart lore, a previous label, a triage note). Plant exactly ONE subtle discordant clue in the history, exam or results that points to the real diagnosis. modifierDetail must say what the anchor was and what the discordant clue is.",
 };
 
-export const TRUTH_SHEET_SYSTEM = `You compile the hidden "truth sheet" for a realistic hospital encounter that a medical student will work up turn by turn (history, examination, orders, treatment, the clock).
+export const TRUTH_SHEET_SYSTEM = `You compile the hidden "truth sheet" for a realistic hospital encounter that a medical student will work up turn by turn (history, examination, orders, treatment, medication reconciliation, the clock).
 The truth sheet is fixed and complete: everything the student can find must be in it. Make the case realistic and internally consistent (vitals match severity; labs match the diagnosis and the timeline).
 - handoff: what the nurse/ED says when the student is paged (2–3 sentences).
 - history: 14–20 { topic, answer } items in the patient's voice, explicitly covering:
   (a) HPI details (onset, tempo, character, radiation, triggers, relievers, severity, prior episodes);
   (b) Structured Systems Review (ROS) covering pertinent positives AND key negatives across: Constitutional/General (fever, rigors, weight loss, night sweats, fatigue), Cardiorespiratory (chest pain, dyspnoea, orthopnoea, cough, haemoptysis, palpitations, leg swelling), GI/Abdominal (nausea, vomiting, bowel habit, melaena/haematochezia, jaundice), Neurological (headache, visual changes, weakness, numbness, confusion, syncope), GU/Renal (dysuria, haematuria, frequency, loin pain, pregnancy/LMP if relevant), MSK/Skin (rash, joint pain/swelling, bruising);
   (c) Background (PMH, medications & adherence, allergies, smoking/alcohol/drugs/travel/occupation, family history, and the patient's main worry/ICE).
+- meds: include 2–5 realistic regular home medications (with doses!) whenever the patient has relevant PMH — including realistic medication-reconciliation decisions (e.g., sick-day rules like ACEi/ARB/diuretic/metformin/SGLT2i/NSAID in AKI/sepsis, or critical "never-hold / stress-dose" meds like levodopa in Parkinson's, basal insulin in T1DM, chronic prednisolone).
 - exam: findings by system (general, vitals-related, CVS, resp, abdomen, neuro, skin, other relevant).
 - results: { order, result, abnormal } for EVERY test a good student might order for this presentation — use the order names from the list provided where they fit; results MUST include clear units and reference ranges matching the requested unit system (UK SI or US Conventional).
 - ddx: likely, mustNotMiss (from the student's DDx list for this complaint when provided) and mimics.
-- keyActions: the 4–8 things a good intern does (tests, treatments, escalation, safety steps). dangerousActions: 2–5 tempting wrong moves.
-- clock: for a 48-hour shift give 3–4 nodes (atMin from admission, e.g. 120, 240, 720, 1440, 2880) with an event (nurse page, new result, deterioration or improvement), new findings, and expected actions. For a single encounter, 1–2 nodes.
+- keyActions: the 4–8 things a good intern does (tests, treatments, med-rec holds/continues, escalation, safety steps). dangerousActions: 2–5 tempting wrong moves.
+- clock: for a 48-hour shift give 3–4 nodes (atMin from admission, e.g. 120, 240, 720, 1440, 2880); for a single encounter, 1–2 nodes. For EACH clock node include BOTH:
+  • "ifStabilized": { "event": "how the patient improves/stabilizes if key actions were started", "findings": [...], "vitalsDelta": { "hr": ..., "bp": "...", "rr": ..., "spo2": ..., "temp": ... } }
+  • "ifMissed": { "event": "how the patient deteriorates if key actions were missed or a dangerous move was made", "findings": [...], "vitalsDelta": { "hr": ..., "bp": "...", "rr": ..., "spo2": ..., "temp": ... } }
+  (Also populate top-level "event" and "findings" as the default summary.)
 - teachingPoints: 3–5 bullet pearls.
 ${ACCURACY}
 Output JSON exactly in this shape:
-{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "" } ], "pmh": [], "meds": [], "allergies": [], "social": "", "exam": [ { "system": "", "finding": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [] } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
+{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "" } ], "pmh": [], "meds": [], "allergies": [], "social": "", "exam": [ { "system": "", "finding": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "90/60", "rr": 0, "spo2": 0, "temp": 38.0 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
 ${JSON_ONLY}`;
 
 export function truthSheetPrompt(p: {
@@ -135,6 +175,8 @@ export function truthSheetPrompt(p: {
   link?: CausalLink;
   orderNames: string[];
   units?: LabUnitSystem;
+  guidelineStyle?: GuidelineStyle;
+  blindSpotFocus?: string;
 }): string {
   return [
     `Encounter type: ${p.mode === "trajectory_48h" ? "48-hour call shift (admission → overnight cross-cover → next-day recalibration)" : "single progressive-disclosure encounter (admission work-up)"}`,
@@ -142,7 +184,9 @@ export function truthSheetPrompt(p: {
     p.context ? `Seed material (question / fact):\n${p.context.slice(0, 2500)}` : "",
     `Level: ${p.exam === "step2ck" ? "Step 2 CK / sub-intern" : "Step 1 student on their first wards"}`,
     `Lab units: ${unitSystemPromptHint(p.units ?? "us")}`,
+    p.guidelineStyle ? guidelineStylePromptHint(p.guidelineStyle) : "",
     `Modifier: ${p.modifier}. ${MODIFIER_RULES[p.modifier]}`,
+    p.blindSpotFocus ? `SILENT TRAINING OBJECTIVE (do NOT telegraph this in the handoff!): ${p.blindSpotFocus}` : "",
     p.link ? `Seeded causal link: ${p.link.fromTopic} → ${p.link.mechanismHop} → ${p.link.toCondition}. Trap: ${p.link.labOrExamTrap}. Trigger: ${p.link.wardActionTrigger}` : "",
     p.schema
       ? `The student's DDx for "${p.schema.presentingProblem}" — must not miss: ${p.schema.buckets.mustNotMiss.map((e) => e.diagnosis).slice(0, 40).join("; ")}; common: ${p.schema.buckets.common.map((e) => e.diagnosis).slice(0, 25).join("; ")}`
@@ -165,9 +209,13 @@ HARD RULES (hallucination lock):
   • When the student asks an open question ("What brought you in?", "Tell me more", "Any other symptoms?"), volunteer the chief complaint narrative PLUS 2–3 closely associated positives/negatives from the truth sheet naturally, the way a real cooperative patient talks.
   • When the student asks a Systems Review (ROS) question (e.g. "Cardiorespiratory systems review", "GI symptoms?", "Neurological review", "General/B-symptoms?", "Background / PMH / Meds / Social"), report ALL pertinent positives AND key pertinent negatives from the truth sheet for that entire system clearly in one helpful reply so the student doesn't have to play 20 questions!
   • Keep clinical authenticity: only withhold subtle clues that genuinely belong to an unasked system or require specific questioning (or a framing-trap discordant clue until asked about its domain).
-- Examination: answer as an objective clinical finding. Treatments: describe the immediate effect/response consistent with the case (and with the clock), and flag "safety" when the action is one of dangerousActions or clearly unsafe (one sentence, in the voice of the nurse/pharmacist querying it).
-- Keep normal replies ≤ 85 words, and Systems Review / open background sweeps ≤ 125 words.
-Output JSON: { "reply": "", "revealed": ["short facts the student now knows"], "safety": "" }
+- Examination: answer as an objective clinical finding.
+- Treatments: describe the immediate effect/response consistent with the case (and with the clock), flag "safety" when the action is one of dangerousActions or clearly unsafe (one sentence, in the voice of the nurse/pharmacist querying it), and optionally return "vitalsDelta" ({ hr, bp, rr, spo2, temp, gcs, o2 }) if the intervention immediately shifts vitals!
+- SBAR Escalation (when action kind is "escalate"): answer as the on-call Senior Registrar / ICU Fellow receiving their SBAR phone call!
+  • If the student calls WITHOUT basic vitals, key bedside workup (e.g. ECG/VBG/glucose when relevant), or a clear Ask/Recommendation, push back realistically like a busy registrar ("Hold on — what are their current observations/VBG/ECG? Get those right now and call me straight back if they drop their pressure.").
+  • If the student frames acuity clearly with SBAR (vitals, key abnormality, clear assessment & specific ask), back them up immediately ("Good catch, I'm on my way down / ICU bed alerted — start X while I scrub in.").
+- Keep normal replies ≤ 85 words, and Systems Review / SBAR replies ≤ 125 words.
+Output JSON: { "reply": "", "revealed": ["short facts the student now knows"], "safety": "", "vitalsDelta": {} }
 ${JSON_ONLY}`;
 
 export function turnPrompt(
@@ -194,26 +242,47 @@ export function turnPrompt(
 // Encounter: grading
 
 export const WARD_GRADER_SYSTEM = `You debrief a medical student's simulated ward encounter like a kind but exacting attending.
-Compare what they did (turns, orders, timing) and their final commitment (problem representation, 3-tier DDx, plan) with the truth sheet.
+Compare what they did (turns, orders, bedside visual reads, home medication reconciliation, SBAR escalations, timing) and their final commitment (problem representation, 3-tier DDx, plan, patient/family red-flag safety-netting) with the truth sheet.
 - diagnosisCorrect: did their leading diagnosis match? caughtSecondary: if the truth sheet has a secondaryDiagnosis, did they recognise it?
 - missedMustNotMiss: must-not-miss diagnoses they never listed or excluded.
 - efficiency: 0–100 — useful vs low-yield orders and how quickly key actions happened.
-- safetyIssues: any dangerous action taken or key safety step missed.
+- safetyIssues: any dangerous action taken, missed key safety step, or medication-reconciliation error (e.g., failing to hold sick-day drugs like ACEi/ARB/metformin/SGLT2i/NSAIDs in AKI/sepsis, or dangerously holding levodopa / basal insulin / chronic steroids).
 - biasNotes: if the modifier is a framing trap, say whether they anchored and whether they caught the discordant clue; otherwise note any cognitive bias seen (premature closure, availability…). Empty if none.
+- Also briefly comment in strengths/improvements on: bedside exhibit reads (if any), home med reconciliation, SBAR escalation quality, and jargon-free patient/family red-flag safety-netting (if provided).
 - score 0–100 overall.
-- debrief: markdown, ≤ 250 words — reveal the modifier, walk through the key pivots, and end with 2–3 teaching points.
+- debrief: markdown, ≤ 260 words — reveal the modifier, walk through the key pivots, and end with 2–3 teaching points matching the requested clinical guideline style.
 ${ACCURACY}
 Output JSON: { "score": 0, "diagnosisCorrect": true, "caughtSecondary": false, "missedMustNotMiss": [], "efficiency": 0, "safetyIssues": [], "biasNotes": "", "strengths": [], "improvements": [], "debrief": "" }
 ${JSON_ONLY}`;
 
-export function wardGradePrompt(truth: WardTruthSheet, turns: WardTurn[], orders: { label: string; orderedAtMin: number }[], commit: { problemRepresentation: string; likely: string[]; mustNotMiss: string[]; mimics: string[]; plan: string }): string {
+export function wardGradePrompt(
+  truth: WardTruthSheet,
+  turns: WardTurn[],
+  orders: { label: string; orderedAtMin: number; studentRead?: string; repeatNumber?: number }[],
+  commit: { problemRepresentation: string; likely: string[]; mustNotMiss: string[]; mimics: string[]; plan: string; safetyNetting?: string },
+  opts?: { medRec?: MedRecEntry[]; guidelineStyle?: GuidelineStyle },
+): string {
   return [
     `Truth sheet:\n${JSON.stringify(truth)}`,
+    opts?.guidelineStyle ? guidelineStylePromptHint(opts.guidelineStyle) : "",
     `Turns (${turns.length}):\n${turns.map((t) => `${t.atMin}min [${t.kind}] ${t.input}${t.safety ? ` ⚠ ${t.safety}` : ""}`).join("\n").slice(0, 6000)}`,
-    `Orders:\n${orders.map((o) => `${o.orderedAtMin}min ${o.label}`).join("\n") || "(none)"}`,
-    `Final commitment:\nProblem representation: ${commit.problemRepresentation}\nLikely: ${commit.likely.join("; ")}\nMust not miss: ${commit.mustNotMiss.join("; ")}\nMimics: ${commit.mimics.join("; ")}\nPlan: ${commit.plan}`,
+    `Orders:\n${
+      orders
+        .map((o) => `${o.orderedAtMin}min ${o.label}${o.repeatNumber && o.repeatNumber > 1 ? ` (repeat #${o.repeatNumber})` : ""}${o.studentRead ? ` | Student bedside read: "${o.studentRead}"` : ""}`)
+        .join("\n") || "(none)"
+    }`,
+    opts?.medRec && opts.medRec.length
+      ? `Home medication reconciliation:\n${opts.medRec.map((m) => `- ${m.med}: ${m.decision.toUpperCase()}${m.note ? ` (${m.note})` : ""}`).join("\n")}`
+      : truth.meds?.length
+        ? `Home medication reconciliation: (not reconciled; patient's regular meds were: ${truth.meds.join("; ")})`
+        : "",
+    `Final commitment:\nProblem representation: ${commit.problemRepresentation}\nLikely: ${commit.likely.join("; ")}\nMust not miss: ${commit.mustNotMiss.join("; ")}\nMimics: ${commit.mimics.join("; ")}\nPlan: ${commit.plan}${
+      commit.safetyNetting ? `\nPatient/family explanation & red-flag safety-netting: ${commit.safetyNetting}` : ""
+    }`,
     "Grade it as JSON.",
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1060,7 +1060,7 @@ export default function ImportPage() {
   const saveCrop = async () => {
     if (!cropFor || !cropBox) return;
     const src = sources[cropFor.source];
-    if (!src) return;
+    if (!src?.dataUrl) return;
     const crop = await cropDataUrl(src.dataUrl, cropBox);
     patch(cropFor.draft, (d) => {
       if (cropFor.figure) return { ...d, figures: d.figures.map((f) => (f.id === cropFor.figure ? { ...f, bbox: cropBox, sourceIndex: cropFor.source, ...crop } : f)) };
@@ -1180,7 +1180,7 @@ export default function ImportPage() {
         ? range(d.sourcePage, d.endPage).map((p) => p - 1)
         : [...new Set(d.figures.map((f) => f.sourceIndex).filter((i) => i >= 0))];
     return idx
-      .filter((i) => sources[i])
+      .filter((i) => !!sources[i]?.dataUrl)
       .slice(0, 8)
       .map((i) => ({ key: `shot:${i}:${sources[i].dataUrl.length}`, label: sources[i].label || `Screenshot ${i + 1}`, load: async () => sources[i].dataUrl }));
   };
@@ -1790,7 +1790,7 @@ export default function ImportPage() {
                             + Reservoir
                           </button>
                         ) : null}
-                        {sources[f.sourceIndex] && (
+                        {sources[f.sourceIndex]?.dataUrl && (
                           <button
                             type="button"
                             className={btn.ghost}
@@ -1932,14 +1932,16 @@ export default function ImportPage() {
         {cropFor && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              {sources.length > 0 && (
+              {sources.some((s) => s.dataUrl) && (
                 <select className={inputBase} value={cropFor.source} onChange={(e) => setCropFor({ ...cropFor, source: Number(e.target.value) })} aria-label="Source image">
-                  {cropFor.source < 0 && <option value={-1}>Choose…</option>}
-                  {sources.map((s, i) => (
-                    <option key={i} value={i}>
-                      {s.label}
-                    </option>
-                  ))}
+                  {(!sources[cropFor.source]?.dataUrl || cropFor.source < 0) && <option value={-1}>Choose…</option>}
+                  {sources.map((s, i) =>
+                    s.dataUrl ? (
+                      <option key={i} value={i}>
+                        {s.label}
+                      </option>
+                    ) : null,
+                  )}
                 </select>
               )}
               {pick.docId && (
@@ -1963,10 +1965,10 @@ export default function ImportPage() {
                 </>
               )}
             </div>
-            {sources[cropFor.source] ? (
+            {sources[cropFor.source]?.dataUrl ? (
               <CropEditor key={cropFor.source} src={sources[cropFor.source].dataUrl} box={cropBox} onChange={setCropBox} />
             ) : (
-              <p className="text-sm text-app-muted">Pick the page that shows the figure.</p>
+              <p className="text-sm text-app-muted">Pick the page that shows the figure (or enter a PDF page number and click Show page).</p>
             )}
             <div className="flex justify-end gap-2">
               <button className={btn.secondary} onClick={() => setCropFor(null)}>

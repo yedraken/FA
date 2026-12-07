@@ -68,20 +68,23 @@ function isTextItem(x: unknown): x is TextItemLike {
 /** Page text with line breaks reconstructed from pdf.js EOL markers and vertical jumps. */
 export async function getPageText(doc: PDFDocumentProxy, pageNumber: number): Promise<string> {
   const page = await doc.getPage(pageNumber);
-  const content = await page.getTextContent();
-  let out = "";
-  let lastY: number | null = null;
-  for (const raw of content.items) {
-    if (!isTextItem(raw)) continue;
-    const y = raw.transform[5];
-    if (lastY !== null && Math.abs(y - lastY) > Math.max(2, raw.height * 0.6) && !out.endsWith("\n")) out += "\n";
-    out += raw.str;
-    if (raw.hasEOL) out += "\n";
-    else if (raw.str && !raw.str.endsWith(" ")) out += " ";
-    lastY = y;
+  try {
+    const content = await page.getTextContent();
+    let out = "";
+    let lastY: number | null = null;
+    for (const raw of content.items) {
+      if (!isTextItem(raw)) continue;
+      const y = raw.transform[5];
+      if (lastY !== null && Math.abs(y - lastY) > Math.max(2, raw.height * 0.6) && !out.endsWith("\n")) out += "\n";
+      out += raw.str;
+      if (raw.hasEOL) out += "\n";
+      else if (raw.str && !raw.str.endsWith(" ")) out += " ";
+      lastY = y;
+    }
+    return out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/ {2,}/g, " ").trim();
+  } finally {
+    page.cleanup();
   }
-  page.cleanup();
-  return out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/ {2,}/g, " ").trim();
 }
 
 export async function renderPageToCanvas(
@@ -91,33 +94,40 @@ export async function renderPageToCanvas(
   targetWidth: number,
 ): Promise<{ page: PDFPageProxy; scale: number }> {
   const page = await doc.getPage(pageNumber);
-  const base = page.getViewport({ scale: 1 });
-  const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
-  const scale = targetWidth / base.width;
-  const viewport = page.getViewport({ scale: scale * dpr });
-  canvas.width = Math.floor(viewport.width);
-  canvas.height = Math.floor(viewport.height);
-  canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
-  canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
-  await page.render({ canvas, viewport }).promise;
-  return { page, scale: scale * dpr };
+  try {
+    const base = page.getViewport({ scale: 1 });
+    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const scale = targetWidth / base.width;
+    const viewport = page.getViewport({ scale: scale * dpr });
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
+    canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+    await page.render({ canvas, viewport }).promise;
+    return { page, scale: scale * dpr };
+  } catch (e) {
+    page.cleanup();
+    throw e;
+  }
 }
 
 /** Rasterises a page to a base64 PNG (no data: prefix) for vision models. */
 export async function renderPagePng(doc: PDFDocumentProxy, pageNumber: number, width = 1400): Promise<string> {
   const canvas = document.createElement("canvas");
   const page = await doc.getPage(pageNumber);
-  const base = page.getViewport({ scale: 1 });
-  const viewport = page.getViewport({ scale: width / base.width });
-  canvas.width = Math.floor(viewport.width);
-  canvas.height = Math.floor(viewport.height);
-  await page.render({ canvas, viewport }).promise;
-  page.cleanup();
-  const out = canvas.toDataURL("image/png").split(",")[1];
-  // free the bitmap now rather than whenever the GC gets to it (matters over hundreds of pages)
-  canvas.width = 0;
-  canvas.height = 0;
-  return out;
+  try {
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: width / base.width });
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    await page.render({ canvas, viewport }).promise;
+    return canvas.toDataURL("image/png").split(",")[1];
+  } finally {
+    page.cleanup();
+    // free the bitmap now rather than whenever the GC gets to it (matters over hundreds of pages)
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 /** Rectangles (canvas pixels) of text items containing any of the search terms. */
