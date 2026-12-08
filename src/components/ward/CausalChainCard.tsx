@@ -46,7 +46,7 @@ export function CausalChainCard({
         )}
         {onSimulate && (
           <button type="button" className={T.btn} onClick={onSimulate} title="Run a ward encounter where this complication fires">
-            🏥 Simulate
+            Simulate
           </button>
         )}
       </div>

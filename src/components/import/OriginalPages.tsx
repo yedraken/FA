@@ -160,7 +160,7 @@ export default function OriginalPages({
                 disabled={busyCrop}
                 title="Automatically detect the Exhibit Display / biological diagram box on this page"
               >
-                ✨ Auto-crop
+                Auto-crop
               </button>
               <button
                 type="button"
@@ -172,7 +172,7 @@ export default function OriginalPages({
                 }}
                 title="Drag a box over any diagram on this page to attach it as an image"
               >
-                ✂ Crop
+                Crop
               </button>
             </>
           )}

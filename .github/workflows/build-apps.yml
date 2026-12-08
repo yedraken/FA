@@ -47,8 +47,12 @@ jobs:
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
       - name: App icon
-        continue-on-error: true
-        run: npx --yes @capacitor/assets generate --android --iconBackgroundColor '#0B4F4A' --iconBackgroundColorDark '#0B4F4A'
+        run: |
+          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#0B4F4A' --iconBackgroundColorDark '#0B4F4A'
+          test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
+          test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_background.png
+          test -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          cat android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
       - name: Build APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

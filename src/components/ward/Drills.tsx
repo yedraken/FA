@@ -1,8 +1,8 @@
 "use client";
 // Quick ward drills (60–90 s each), usable inside the exam view and on the Ward page:
-//   ✍️ Blank-page problem representation + 3-tier DDx + A&P (graded against your DDx atlas)
-//   ⚖️ Script concordance 3-pack (scored against a 10-attending panel)
-//   📊 Pre/post-test odds with test/treat thresholds (Brier-scored)
+//   Blank-page problem representation + 3-tier DDx + A&P (graded against your DDx atlas)
+//   Script concordance 3-pack (scored against a 10-attending panel)
+//   Pre/post-test odds with test/treat thresholds (Brier-scored)
 
 import { useEffect, useState } from "react";
 import { openSettings } from "@/components/AppShell";

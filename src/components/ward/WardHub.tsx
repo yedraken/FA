@@ -103,7 +103,6 @@ export function WardHub() {
   if (starting)
     return (
       <div className={`${card} mx-auto max-w-xl p-8 text-center`} role="status">
-        <div className="mb-2 text-3xl">🏥</div>
         <div className="font-semibold">Setting up the ward…</div>
         <p className="mt-1 text-sm text-app-muted">Compiling the patient, their notes, results and how the shift will unfold ({starting}). This takes a few seconds.</p>
       </div>
@@ -184,9 +183,9 @@ export function WardHub() {
       <div className="flex gap-1" role="tablist">
         {(
           [
-            ["encounters", "🏥 Encounters"],
-            ["explorer", "📚 DDx & causal explorer"],
-            ["drills", "⚡ Quick drills"],
+            ["encounters", "Encounters"],
+            ["explorer", "DDx & causal explorer"],
+            ["drills", "Quick drills"],
           ] as [HubTab, string][]
         ).map(([t, l]) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tab === t ? "bg-app-accent text-white" : "text-app-muted hover:bg-app-bg"}`}>
@@ -224,7 +223,7 @@ function EncountersTab({ encs, catalog, onStart, onOpen }: { encs: WardEncounter
     }
     const pick = weak[Math.floor(Math.random() * weak.length)];
     const missed = attempts.filter((a) => a.q.sourceFact.title === pick.key && !a.correct).sort((a, b) => b.at - a.at)[0];
-    setRoulette(`🎲 ${pick.key} (${pick.pct}% correct)`);
+    setRoulette(`${pick.key} (${pick.pct}% correct)`);
     onStart({ topic: pick.key, questionId: missed?.questionId, mode, modifier: "realistic", exam });
   };
 
@@ -252,14 +251,14 @@ function EncountersTab({ encs, catalog, onStart, onOpen }: { encs: WardEncounter
           <label className="block text-sm">
             <span className="mb-1 block font-medium">Format</span>
             <select className={input} value={mode} onChange={(e) => setMode(e.target.value as "disclosure" | "trajectory_48h")}>
-              <option value="disclosure">🏥 Single encounter (progressive disclosure)</option>
+              <option value="disclosure">Single encounter (progressive disclosure)</option>
               <option value="trajectory_48h">⏱ 48-hour call shift</option>
             </select>
           </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium">Twist</span>
             <select className={input} value={modifier} onChange={(e) => setModifier(e.target.value as WardModifier | "realistic")}>
-              <option value="realistic">🎲 Realistic (random, revealed at debrief)</option>
+              <option value="realistic">Realistic (random, revealed at debrief)</option>
               {(Object.keys(MODIFIER_LABEL) as WardModifier[]).map((m) => (
                 <option key={m} value={m}>
                   {MODIFIER_LABEL[m]}
@@ -273,12 +272,12 @@ function EncountersTab({ encs, catalog, onStart, onOpen }: { encs: WardEncounter
             Start case
           </button>
           <button className={btn.secondary} onClick={() => void spin()} title="Picks one of your weakest topics">
-            🎲 Weakest-topic ward roulette
+            Weakest-topic ward roulette
           </button>
         </div>
         {roulette && <p className="text-sm text-app-muted">{roulette}</p>}
         <p className="text-xs text-app-muted">
-          Tip: after answering any question, use <strong>🏥 Take to the ward</strong> under the explanation to turn it into a case.
+          Tip: after answering any question, use <strong>Take to the ward</strong> under the explanation to turn it into a case.
         </p>
       </section>
 
@@ -299,7 +298,7 @@ function EncountersTab({ encs, catalog, onStart, onOpen }: { encs: WardEncounter
                 ) : (
                   <span className="rounded bg-app-accent-soft px-2 py-0.5 text-xs font-semibold text-app-accent">In progress</span>
                 )}
-                <span className="text-xs text-app-muted">{e.status === "done" || !e.blindModifier ? MODIFIER_LABEL[e.modifier].split(" (")[0] : "🎲"}</span>
+                <span className="text-xs text-app-muted">{e.status === "done" || !e.blindModifier ? MODIFIER_LABEL[e.modifier].split(" (")[0] : ""}</span>
                 <button className={btn.ghost} onClick={() => void deleteEncounter(e.id)} aria-label="Delete encounter">
                   ✕
                 </button>
@@ -589,16 +588,16 @@ function DrillsTab() {
       {subject ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <section className={`${card} p-4`}>
-            <h2 className="mb-2 font-semibold">⚖️ Script concordance</h2>
+            <h2 className="mb-2 font-semibold">Script concordance</h2>
             <SctDrill key={`sct-${go}`} subject={subject} />
           </section>
           <section className={`${card} p-4`}>
-            <h2 className="mb-2 font-semibold">📊 Pre/post-test odds</h2>
+            <h2 className="mb-2 font-semibold">Pre/post-test odds</h2>
             <BayesDrill key={`bayes-${go}`} subject={subject} />
           </section>
         </div>
       ) : (
-        <p className="text-sm text-app-muted">Blank-page A&amp;P drills run on real vignettes — open them from any answered question (🏥 Ward in the exam top bar, or the pills under the explanation).</p>
+        <p className="text-sm text-app-muted">Blank-page A&amp;P drills run on real vignettes — open them from any answered question (Ward in the exam top bar, or the pills under the explanation).</p>
       )}
     </div>
   );

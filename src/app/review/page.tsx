@@ -536,7 +536,7 @@ export default function ReviewPage() {
           ) : !current || !q ? (
             <div className={`${card} p-10 text-center`}>
               <p className="text-lg font-semibold">
-                {studyMode === "cram" ? "Consolidation session complete 🎉" : "All caught up 🎉"}
+                {studyMode === "cram" ? "Consolidation session complete" : "All caught up"}
               </p>
               <p className="mt-1 text-sm text-app-muted">
                 {studyMode === "cram"

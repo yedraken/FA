@@ -1,5 +1,5 @@
 "use client";
-// "🔗 Clinical links & DDx" for any topic chip: opens the clinical-chain panel in a modal.
+// "Clinical links & DDx" for any topic chip: opens the clinical-chain panel in a modal.
 
 import { useState } from "react";
 import { btn } from "@/components/ui/buttons";
@@ -8,7 +8,7 @@ import { useExam } from "@/lib/exam";
 import type { OrganSystem } from "@/lib/types";
 import { ClinicalChainPanel } from "./ClinicalChainPanel";
 
-export function ClinicalLinksButton({ topic, context, system, questionId, className, label = "🔗 Clinical links" }: { topic: string; context?: string; system?: OrganSystem; questionId?: string; className?: string; label?: string }) {
+export function ClinicalLinksButton({ topic, context, system, questionId, className, label = "Clinical links" }: { topic: string; context?: string; system?: OrganSystem; questionId?: string; className?: string; label?: string }) {
   const exam = useExam();
   const [open, setOpen] = useState(false);
   return (

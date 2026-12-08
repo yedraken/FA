@@ -205,7 +205,7 @@ export function FactSelector({ facts, onChange, exam = "step1" }: { facts: Extra
               ))}
             </select>
             <button type="button" className={btn.ghost} onClick={() => setLinksFor(open)} title="What this causes on the wards, and which presenting complaints it sits on">
-              🔗 Clinical links &amp; DDx
+              Clinical links &amp; DDx
             </button>
             <button
               type="button"

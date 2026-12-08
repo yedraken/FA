@@ -184,7 +184,7 @@ export default function StatsPage() {
           {examPicker}
           {missedAttempts.length > 0 && (
             <button type="button" className={btn.primary} disabled={!!drillBusy} onClick={() => void runQuickMistakeDrill()}>
-              {drillBusy ? drillBusy : `⚡ Drill Top Mistakes (${Math.min(5, missedAttempts.length)} Fresh Qs)`}
+              {drillBusy ? drillBusy : `Drill Top Mistakes (${Math.min(5, missedAttempts.length)} Fresh Qs)`}
             </button>
           )}
           <Link href={`/create/?weak=1${exam !== "all" ? `&exam=${exam}` : ""}`} prefetch={false} className={btn.secondary}>

@@ -2,8 +2,9 @@
 // for USMLE Studio. Keeps bulky PDF blobs separate from lightweight study data so low-storage
 // mobile devices can sync all questions, progress, notes, flashcards, and figures without PDFs.
 
-import { clearStores, deletePdfDoc, getAll, listPdfDocs, PDF_STORES, putMany, STUDY_STORES, type StoreName } from "../db/qbankDb";
+import { clearStores, deletePdfDoc, getAll, listPdfDocs, PDF_STORES, putMany, putOne, STUDY_STORES, type StoreName } from "../db/qbankDb";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
+import { saveSyncedPdfManifestCache } from "../pdf/pdfIdentity";
 import type {
   Asset,
   Block,
@@ -11,6 +12,9 @@ import type {
   ItemState,
   MediaItem,
   Note,
+  PdfCategory,
+  PdfHighlight,
+  PdfOutlineNode,
   Question,
   ReviewLog,
   Session,
@@ -20,7 +24,7 @@ import type {
 } from "../types";
 
 export const BACKUP_APP_ID = "fa-step1-qbank";
-export const BACKUP_VERSION = 6;
+export const BACKUP_VERSION = 7;
 const SYNC_PREFS_KEY = "fa-qbank:sync-prefs";
 
 export interface PdfManifestEntry {
@@ -30,6 +34,12 @@ export interface PdfManifestEntry {
   pageCount: number;
   pageOffset: number;
   addedAt: number;
+  fingerprint?: string;
+  lastPage?: number;
+  updatedAt?: number;
+  category?: PdfCategory;
+  outline?: PdfOutlineNode[];
+  outlineVersion?: number;
 }
 
 export interface StudySnapshot {
@@ -45,6 +55,8 @@ export interface StudySnapshot {
   reviewLogs: ReviewLog[];
   notes: Note[];
   flashcards: Flashcard[];
+  /** Synced PDF highlights (v7) */
+  pdfHighlights?: PdfHighlight[];
   tutorThreads: TutorThread[];
   assets: Asset[];
   media: MediaItem[];
@@ -274,7 +286,26 @@ export interface MergeSummary {
   addedCards: number;
   addedNotes: number;
   addedFlashcards: number;
+  addedHighlights?: number;
   addedMedia: number;
+}
+
+function mergePdfManifestEntry(a: PdfManifestEntry, b: PdfManifestEntry): PdfManifestEntry {
+  const ta = a.updatedAt ?? a.addedAt;
+  const tb = b.updatedAt ?? b.addedAt;
+  const winner = tb > ta ? b : a;
+  const loser = tb > ta ? a : b;
+  return {
+    ...loser,
+    ...winner,
+    // Keep earliest canonical id when two devices imported the same fingerprinted file independently
+    id: a.addedAt <= b.addedAt ? a.id : b.id,
+    fingerprint: winner.fingerprint ?? loser.fingerprint,
+    outline: winner.outline?.length ? winner.outline : loser.outline,
+    outlineVersion: winner.outline?.length ? winner.outlineVersion : loser.outlineVersion,
+    lastPage: winner.lastPage ?? loser.lastPage,
+    updatedAt: Math.max(ta, tb),
+  };
 }
 
 /** Pure, non-destructive merge of two study snapshots (local + remote). */
@@ -290,10 +321,11 @@ export function mergeStudySnapshots(
   const reviewLogs = mergeByKey(local.reviewLogs, remote.reviewLogs, (x) => x.id, (a, b) => (b.reviewedAt > a.reviewedAt ? b : a));
   const notes = mergeByKey(local.notes, remote.notes, (x) => x.id, (a, b) => (b.updatedAt > a.updatedAt ? b : a));
   const flashcards = mergeByKey(local.flashcards, remote.flashcards, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const pdfHighlights = mergeByKey(local.pdfHighlights ?? [], remote.pdfHighlights ?? [], (x) => x.id, (a, b) => (b.updatedAt > a.updatedAt ? b : a));
   const tutorThreads = mergeByKey(local.tutorThreads, remote.tutorThreads, (x) => x.questionId, mergeTutorThread);
   const assets = mergeByKey(local.assets, remote.assets, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
   const media = mergeByKey(local.media, remote.media, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
-  const pdfManifest = mergeByKey(local.pdfManifest, remote.pdfManifest, (x) => x.id, (a, b) => (b.addedAt > a.addedAt ? b : a));
+  const pdfManifest = mergeByKey(local.pdfManifest, remote.pdfManifest, (x) => x.fingerprint || x.id, mergePdfManifestEntry);
   const newer = <T extends { updatedAt: number }>(a: T, b: T) => (b.updatedAt > a.updatedAt ? b : a);
   const wardEncounters = mergeByKey(local.wardEncounters ?? [], remote.wardEncounters ?? [], (x) => x.id, newer);
   const ddxSchemas = mergeByKey(local.ddxSchemas ?? [], remote.ddxSchemas ?? [], (x) => x.id, newer);
@@ -313,6 +345,7 @@ export function mergeStudySnapshots(
       reviewLogs: reviewLogs.items,
       notes: notes.items,
       flashcards: flashcards.items,
+      pdfHighlights: pdfHighlights.items,
       tutorThreads: tutorThreads.items,
       assets: assets.items,
       media: media.items,
@@ -328,6 +361,7 @@ export function mergeStudySnapshots(
       addedCards: cards.addedFromRemote + cards.updatedFromRemote,
       addedNotes: notes.addedFromRemote + notes.updatedFromRemote,
       addedFlashcards: flashcards.addedFromRemote + flashcards.updatedFromRemote,
+      addedHighlights: pdfHighlights.addedFromRemote + pdfHighlights.updatedFromRemote,
       addedMedia: media.addedFromRemote,
     },
   };
@@ -351,6 +385,7 @@ export function parseStudySnapshot(raw: unknown): StudySnapshot {
     reviewLogs: arr<ReviewLog>("reviewLogs"),
     notes: arr<Note>("notes"),
     flashcards: arr<Flashcard>("flashcards"),
+    pdfHighlights: arr<PdfHighlight>("pdfHighlights"),
     tutorThreads: arr<TutorThread>("tutorThreads"),
     assets: arr<Asset>("assets"),
     media: arr<MediaItem>("media"),
@@ -381,7 +416,7 @@ export interface StorageBreakdown {
 
 export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): Promise<StudySnapshot> {
   const includeMedia = opts?.includeMedia !== false;
-  const [blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, tutorThreads, assets, media, pdfDocs, wardEncounters, ddxSchemas, clinicalChains] =
+  const [blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, pdfHighlights, tutorThreads, assets, media, pdfDocs, wardEncounters, ddxSchemas, clinicalChains] =
     await Promise.all([
       getAll("blocks"),
       getAll("questions"),
@@ -391,6 +426,7 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
       getAll("reviewLogs"),
       getAll("notes"),
       getAll("flashcards"),
+      getAll("pdfHighlights"),
       getAll("tutorThreads"),
       getAll("assets"),
       includeMedia ? getAll("media") : Promise.resolve([] as MediaItem[]),
@@ -413,6 +449,7 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
     reviewLogs,
     notes,
     flashcards,
+    pdfHighlights,
     tutorThreads,
     assets,
     media,
@@ -426,6 +463,11 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
       pageCount: d.pageCount,
       pageOffset: d.pageOffset,
       addedAt: d.addedAt,
+      ...(d.fingerprint ? { fingerprint: d.fingerprint } : {}),
+      ...(d.lastPage ? { lastPage: d.lastPage } : {}),
+      ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
+      ...(d.category ? { category: d.category } : {}),
+      ...(d.outline?.length ? { outline: d.outline, outlineVersion: d.outlineVersion } : {}),
     })),
   };
 }
@@ -463,6 +505,7 @@ export async function writeSnapshotToLocalDb(snapshot: StudySnapshot): Promise<v
     putMany("reviewLogs", snapshot.reviewLogs),
     putMany("notes", snapshot.notes),
     putMany("flashcards", snapshot.flashcards),
+    putMany("pdfHighlights", snapshot.pdfHighlights ?? []),
     putMany("tutorThreads", snapshot.tutorThreads),
     putMany("assets", snapshot.assets),
     putMany("media", snapshot.media),
@@ -470,6 +513,44 @@ export async function writeSnapshotToLocalDb(snapshot: StudySnapshot): Promise<v
     putMany("ddxSchemas", snapshot.ddxSchemas ?? []),
     putMany("clinicalChains", snapshot.clinicalChains ?? []),
   ]);
+
+  // Cache synced PDF manifest so future local imports of the same PDF reuse its canonical docId & metadata
+  if (snapshot.pdfManifest?.length) {
+    saveSyncedPdfManifestCache(snapshot.pdfManifest);
+    // Also reconcile metadata (name, pageOffset, outline, lastPage, category) onto any already-present local PDFs
+    try {
+      const localDocs = await getAll("pdfDocs");
+      for (const localDoc of localDocs) {
+        const remoteMeta = snapshot.pdfManifest.find(
+          (m) =>
+            m.id === localDoc.id ||
+            (m.fingerprint && localDoc.fingerprint && m.fingerprint === localDoc.fingerprint) ||
+            (m.size === localDoc.size && m.pageCount === localDoc.pageCount),
+        );
+        if (!remoteMeta) continue;
+        const localTs = localDoc.updatedAt ?? localDoc.addedAt;
+        const remoteTs = remoteMeta.updatedAt ?? remoteMeta.addedAt;
+        const needsMetaSync =
+          remoteTs > localTs ||
+          (!localDoc.outline?.length && !!remoteMeta.outline?.length) ||
+          (!localDoc.lastPage && !!remoteMeta.lastPage);
+        if (!needsMetaSync) continue;
+        await putOne("pdfDocs", {
+          ...localDoc,
+          name: remoteTs > localTs && remoteMeta.name ? remoteMeta.name : localDoc.name,
+          pageOffset: remoteTs > localTs ? remoteMeta.pageOffset : localDoc.pageOffset,
+          category: remoteTs > localTs ? (remoteMeta.category ?? localDoc.category) : localDoc.category,
+          lastPage: remoteTs > localTs ? (remoteMeta.lastPage ?? localDoc.lastPage) : (localDoc.lastPage ?? remoteMeta.lastPage),
+          outline: remoteTs > localTs && remoteMeta.outline?.length ? remoteMeta.outline : (localDoc.outline?.length ? localDoc.outline : remoteMeta.outline),
+          outlineVersion: remoteTs > localTs && remoteMeta.outline?.length ? remoteMeta.outlineVersion : (localDoc.outline?.length ? localDoc.outlineVersion : remoteMeta.outlineVersion),
+          fingerprint: localDoc.fingerprint ?? remoteMeta.fingerprint,
+          updatedAt: Math.max(localTs, remoteTs),
+        });
+      }
+    } catch {
+      /* non-fatal if pdfDocs isn't available in test mocks */
+    }
+  }
 }
 
 export async function importStudySnapshot(

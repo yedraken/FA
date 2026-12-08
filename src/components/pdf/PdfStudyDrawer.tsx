@@ -17,10 +17,16 @@ import {
   titleFrom,
   updateNote,
 } from "@/lib/notes";
+import {
+  PDF_HIGHLIGHTS_CHANGED_EVENT,
+  deletePdfHighlight,
+  listHighlightsForDoc,
+  updatePdfHighlight,
+} from "@/lib/pdf/pdfHighlights";
 import { renderPagePng } from "@/lib/pdf/pdfProcessor";
-import type { Note, PdfDoc } from "@/lib/types";
+import { PDF_HIGHLIGHT_COLORS, type Note, type PdfDoc, type PdfHighlight, type PdfHighlightColor } from "@/lib/types";
 
-type StudyTab = "notes" | "tutor";
+export type StudyDrawerTab = "notes" | "highlights" | "tutor";
 
 interface PageChatMsg {
   id: string;
@@ -31,12 +37,17 @@ interface PageChatMsg {
 }
 
 const TUTOR_STARTERS = [
-  { label: "💡 Explain simply", prompt: "Explain the core mechanism and big picture on this page simply using the Feynman method (clear analogies, no fluff)." },
-  { label: "🧠 Quiz me Socratic-style", prompt: "Quiz me Socratic-style on the highest-yield concept on this page — ask me one focused question at a time and wait for my reasoning." },
-  { label: "📊 Break down table/diagram", prompt: "Break down the table, pathway, or diagram on this page into the key rows/comparisons I actually need to remember for exams." },
-  { label: "⚠️ Exam traps & mimics", prompt: "What are the classic exam traps, look-alike mimics, and second-order twists tested from this exact page?" },
-  { label: "🔗 Mechanism → clinic", prompt: "Walk me step-by-step from the underlying pathophysiology/pharmacology on this page to how a patient presents and how it is treated." },
+  { label: "Explain simply", prompt: "Explain the core mechanism and big picture on this page simply using the Feynman method (clear analogies, no fluff)." },
+  { label: "Quiz me Socratic-style", prompt: "Quiz me Socratic-style on the highest-yield concept on this page — ask me one focused question at a time and wait for my reasoning." },
+  { label: "Break down table/diagram", prompt: "Break down the table, pathway, or diagram on this page into the key rows/comparisons I actually need to remember for exams." },
+  { label: "Exam traps & mimics", prompt: "What are the classic exam traps, look-alike mimics, and second-order twists tested from this exact page?" },
+  { label: "Mechanism → clinic", prompt: "Walk me step-by-step from the underlying pathophysiology/pharmacology on this page to how a patient presents and how it is treated." },
 ];
+
+const COLOR_BY_ID = Object.fromEntries(PDF_HIGHLIGHT_COLORS.map((c) => [c.id, c])) as Record<
+  PdfHighlightColor,
+  (typeof PDF_HIGHLIGHT_COLORS)[number]
+>;
 
 export function PdfStudyDrawer({
   doc,
@@ -47,6 +58,9 @@ export function PdfStudyDrawer({
   pageText,
   pageQualityPoor,
   initialTab,
+  selectedHighlightId,
+  onSelectHighlightId,
+  onGenerateFromHighlights,
   onJumpToPage,
   onClose,
 }: {
@@ -57,7 +71,10 @@ export function PdfStudyDrawer({
   chapterTitle: string;
   pageText: string;
   pageQualityPoor: boolean;
-  initialTab: StudyTab;
+  initialTab: StudyDrawerTab;
+  selectedHighlightId?: string | null;
+  onSelectHighlightId?: (id: string | null) => void;
+  onGenerateFromHighlights?: (color: PdfHighlightColor | "all") => void;
   onJumpToPage: (p: number) => void;
   onClose: () => void;
 }) {
@@ -65,7 +82,7 @@ export function PdfStudyDrawer({
   const keyed = hasKey(ai);
   const canVision = activeVision();
 
-  const [tab, setTab] = useState<StudyTab>(initialTab);
+  const [tab, setTab] = useState<StudyDrawerTab>(initialTab);
   useEffect(() => setTab(initialTab), [initialTab]);
 
   // ---------- Page-Linked Notes ----------
@@ -79,10 +96,23 @@ export function PdfStudyDrawer({
   const [editText, setEditText] = useState("");
   const [toast, setToast] = useState<string | null>(null);
 
+  // ---------- Synced Highlights ----------
+  const [docHighlights, setDocHighlights] = useState<PdfHighlight[]>([]);
+  const [hlScope, setHlScope] = useState<"page" | "book">("page");
+  const [hlColorFilter, setHlColorFilter] = useState<PdfHighlightColor | "all">("all");
+  const [editingHlId, setEditingHlId] = useState<string | null>(null);
+  const [editHlText, setEditHlText] = useState("");
+  const [editHlNote, setEditHlNote] = useState("");
+
   const loadDocNotes = useCallback(async () => {
-    const list = await notesForPdfDoc(doc.id);
+    const list = await notesForPdfDoc({ id: doc.id, name: doc.name, fingerprint: doc.fingerprint });
     setDocNotes(list);
-  }, [doc.id]);
+  }, [doc.id, doc.name, doc.fingerprint]);
+
+  const loadDocHighlights = useCallback(async () => {
+    const list = await listHighlightsForDoc({ id: doc.id, name: doc.name, fingerprint: doc.fingerprint });
+    setDocHighlights(list);
+  }, [doc.id, doc.name, doc.fingerprint]);
 
   useEffect(() => {
     void loadDocNotes();
@@ -90,16 +120,39 @@ export function PdfStudyDrawer({
     return () => window.removeEventListener(NOTES_CHANGED_EVENT, loadDocNotes);
   }, [loadDocNotes]);
 
+  useEffect(() => {
+    void loadDocHighlights();
+    window.addEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, loadDocHighlights);
+    return () => window.removeEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, loadDocHighlights);
+  }, [loadDocHighlights]);
+
   const pageNotes = useMemo(
     () => docNotes.filter((n) => n.sourceRef?.pdfPage === page),
     [docNotes, page],
   );
   const visibleNotes = noteScope === "page" ? pageNotes : docNotes;
 
+  const pageHighlights = useMemo(
+    () => docHighlights.filter((h) => h.page === page),
+    [docHighlights, page],
+  );
+  const visibleHighlights = useMemo(() => {
+    const base = hlScope === "page" ? pageHighlights : docHighlights;
+    return hlColorFilter === "all" ? base : base.filter((h) => h.color === hlColorFilter);
+  }, [hlScope, hlColorFilter, pageHighlights, docHighlights]);
+
   const flashToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   };
+
+  const makeSourceRef = (targetPage = page, targetPrinted = printedPageNum) => ({
+    docId: doc.id,
+    ...(doc.fingerprint ? { docFingerprint: doc.fingerprint } : {}),
+    docName: doc.name,
+    pdfPage: targetPage,
+    printedPage: targetPrinted !== targetPage ? targetPrinted : undefined,
+  });
 
   const handleSaveNote = async () => {
     if (!noteBody.trim() || savingNote) return;
@@ -116,12 +169,7 @@ export function PdfStudyDrawer({
         topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
         chapterTitle: chapterTitle || undefined,
         tags,
-        sourceRef: {
-          docId: doc.id,
-          docName: doc.name,
-          pdfPage: page,
-          printedPage: printedPageNum !== page ? printedPageNum : undefined,
-        },
+        sourceRef: makeSourceRef(),
       });
       setNoteTitle("");
       setNoteBody("");
@@ -152,6 +200,43 @@ export function PdfStudyDrawer({
     );
     window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
     flashToast("Saved to FSRS Review (My Insights deck)");
+  };
+
+  const saveHighlightAsNote = async (hl: PdfHighlight) => {
+    await createNote({
+      title: titleFrom(hl.note || hl.text, chapterTitle || `Highlight p.${hl.printedPage ?? hl.page}`),
+      text: hl.note ? `> ${hl.text}\n\n${hl.note}` : hl.text,
+      source: "pdf",
+      topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
+      chapterTitle: chapterTitle || undefined,
+      tags: [COLOR_BY_ID[hl.color]?.short.toLowerCase().replace(/\s+/g, "-") || "highlight"],
+      sourceRef: makeSourceRef(hl.page, hl.printedPage ?? hl.page),
+    });
+    await loadDocNotes();
+    flashToast(`Saved highlight to Page Notes (p.${hl.printedPage ?? hl.page})`);
+  };
+
+  const saveHighlightAsFlashcard = async (hl: PdfHighlight) => {
+    const pLabel = hl.printedPage ?? hl.page;
+    await addFlashcards(
+      [
+        {
+          front: hl.note?.trim()
+            ? `${chapterTitle || doc.name.replace(/\.pdf$/i, "")} (p.${pLabel}): ${hl.note.trim()}`
+            : `${chapterTitle || doc.name.replace(/\.pdf$/i, "")} (p.${pLabel}): key detail from highlighted passage?`,
+          back: hl.text,
+          tier: hl.color === "pink" ? "discriminator" : "key_fact",
+          context: `${COLOR_BY_ID[hl.color]?.label ?? "Highlight"} · ${doc.name.replace(/\.pdf$/i, "")} p.${pLabel}`,
+        },
+      ],
+      {
+        topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
+        sourceRef: makeSourceRef(hl.page, pLabel),
+        deck: hl.color === "pink" ? "clinical_pearls" : "my_insights",
+      },
+    );
+    window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+    flashToast("Saved highlight to FSRS Review");
   };
 
   // ---------- Socratic Page Tutor ----------
@@ -225,6 +310,12 @@ export function PdfStudyDrawer({
     }
   };
 
+  const askTutorAboutHighlight = (hl: PdfHighlight) => {
+    setTab("tutor");
+    const prompt = `Explain this highlighted passage from p.${hl.printedPage ?? hl.page} clearly (core mechanism, clinical relevance, and classic exam trap):\n\n"${hl.text}"${hl.note ? `\n\nMy note: ${hl.note}` : ""}`;
+    void sendTutorMessage(prompt);
+  };
+
   const saveTutorReplyAsNote = async (msg: PageChatMsg) => {
     await createNote({
       title: titleFrom(msg.content, chapterTitle || `${doc.name.replace(/\.pdf$/i, "")} p.${printedPageNum}`),
@@ -233,12 +324,7 @@ export function PdfStudyDrawer({
       topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
       chapterTitle: chapterTitle || undefined,
       tags: ["socratic-tutor"],
-      sourceRef: {
-        docId: doc.id,
-        docName: doc.name,
-        pdfPage: page,
-        printedPage: printedPageNum !== page ? printedPageNum : undefined,
-      },
+      sourceRef: makeSourceRef(),
     });
     setThreadsByPage((prev) => ({
       ...prev,
@@ -261,12 +347,7 @@ export function PdfStudyDrawer({
       ],
       {
         topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
-        sourceRef: {
-          docId: doc.id,
-          docName: doc.name,
-          pdfPage: page,
-          printedPage: printedPageNum !== page ? printedPageNum : undefined,
-        },
+        sourceRef: makeSourceRef(),
         deck: "clinical_pearls",
       },
     );
@@ -290,7 +371,16 @@ export function PdfStudyDrawer({
               tab === "notes" ? "bg-app-accent text-white" : "text-app-muted hover:bg-app-surface hover:text-app-text"
             }`}
           >
-            📝 Page Notes ({pageNotes.length})
+            Notes ({pageNotes.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("highlights")}
+            className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+              tab === "highlights" ? "bg-app-accent text-white" : "text-app-muted hover:bg-app-surface hover:text-app-text"
+            }`}
+          >
+            Highlights ({pageHighlights.length})
           </button>
           <button
             type="button"
@@ -299,7 +389,7 @@ export function PdfStudyDrawer({
               tab === "tutor" ? "bg-app-accent text-white" : "text-app-muted hover:bg-app-surface hover:text-app-text"
             }`}
           >
-            🎓 Socratic Page Tutor
+            Socratic Tutor
           </button>
         </div>
         <div className="flex items-center gap-2 text-xs text-app-muted">
@@ -328,7 +418,7 @@ export function PdfStudyDrawer({
                 New note anchored to p.{printedPageNum}
                 {chapterTitle ? ` (${chapterTitle})` : ""}
               </span>
-              <span className="text-app-muted">Syncs to Notes &amp; links back to this page</span>
+              <span className="text-app-muted">Syncs across devices via PDF fingerprint</span>
             </div>
             <input
               className={`${input} text-xs`}
@@ -386,7 +476,7 @@ export function PdfStudyDrawer({
           {visibleNotes.length === 0 ? (
             <p className="rounded-lg border border-dashed border-app-border p-4 text-center text-xs text-app-muted">
               {noteScope === "page"
-                ? "No notes linked to this page yet. Capture a quick understanding note above, or ask the Socratic Page Tutor and pin the answer."
+                ? "No notes linked to this page yet. Capture a takeaway above, or ask the Socratic Tutor and save the response."
                 : "No notes saved for this PDF yet."}
             </p>
           ) : (
@@ -449,7 +539,7 @@ export function PdfStudyDrawer({
                   )}
                   <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
                     <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => void saveNoteAsFlashcard(n)}>
-                      ⚡ 1-Click Flashcard
+                      + Flashcard
                     </button>
                     <button
                       type="button"
@@ -472,7 +562,197 @@ export function PdfStudyDrawer({
         </div>
       )}
 
-      {/* TAB 2: SOCRATIC PAGE TUTOR */}
+      {/* TAB 2: SYNCED HIGHLIGHTS */}
+      {tab === "highlights" && (
+        <div className="space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setHlScope("page")}
+                className={`rounded-full px-2.5 py-0.5 font-medium ${
+                  hlScope === "page" ? "bg-app-accent-soft text-app-accent" : "text-app-muted hover:text-app-text"
+                }`}
+              >
+                This page ({pageHighlights.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setHlScope("book")}
+                className={`rounded-full px-2.5 py-0.5 font-medium ${
+                  hlScope === "book" ? "bg-app-accent-soft text-app-accent" : "text-app-muted hover:text-app-text"
+                }`}
+              >
+                Whole book ({docHighlights.length})
+              </button>
+            </div>
+            {docHighlights.length > 0 && onGenerateFromHighlights && (
+              <button
+                type="button"
+                className="rounded-lg bg-app-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:brightness-110"
+                onClick={() => onGenerateFromHighlights(hlColorFilter)}
+              >
+                Generate Qs from {hlColorFilter === "all" ? `Highlights (${docHighlights.length})` : COLOR_BY_ID[hlColorFilter].short}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setHlColorFilter("all")}
+              className={`rounded-full border px-2 py-0.5 font-medium ${
+                hlColorFilter === "all" ? "border-app-accent bg-app-accent-soft text-app-accent" : "border-app-border text-app-muted"
+              }`}
+            >
+              All colors
+            </button>
+            {PDF_HIGHLIGHT_COLORS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setHlColorFilter(c.id)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
+                  hlColorFilter === c.id ? "border-app-accent bg-app-accent-soft text-app-accent" : "border-app-border text-app-muted"
+                }`}
+              >
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: c.swatch }} />
+                {c.short}
+              </button>
+            ))}
+          </div>
+
+          {visibleHighlights.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-app-border p-4 text-center text-xs text-app-muted">
+              {hlScope === "page"
+                ? "Pick a highlight color in the PDF toolbar above and drag across any passage on the page to highlight it."
+                : "No highlights saved in this PDF yet."}
+            </p>
+          ) : (
+            <ul className="thin-scroll max-h-96 space-y-2.5 overflow-y-auto pr-1">
+              {visibleHighlights.map((hl) => {
+                const pal = COLOR_BY_ID[hl.color] ?? COLOR_BY_ID.yellow;
+                const isSelected = hl.id === selectedHighlightId;
+                return (
+                  <li
+                    key={hl.id}
+                    onClick={() => onSelectHighlightId?.(hl.id)}
+                    className={`space-y-1.5 rounded-xl border bg-app-surface p-3 text-xs transition ${
+                      isSelected ? "border-app-accent ring-1 ring-app-accent/40" : "border-app-border"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: pal.swatch }} />
+                      <span className="font-semibold text-app-text">{pal.label}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onJumpToPage(hl.page);
+                        }}
+                        className="ml-auto rounded bg-app-accent-soft px-1.5 py-0.5 font-medium text-app-accent hover:underline"
+                      >
+                        p.{hl.printedPage ?? hl.page}
+                      </button>
+                    </div>
+
+                    {editingHlId === hl.id ? (
+                      <div className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                        <textarea
+                          className={`${input} min-h-16 text-xs`}
+                          value={editHlText}
+                          onChange={(e) => setEditHlText(e.target.value)}
+                          placeholder="Highlighted text…"
+                        />
+                        <input
+                          className={`${input} text-xs`}
+                          value={editHlNote}
+                          onChange={(e) => setEditHlNote(e.target.value)}
+                          placeholder="Optional personal note or mnemonic…"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {PDF_HIGHLIGHT_COLORS.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => void updatePdfHighlight(hl, { color: c.id })}
+                              className={`h-4 w-4 rounded-full border ${hl.color === c.id ? "ring-2 ring-app-accent" : "border-black/20"}`}
+                              style={{ backgroundColor: c.swatch }}
+                              title={c.label}
+                              aria-label={`Change color to ${c.label}`}
+                            />
+                          ))}
+                          <span className="flex-1" />
+                          <button
+                            type="button"
+                            className={btn.primary}
+                            onClick={async () => {
+                              await updatePdfHighlight(hl, {
+                                text: editHlText.trim() || hl.text,
+                                note: editHlNote.trim() || undefined,
+                              });
+                              setEditingHlId(null);
+                            }}
+                          >
+                            Save
+                          </button>
+                          <button type="button" className={btn.ghost} onClick={() => setEditingHlId(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="whitespace-pre-wrap leading-relaxed text-app-text">{hl.text}</p>
+                        {hl.note && (
+                          <p className="rounded-md bg-app-bg px-2.5 py-1.5 text-[11px] text-app-muted">
+                            <strong className="text-app-text">Note:</strong> {hl.note}
+                          </p>
+                        )}
+                      </>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1 text-[11px]" onClick={(e) => e.stopPropagation()}>
+                      <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => askTutorAboutHighlight(hl)}>
+                        Ask Tutor
+                      </button>
+                      <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => void saveHighlightAsNote(hl)}>
+                        + Note
+                      </button>
+                      <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => void saveHighlightAsFlashcard(hl)}>
+                        + Flashcard
+                      </button>
+                      <button
+                        type="button"
+                        className="text-app-muted hover:text-app-text"
+                        onClick={() => {
+                          setEditingHlId(hl.id);
+                          setEditHlText(hl.text);
+                          setEditHlNote(hl.note ?? "");
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="text-app-muted hover:text-app-bad"
+                        onClick={() => {
+                          if (selectedHighlightId === hl.id) onSelectHighlightId?.(null);
+                          void deletePdfHighlight(hl.id);
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: SOCRATIC PAGE TUTOR */}
       {tab === "tutor" && (
         <div className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-app-muted">
@@ -535,7 +815,7 @@ export function PdfStudyDrawer({
                           onClick={() => void saveTutorReplyAsNote(m)}
                           className="font-semibold text-app-accent hover:underline disabled:text-app-good"
                         >
-                          {m.savedNote ? "✓ Saved to Page Notes" : "📌 Save to Page Notes"}
+                          {m.savedNote ? "✓ Saved to Page Notes" : "+ Save to Page Notes"}
                         </button>
                         <button
                           type="button"
@@ -543,7 +823,7 @@ export function PdfStudyDrawer({
                           onClick={() => void saveTutorReplyAsCard(m)}
                           className="font-semibold text-app-accent hover:underline disabled:text-app-good"
                         >
-                          {m.savedCard ? "✓ Saved Pearl Card" : "⚡ Save Pearl Card"}
+                          {m.savedCard ? "✓ Saved Pearl Card" : "+ Save Pearl Card"}
                         </button>
                       </div>
                     </>
@@ -551,7 +831,7 @@ export function PdfStudyDrawer({
                 </div>
               ))}
               {tutorBusy && (
-                <div className="rounded-xl border border-app-border bg-app-bg/40 px-3.5 py-2 text-xs text-app-muted animate-pulse">
+                <div className="animate-pulse rounded-xl border border-app-border bg-app-bg/40 px-3.5 py-2 text-xs text-app-muted">
                   Tutor is reading p.{printedPageNum}…
                 </div>
               )}

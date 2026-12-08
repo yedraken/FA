@@ -2,11 +2,11 @@
 // Stores: sources (FA input + extracted facts), questions, blocks, sessions (one per block).
 // Browser-only: import from client components.
 
-import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
+import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 
 const DB_NAME = "fa-step1-qbank";
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 
 interface StoreMap {
   sources: Source;
@@ -15,6 +15,7 @@ interface StoreMap {
   sessions: Session;
   pdfDocs: PdfDoc;
   pdfPages: PdfPageText;
+  pdfHighlights: PdfHighlight;
   cards: SrsCard;
   reviewLogs: ReviewLog;
   tutorThreads: TutorThread;
@@ -38,6 +39,7 @@ export const STUDY_STORES: readonly StoreName[] = [
   "tutorThreads",
   "notes",
   "flashcards",
+  "pdfHighlights",
   "assets",
   "media",
   "wardEncounters",
@@ -70,6 +72,10 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains("pdfPages")) {
         const pp = db.createObjectStore("pdfPages", { keyPath: "id" });
         pp.createIndex("docId", "docId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("pdfHighlights")) {
+        const ph = db.createObjectStore("pdfHighlights", { keyPath: "id" });
+        ph.createIndex("docId", "docId", { unique: false });
       }
       if (!db.objectStoreNames.contains("cards")) db.createObjectStore("cards", { keyPath: "id" });
       if (!db.objectStoreNames.contains("reviewLogs")) {
@@ -173,7 +179,9 @@ export async function deleteMany(store: StoreName, keys: string[]): Promise<void
   });
 }
 
-export async function getByIndex<S extends "questions" | "pdfPages" | "reviewLogs" | "notes" | "media" | "wardEncounters" | "ddxSchemas" | "clinicalChains">(
+export async function getByIndex<
+  S extends "questions" | "pdfPages" | "pdfHighlights" | "reviewLogs" | "notes" | "media" | "wardEncounters" | "ddxSchemas" | "clinicalChains",
+>(
   store: S,
   index: string,
   value: string,

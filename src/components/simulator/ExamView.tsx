@@ -18,9 +18,11 @@ import { UncuedGate, setUncued, uncuedEnabled } from "@/components/ward/UncuedGa
 import type { WardPersona } from "@/lib/ward/types";
 import { VisualLookupDrawer } from "@/components/simulator/VisualLookupDrawer";
 import { Modal } from "@/components/ui/Modal";
-import { hasKey } from "@/lib/ai/client";
+import { activeAiConfig, hasKey } from "@/lib/ai/client";
+import { regenerateQuestionInPlace } from "@/lib/ai/pipeline";
 import { similar } from "@/lib/ai/service";
 import { ensureExplanation, EXPLANATION_READY_EVENT } from "@/lib/ai/explanationQueue";
+import { matchBestAtlasDiagram } from "@/lib/media/atlasDiagrams";
 import { DEMO_BLOCK } from "@/lib/data/demoBlock";
 import { DEMO_BLOCKS } from "@/lib/data/demoBlocks";
 import { Markdown } from "@/components/ui/Markdown";
@@ -60,6 +62,9 @@ export function ExamView() {
   const [theme, setTheme] = useState<ExamTheme>("prometric");
   const [fontSize, setFontSize] = useState(16);
   const [panel, setPanel] = useState<"labs" | "tutor" | "visuals" | "ward" | null>(null);
+  const [replaceImageId, setReplaceImageId] = useState<string | null>(null);
+  const [regenState, setRegenState] = useState<{ busy: boolean; error?: string }>({ busy: false });
+  const [undoByQid, setUndoByQid] = useState<Record<string, Question>>({});
   const [wardTab, setWardTab] = useState<WardTab>("links");
   const [tutorPersona, setTutorPersona] = useState<WardPersona | null>(null);
   const [uncued, setUncuedState] = useState(false);
@@ -369,13 +374,141 @@ export function ExamView() {
     if (q?.explanationStatus === "pending" && !q.explanationError) void ensureExplanation(q.id);
   }, [q?.id, q?.explanationStatus, q?.explanationError]);
 
-  const attachFigureToQuestion = async (img: QuestionImage) => {
+  const attachFigureToQuestion = async (img: QuestionImage, replaceId?: string | null) => {
     if (!q) return;
     const existing = q.images ?? [];
-    if (img.mediaId && existing.some((im) => im.mediaId === img.mediaId)) return;
-    const updated: Question = { ...q, images: [...existing, img] };
+    let nextImages: QuestionImage[];
+    if (replaceId && existing.some((im) => im.id === replaceId)) {
+      nextImages = existing.map((im) => (im.id === replaceId ? { ...img, id: replaceId } : im));
+      setReplaceImageId(null);
+    } else {
+      if (img.mediaId && existing.some((im) => im.mediaId === img.mediaId)) return;
+      nextImages = [...existing, img];
+    }
+    const updated: Question = { ...q, images: nextImages };
     await putOne("questions", updated);
     setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+  };
+
+  const toggleFigurePlacement = async (imageId: string) => {
+    if (!q) return;
+    const nextImages = (q.images ?? []).map((im) =>
+      im.id === imageId ? { ...im, placement: (im.placement ?? "stem") === "explanation" ? ("stem" as const) : ("explanation" as const) } : im,
+    );
+    const updated: Question = { ...q, images: nextImages };
+    await putOne("questions", updated);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+  };
+
+  const removeFigureFromQuestion = async (imageId: string) => {
+    if (!q) return;
+    const nextImages = (q.images ?? []).filter((im) => im.id !== imageId);
+    const updated: Question = { ...q, images: nextImages.length ? nextImages : undefined };
+    await putOne("questions", updated);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+    if (replaceImageId === imageId) setReplaceImageId(null);
+  };
+
+  const openSwapFigure = (imageId: string) => {
+    setReplaceImageId(imageId);
+    setPanel("visuals");
+  };
+
+  const regenerateCurrentQuestion = async (issueNote?: string) => {
+    if (!q || regenState.busy) return;
+    if (!hasKey()) {
+      openSettings();
+      return;
+    }
+    setRegenState({ busy: true });
+    try {
+      const prev = q;
+      const rewritten = await regenerateQuestionInPlace(activeAiConfig(), q, { issueNote });
+      // Ensure high-confidence Built-In Atlas explanation diagram attaches if none present
+      const hasExplFig = (rewritten.images ?? []).some((im) => im.placement === "explanation");
+      let finalQ = rewritten;
+      if (!hasExplFig) {
+        const atlasHit = matchBestAtlasDiagram({
+          title: rewritten.explanation.faFactTag || rewritten.sourceFact.title,
+          fact: [rewritten.sourceFact.fact, rewritten.explanation.educationalObjective].filter(Boolean).join(" "),
+          system: rewritten.system,
+          purpose: "explanation",
+        });
+        if (atlasHit) {
+          finalQ = {
+            ...rewritten,
+            images: [
+              ...(rewritten.images ?? []),
+              {
+                id: uid("fig"),
+                mediaId: atlasHit.id,
+                ...(atlasHit.graphSpec ? { graphSpec: atlasHit.graphSpec } : {}),
+                caption: atlasHit.title,
+                sourceRef: "Built-In High-Yield Visual Atlas",
+                placement: "explanation",
+              },
+            ],
+          };
+        }
+      }
+      setUndoByQid((u) => ({ ...u, [q.id]: prev }));
+      await putOne("questions", finalQ);
+      setQuestions((qs) => qs.map((x) => (x.id === q.id ? finalQ : x)));
+      // In tutor mode (not completed), reset the item attempt so the student can re-try the fixed question cleanly
+      if (session && session.mode === "tutor" && session.status !== "completed") {
+        patchItem(q.id, () => emptyItemState());
+      }
+      setRegenState({ busy: false });
+    } catch (e) {
+      setRegenState({ busy: false, error: (e as Error).message });
+    }
+  };
+
+  const quickEditCurrentQuestion = async (updated: Question) => {
+    if (!q) return;
+    setUndoByQid((u) => ({ ...u, [q.id]: q }));
+    await putOne("questions", updated);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+  };
+
+  const undoCurrentQuestion = async () => {
+    if (!q) return;
+    const prev = undoByQid[q.id];
+    if (!prev) return;
+    await putOne("questions", prev);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? prev : x)));
+    setUndoByQid((u) => {
+      const next = { ...u };
+      delete next[q.id];
+      return next;
+    });
+  };
+
+  const removeCurrentQuestionFromBlock = async () => {
+    if (!q || !block || !session) return;
+    const remainingIds = block.questionIds.filter((id) => id !== q.id);
+    const updatedSections = block.sections
+      ?.map((sec) => ({ ...sec, questionIds: sec.questionIds.filter((id) => id !== q.id) }))
+      .filter((sec) => sec.questionIds.length > 0);
+    const nextBlock: Block = {
+      ...block,
+      questionIds: remainingIds,
+      ...(updatedSections ? { sections: updatedSections } : {}),
+    };
+    await putOne("blocks", nextBlock);
+    setBlock(nextBlock);
+    const nextQs = questions.filter((x) => x.id !== q.id);
+    setQuestions(nextQs);
+    if (nextQs.length === 0) {
+      router.push("/library/");
+      return;
+    }
+    const nextIdx = Math.min(session.currentIndex, nextQs.length - 1);
+    const nextItems = { ...session.items };
+    delete nextItems[q.id];
+    const nextSession: Session = { ...session, currentIndex: nextIdx, items: nextItems };
+    setSession(nextSession);
+    await putOne("sessions", nextSession);
   };
 
   const updateQuestionTags = async (tags: string[]) => {
@@ -598,7 +731,15 @@ export function ExamView() {
                     </p>
                   ),
                 )}
-              {q.images && q.images.length > 0 && <QuestionFigures images={q.images} />}
+              {q.images && q.images.length > 0 && (
+                <QuestionFigures
+                  images={q.images}
+                  editable={reveal}
+                  onSwap={openSwapFigure}
+                  onTogglePlacement={(id) => void toggleFigurePlacement(id)}
+                  onRemove={(id) => void removeFigureFromQuestion(id)}
+                />
+              )}
               {q.ehrTabs && q.ehrTabs.length > 0 && (
                 <div className="mb-4">
                   <EhrChartView tabs={q.ehrTabs} qid={q.id} />
@@ -644,7 +785,19 @@ export function ExamView() {
                   setTutorPersona(p);
                   setPanel("tutor");
                 }}
-                onOpenVisuals={() => setPanel("visuals")}
+                onOpenVisuals={() => {
+                  setReplaceImageId(null);
+                  setPanel("visuals");
+                }}
+                onSwapImage={openSwapFigure}
+                onToggleImagePlacement={(id) => void toggleFigurePlacement(id)}
+                onRemoveImage={(id) => void removeFigureFromQuestion(id)}
+                onRegenerate={(issue) => void regenerateCurrentQuestion(issue)}
+                regenState={regenState}
+                canUndoEdit={!!undoByQid[q.id]}
+                onUndoEdit={() => void undoCurrentQuestion()}
+                onQuickEdit={quickEditCurrentQuestion}
+                onRemoveQuestion={block.kind !== "demo" ? () => void removeCurrentQuestionFromBlock() : undefined}
                 onUpdateTags={(tags) => void updateQuestionTags(tags)}
                 onExplain={() => void writeExplanation()}
                 explainState={explainState}
@@ -687,13 +840,18 @@ export function ExamView() {
           <VisualLookupDrawer
             q={q}
             reveal={reveal}
+            replaceImageId={replaceImageId}
+            onClearReplace={() => setReplaceImageId(null)}
             locked={
               session.mode === "timed" && !completed
                 ? "Visual lookup is locked during an active timed block, just like the real exam. End the block to browse your Media Reservoir and online medical figures — or use Tutor mode."
                 : undefined
             }
             onAttach={attachFigureToQuestion}
-            onClose={() => setPanel(null)}
+            onClose={() => {
+              setReplaceImageId(null);
+              setPanel(null);
+            }}
           />
         )}
       </div>

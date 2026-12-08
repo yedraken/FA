@@ -12,10 +12,19 @@ const cache = new Map<string, string>();
 export function QuestionFigures({
   images: allImages,
   show = "stem",
+  editable = false,
+  onSwap,
+  onTogglePlacement,
+  onRemove,
 }: {
   images: QuestionImage[];
   /** "stem" (default): figures shown with the question; "explanation": figures revealed with the answer; "all" */
   show?: "stem" | "explanation" | "all";
+  /** When true (review mode), shows Swap / Move / Remove controls below each figure */
+  editable?: boolean;
+  onSwap?: (imageId: string) => void;
+  onTogglePlacement?: (imageId: string) => void;
+  onRemove?: (imageId: string) => void;
 }) {
   const images = useMemo(
     () => (show === "all" ? allImages : allImages.filter((im) => (im.placement ?? "stem") === show)),
@@ -65,48 +74,90 @@ export function QuestionFigures({
 
   if (!images.length) return null;
   const openImg = images.find((i) => i.id === open);
+
+  const renderControls = (im: QuestionImage) => {
+    if (!editable || (!onSwap && !onTogglePlacement && !onRemove)) return null;
+    const inExplanation = (im.placement ?? "stem") === "explanation";
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-gray-200 px-1 pt-1.5 text-[11px] font-medium">
+        {onSwap && (
+          <button
+            type="button"
+            onClick={() => onSwap(im.id)}
+            className="rounded border border-gray-300 bg-gray-50 px-2 py-0.5 text-gray-800 hover:border-blue-500 hover:text-blue-700"
+          >
+            ⇄ Swap image
+          </button>
+        )}
+        {onTogglePlacement && (
+          <button
+            type="button"
+            onClick={() => onTogglePlacement(im.id)}
+            className="rounded border border-gray-300 bg-gray-50 px-2 py-0.5 text-gray-700 hover:border-gray-500"
+          >
+            {inExplanation ? "Move to Stem" : "Move to Explanation"}
+          </button>
+        )}
+        {onRemove && (
+          <button
+            type="button"
+            onClick={() => onRemove(im.id)}
+            className="ml-auto rounded px-1.5 py-0.5 text-red-600 hover:bg-red-50"
+          >
+            Remove
+          </button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="mb-4 flex flex-wrap gap-3">
       {images.map((im, i) => {
         const label = im.caption || `Exhibit ${i + 1}`;
         if (im.graphSpec) {
           return (
-            <button
-              key={im.id}
-              type="button"
-              className="group w-full max-w-xl rounded-lg border border-ex-border bg-white p-2 text-left shadow-sm transition hover:border-app-accent"
-              onClick={() => {
-                setZoom(1);
-                setOpen(im.id);
-              }}
-              title="Click to enlarge"
-            >
-              <MedicalGraph spec={im.graphSpec} />
-              <span className="block px-1 pt-1.5 text-xs text-gray-600">{label} · click to zoom</span>
-            </button>
+            <div key={im.id} className="w-full max-w-xl rounded-lg border border-ex-border bg-white p-2 shadow-sm">
+              <button
+                type="button"
+                className="group block w-full text-left transition hover:opacity-95"
+                onClick={() => {
+                  setZoom(1);
+                  setOpen(im.id);
+                }}
+                title="Click to enlarge"
+              >
+                <MedicalGraph spec={im.graphSpec} />
+                <span className="block px-1 pt-1.5 text-xs text-gray-600">{label} · click to zoom</span>
+              </button>
+              {renderControls(im)}
+            </div>
           );
         }
         if (urls[im.id]) {
           return (
-            <button
-              key={im.id}
-              type="button"
-              className="group rounded-lg border border-ex-border bg-white p-1.5 text-left shadow-sm transition hover:border-app-accent"
-              onClick={() => {
-                setZoom(1);
-                setOpen(im.id);
-              }}
-              title="Click to enlarge"
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={urls[im.id]} alt={label} className="max-h-72 max-w-full object-contain" />
-              <span className="block px-1 pt-1 text-xs text-gray-600">{label} · click to zoom</span>
-            </button>
+            <div key={im.id} className="rounded-lg border border-ex-border bg-white p-1.5 shadow-sm">
+              <button
+                type="button"
+                className="group block text-left transition hover:opacity-95"
+                onClick={() => {
+                  setZoom(1);
+                  setOpen(im.id);
+                }}
+                title="Click to enlarge"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={urls[im.id]} alt={label} className="max-h-72 max-w-full object-contain" />
+                <span className="block px-1 pt-1 text-xs text-gray-600">{label} · click to zoom</span>
+              </button>
+              {renderControls(im)}
+            </div>
           );
         }
         return (
-          <div key={im.id} className="grid h-24 w-40 place-items-center rounded border border-dashed border-ex-border text-xs text-ex-muted">
-            Figure missing
+          <div key={im.id} className="rounded-lg border border-dashed border-ex-border bg-white p-2">
+            <div className="grid h-20 w-44 place-items-center text-xs text-ex-muted">Figure missing</div>
+            {renderControls(im)}
           </div>
         );
       })}

@@ -1463,7 +1463,7 @@ export default function ImportPage() {
                   />
                   <span>
                     <span className="font-medium">Extract embedded PDF figures automatically</span>{" "}
-                    <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good">⚡ Xberg / Offline</span>
+                    <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good">Xberg / Offline</span>
                     <span className="mt-0.5 block text-xs text-app-muted">
                       Pulls ECGs, pathology, radiology &amp; explanation diagrams, filters out logos/watermarks, and attaches them to matching questions.
                     </span>
@@ -1616,7 +1616,7 @@ export default function ImportPage() {
                     onClick={() => void fixBatchWithAi("all")}
                     title="Run Fix with AI across ALL included questions (even those marked 'Looks good') to clean up OCR artifacts, options, tables, and formatting"
                   >
-                    {fixingAll ? `Fixing… ${fixingAll.done}/${fixingAll.total}` : `✨ Fix ALL (${included.length}) with AI`}
+                    {fixingAll ? `Fixing… ${fixingAll.done}/${fixingAll.total}` : `Fix ALL (${included.length}) with AI`}
                   </button>
                   <button
                     type="button"
@@ -1625,7 +1625,7 @@ export default function ImportPage() {
                     onClick={() => void fixBatchWithAi("tables_flowcharts")}
                     title="Reformat tables into Markdown and pathways into flowcharts across all included questions"
                   >
-                    📊 Fix ALL tables/flowcharts
+                    Fix ALL tables/flowcharts
                   </button>
                 </>
               )}
@@ -1637,7 +1637,7 @@ export default function ImportPage() {
                   onClick={() => void findImagesForAll()}
                   title="Search Wikimedia & NIH Open-i for questions without figures and check each with Vision AI (stem vs explanation)"
                 >
-                  {findingAllImgs ? `Finding images… ${findingAllImgs.done}/${findingAllImgs.total}` : "🖼 Find images (AI)"}
+                  {findingAllImgs ? `Finding images… ${findingAllImgs.done}/${findingAllImgs.total}` : "Find images (AI)"}
                 </button>
               )}
             </span>
@@ -1706,7 +1706,7 @@ export default function ImportPage() {
                       className={btn.ghost}
                       title="Generate further UWorld-style questions on this concept from First Aid or any reference PDF in your library"
                     >
-                      ✨ More UWorld Qs
+                      More UWorld Qs
                     </Link>
                     <button
                       type="button"
@@ -1715,7 +1715,7 @@ export default function ImportPage() {
                       onClick={() => void findImageForDraft(d)}
                       title="Search Wikimedia & NIH Open-i and quickly check with Vision AI whether an image fits the question stem or explanation"
                     >
-                      {imgFx?.busy ? "Finding image…" : "🖼 Find image"}
+                      {imgFx?.busy ? "Finding image…" : "Find image"}
                     </button>
                     {undoFix[d.key] && !fx?.busy && (
                       <button
@@ -1993,7 +1993,7 @@ export default function ImportPage() {
                         prefetch={false}
                         className="font-medium text-app-accent underline"
                       >
-                        📄 Open QBank PDF
+                        Open QBank PDF
                       </Link>
                     </>
                   )}

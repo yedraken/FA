@@ -293,3 +293,109 @@ Return JSON only.`,
   };
 }
 
+const BIG_IDEAS_BRIEF_SYSTEM = `You are a master USMLE / clinical medical educator helping a student build a rock-solid conceptual framework BEFORE they start answering questions.
+Return ONLY valid JSON with this exact shape:
+{
+  "summary": "1-2 sentence big-picture synthesis of what ties this material together.",
+  "bigIdeas": [
+    {
+      "id": "bi_1",
+      "title": "Short concept title (<= 8 words)",
+      "corePrinciple": "1-2 sentences explaining the unifying mechanism or clinical rule clearly.",
+      "linksTo": ["Explicit causal or cross-system link, e.g. 'Drop in effective arterial volume -> activates RAAS -> hypokalemic metabolic alkalosis'"],
+      "highYieldTrap": "1 short sentence naming the classic exam mimic or twist.",
+      "relatedFactIds": ["exact fact IDs from the provided list that belong to this Big Idea"]
+    }
+  ],
+  "readinessChecks": [
+    {
+      "id": "rc_1",
+      "conceptTitle": "Concept name",
+      "question": "One sharp 1-sentence self-check question to verify foundational understanding before doing vignettes.",
+      "quickRefresher": "Crisp 2-sentence answer/explanation the student can reveal if they're fuzzy."
+    }
+  ]
+}
+Rules:
+- Produce 3 to 6 bigIdeas (fewer if the input is short; never pad with fluff).
+- Produce 2 to 4 readinessChecks targeting the highest-yield prerequisites or mechanism bottlenecks.
+- Map EVERY provided fact ID to at least one bigIdea when relevant (only use exact fact IDs given in the prompt).
+- Keep language crisp, clinical, and direct. No emojis.`;
+
+export async function generateBigIdeasBrief(
+  sourceText: string,
+  facts: readonly import("../types").ExtractedFact[],
+  exam: Exam,
+  signal?: AbortSignal,
+): Promise<import("../types").BigIdeasBriefData> {
+  const factLines = facts
+    .slice(0, 45)
+    .map((f) => `- [${f.id}] (${f.kind} | ${f.system} | ${f.yieldTag}) ${f.title}: ${f.fact.slice(0, 220)}`)
+    .join("\n");
+  const excerpt = sourceText.trim().slice(0, 5500);
+  const examLabel = exam === "step2ck" ? "USMLE Step 2 CK" : exam === "msra_cps" ? "UK MSRA CPS" : "USMLE Step 1";
+
+  const out = await callJson<{
+    summary?: string;
+    bigIdeas?: {
+      id?: string;
+      title?: string;
+      corePrinciple?: string;
+      linksTo?: string[];
+      highYieldTrap?: string;
+      relatedFactIds?: string[];
+    }[];
+    readinessChecks?: {
+      id?: string;
+      conceptTitle?: string;
+      question?: string;
+      quickRefresher?: string;
+    }[];
+  }>(helperAiConfig(), {
+    system: BIG_IDEAS_BRIEF_SYSTEM,
+    prompt: `Target exam: ${examLabel}\n\nExtracted concepts/facts:\n${factLines || "(none yet — infer from excerpt)"}\n\nSource material excerpt:\n${excerpt || "(none)"}\n\nBuild the pre-block Big Ideas concept map, cross-links, and Readiness Checks. Return JSON only.`,
+    maxTokens: 4096,
+    thinkingBudget: 512,
+    reasoningEffort: "low",
+    timeoutMs: 90_000,
+    signal,
+  });
+
+  const validFactIds = new Set(facts.map((f) => f.id));
+  const bigIdeas = (out.bigIdeas ?? [])
+    .filter((b) => b && (b.title || b.corePrinciple))
+    .slice(0, 6)
+    .map((b, i) => ({
+      id: String(b.id || `bi_${i + 1}`),
+      title: String(b.title || `Big Idea ${i + 1}`).trim(),
+      corePrinciple: String(b.corePrinciple || "").trim(),
+      linksTo: Array.isArray(b.linksTo) ? b.linksTo.map((x) => String(x).trim()).filter(Boolean).slice(0, 4) : [],
+      ...(b.highYieldTrap ? { highYieldTrap: String(b.highYieldTrap).trim() } : {}),
+      relatedFactIds: Array.isArray(b.relatedFactIds)
+        ? b.relatedFactIds.map(String).filter((id) => validFactIds.has(id))
+        : [],
+    }));
+
+  const readinessChecks = (out.readinessChecks ?? [])
+    .filter((r) => r && r.question)
+    .slice(0, 5)
+    .map((r, i) => ({
+      id: String(r.id || `rc_${i + 1}`),
+      conceptTitle: String(r.conceptTitle || `Check ${i + 1}`).trim(),
+      question: String(r.question || "").trim(),
+      quickRefresher: String(r.quickRefresher || "").trim(),
+    }));
+
+  if (!bigIdeas.length) {
+    throw new Error("Could not build a Big Ideas map from this selection. Try selecting more notes or pages.");
+  }
+
+  return {
+    summary: String(out.summary || "Core mental models and causal links across your selected study material.").trim(),
+    bigIdeas,
+    readinessChecks,
+    generatedAt: Date.now(),
+  };
+}
+
+

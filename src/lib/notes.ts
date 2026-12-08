@@ -1,9 +1,10 @@
 // Notes, saved tutor insights and flashcards. Flashcards are reviewed in the same FSRS deck as missed questions.
 
 import { deleteOne, getAll, getByIndex, getOne, putOne } from "./db/qbankDb";
-import type { Flashcard, FlashcardDeck, FlashcardTier, Note, OrganSystem, Question, SourceRef, SrsCard } from "./types";
+import type { Flashcard, FlashcardDeck, FlashcardTier, Note, OrganSystem, PdfDoc, Question, SourceRef, SrsCard } from "./types";
 import { uid } from "./util/id";
 import { newCard } from "./srs/fsrs";
+import { belongsToPdfDoc } from "./pdf/pdfIdentity";
 
 export const NOTES_CHANGED_EVENT = "fa-qbank:notes-changed";
 const changed = () => {
@@ -68,15 +69,25 @@ export async function notesForQuestion(questionId: string): Promise<Note[]> {
   return (await getByIndex("notes", "questionId", questionId)).sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export async function notesForPdfDoc(docId: string): Promise<Note[]> {
+export async function notesForPdfDoc(docOrId: string | Pick<PdfDoc, "id" | "name" | "fingerprint">): Promise<Note[]> {
   const all = await getAll("notes");
+  let target: Pick<PdfDoc, "id" | "name" | "fingerprint">;
+  if (typeof docOrId === "string") {
+    const stored = await getOne("pdfDocs", docOrId).catch(() => undefined);
+    target = stored ? { id: stored.id, name: stored.name, fingerprint: stored.fingerprint } : { id: docOrId, name: "" };
+  } else {
+    target = docOrId;
+  }
   return all
-    .filter((n) => n.sourceRef?.docId === docId)
+    .filter((n) => belongsToPdfDoc(n.sourceRef, target))
     .sort((a, b) => (a.sourceRef?.pdfPage ?? 0) - (b.sourceRef?.pdfPage ?? 0) || b.updatedAt - a.updatedAt);
 }
 
-export async function notesForPdfPage(docId: string, pdfPage: number): Promise<Note[]> {
-  const docNotes = await notesForPdfDoc(docId);
+export async function notesForPdfPage(
+  docOrId: string | Pick<PdfDoc, "id" | "name" | "fingerprint">,
+  pdfPage: number,
+): Promise<Note[]> {
+  const docNotes = await notesForPdfDoc(docOrId);
   return docNotes.filter((n) => n.sourceRef?.pdfPage === pdfPage);
 }
 

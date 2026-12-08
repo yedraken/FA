@@ -1,5 +1,5 @@
 "use client";
-// 🔗 Clinical links & DDx for any topic: mechanistic dominoes (what it causes / what sets it off on the wards),
+// Clinical links & DDx for any topic: mechanistic dominoes (what it causes / what sets it off on the wards),
 // clickable multi-hop Step 1 → Ward → ICU cascades (up to 4 hops), where it sits on your DDx lists, ward pearls,
 // and one-click domino / cascade flashcards or a ward simulation.
 
@@ -227,7 +227,7 @@ export function ClinicalChainPanel({
   return (
     <div className="space-y-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold">🔗 Clinical links &amp; DDx</span>
+        <span className="font-semibold">Clinical links &amp; DDx</span>
         <span className={`${T.chip} max-w-[260px] truncate`} title={topic}>
           {topic}
         </span>
@@ -266,7 +266,7 @@ export function ClinicalChainPanel({
         <section className="space-y-2 rounded-lg border border-sky-500/40 bg-sky-500/[0.04] p-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold uppercase tracking-wide text-sky-600">
-              ⛓ Multi-Hop Cascade ({cascade.length} hop{cascade.length === 1 ? "" : "s"})
+              Multi-Hop Cascade ({cascade.length} hop{cascade.length === 1 ? "" : "s"})
             </span>
             <span className="flex-1" />
             <button type="button" className={T.accentBtn} onClick={() => void saveCascadeCards()}>
@@ -424,7 +424,7 @@ export function ClinicalChainPanel({
           </button>
         )}
         <button type="button" className={T.btn} onClick={() => launch({})}>
-          🏥 Simulate on the ward
+          Simulate on the ward
         </button>
         <button type="button" className={T.btn} onClick={() => launch({ mode: "trajectory_48h" })}>
           ⏱ 48h call shift

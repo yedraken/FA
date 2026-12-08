@@ -231,7 +231,7 @@ function BedsideExhibitVisual({
   }
   return (
     <div className="mt-1.5 rounded border border-dashed border-app-border bg-app-bg/60 px-2 py-1.5 text-[11px] text-app-muted">
-      🖼 Raw {order.label} exhibit available at bedside (offline/no matched stock image — inspect clinical picture &amp; enter your 1-line read below).
+      Raw {order.label} exhibit available at bedside (offline/no matched stock image — inspect clinical picture &amp; enter your 1-line read below).
     </div>
   );
 }
@@ -610,10 +610,10 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           ))}
         </div>
         <button type="button" className={btn.secondary} onClick={() => setLabsOpen(true)} title="Reference ranges & US ↔ UK converter">
-          ⚗ Labs
+          Labs
         </button>
-        <span className="rounded bg-app-accent-soft px-2 py-1 text-xs font-semibold text-app-accent">{enc.mode === "trajectory_48h" ? "⏱ 48h call shift" : "🏥 Encounter"}</span>
-        <span className="rounded bg-app-bg px-2 py-1 text-xs">{enc.blindModifier && !done ? "🎲 Realistic (twist hidden)" : MODIFIER_LABEL[enc.modifier]}</span>
+        <span className="rounded bg-app-accent-soft px-2 py-1 text-xs font-semibold text-app-accent">{enc.mode === "trajectory_48h" ? "⏱ 48h call shift" : "Encounter"}</span>
+        <span className="rounded bg-app-bg px-2 py-1 text-xs">{enc.blindModifier && !done ? "Realistic (twist hidden)" : MODIFIER_LABEL[enc.modifier]}</span>
         <button type="button" className={btn.ghost} onClick={onExit}>
           ← All encounters
         </button>
@@ -625,11 +625,11 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           <span className="mr-1 font-semibold uppercase tracking-wide text-app-muted">Workup:</span>
           {(
             [
-              { id: "ask" as Tab, label: "1. 💬 History", count: askCount },
-              { id: "examine" as Tab, label: "2. 🩺 Examine", count: examCount },
-              { id: "order" as Tab, label: "3. 🧪 Order Tests", count: enc.orders.length, alert: pending.length + unreadExhibits.length },
-              { id: "treat" as Tab, label: "4. 💉 Treat & Meds", count: treatCount },
-              { id: "commit" as Tab, label: "5. ✅ Commit & Debrief", count: 0 },
+              { id: "ask" as Tab, label: "1. History", count: askCount },
+              { id: "examine" as Tab, label: "2. Examine", count: examCount },
+              { id: "order" as Tab, label: "3. Order Tests", count: enc.orders.length, alert: pending.length + unreadExhibits.length },
+              { id: "treat" as Tab, label: "4. Treat & Meds", count: treatCount },
+              { id: "commit" as Tab, label: "5. Commit & Debrief", count: 0 },
             ]
           ).map((step) => {
             const activeStep = tab === step.id;
@@ -758,7 +758,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 <p className="text-xs text-app-muted">Nothing ordered yet.</p>
                 {!done && (
                   <button type="button" className={`${btn.secondary} text-xs`} onClick={() => jumpToTab("order")}>
-                    🧪 Order labs / ECG / imaging →
+                    Order labs / ECG / imaging →
                   </button>
                 )}
               </div>
@@ -768,7 +768,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               {unreadExhibits.map((o) => (
                 <li key={o.id} className="rounded-lg border border-sky-500/40 bg-sky-500/[0.06] p-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="font-bold">🖼 {o.label} — Raw Bedside Exhibit</span>
+                    <span className="font-bold">{o.label} — Raw Bedside Exhibit</span>
                     <span className="text-[10px] text-app-muted">Formal report due {fmtClock(o.formalReadyAtMin!, enc.mode)}</span>
                   </div>
                   {o.exhibitCaption && <p className="mt-0.5 text-[11px] text-app-muted">{o.exhibitCaption}</p>}
@@ -861,19 +861,19 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           <div ref={logRef} className="thin-scroll max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-4 text-sm">
             {enc.turns.length === 0 && !done && (
               <div className="rounded-lg border border-app-accent/30 bg-app-accent-soft/40 p-3 text-xs space-y-2">
-                <div className="font-semibold text-app-text">🩺 You&apos;re the on-call doctor — work up this patient step by step</div>
+                <div className="font-semibold text-app-text">You&apos;re the on-call doctor — work up this patient step by step</div>
                 <p className="text-app-muted">
                   Use the tabs below (or the Workup bar above) to <strong>Ask</strong> focused history, <strong>Examine</strong> systems, <strong>Order</strong> labs/ECG/imaging, <strong>Treat &amp; reconcile home meds</strong>, advance the <strong>Clock</strong> for results, and <strong>Commit &amp; debrief</strong> when ready.
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void aiTurn("ask", ASK_CHIPS[0])}>
-                    💬 Ask what brought them in
+                    Ask what brought them in
                   </button>
                   <button type="button" className={btn.secondary} onClick={() => jumpToTab("examine")}>
-                    🩺 Examine patient
+                    Examine patient
                   </button>
                   <button type="button" className={btn.primary} onClick={() => jumpToTab("order")}>
-                    🧪 Order labs / ECG / CXR
+                    Order labs / ECG / CXR
                   </button>
                 </div>
               </div>
@@ -893,9 +893,9 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                             : t.kind === "treat"
                               ? "You give / do"
                               : t.kind === "escalate"
-                                ? "📞 SBAR Escalation"
+                                ? "SBAR Escalation"
                                 : t.kind === "medrec"
-                                  ? "📋 Kardex Med Rec"
+                                  ? "Kardex Med Rec"
                                   : t.kind === "advance"
                                     ? "⏱"
                                     : t.kind}
@@ -925,12 +925,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               <div className="mb-2 flex flex-wrap gap-1" role="tablist">
                 {(
                   [
-                    ["ask", "💬 Ask"],
-                    ["examine", "🩺 Examine"],
-                    ["order", "🧪 Order"],
-                    ["treat", "💉 Treat / do"],
+                    ["ask", "Ask"],
+                    ["examine", "Examine"],
+                    ["order", "Order"],
+                    ["treat", "Treat / do"],
                     ["clock", "⏱ Clock"],
-                    ["commit", "✅ Commit & debrief"],
+                    ["commit", "Commit & debrief"],
                   ] as [Tab, string][]
                 ).map(([id, l]) => (
                   <button
@@ -1029,7 +1029,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     <div className="rounded-lg border border-app-border/80 bg-app-bg/40 p-2 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <button type="button" className="font-semibold text-app-text hover:text-app-accent" onClick={() => setKardexOpen((v) => !v)}>
-                          📋 Home Med Reconciliation (Kardex) — {(truth.meds ?? []).length} regular med{(truth.meds ?? []).length === 1 ? "" : "s"} {kardexOpen ? "▴" : "▾"}
+                          Home Med Reconciliation (Kardex) — {(truth.meds ?? []).length} regular med{(truth.meds ?? []).length === 1 ? "" : "s"} {kardexOpen ? "▴" : "▾"}
                         </button>
                         <span className="text-[10px] text-app-muted">Sick-day holds &amp; never-hold traps</span>
                       </div>
@@ -1093,7 +1093,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                           sbarOpen ? "border-red-600 bg-red-600 text-white" : "border-red-500/50 bg-red-500/10 text-red-700 hover:bg-red-500/20"
                         }`}
                       >
-                        📞 Escalate (SBAR)
+                        Escalate (SBAR)
                       </button>
                     )}
                   </div>
@@ -1102,9 +1102,9 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   {tab === "treat" && sbarOpen && (
                     <div className="rounded-lg border border-red-500/40 bg-red-500/[0.04] p-2.5 text-xs space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-red-700">📞 Call Senior Registrar / ICU Fellow (SBAR)</span>
+                        <span className="font-bold text-red-700">Call Senior Registrar / ICU Fellow (SBAR)</span>
                         <button type="button" className="text-[11px] font-semibold text-app-accent hover:underline" onClick={autofillSbarVitals}>
-                          ⚡ Fill live vitals
+                          Fill live vitals
                         </button>
                       </div>
                       <div className="grid gap-1.5 sm:grid-cols-2">
@@ -1298,7 +1298,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               </div>
               {enc.evaluation.missedMustNotMiss.length > 0 && <p className="text-xs text-app-bad">⚑ Not considered: {enc.evaluation.missedMustNotMiss.join(", ")}</p>}
               {enc.evaluation.safetyIssues.length > 0 && <p className="text-xs text-amber-700">⚠ Safety: {enc.evaluation.safetyIssues.join("; ")}</p>}
-              {enc.evaluation.biasNotes && <p className="text-xs">🧠 {enc.evaluation.biasNotes}</p>}
+              {enc.evaluation.biasNotes && <p className="text-xs">{enc.evaluation.biasNotes}</p>}
               <Markdown text={enc.evaluation.debrief} />
 
               {/* Feature 0: Guideline Fact-Checker for Ward debrief pearls */}
@@ -1391,16 +1391,16 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 </p>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("examine")}>
-                    🩺 Examine ({examCount})
+                    Examine ({examCount})
                   </button>
                   <button type="button" className={`${btn.primary} justify-center text-xs`} onClick={() => jumpToTab("order")}>
-                    🧪 Order Tests ({enc.orders.length})
+                    Order Tests ({enc.orders.length})
                   </button>
                   <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("treat")}>
-                    💉 Treat / Meds ({treatCount})
+                    Treat / Meds ({treatCount})
                   </button>
                   <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("commit")}>
-                    ✅ Commit &amp; Debrief
+                    Commit &amp; Debrief
                   </button>
                 </div>
               </div>
@@ -1411,7 +1411,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   onClick={() => setScratchpadOpen((v) => !v)}
                   className="flex w-full items-center justify-between gap-2 text-left text-xs font-semibold text-app-text hover:text-app-accent"
                 >
-                  <span>📝 Optional working scratchpad</span>
+                  <span>Optional working scratchpad</span>
                   <span className="text-[11px] font-normal text-app-muted">{scratchpadOpen ? "Hide ▴" : "Open ▾"}</span>
                 </button>
                 <p className="text-[11px] text-app-muted">

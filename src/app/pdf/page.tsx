@@ -6,7 +6,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PdfDocChooser } from "@/components/pdf/PdfDocChooser";
 import { PdfDropzone } from "@/components/pdf/PdfDropzone";
 import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
-import { PdfStudyDrawer } from "@/components/pdf/PdfStudyDrawer";
+import { PdfStudyDrawer, type StudyDrawerTab } from "@/components/pdf/PdfStudyDrawer";
 import { openSettings } from "@/components/AppShell";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
@@ -14,7 +14,26 @@ import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { suggestChapterOutlineEnrich, suggestPdfOutlineFix, type AiOutlineSuggestion } from "@/lib/ai/service";
 import { deletePdfDoc, listPdfDocs } from "@/lib/db/qbankDb";
 import { NOTES_CHANGED_EVENT, notesForPdfDoc } from "@/lib/notes";
-import { getPdfDoc, indexPdf, loadPageTexts, parseQuery, printedPage, reindexPdf, renamePdfDoc, searchPageTexts, setPageOffset, stashSelection, type SearchHit } from "@/lib/pdf/pdfLibrary";
+import {
+  PDF_HIGHLIGHTS_CHANGED_EVENT,
+  createPdfHighlight,
+  listHighlightsForDoc,
+} from "@/lib/pdf/pdfHighlights";
+import {
+  ensurePdfFingerprint,
+  getPdfDoc,
+  indexPdf,
+  loadPageTexts,
+  parseQuery,
+  printedPage,
+  reindexPdf,
+  renamePdfDoc,
+  searchPageTexts,
+  setPageOffset,
+  setPdfLastPage,
+  stashSelection,
+  type SearchHit,
+} from "@/lib/pdf/pdfLibrary";
 import {
   ensurePdfOutline,
   findSectionForPage,
@@ -25,7 +44,15 @@ import {
 } from "@/lib/pdf/pdfOutline";
 import { closePdf, formatPageList, openPdf } from "@/lib/pdf/pdfProcessor";
 import { DEFAULT_XBERG_CONFIG, getXbergStatus, loadXbergConfig, saveXbergConfig, type XbergConfig, type XbergStatus } from "@/lib/pdf/xbergClient";
-import type { PdfDoc, PdfOutlineNode, PdfPageText } from "@/lib/types";
+import {
+  PDF_HIGHLIGHT_COLORS,
+  type PdfDoc,
+  type PdfHighlight,
+  type PdfHighlightColor,
+  type PdfHighlightRect,
+  type PdfOutlineNode,
+  type PdfPageText,
+} from "@/lib/types";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { canReadPagesWithAi, confirmPageText, readPageWithAi, restoreOriginalPageText, savePageTextEdit } from "@/lib/pdf/aiPageReader";
 
@@ -53,8 +80,12 @@ export default function PdfLibraryPage() {
   const [sideTab, setSideTab] = useState<"outline" | "search">("outline");
   const [outlineFilter, setOutlineFilter] = useState("");
   const [docNoteCounts, setDocNoteCounts] = useState<Map<number, number>>(new Map());
-  const [studyDrawer, setStudyDrawer] = useState<"notes" | "tutor" | null>(null);
+  const [docHighlights, setDocHighlights] = useState<PdfHighlight[]>([]);
+  const [highlightColor, setHighlightColor] = useState<PdfHighlightColor | null>(null);
+  const [selectedHighlightId, setSelectedHighlightId] = useState<string | null>(null);
+  const [studyDrawer, setStudyDrawer] = useState<StudyDrawerTab | null>(null);
   const [page, setPage] = useState(1);
+  const explicitPageRef = useRef(false);
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
@@ -119,7 +150,12 @@ export default function PdfLibraryPage() {
       const first = d.find((x) => x.id === want) ?? d[0];
       if (first) {
         setDocId(first.id);
-        if (p > 0) setPage(Math.min(first.pageCount, p));
+        if (p > 0) {
+          explicitPageRef.current = true;
+          setPage(Math.min(first.pageCount, p));
+        } else if (first.lastPage && first.lastPage > 1) {
+          setPage(Math.min(first.pageCount, first.lastPage));
+        }
       }
     })();
   }, [refresh]);
@@ -136,11 +172,23 @@ export default function PdfLibraryPage() {
     setAiSuggestion(null);
     setOutlineErr(null);
     setSelected([]);
+    setSelectedHighlightId(null);
     if (!docId) return;
     void (async () => {
-      const full = await getPdfDoc(docId);
-      if (!full || !alive) return;
-      setPage((p) => Math.max(1, Math.min(full.pageCount, p)));
+      const raw = await getPdfDoc(docId);
+      if (!raw || !alive) return;
+      // Lazily backfill content fingerprint on legacy PDFs so notes/highlights match across devices
+      const full = await ensurePdfFingerprint(raw).catch(() => raw);
+      if (!alive) return;
+      if (!raw.fingerprint && full.fingerprint) {
+        setDocs((prev) => prev.map((x) => (x.id === full.id ? { ...x, fingerprint: full.fingerprint } : x)));
+      }
+      if (!explicitPageRef.current && full.lastPage && full.lastPage > 1) {
+        setPage(Math.max(1, Math.min(full.pageCount, full.lastPage)));
+      } else {
+        setPage((p) => Math.max(1, Math.min(full.pageCount, p)));
+      }
+      explicitPageRef.current = false;
       const [p, texts] = await Promise.all([openPdf(full.id, full.blob), loadPageTexts(full.id)]);
       if (!alive) return;
       setPdf(p);
@@ -155,25 +203,49 @@ export default function PdfLibraryPage() {
     };
   }, [docId]);
 
+  // Persist last viewed page (debounced) so reopening or syncing resumes where you left off
+  useEffect(() => {
+    if (!docId || !pdf || page < 1) return;
+    const t = setTimeout(() => {
+      void setPdfLastPage(docId, page);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [docId, pdf, page]);
+
   const refreshDocNotes = useCallback(async () => {
-    if (!docId) {
+    if (!doc) {
       setDocNoteCounts(new Map());
       return;
     }
-    const list = await notesForPdfDoc(docId);
+    const list = await notesForPdfDoc({ id: doc.id, name: doc.name, fingerprint: doc.fingerprint });
     const counts = new Map<number, number>();
     for (const n of list) {
       const pg = n.sourceRef?.pdfPage;
       if (pg) counts.set(pg, (counts.get(pg) ?? 0) + 1);
     }
     setDocNoteCounts(counts);
-  }, [docId]);
+  }, [doc]);
+
+  const refreshDocHighlights = useCallback(async () => {
+    if (!doc) {
+      setDocHighlights([]);
+      return;
+    }
+    const list = await listHighlightsForDoc({ id: doc.id, name: doc.name, fingerprint: doc.fingerprint });
+    setDocHighlights(list);
+  }, [doc]);
 
   useEffect(() => {
     void refreshDocNotes();
     window.addEventListener(NOTES_CHANGED_EVENT, refreshDocNotes);
     return () => window.removeEventListener(NOTES_CHANGED_EVENT, refreshDocNotes);
   }, [refreshDocNotes]);
+
+  useEffect(() => {
+    void refreshDocHighlights();
+    window.addEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, refreshDocHighlights);
+    return () => window.removeEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, refreshDocHighlights);
+  }, [refreshDocHighlights]);
 
   useEffect(() => {
     setRenamingDoc(false);
@@ -486,6 +558,37 @@ export default function PdfLibraryPage() {
     router.push("/import/");
   };
 
+  const pageHighlights = useMemo(
+    () => docHighlights.filter((h) => h.page === page),
+    [docHighlights, page],
+  );
+
+  const handleCreateHighlight = useCallback(
+    async (rect: PdfHighlightRect, extractedText: string) => {
+      if (!doc || !highlightColor) return;
+      const created = await createPdfHighlight({
+        doc: { id: doc.id, name: doc.name, fingerprint: doc.fingerprint },
+        page,
+        printedPage: printedPage(page, offset),
+        color: highlightColor,
+        text: extractedText,
+        rects: [rect],
+      });
+      setSelectedHighlightId(created.id);
+    },
+    [doc, highlightColor, page, offset],
+  );
+
+  const sendHighlightsToCreate = useCallback(
+    (color: PdfHighlightColor | "all" = "all") => {
+      if (!docId) return;
+      const params = new URLSearchParams({ highlights: docId });
+      if (color !== "all") params.set("hlColor", color);
+      router.push(`/create/?${params.toString()}`);
+    },
+    [docId, router],
+  );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -512,7 +615,7 @@ export default function PdfLibraryPage() {
       {/* Xberg Fast PDF Engine status & configuration (PC / Local Server) */}
       <details className={`${card} px-4 py-3 text-sm`}>
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2.5">
-          <span className="font-semibold">⚡ Fast PDF Engine (Xberg)</span>
+          <span className="font-semibold">Fast PDF Engine (Xberg)</span>
           {xbergCfg.enabled && xbergStatus?.available ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-app-good-soft px-2.5 py-0.5 text-xs font-semibold text-app-good">
               ● Active ·{" "}
@@ -657,7 +760,7 @@ export default function PdfLibraryPage() {
                   }}
                   title="Rename this PDF"
                 >
-                  ✏️ Rename
+                  Rename
                 </button>
               </>
             )}
@@ -671,7 +774,7 @@ export default function PdfLibraryPage() {
             )}
             {xbergCfg.enabled && xbergStatus?.available && !indexing && (
               <button type="button" className={btn.ghost} onClick={() => void runXbergReindex()} title="Re-extract all pages with Xberg">
-                ⚡ Re-index with Xberg
+                Re-index with Xberg
               </button>
             )}
             {indexing && (
@@ -810,7 +913,7 @@ export default function PdfLibraryPage() {
                       sideTab === "outline" ? "bg-app-surface text-app-text shadow-sm" : "text-app-muted hover:text-app-text"
                     }`}
                   >
-                    📑 Chapters ({outline.length})
+                    Chapters ({outline.length})
                   </button>
                   <button
                     type="button"
@@ -819,7 +922,7 @@ export default function PdfLibraryPage() {
                       sideTab === "search" ? "bg-app-surface text-app-text shadow-sm" : "text-app-muted hover:text-app-text"
                     }`}
                   >
-                    🔍 Search{submitted ? ` (${hits.length})` : ""}
+                    Search{submitted ? ` (${hits.length})` : ""}
                   </button>
                 </div>
 
@@ -845,7 +948,7 @@ export default function PdfLibraryPage() {
                         }
                         className="inline-flex items-center gap-1 rounded-lg border border-app-accent/40 bg-app-accent-soft px-2 py-1 font-semibold text-app-accent transition hover:bg-app-accent hover:text-white disabled:opacity-50"
                       >
-                        ✨ AI Fix Index
+                        AI Fix Index
                       </button>
                       <button
                         type="button"
@@ -898,7 +1001,7 @@ export default function PdfLibraryPage() {
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <div className="font-semibold text-app-accent">
-                                ✨ Suggested AI Index Fix ({aiSuggestion.scopeLabel})
+                                Suggested AI Index Fix ({aiSuggestion.scopeLabel})
                               </div>
                               <p className="mt-0.5 text-[11px] leading-snug text-app-text">{aiSuggestion.summary}</p>
                             </div>
@@ -943,8 +1046,8 @@ export default function PdfLibraryPage() {
                       <p className="mt-2 text-xs leading-relaxed text-app-muted">
                         No chapter bookmarks or headings detected yet.
                         {doc.indexedPages < doc.pageCount
-                          ? " Click “Finish indexing” above to auto-detect chapters & subtopics, or use ✨ AI Fix Index."
-                          : " Click ✨ AI Fix Index above to build a structured chapter & topic index, or use Search."}
+                          ? " Click “Finish indexing” above to auto-detect chapters & subtopics, or use AI Fix Index."
+                          : " Click AI Fix Index above to build a structured chapter & topic index, or use Search."}
                       </p>
                     ) : outlineFilter.trim() ? (
                       filteredOutline.length === 0 ? (
@@ -1001,7 +1104,7 @@ export default function PdfLibraryPage() {
                                       <span>{pageRangeLabel}</span>
                                       <span className="uppercase opacity-70">{node.level === 1 ? "ch" : node.level === 2 ? "sub" : "topic"}</span>
                                       {sectionNotes > 0 && (
-                                        <span className="rounded bg-app-bg px-1 font-medium text-app-text">📝 {sectionNotes}</span>
+                                        <span className="rounded bg-app-bg px-1 font-medium text-app-text">{sectionNotes}</span>
                                       )}
                                     </div>
                                   </button>
@@ -1023,7 +1126,7 @@ export default function PdfLibraryPage() {
                         <div className="flex items-center justify-between text-[11px] text-app-muted">
                           <span>
                             {chapterGroups.filter((g) => g.parent).length || outline.length} chapters · {outline.length} indexed items
-                            {outline.some((n) => n.source === "ai") ? " · ✨ AI" : outline.some((n) => n.source === "inferred") ? " · hybrid" : " · TOC"}
+                            {outline.some((n) => n.source === "ai") ? " · AI" : outline.some((n) => n.source === "inferred") ? " · hybrid" : " · TOC"}
                           </span>
                         </div>
                         <ul className="thin-scroll max-h-[48vh] space-y-1 overflow-y-auto pr-0.5">
@@ -1058,7 +1161,7 @@ export default function PdfLibraryPage() {
                                     <div className="flex items-center gap-1.5 text-[10px] text-app-muted">
                                       <span>{label}</span>
                                       {sectionNotes > 0 && (
-                                        <span className="rounded bg-app-bg px-1 font-medium text-app-text">📝 {sectionNotes}</span>
+                                        <span className="rounded bg-app-bg px-1 font-medium text-app-text">{sectionNotes}</span>
                                       )}
                                     </div>
                                   </button>
@@ -1130,7 +1233,7 @@ export default function PdfLibraryPage() {
                                         </span>
                                       )}
                                       {sectionNotes > 0 && (
-                                        <span className="rounded bg-app-bg px-1 font-medium text-app-text">📝 {sectionNotes}</span>
+                                        <span className="rounded bg-app-bg px-1 font-medium text-app-text">{sectionNotes}</span>
                                       )}
                                     </div>
                                   </button>
@@ -1142,7 +1245,7 @@ export default function PdfLibraryPage() {
                                       title={`AI-enrich subchapters & subtopics inside "${parent.title}" (pp. ${parent.startPage}–${parent.endPage})`}
                                       className="shrink-0 rounded border border-transparent px-1 py-0.5 text-[11px] text-app-muted opacity-75 transition hover:border-app-accent/40 hover:bg-app-accent-soft hover:text-app-accent group-hover:opacity-100 disabled:opacity-40"
                                     >
-                                      ✨
+                                     
                                     </button>
                                   )}
                                   <button
@@ -1195,7 +1298,7 @@ export default function PdfLibraryPage() {
                     {outlineSearchHits.length > 0 && (
                       <div className="mt-2 space-y-1 rounded-lg border border-app-border bg-app-bg/50 p-2">
                         <div className="text-[11px] font-semibold uppercase tracking-wide text-app-muted">
-                          📑 Matching chapters &amp; topics
+                          Matching chapters &amp; topics
                         </div>
                         <div className="space-y-1">
                           {outlineSearchHits.slice(0, 6).map((node) => {
@@ -1253,7 +1356,7 @@ export default function PdfLibraryPage() {
                               </div>
                               {sec.breadcrumb && (
                                 <div className="mb-0.5 truncate text-[11px] font-medium text-app-accent">
-                                  📑 {sec.breadcrumb}
+                                  {sec.breadcrumb}
                                 </div>
                               )}
                               <div className="line-clamp-3 text-[13px] leading-snug">
@@ -1402,8 +1505,40 @@ export default function PdfLibraryPage() {
                   onClick={() => setExpandedReader(true)}
                   title="Expand PDF into full-screen reader (Esc to exit, ← → to turn pages)"
                 >
-                  ⛶ Expand
+                  Expand
                 </button>
+
+                {/* Highlighter Color Bar */}
+                <div className="inline-flex items-center gap-1 rounded-lg border border-app-border bg-app-bg px-2 py-1 text-xs" title="Select a color, then drag across any passage on the page to highlight">
+                  <span className="text-[11px] font-medium text-app-muted">Highlight:</span>
+                  {PDF_HIGHLIGHT_COLORS.map((c) => {
+                    const active = highlightColor === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setHighlightColor((cur) => (cur === c.id ? null : c.id))}
+                        className={`h-4 w-4 rounded-full border transition ${
+                          active ? "scale-110 ring-2 ring-app-accent ring-offset-1" : "border-black/20 opacity-75 hover:opacity-100"
+                        }`}
+                        style={{ backgroundColor: c.swatch }}
+                        title={`${c.label}${active ? " (active — click to turn off)" : ""}`}
+                        aria-label={`Highlight ${c.label}`}
+                        aria-pressed={active}
+                      />
+                    );
+                  })}
+                  {highlightColor && (
+                    <button
+                      type="button"
+                      onClick={() => setHighlightColor(null)}
+                      className="ml-0.5 text-[11px] text-app-muted hover:text-app-text"
+                      title="Turn off highlighter"
+                    >
+                      Off
+                    </button>
+                  )}
+                </div>
 
                 <span className="flex-1" />
                 <button
@@ -1411,14 +1546,21 @@ export default function PdfLibraryPage() {
                   className={studyDrawer === "notes" ? btn.primary : btn.secondary}
                   onClick={() => setStudyDrawer((cur) => (cur === "notes" ? null : "notes"))}
                 >
-                  📝 Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : totalDocNotes > 0 ? ` · ${totalDocNotes}` : ""}
+                  Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : totalDocNotes > 0 ? ` · ${totalDocNotes}` : ""}
+                </button>
+                <button
+                  type="button"
+                  className={studyDrawer === "highlights" ? btn.primary : btn.secondary}
+                  onClick={() => setStudyDrawer((cur) => (cur === "highlights" ? null : "highlights"))}
+                >
+                  Highlights{pageHighlights.length > 0 ? ` (${pageHighlights.length})` : docHighlights.length > 0 ? ` · ${docHighlights.length}` : ""}
                 </button>
                 <button
                   type="button"
                   className={studyDrawer === "tutor" ? btn.primary : btn.secondary}
                   onClick={() => setStudyDrawer((cur) => (cur === "tutor" ? null : "tutor"))}
                 >
-                  🎓 Socratic Tutor
+                  Socratic Tutor
                 </button>
                 <label className="flex items-center gap-1.5 text-xs sm:text-sm">
                   <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
@@ -1427,6 +1569,16 @@ export default function PdfLibraryPage() {
                 <button type="button" className={btn.secondary} onClick={() => sendToCreate([page])}>
                   Generate Qs
                 </button>
+                {docHighlights.length > 0 && (
+                  <button
+                    type="button"
+                    className={btn.secondary}
+                    onClick={() => sendHighlightsToCreate("all")}
+                    title="Build a question block strictly from your highlighted passages in this PDF"
+                  >
+                    Qs from Highlights ({docHighlights.length})
+                  </button>
+                )}
                 {docId && (
                   <button
                     type="button"
@@ -1438,15 +1590,25 @@ export default function PdfLibraryPage() {
                 )}
                 <button type="button" className={btn.ghost} onClick={() => setShowText((v) => !v)}>
                   {showText ? "Hide text" : "Show text"}
-                  {pageRec && (pageRec.needsCheck || pageQualityOf(pageRec).quality !== "good") && <span className="ml-1 text-app-amber" title="This page's text needs attention">⚠</span>}
+                  {pageRec && (pageRec.needsCheck || pageQualityOf(pageRec).quality !== "good") && <span className="ml-1 text-app-amber" title="This page's text needs attention">!</span>}
                 </button>
               </div>
+
+              {highlightColor && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-app-accent/30 bg-app-accent-soft/50 px-3 py-1.5 text-xs text-app-text">
+                  <span>
+                    <strong>Highlighter active ({PDF_HIGHLIGHT_COLORS.find((c) => c.id === highlightColor)?.label}):</strong> drag across any passage on the page to save a synced highlight.
+                  </span>
+                  <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => setHighlightColor(null)}>
+                    Done highlighting
+                  </button>
+                </div>
+              )}
 
               {/* Active Chapter / Subchapter Breadcrumb Bar */}
               {activeSection.breadcrumb && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-app-border bg-app-surface px-3.5 py-2 text-xs">
                   <div className="min-w-0 flex-1 truncate font-medium text-app-text">
-                    <span className="mr-1.5 text-app-muted">📑</span>
                     {activeSection.breadcrumb}
                   </div>
                   {(activeSection.subchapter ?? activeSection.chapter) && (() => {
@@ -1465,7 +1627,7 @@ export default function PdfLibraryPage() {
                 </div>
               )}
 
-              {/* Integrated Page Notes & Socratic Page Tutor Drawer */}
+              {/* Integrated Page Notes, Highlights & Socratic Page Tutor Drawer */}
               {studyDrawer && !expandedReader && (
                 <PdfStudyDrawer
                   doc={doc}
@@ -1476,6 +1638,9 @@ export default function PdfLibraryPage() {
                   pageText={pageText}
                   pageQualityPoor={!pageRec || pageRec.needsCheck === true || pageQualityOf(pageRec).quality !== "good"}
                   initialTab={studyDrawer}
+                  selectedHighlightId={selectedHighlightId}
+                  onSelectHighlightId={setSelectedHighlightId}
+                  onGenerateFromHighlights={(c) => sendHighlightsToCreate(c)}
                   onJumpToPage={goto}
                   onClose={() => setStudyDrawer(null)}
                 />
@@ -1487,7 +1652,22 @@ export default function PdfLibraryPage() {
                   return (
                     <div className="overflow-x-auto rounded-xl border border-app-border bg-white shadow-sm">
                       <div className={pdfZoom <= 1 ? "mx-auto w-fit" : "w-fit"}>
-                        <PdfPageCanvas key={`${docId}-${page}-${renderW}`} pdf={pdf} page={page} width={renderW} highlight={terms} lazy={false} />
+                        <PdfPageCanvas
+                          key={`${docId}-${page}-${renderW}`}
+                          pdf={pdf}
+                          page={page}
+                          width={renderW}
+                          highlight={terms}
+                          savedHighlights={pageHighlights}
+                          activeHighlightColor={highlightColor}
+                          selectedHighlightId={selectedHighlightId}
+                          onCreateHighlight={(rect, txt) => void handleCreateHighlight(rect, txt)}
+                          onSelectHighlight={(hl) => {
+                            setSelectedHighlightId(hl.id);
+                            setStudyDrawer("highlights");
+                          }}
+                          lazy={false}
+                        />
                       </div>
                     </div>
                   );
@@ -1583,6 +1763,26 @@ export default function PdfLibraryPage() {
                       </button>
                     </div>
 
+                    {/* Expanded Highlighter Swatches */}
+                    <div className="inline-flex items-center gap-1 rounded-lg border border-app-border bg-app-bg px-2 py-1 text-xs">
+                      {PDF_HIGHLIGHT_COLORS.map((c) => {
+                        const active = highlightColor === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setHighlightColor((cur) => (cur === c.id ? null : c.id))}
+                            className={`h-4 w-4 rounded-full border transition ${
+                              active ? "scale-110 ring-2 ring-app-accent ring-offset-1" : "border-black/20 opacity-75 hover:opacity-100"
+                            }`}
+                            style={{ backgroundColor: c.swatch }}
+                            title={`Highlight ${c.label}`}
+                            aria-label={`Highlight ${c.label}`}
+                          />
+                        );
+                      })}
+                    </div>
+
                     <span className="flex-1" />
 
                     <button
@@ -1590,14 +1790,21 @@ export default function PdfLibraryPage() {
                       className={studyDrawer === "notes" ? btn.primary : btn.secondary}
                       onClick={() => setStudyDrawer((cur) => (cur === "notes" ? null : "notes"))}
                     >
-                      📝 Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : ""}
+                      Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : ""}
+                    </button>
+                    <button
+                      type="button"
+                      className={studyDrawer === "highlights" ? btn.primary : btn.secondary}
+                      onClick={() => setStudyDrawer((cur) => (cur === "highlights" ? null : "highlights"))}
+                    >
+                      Highlights{pageHighlights.length > 0 ? ` (${pageHighlights.length})` : ""}
                     </button>
                     <button
                       type="button"
                       className={studyDrawer === "tutor" ? btn.primary : btn.secondary}
                       onClick={() => setStudyDrawer((cur) => (cur === "tutor" ? null : "tutor"))}
                     >
-                      🎓 Tutor
+                      Tutor
                     </button>
                     <label className="hidden items-center gap-1.5 text-xs sm:flex">
                       <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
@@ -1619,7 +1826,22 @@ export default function PdfLibraryPage() {
                         const fullW = Math.min(2200, Math.round(expandedW * pdfZoom));
                         return (
                           <div className="mx-auto w-fit overflow-hidden rounded-xl border border-app-border bg-white shadow-lg">
-                            <PdfPageCanvas key={`exp-${docId}-${page}-${fullW}`} pdf={pdf} page={page} width={fullW} highlight={terms} lazy={false} />
+                            <PdfPageCanvas
+                              key={`exp-${docId}-${page}-${fullW}`}
+                              pdf={pdf}
+                              page={page}
+                              width={fullW}
+                              highlight={terms}
+                              savedHighlights={pageHighlights}
+                              activeHighlightColor={highlightColor}
+                              selectedHighlightId={selectedHighlightId}
+                              onCreateHighlight={(rect, txt) => void handleCreateHighlight(rect, txt)}
+                              onSelectHighlight={(hl) => {
+                                setSelectedHighlightId(hl.id);
+                                setStudyDrawer("highlights");
+                              }}
+                              lazy={false}
+                            />
                           </div>
                         );
                       })()}
@@ -1635,6 +1857,9 @@ export default function PdfLibraryPage() {
                           pageText={pageText}
                           pageQualityPoor={!pageRec || pageRec.needsCheck === true || pageQualityOf(pageRec).quality !== "good"}
                           initialTab={studyDrawer}
+                          selectedHighlightId={selectedHighlightId}
+                          onSelectHighlightId={setSelectedHighlightId}
+                          onGenerateFromHighlights={(c) => sendHighlightsToCreate(c)}
                           onJumpToPage={(p) => setPage(Math.max(1, Math.min(total, p)))}
                           onClose={() => setStudyDrawer(null)}
                         />

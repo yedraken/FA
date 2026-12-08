@@ -19,8 +19,8 @@ export type OnlineSearchCategory =
 
 export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind: MediaKind; queryBoost: string }[] = [
   { id: "all", label: "All Medical", kind: "other", queryBoost: "" },
-  { id: "diagrams", label: "📐 Diagrams & Anatomy", kind: "diagram", queryBoost: "diagram anatomy physiology illustration" },
-  { id: "wellcome", label: "🏛️ Wellcome Medical", kind: "other", queryBoost: "" },
+  { id: "diagrams", label: "Diagrams & Anatomy", kind: "diagram", queryBoost: "diagram anatomy physiology illustration" },
+  { id: "wellcome", label: "Wellcome Medical", kind: "other", queryBoost: "" },
   { id: "histology", label: "Histology", kind: "histology", queryBoost: "histopathology H&E stain" },
   { id: "radiology", label: "Radiology", kind: "radiology", queryBoost: "radiograph CT MRI" },
   { id: "ecg", label: "ECG", kind: "ecg", queryBoost: "ECG electrocardiogram" },

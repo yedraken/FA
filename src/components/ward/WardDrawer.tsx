@@ -9,10 +9,10 @@ import { BayesDrill, BlankPageDrill, SctDrill, subjectFromQuestion } from "./Dri
 export type WardTab = "links" | "synthesis" | "sct" | "bayes";
 
 const TABS: [WardTab, string][] = [
-  ["links", "🔗 Dominoes & DDx"],
-  ["synthesis", "✍️ Write A&P"],
-  ["sct", "⚖️ SCT"],
-  ["bayes", "📊 Pre/Post odds"],
+  ["links", "Dominoes & DDx"],
+  ["synthesis", "Write A&P"],
+  ["sct", "SCT"],
+  ["bayes", "Pre/Post odds"],
 ];
 
 export function WardDrawer({ q, tab, onTab, locked, onClose }: { q: Question; tab: WardTab; onTab: (t: WardTab) => void; locked?: string; onClose: () => void }) {
@@ -22,7 +22,7 @@ export function WardDrawer({ q, tab, onTab, locked, onClose }: { q: Question; ta
   return (
     <aside className="pt-safe pb-safe fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[460px] lg:shrink-0 lg:border-l lg:border-ex-border lg:p-0" aria-label="Ward drills">
       <div className="flex items-center gap-2 bg-ex-bar px-3 py-2 text-ex-bar-text">
-        <span className="text-sm font-semibold">🏥 Ward</span>
+        <span className="text-sm font-semibold">Ward</span>
         <span className="flex-1" />
         <button type="button" onClick={onClose} className="rounded px-2 text-sm hover:bg-white/10" aria-label="Close ward drawer">
           ✕

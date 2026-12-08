@@ -657,3 +657,86 @@ export async function runSimilar(
   if (!items.length) throw new Error(errors[0] ?? "No items were generated.");
   return { items, errors };
 }
+
+/**
+ * Rewrites a single flawed or confusing question IN-PLACE while keeping its exact block slot (`id`, `blockId`),
+ * sourceFact provenance, and user tags. Always runs with strict LLM quality review enabled.
+ */
+export async function regenerateQuestionInPlace(
+  cfg: AiConfig,
+  q: Question,
+  opts: { issueNote?: string; signal?: AbortSignal } = {},
+): Promise<Question> {
+  const exam = examOf(q);
+  const imported = q.origin === "imported";
+  const fact: ExtractedFact = {
+    id: uid("fact"),
+    kind: q.granularity,
+    title: imported ? q.sourceFact.fact || q.explanation.educationalObjective || q.leadIn : q.sourceFact.title,
+    fact: imported
+      ? [q.explanation.educationalObjective, q.sourceFact.fact, (q.sourceExplanation ?? q.explanation.walkthrough).slice(0, 1500)]
+          .filter(Boolean)
+          .join("\n")
+      : q.sourceFact.fact,
+    yieldTag: q.yieldTag,
+    system: q.system,
+    selected: true,
+    starred: true,
+    ...(q.discipline ? { discipline: q.discipline } : {}),
+    ...(q.sourceFact.ref ? { sourceRef: q.sourceFact.ref } : {}),
+  };
+
+  const safeFormat: ItemFormat =
+    q.format === "abstract" || q.format === "msra_emq"
+      ? "vignette"
+      : q.format;
+
+  const slot: BlueprintSlot = {
+    slot: 1,
+    factId: fact.id,
+    style: q.style,
+    format: safeFormat,
+    granularity: q.granularity,
+    exam,
+    ...(q.physicianTask ? { task: q.physicianTask } : {}),
+    ...(q.discipline ? { discipline: q.discipline } : {}),
+  };
+
+  const complaint = opts.issueNote?.trim();
+  const notes = [
+    "REGENERATE & FIX THIS QUESTION: The student flagged the previous draft during review as flawed, confusing, or medically shaky. Write a completely fresh, crystal-clear, unambiguous NBME/UWorld-grade question testing the SAME underlying concept.",
+    complaint ? `Specific issue reported by student (MUST FIX): ${complaint}` : "Make sure there is ONE indisputable best answer, zero conflicting vitals/labs, clean clinical logic, and no trick wording.",
+    `Previous flawed stem (do NOT copy its flaw): ${(q.stem || q.ehrTabs?.map((t) => t.text ?? "").join(" ") || "").slice(0, 700)}`,
+    `Previous lead-in: ${q.leadIn}`,
+    q.choices.length
+      ? `Previous options: ${q.choices.map((c) => `${c.id}) ${c.text}`).join(" | ")} (keyed ${q.correctChoiceId})`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const plans = await runBlueprint(cfg, [slot], [fact], notes, opts.signal);
+  const plan = plans[0];
+  if (!plan) throw new Error("Could not plan replacement question.");
+  const written = await writeItem(cfg, plan, slotFact(plan, [fact]) ?? fact, { llmReview: true, signal: opts.signal });
+  const fresh = written.questions[0];
+  if (!fresh) throw new Error("Regeneration did not produce a replacement question.");
+
+  // Keep valid existing images if the regenerated item didn't provide new ones
+  const images = fresh.images?.length ? fresh.images : q.images;
+
+  return {
+    ...fresh,
+    id: q.id,
+    blockId: q.blockId,
+    createdAt: Date.now(),
+    sourceFact: q.sourceFact,
+    ...(q.tags?.length ? { tags: q.tags } : {}),
+    ...(q.setId ? { setId: q.setId, setIndex: q.setIndex, setSize: q.setSize } : {}),
+    ...(q.stimulus ? { stimulus: q.stimulus } : {}),
+    ...(images?.length ? { images } : {}),
+    explanationStatus: "generated",
+    explanationError: undefined,
+    qualityFlags: [...(fresh.qualityFlags ?? []).filter((f: string) => f !== "regenerated"), "regenerated"],
+  };
+}

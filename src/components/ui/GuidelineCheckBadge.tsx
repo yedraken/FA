@@ -115,7 +115,7 @@ export function GuidelineCheckBadge({
             }`}
             title="Fact-check this pearl against US (ACC/AHA, IDSA, ADA, USMLE) & UK (NICE, BNF, BTS) guidelines"
           >
-            {busy ? "Checking guidelines…" : "🛡 Check US/UK guidelines"}
+            {busy ? "Checking guidelines…" : "Check US/UK guidelines"}
           </button>
         ) : (
           <>

@@ -312,7 +312,7 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
             aria-label="Tutor role"
             title="Play a ward role instead of the Socratic tutor"
           >
-            <option value="">🎓 Socratic tutor</option>
+            <option value="">Socratic tutor</option>
             {(Object.keys(PERSONA_LABEL) as WardPersona[]).map((p) => (
               <option key={p} value={p}>
                 {PERSONA_LABEL[p]}

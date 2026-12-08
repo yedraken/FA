@@ -138,7 +138,7 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
     status: "active",
     truth,
     clockMin: 0,
-    turns: [{ id: uid("t"), atMin: 0, kind: "system", input: "Page", reply: `📟 ${truth.handoff}` }],
+    turns: [{ id: uid("t"), atMin: 0, kind: "system", input: "Page", reply: `${truth.handoff}` }],
     orders: [],
     revealedVitals: truth.vitals,
     vitalsLog: [toVitalsEntry(truth.vitals, 0, "Admission")],
@@ -634,14 +634,14 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
       atMin: o.exhibitReadyAtMin!,
       kind: "system",
       input: `exhibit:${o.id}`,
-      reply: `🖼 ${o.label} raw bedside exhibit is ready in your Chart — inspect it and enter your 1-line read (formal report due ${fmtClock(o.formalReadyAtMin!, enc.mode)}).`,
+      reply: `${o.label} raw bedside exhibit is ready in your Chart — inspect it and enter your 1-line read (formal report due ${fmtClock(o.formalReadyAtMin!, enc.mode)}).`,
     });
   }
 
   // 2. Formal results ready
   const ready = existingOrders.filter((o) => o.readyAtMin <= to && !existingTurns.some((t) => t.kind === "system" && t.input === `result:${o.id}`));
   for (const o of ready.sort((a, b) => a.readyAtMin - b.readyAtMin)) {
-    const tag = o.formalReadyAtMin != null ? "📋 Formal report — " : "🧪 ";
+    const tag = o.formalReadyAtMin != null ? "Formal report — " : "";
     turns.push({
       id: uid("t"),
       atMin: o.readyAtMin,
@@ -692,7 +692,7 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
         atMin: node.atMin,
         kind: "system",
         input: key,
-        reply: `📟 ${node.label ? `${node.label}${branchTag} — ` : ""}${eventText}${findings.length ? `\n${findings.map((f) => `• ${f}`).join("\n")}` : ""}`,
+        reply: `${node.label ? `${node.label}${branchTag} — ` : ""}${eventText}${findings.length ? `\n${findings.map((f) => `• ${f}`).join("\n")}` : ""}`,
         revealed: findings,
       });
     }

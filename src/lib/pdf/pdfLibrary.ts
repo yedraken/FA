@@ -1,6 +1,6 @@
 // Whole-PDF library: import once, index every page's text in IndexedDB, search across pages.
 
-import { getAll, getByIndex, getOne, putMany, putOne } from "../db/qbankDb";
+import { getAll, getByIndex, getOne, listPdfDocs, putMany, putOne } from "../db/qbankDb";
 import { upsertBackgroundJob } from "../jobs/jobStore";
 import type { PdfDoc, PdfPageText } from "../types";
 import { uid } from "../util/id";
@@ -8,6 +8,7 @@ import { closePdf, getPageText, openPdf } from "./pdfProcessor";
 import { memoryBudget } from "../util/device";
 import { extractPdfWithXberg } from "./xbergClient";
 import { extractedPageFields } from "./pageQuality";
+import { computePdfFingerprint, loadSyncedPdfManifestCache, matchCanonicalPdfIdentity } from "./pdfIdentity";
 
 export const MAX_PDF_BYTES = 400 * 1024 * 1024;
 
@@ -29,24 +30,63 @@ export async function importPdf(file: File | Blob, name: string, onProgress?: (d
     );
   const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
   if (String.fromCharCode(...head) !== "%PDF-") throw new Error("That file is not a PDF.");
-  const id = uid("pdf");
   const blob = file instanceof Blob ? file : new Blob([file]);
-  const pdf = await openPdf(id, blob);
+  const fingerprint = await computePdfFingerprint(blob);
+
+  const probeId = uid("pdf_probe");
+  const pdf = await openPdf(probeId, blob);
   const pageCount = pdf.numPages;
   const { extractPdfBookmarkOutline } = await import("./pdfOutline");
   const outline = await extractPdfBookmarkOutline(pdf).catch(() => []);
   // Only needed for the page count & outline: don't keep the whole file open in pdf.js while Xberg indexes a copy of it
   // (big PDFs were held 3× in memory at once). Indexing reopens it if Xberg isn't available.
-  closePdf(id);
+  closePdf(probeId);
+
+  // Check if this exact PDF already exists locally or on another synced device (prevents duplicates & keeps page notes linked!)
+  const [localDocs, notes, highlights] = await Promise.all([
+    listPdfDocs().catch(() => []),
+    getAll("notes").catch(() => []),
+    getAll("pdfHighlights").catch(() => []),
+  ]);
+  const manifest = loadSyncedPdfManifestCache();
+  const matched = matchCanonicalPdfIdentity(
+    { name, size: blob.size, pageCount, fingerprint },
+    { localDocs, manifest, notes, highlights },
+  );
+
+  if (matched?.source === "local" && matched.localDoc) {
+    const existing = await getOne("pdfDocs", matched.id);
+    if (existing) {
+      const patched: PdfDoc = {
+        ...existing,
+        fingerprint: existing.fingerprint ?? fingerprint,
+        updatedAt: existing.updatedAt ?? Date.now(),
+      };
+      if (!existing.fingerprint) await putOne("pdfDocs", patched);
+      return patched.indexedPages < patched.pageCount ? indexPdf(patched, onProgress) : patched;
+    }
+  }
+
+  const canonicalId = matched?.id ?? uid("pdf");
+  const syncedMeta = matched?.meta;
+  const now = Date.now();
   const doc: PdfDoc = {
-    id,
-    name,
+    id: canonicalId,
+    name: syncedMeta?.name || name,
     size: blob.size,
     pageCount,
-    addedAt: Date.now(),
+    addedAt: syncedMeta?.addedAt ?? now,
+    updatedAt: syncedMeta?.updatedAt ?? now,
+    fingerprint,
+    ...(syncedMeta?.lastPage ? { lastPage: syncedMeta.lastPage } : {}),
+    ...(syncedMeta?.category ? { category: syncedMeta.category } : {}),
     indexedPages: 0,
-    pageOffset: 0,
-    ...(outline.length ? { outline } : {}),
+    pageOffset: syncedMeta?.pageOffset ?? 0,
+    ...(syncedMeta?.outline?.length
+      ? { outline: syncedMeta.outline, outlineVersion: syncedMeta.outlineVersion }
+      : outline.length
+        ? { outline }
+        : {}),
     blob,
   };
   await putOne("pdfDocs", doc);
@@ -104,7 +144,7 @@ export async function indexPdf(
             id: jobId,
             kind: "pdf",
             title: `Indexing ${doc.name}`,
-            detail: `⚡ Xberg · ${end}/${doc.pageCount} pages`,
+            detail: `Xberg · ${end}/${doc.pageCount} pages`,
             status: "running",
             href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
             done: end,
@@ -116,7 +156,7 @@ export async function indexPdf(
           id: jobId,
           kind: "pdf",
           title: `Indexed ${doc.name}`,
-          detail: `⚡ Xberg · ${doc.pageCount} pages (${xb.elapsedMs} ms)`,
+          detail: `Xberg · ${doc.pageCount} pages (${xb.elapsedMs} ms)`,
           status: "done",
           href: `/pdf/?doc=${encodeURIComponent(doc.id)}`,
           done: doc.pageCount,
@@ -219,7 +259,7 @@ export async function getPdfDoc(docId: string): Promise<PdfDoc | undefined> {
 
 export async function setPageOffset(docId: string, offset: number): Promise<void> {
   const doc = await getOne("pdfDocs", docId);
-  if (doc) await putOne("pdfDocs", { ...doc, pageOffset: offset });
+  if (doc) await putOne("pdfDocs", { ...doc, pageOffset: offset, updatedAt: Date.now() });
 }
 
 /** Renames a stored PDF in IndexedDB without altering its binary blob, search index, outline, or linked notes. */
@@ -228,7 +268,23 @@ export async function renamePdfDoc(docId: string, newName: string): Promise<PdfD
   if (!clean) return undefined;
   const doc = await getOne("pdfDocs", docId);
   if (!doc) return undefined;
-  const updated: PdfDoc = { ...doc, name: clean };
+  const updated: PdfDoc = { ...doc, name: clean, updatedAt: Date.now() };
+  await putOne("pdfDocs", updated);
+  return updated;
+}
+
+/** Persists the last viewed 1-based page on a PDF so reading resumes cleanly across sessions & synced devices. */
+export async function setPdfLastPage(docId: string, page: number): Promise<void> {
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc || page < 1 || page > doc.pageCount || doc.lastPage === page) return;
+  await putOne("pdfDocs", { ...doc, lastPage: page, updatedAt: Date.now() });
+}
+
+/** Lazily backfills a deterministic content fingerprint on legacy PDFs imported before v7. */
+export async function ensurePdfFingerprint(doc: PdfDoc): Promise<PdfDoc> {
+  if (doc.fingerprint) return doc;
+  const fingerprint = await computePdfFingerprint(doc.blob);
+  const updated: PdfDoc = { ...doc, fingerprint };
   await putOne("pdfDocs", updated);
   return updated;
 }

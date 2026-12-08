@@ -278,6 +278,44 @@ export async function findTextBoxes(
   return boxes;
 }
 
+/**
+ * Extracts readable text intersecting a normalized (0..1) rectangle on a PDF page.
+ * Used by the interactive PDF highlighter so drag-highlights capture the exact underlying passage.
+ */
+export async function extractTextInNormalizedRect(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+  rect: { x: number; y: number; w: number; h: number },
+): Promise<string> {
+  const page = await doc.getPage(pageNumber);
+  try {
+    const viewport = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+    const rx0 = rect.x * viewport.width;
+    const ry0 = rect.y * viewport.height;
+    const rx1 = (rect.x + rect.w) * viewport.width;
+    const ry1 = (rect.y + rect.h) * viewport.height;
+    const matched: TextItemLike[] = [];
+    for (const raw of content.items) {
+      if (!isTextItem(raw) || !raw.str.trim()) continue;
+      const [x0, y0] = viewport.convertToViewportPoint(raw.transform[4], raw.transform[5]);
+      const h = Math.max(6, Math.hypot(raw.transform[2], raw.transform[3]));
+      const bx0 = x0;
+      const by0 = y0 - h;
+      const bx1 = x0 + Math.max(raw.width, 4);
+      const by1 = y0 + h * 0.2;
+      // Intersection test with small vertical tolerance
+      const intersects = bx1 >= rx0 && bx0 <= rx1 && by1 >= ry0 && by0 <= ry1;
+      if (intersects) matched.push(raw);
+    }
+    return reconstructPageText(matched);
+  } catch {
+    return "";
+  } finally {
+    page.cleanup();
+  }
+}
+
 /** Parses "12-15, 18, 20–22", "1 - 5", or "all" into sorted unique page numbers within 1..max. */
 export function parsePageRange(input: string, max: number): number[] {
   const trimmed = input.trim();

@@ -207,8 +207,8 @@ export function MsraCreateStudio() {
             {(
               [
                 ["blueprint", "🇬🇧 Blueprint / Topic only"],
-                ["notes", "📝 Paste NICE / Revision Notes"],
-                ["pdf", "📚 Reference PDF"],
+                ["notes", "Paste NICE / Revision Notes"],
+                ["pdf", "Reference PDF"],
               ] as [SourceTab, string][]
             ).map(([id, lbl]) => (
               <button
@@ -255,7 +255,7 @@ export function MsraCreateStudio() {
                     : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
                 }`}
               >
-                🔍 Search across all PDFs (Multi-PDF)
+                Search across all PDFs (Multi-PDF)
               </button>
               <button
                 type="button"
@@ -266,7 +266,7 @@ export function MsraCreateStudio() {
                     : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
                 }`}
               >
-                📄 Pick pages in 1 PDF
+                Pick pages in 1 PDF
               </button>
             </div>
             {pdfMode === "multi" ? (
@@ -300,7 +300,7 @@ export function MsraCreateStudio() {
                 setEmqCasesPerSet(3);
               }}
             >
-              ⚖️ 50/50 Quick (6Q)
+              50/50 Quick (6Q)
             </button>
             <button
               type="button"
@@ -311,7 +311,7 @@ export function MsraCreateStudio() {
                 setEmqCasesPerSet(3);
               }}
             >
-              🚀 50/50 Session (12Q)
+              50/50 Session (12Q)
             </button>
             <button
               type="button"
@@ -321,7 +321,7 @@ export function MsraCreateStudio() {
                 setEmqSetCount(0);
               }}
             >
-              📋 SBAs only (8Q)
+              SBAs only (8Q)
             </button>
             <button
               type="button"
@@ -332,7 +332,7 @@ export function MsraCreateStudio() {
                 setEmqCasesPerSet(3);
               }}
             >
-              🔗 EMQ sets only (9Q)
+              EMQ sets only (9Q)
             </button>
           </div>
         </div>

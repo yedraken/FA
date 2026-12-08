@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
+import { BigIdeasBrief } from "@/components/ingestion/BigIdeasBrief";
 import { FactSelector } from "@/components/ingestion/FactSelector";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
 import { MultiPdfTopicGatherer } from "@/components/ingestion/MultiPdfTopicGatherer";
@@ -33,6 +34,7 @@ import { renderGraphSvg } from "@/lib/media/graphEngine";
 import { getMedia, newMediaId, normalizeTags, rankReservoirMedia, saveMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { canAutoLabel } from "@/lib/media/pdfFigures";
+import { buildSourceTextFromHighlights, listHighlightsForDoc } from "@/lib/pdf/pdfHighlights";
 import { getPageTexts, getPdfDoc, loadPageTexts, takeSelection, type MultiPdfSelectionItem } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
@@ -43,6 +45,7 @@ import {
   EXAM_LABELS,
   examOf,
   examOfKind,
+  type BigIdeasBriefData,
   type Block,
   type BlockSettings,
   type ConceptProgression,
@@ -51,6 +54,7 @@ import {
   type ExtractedFact,
   type ItemFormat,
   type MediaItem,
+  type PdfHighlightColor,
   type Question,
   type Source,
   type TaskMixPreset,
@@ -318,6 +322,27 @@ export default function CreatePage() {
         setBlockTitle((t) => t || m.title);
       })();
     }
+    const highlightsDocId = params.get("highlights");
+    if (highlightsDocId) {
+      const hlColor = (params.get("hlColor") as PdfHighlightColor | null) ?? "all";
+      void (async () => {
+        const pdfDoc = await getPdfDoc(highlightsDocId);
+        const hls = await listHighlightsForDoc(
+          pdfDoc
+            ? { id: pdfDoc.id, name: pdfDoc.name, fingerprint: pdfDoc.fingerprint }
+            : { id: highlightsDocId, name: "" },
+        );
+        const filtered = hlColor !== "all" ? hls.filter((h) => h.color === hlColor) : hls;
+        if (!filtered.length) return;
+        const docName = pdfDoc?.name || filtered[0].docName || "PDF";
+        const formatted = buildSourceTextFromHighlights(docName, filtered, hlColor);
+        const label = `${docName.replace(/\.pdf$/i, "")} — Highlights (${filtered.length})`;
+        setTab("text");
+        setSnippets([{ ...newSnippet(exam), label, text: formatted }]);
+        setSourceTitle(label);
+        setBlockTitle(label);
+      })();
+    }
     if (params.get("weak") === "1") {
       void (async () => {
         const [sessions, all] = await Promise.all([getAll("sessions"), getAll("questions")]);
@@ -353,6 +378,8 @@ export default function CreatePage() {
       })();
     }
   }, [exam]);
+
+  const [bigIdeasBrief, setBigIdeasBrief] = useState<BigIdeasBriefData | null>(null);
 
   const keyed = hasKey(ai);
   const selectedCount = facts.filter((f) => f.selected).length;
@@ -1302,7 +1329,7 @@ export default function CreatePage() {
           {(
             [
               ["text", step2 ? "Paste notes" : "Paste text"],
-              ["pdf", "📚 Reference PDF"],
+              ["pdf", "Reference PDF"],
               ["images", step2 ? "Screenshots / flowcharts" : "Screenshots"],
               ["topic", step2 ? "Topic / blueprint only" : "Topic only"],
             ] as [Tab, string][]
@@ -1364,7 +1391,7 @@ export default function CreatePage() {
                       : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
                   }`}
                 >
-                  🔍 Search across all PDFs (Multi-PDF)
+                  Search across all PDFs (Multi-PDF)
                 </button>
                 <button
                   type="button"
@@ -1375,14 +1402,14 @@ export default function CreatePage() {
                       : "border-app-border bg-app-bg text-app-muted hover:text-app-text"
                   }`}
                 >
-                  📄 Pick pages in 1 PDF
+                  Pick pages in 1 PDF
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-1">
                 {([
-                  { pct: 100, label: "🎯 UWorld" },
-                  { pct: 50, label: "⚖️ Hybrid" },
-                  { pct: 0, label: "📋 Free 120" },
+                  { pct: 100, label: "UWorld" },
+                  { pct: 50, label: "Hybrid" },
+                  { pct: 0, label: "Free 120" },
                 ] as const).map((preset) => (
                   <button
                     key={preset.pct}
@@ -1430,7 +1457,7 @@ export default function CreatePage() {
                     className={btn.secondary}
                     disabled={!pdfPick.docId || !pdfTopicQuery.trim() || searchingPdf}
                   >
-                    {searchingPdf ? "Searching…" : "🔍 Find pages"}
+                    {searchingPdf ? "Searching…" : "Find pages"}
                   </button>
                 </form>
                 {pdfSearchMsg && <p className="text-xs text-app-accent">{pdfSearchMsg}</p>}
@@ -1473,13 +1500,21 @@ export default function CreatePage() {
 
       {/* Step 2 */}
       {facts.length > 0 && (
-        <section className={`${card} p-5`}>
-          <div className="mb-4 flex flex-wrap items-baseline gap-3">
+        <section className={`${card} space-y-4 p-5`}>
+          <div className="flex flex-wrap items-baseline gap-3">
             <h2 className="text-base font-semibold">2 · {step2 ? "Decision points" : "Testable facts"}</h2>
             <span className="text-sm text-app-muted">
               Click a chip to include/exclude, ★ to force it into the block, ⓘ to edit. {selectedCount} selected.
             </span>
           </div>
+          <BigIdeasBrief
+            sourceText={text}
+            facts={facts}
+            exam={exam}
+            brief={bigIdeasBrief}
+            onChangeBrief={setBigIdeasBrief}
+            onApplyFacts={setFacts}
+          />
           <FactSelector facts={facts} onChange={setFacts} exam={exam} />
         </section>
       )}
@@ -1514,9 +1549,9 @@ export default function CreatePage() {
                 <div className="flex flex-wrap gap-1.5 text-xs">
                   {(
                     [
-                      [100, "🎯 100% UWorld style"],
-                      [50, "⚖️ Balanced hybrid"],
-                      [0, step2 ? "📋 NBME / CMS style" : "📋 Free 120 concise"],
+                      [100, "100% UWorld style"],
+                      [50, "Balanced hybrid"],
+                      [0, step2 ? "NBME / CMS style" : "Free 120 concise"],
                     ] as [number, string][]
                   ).map(([val, label]) => (
                     <button
@@ -1969,7 +2004,7 @@ export default function CreatePage() {
                     </button>
                     {s.mediaTitle && (
                       <span className="max-w-36 truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={`Exhibit: ${s.mediaTitle}`}>
-                        🖼 {s.mediaTitle}
+                        {s.mediaTitle}
                       </span>
                     )}
                     {s.state === "planning" && <span className="animate-pulse text-xs text-app-muted">Planning…</span>}

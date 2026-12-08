@@ -54,7 +54,7 @@ export function BlindSpotPanel({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-sm font-bold flex items-center gap-1.5">
-            <span>🎯 My Ward Blind Spots</span>
+            <span>My Ward Blind Spots</span>
             <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] font-medium text-app-muted">
               {profile.totalCases} completed case{profile.totalCases === 1 ? "" : "s"}
             </span>
@@ -70,7 +70,7 @@ export function BlindSpotPanel({
             onClick={handleDrill}
             title={drill.focusReason}
           >
-            🎯 Drill My Blind Spots
+            Drill My Blind Spots
           </button>
         )}
       </div>
@@ -121,7 +121,7 @@ export function BlindSpotPanel({
 
         {(profile.framingTrapStats.total > 0 || profile.bayesBias) && (
           <div className="rounded-lg border border-app-border bg-app-surface p-2.5">
-            <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-app-muted">🧠 Calibration &amp; Bias</div>
+            <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-app-muted">Calibration &amp; Bias</div>
             <div className="space-y-1">
               {profile.framingTrapStats.total > 0 && (
                 <div>

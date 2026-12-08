@@ -381,7 +381,7 @@ export default function LibraryPage() {
                       className={btn.secondary}
                       title={`Open source PDF${firstPdfRef.docName ? ` (${firstPdfRef.docName})` : ""}`}
                     >
-                      📄 View PDF
+                      View PDF
                     </Link>
                   )}
                   {s?.status === "completed" && (
@@ -630,7 +630,7 @@ export default function LibraryPage() {
                   </span>
                   {figCount > 0 && (
                     <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={`${figCount} attached figure(s)`}>
-                      🖼 {figCount}
+                      {figCount}
                     </span>
                   )}
                   <span className="min-w-0 flex-1 truncate font-medium">{questionTopicLabel(v.q)}</span>

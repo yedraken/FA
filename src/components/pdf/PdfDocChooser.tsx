@@ -140,7 +140,7 @@ export function PdfDocChooser({
                   : "bg-app-accent-soft text-app-accent"
               }`}
             >
-              {selectedCat === "qbank" ? "📝 QBank" : "📚 Book"}
+              {selectedCat === "qbank" ? "QBank" : "Book"}
             </span>
             <span className="min-w-0 flex-1 truncate font-medium text-app-text" title={nameOf(selectedDoc)}>
               {nameOf(selectedDoc).replace(/\.pdf$/i, "")}
@@ -174,8 +174,8 @@ export function PdfDocChooser({
             {(
               [
                 ["all", `All (${counts.all})`],
-                ["reference", `📚 Books & Notes (${counts.reference})`],
-                ["qbank", `📝 Imported QBanks (${counts.qbank})`],
+                ["reference", `Books & Notes (${counts.reference})`],
+                ["qbank", `Imported QBanks (${counts.qbank})`],
               ] as [CategoryTab, string][]
             ).map(([id, label]) => (
               <button
@@ -264,7 +264,7 @@ export function PdfDocChooser({
                           className="min-w-0 flex-1 text-left"
                         >
                           <div className="flex items-start gap-1.5">
-                            <span className="mt-0.5 shrink-0 text-[11px]">{cat === "qbank" ? "📝" : "📚"}</span>
+                            <span className="mt-0.5 shrink-0 text-[11px]">{cat === "qbank" ? "QB" : "PDF"}</span>
                             <span className={`line-clamp-2 break-words leading-snug ${active ? "font-semibold text-app-accent" : "font-medium text-app-text"}`}>
                               {cleanName}
                             </span>
@@ -291,7 +291,7 @@ export function PdfDocChooser({
                           aria-label={`Rename ${cleanName}`}
                           className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
                         >
-                          ✏️
+                          Rename
                         </button>
                         <button
                           type="button"

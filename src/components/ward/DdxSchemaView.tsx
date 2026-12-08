@@ -1,7 +1,7 @@
 "use client";
 // Renders one presenting-complaint DDx schema with:
 // - ⚑ must-not-miss flags + optional classicClue / discriminatorTest badges
-// - ⚖️ Compare 2–3 Mimics (cached Bedside Discriminator Matrix + 1-click flashcard)
+// - Compare 2–3 Mimics (cached Bedside Discriminator Matrix + 1-click flashcard)
 // - ⚑ 60-Second Killer Sweep (hides ⚑ killers with a 60s countdown for recall or rule-out screening)
 
 import { useEffect, useMemo, useState } from "react";
@@ -195,7 +195,7 @@ export function DdxSchemaView({
           }}
           title="Pick 2–3 diagnoses to generate a side-by-side Bedside Discriminator Matrix"
         >
-          ⚖️ {compareMode ? `Compare (${selected.length}/3)` : "Compare mimics"}
+          {compareMode ? `Compare (${selected.length}/3)` : "Compare mimics"}
         </button>
         {killers.length > 0 && (
           <button
@@ -209,7 +209,7 @@ export function DdxSchemaView({
         )}
         {onLaunch && (
           <button type="button" className={T.btn} onClick={() => onLaunch({ schema })}>
-            🏥 Case
+            Case
           </button>
         )}
         {onEdit && (
@@ -223,7 +223,7 @@ export function DdxSchemaView({
       {compareMode && (
         <div className={`rounded-md border border-sky-500/40 bg-sky-500/5 p-2.5 text-xs space-y-2`}>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold">⚖️ Mimic Showdown:</span>
+            <span className="font-semibold">Mimic Showdown:</span>
             <span className={T.muted}>Click 2–3 diagnoses below to compare side-by-side.</span>
             <span className="flex-1" />
             {selected.length > 0 && (
@@ -262,7 +262,7 @@ export function DdxSchemaView({
       {matrix && (
         <div className={`rounded-md border ${T.border} ${T.panel} p-3 space-y-2 text-xs`}>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold">⚖️ Bedside Discriminator Matrix</span>
+            <span className="font-bold">Bedside Discriminator Matrix</span>
             <span className="flex-1" />
             <button type="button" className={T.btn} disabled={matrixBusy} onClick={() => void runCompare(true)} title="Regenerate matrix">
               ↻ Refresh

@@ -138,6 +138,7 @@ export type OrganSystem = (typeof ORGAN_SYSTEMS)[number] | (typeof STEP2_SYSTEMS
 
 export interface SourceRef {
   docId?: string;
+  docFingerprint?: string;
   docName?: string;
   pdfPage?: number;
   printedPage?: number;
@@ -541,6 +542,12 @@ export interface PdfDoc {
   size: number;
   pageCount: number;
   addedAt: number;
+  /** Deterministic content hash (size + head/mid/tail bytes) so the same PDF shares identity across devices */
+  fingerprint?: string;
+  /** Last viewed 1-based PDF page (synced across devices) */
+  lastPage?: number;
+  /** Last metadata update timestamp (rename, pageOffset, outline, lastPage) */
+  updatedAt?: number;
   /** Pages whose text has been extracted & indexed */
   indexedPages: number;
   /** Which engine extracted the stored page text (shown in logs) */
@@ -554,6 +561,76 @@ export interface PdfDoc {
   /** Schema/algorithm version of the stored outline so older flat outlines auto-upgrade once */
   outlineVersion?: number;
   blob: Blob;
+}
+
+export type PdfHighlightColor = "yellow" | "green" | "pink" | "blue";
+
+export const PDF_HIGHLIGHT_COLORS: {
+  id: PdfHighlightColor;
+  label: string;
+  short: string;
+  fill: string;
+  border: string;
+  swatch: string;
+}[] = [
+  { id: "yellow", label: "High-Yield", short: "High-Yield", fill: "rgba(250, 204, 21, 0.36)", border: "#ca8a04", swatch: "#facc15" },
+  { id: "green", label: "Mechanism", short: "Mechanism", fill: "rgba(52, 211, 153, 0.34)", border: "#059669", swatch: "#34d399" },
+  { id: "pink", label: "Weak Spot / Trap", short: "Weak Spot", fill: "rgba(251, 113, 133, 0.34)", border: "#e11d48", swatch: "#fb7185" },
+  { id: "blue", label: "Drug / Pharm", short: "Drug", fill: "rgba(96, 165, 250, 0.34)", border: "#2563eb", swatch: "#60a5fa" },
+];
+
+export interface PdfHighlightRect {
+  /** Normalized 0..1 coordinates relative to rendered page dimensions */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PdfHighlight {
+  id: string;
+  docId: string;
+  docFingerprint?: string;
+  docName?: string;
+  /** 1-based PDF page index */
+  page: number;
+  printedPage?: number;
+  color: PdfHighlightColor;
+  /** Extracted text inside the highlighted region (editable for scanned PDFs) */
+  text: string;
+  /** Optional quick student annotation attached to this highlight */
+  note?: string;
+  rects: PdfHighlightRect[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type BigIdeaConfidence = "priority" | "fuzzy" | "solid";
+
+export interface BigIdeaItem {
+  id: string;
+  title: string;
+  corePrinciple: string;
+  /** Explicit causal or cross-system connections to other concepts */
+  linksTo: string[];
+  highYieldTrap?: string;
+  relatedFactIds: string[];
+  confidence?: BigIdeaConfidence;
+}
+
+export interface ReadinessCheckItem {
+  id: string;
+  conceptTitle: string;
+  question: string;
+  quickRefresher: string;
+  checked?: boolean;
+}
+
+export interface BigIdeasBriefData {
+  summary: string;
+  bigIdeas: BigIdeaItem[];
+  readinessChecks: ReadinessCheckItem[];
+  generatedAt: number;
 }
 
 export interface PdfPageText {
@@ -668,10 +745,10 @@ export interface Note {
 export type FlashcardDeck = "qbank" | "clinical_pearls" | "my_insights" | "ward_dominoes";
 
 export const FLASHCARD_DECKS: { id: FlashcardDeck; label: string; short: string; icon: string; hint: string }[] = [
-  { id: "qbank", label: "QBank Key Facts", short: "QBank", icon: "📘", hint: "Question bank takeaways, traps & fine details" },
-  { id: "clinical_pearls", label: "Clinical Pearls", short: "Clinical Pearls", icon: "🩺", hint: "High-yield bedside rules, ward pearls & red flags" },
-  { id: "my_insights", label: "My Insights", short: "My Insights", icon: "💡", hint: "Your own aha moments, notes & mental models" },
-  { id: "ward_dominoes", label: "Ward & Dominoes", short: "Ward Dominoes", icon: "🔗", hint: "Causal chains, ward complications & bedside triggers" },
+  { id: "qbank", label: "QBank Key Facts", short: "QBank", icon: "", hint: "Question bank takeaways, traps & fine details" },
+  { id: "clinical_pearls", label: "Clinical Pearls", short: "Clinical Pearls", icon: "", hint: "High-yield bedside rules, ward pearls & red flags" },
+  { id: "my_insights", label: "My Insights", short: "My Insights", icon: "", hint: "Your own aha moments, notes & mental models" },
+  { id: "ward_dominoes", label: "Ward & Dominoes", short: "Ward Dominoes", icon: "", hint: "Causal chains, ward complications & bedside triggers" },
 ];
 
 export function deckOfFlashcard(fc: Pick<Flashcard, "deck" | "tier" | "context" | "noteId">): FlashcardDeck {

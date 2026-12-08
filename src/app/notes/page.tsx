@@ -103,8 +103,8 @@ export default function NotesPage() {
             [
               ["all", "All"],
               ["starred", "★ Starred"],
-              ["pdf", "📚 PDF Notes"],
-              ["ward", "🏥 Ward"],
+              ["pdf", "PDF Notes"],
+              ["ward", "Ward"],
               ["user", "My notes"],
               ["tutor", "Tutor replies"],
               ["insight", "Insights"],
@@ -170,7 +170,7 @@ export default function NotesPage() {
                         {SOURCE_LABEL[n.source]}
                       </span>
                       {n.system && <span>{n.system}</span>}
-                      {n.chapterTitle && <span className="max-w-[200px] truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] font-medium text-app-text" title={n.chapterTitle}>📑 {n.chapterTitle}</span>}
+                      {n.chapterTitle && <span className="max-w-[200px] truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] font-medium text-app-text" title={n.chapterTitle}>{n.chapterTitle}</span>}
                       <span className="flex-1" />
                       <span>{new Date(n.updatedAt).toLocaleDateString()}</span>
                     </div>

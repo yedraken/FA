@@ -31,6 +31,7 @@ export const TOMBSTONE_STORES = [
   "questions",
   "notes",
   "flashcards",
+  "pdfHighlights",
   "media",
   "sources",
   "wardEncounters",
@@ -125,6 +126,7 @@ export function computeSyncChecksum(snapshot: StudySnapshot, tombstones: SyncTom
     reviewLogs: stableSortById(snapshot.reviewLogs),
     notes: stableSortById(snapshot.notes),
     flashcards: stableSortById(snapshot.flashcards),
+    pdfHighlights: stableSortById(snapshot.pdfHighlights),
     tutorThreads: stableSortById(snapshot.tutorThreads),
     assets: stableSortById(snapshot.assets),
     media: stableSortById(snapshot.media),
@@ -440,6 +442,7 @@ export function formatFileSyncSummary(s: FileSyncRoundSummary): string {
   if (s.mergedSessions) parts.push(`${s.mergedSessions} session(s)`);
   if (s.addedFlashcards) parts.push(`+${s.addedFlashcards} flashcard(s)`);
   if (s.addedNotes) parts.push(`+${s.addedNotes} note(s)`);
+  if (s.addedHighlights) parts.push(`+${s.addedHighlights} highlight(s)`);
   if (s.addedMedia) parts.push(`+${s.addedMedia} figure(s)`);
   if (s.deletedLocally) parts.push(`-${s.deletedLocally} deleted`);
   if (s.conflictsFolded) parts.push(`${s.conflictsFolded} conflict copy folded`);

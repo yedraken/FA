@@ -85,35 +85,52 @@ export function ExamTopBar({
       <div className="flex-1" />
       <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto sm:gap-1">
         <button className={tool} onClick={onHighlighter} aria-pressed={highlighter} title="Select text in the question to highlight; click a highlight to remove it">
-          <span className={`text-base leading-none ${highlighter ? "text-yellow-300" : "opacity-60"}`}>✎</span>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className={`h-4 w-4 ${highlighter ? "text-yellow-300" : "opacity-80"}`} aria-hidden="true">
+            <path d="M13.5 3.5l3 3-8.5 8.5-3.5.5.5-3.5 8.5-8.5z" />
+          </svg>
           Highlight
         </button>
         <button className={`${tool} ${visualsOpen ? "bg-white/15" : ""}`} onClick={onVisuals} title="Search your Media Reservoir or free online medical images">
-          <span className="text-base leading-none">🖼</span>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="1.8" />
+            <path d="M5.5 13l3-3.5 2.5 2.5 2-2 2.5 3" />
+            <circle cx="7" cy="7.5" r="1" />
+          </svg>
           Visuals
         </button>
         <button className={`${tool} ${tutorOpen ? "bg-white/15" : ""}`} onClick={onTutor} title="Socratic tutor: guided reasoning before you answer, debrief after">
-          <span className="text-base leading-none">🎓</span>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
+            <path d="M3 7.5L10 4l7 3.5-7 3.5-7-3.5z" />
+            <path d="M5.5 9v4.5c0 1.2 2 2.2 4.5 2.2s4.5-1 4.5-2.2V9" />
+          </svg>
           Tutor
         </button>
         {onWard && (
           <button className={`${tool} ${wardOpen ? "bg-white/15" : ""}`} onClick={onWard} title="Ward drills: causal dominoes & DDx, write an A&P, SCT, pre/post odds">
-            <span className="text-base leading-none">🏥</span>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
+              <rect x="3" y="4" width="14" height="12" rx="2" />
+              <path d="M10 7v6M7 10h6" />
+            </svg>
             Ward
           </button>
         )}
         {onUncued && (
           <button className={tool} onClick={onUncued} aria-pressed={uncued} title="Un-cued: hide the options until you commit a problem representation, leading diagnosis and next step">
-            <span className={`text-base leading-none ${uncued ? "text-yellow-300" : "opacity-60"}`}>◌</span>
+            <span className={`text-base leading-none ${uncued ? "text-yellow-300" : "opacity-70"}`}>◌</span>
             Un-cued
           </button>
         )}
         <button className={`${tool} ${labsOpen ? "bg-white/15" : ""}`} onClick={onLabs}>
-          <span className="text-base leading-none">⚗</span>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
+            <path d="M7.5 3h5M8.5 3v4.5L4.5 15a1.5 1.5 0 001.3 2.2h8.4a1.5 1.5 0 001.3-2.2l-4-7.5V3" />
+          </svg>
           Lab Values
         </button>
         <button className={tool} onClick={onCalc}>
-          <span className="text-base leading-none">▦</span>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
+            <rect x="4" y="2.5" width="12" height="15" rx="1.8" />
+            <path d="M6.5 6h7M7 10h1.5M11.5 10H13M7 13.5h1.5M11.5 13.5H13" />
+          </svg>
           Calculator
         </button>
         <div className="hidden flex-col items-center gap-0.5 px-1 text-[11px] md:flex">

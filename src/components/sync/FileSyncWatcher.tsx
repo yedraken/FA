@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
+import { NOTES_CHANGED_EVENT } from "@/lib/notes";
+import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
 import { loadSyncPrefs } from "@/lib/sync/backup";
+import { formatFileSyncSummary } from "@/lib/sync/fileSync";
 import { detectFileSyncPlatform, runFileSyncRound } from "@/lib/sync/fileSyncAdapter";
 
 export const FILE_SYNC_UPDATED_EVENT = "fa-qbank:file-sync-updated";
@@ -15,12 +18,21 @@ export const FILE_SYNC_UPDATED_EVENT = "fa-qbank:file-sync-updated";
  *   only checks gently on window focus if enabled and permission is already granted.
  */
 export function FileSyncWatcher() {
+  const [toast, setToast] = useState<string | null>(null);
+
   useEffect(() => {
     const platform = detectFileSyncPlatform();
     if (platform === "universal_manual") return;
 
     let timer: ReturnType<typeof setInterval> | null = null;
+    let toastTimer: ReturnType<typeof setTimeout> | null = null;
     let lastFocusRun = 0;
+
+    const showToast = (msg: string) => {
+      setToast(msg);
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => setToast(null), 4200);
+    };
 
     const triggerSync = async (backgroundCheckOnlyIfChanged: boolean) => {
       const fs = loadSyncPrefs().fileSync;
@@ -32,6 +44,12 @@ export function FileSyncWatcher() {
         });
         if (res.summary.pulledRemote) {
           window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+          window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
+          window.dispatchEvent(new Event(PDF_HIGHLIGHTS_CHANGED_EVENT));
+          const detail = formatFileSyncSummary(res.summary);
+          if (detail && detail !== "Already up to date") {
+            showToast(`Synced: ${detail}`);
+          }
         }
         if (!res.summary.skippedUnchanged) {
           window.dispatchEvent(new Event(FILE_SYNC_UPDATED_EVENT));
@@ -74,6 +92,7 @@ export function FileSyncWatcher() {
 
     return () => {
       if (timer) clearInterval(timer);
+      if (toastTimer) clearTimeout(toastTimer);
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
       window.removeEventListener(FILE_SYNC_UPDATED_EVENT, schedule);
@@ -81,5 +100,23 @@ export function FileSyncWatcher() {
     };
   }, []);
 
-  return null;
+  if (!toast) return null;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-4 right-4 z-[60] flex items-center gap-2 rounded-lg border border-app-accent/30 bg-app-card px-3.5 py-2 text-xs font-medium text-app-ink shadow-lg"
+    >
+      <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden />
+      <span>{toast}</span>
+      <button
+        type="button"
+        onClick={() => setToast(null)}
+        className="ml-1 text-app-muted hover:text-app-ink"
+        aria-label="Dismiss sync notice"
+      >
+        ✕
+      </button>
+    </div>
+  );
 }

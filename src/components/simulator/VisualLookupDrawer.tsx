@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CustomSvgCreator } from "@/components/media/CustomSvgCreator";
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { imageAiConfig } from "@/lib/ai/client";
 import {
@@ -17,7 +18,7 @@ import { ensureAtlasInReservoir, isBuiltInAtlasId, listAllMediaWithAtlas } from 
 import type { MediaItem, Question, QuestionImage } from "@/lib/types";
 import { uid } from "@/lib/util/id";
 
-type LookupTab = "reservoir" | "online";
+type LookupTab = "reservoir" | "online" | "svg";
 
 function buildPostAnswerChips(q: Question): string[] {
   const raw: string[] = [];
@@ -65,20 +66,26 @@ function relevanceScore(item: MediaItem, q: Question): number {
   return score;
 }
 
-/** Side panel in the Exam Simulator to search the local Media Reservoir & free online medical image repositories. */
+/** Side panel in the Exam Simulator to search the local Media Reservoir, free online repositories, or draw an AI Custom SVG. */
 export function VisualLookupDrawer({
   q,
   reveal,
   locked,
+  replaceImageId = null,
+  onClearReplace,
   onAttach,
   onClose,
 }: {
   q: Question;
   reveal: boolean;
   locked?: string;
-  onAttach: (img: QuestionImage) => Promise<void>;
+  /** When set, picking or generating any visual replaces this specific QuestionImage in-place. */
+  replaceImageId?: string | null;
+  onClearReplace?: () => void;
+  onAttach: (img: QuestionImage, replaceId?: string | null) => Promise<void>;
   onClose: () => void;
 }) {
+  const replacingImg = replaceImageId ? (q.images ?? []).find((im) => im.id === replaceImageId) ?? null : null;
   const [tab, setTab] = useState<LookupTab>("reservoir");
   const [query, setQuery] = useState("");
   const [media, setMedia] = useState<MediaItem[]>([]);
@@ -88,7 +95,9 @@ export function VisualLookupDrawer({
   const [hits, setHits] = useState<OnlineImageHit[]>([]);
   const [searchingOnline, setSearchingOnline] = useState(false);
   const [autoFinding, setAutoFinding] = useState(false);
-  const [attachPlacement, setAttachPlacement] = useState<"stem" | "explanation">(() => (reveal ? "explanation" : "stem"));
+  const [attachPlacement, setAttachPlacement] = useState<"stem" | "explanation">(() =>
+    replacingImg?.placement ?? (reveal ? "explanation" : "stem"),
+  );
   const [onlineErr, setOnlineErr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -97,8 +106,8 @@ export function VisualLookupDrawer({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setAttachPlacement(reveal ? "explanation" : "stem");
-  }, [reveal, q.id]);
+    setAttachPlacement(replacingImg?.placement ?? (reveal ? "explanation" : "stem"));
+  }, [reveal, q.id, replacingImg?.placement]);
 
   useEffect(() => {
     let alive = true;
@@ -188,15 +197,22 @@ export function VisualLookupDrawer({
         return;
       }
       setMedia((prev) => [res.media, ...prev.filter((x) => x.id !== res.media.id)]);
-      await onAttach({
-        id: uid("fig"),
-        mediaId: res.media.id,
-        caption: res.media.caption,
-        attribution: res.media.attribution,
-        sourceRef: res.media.sourceRef,
-        placement: res.placement,
-      });
-      flash(`${res.visionChecked ? "Vision AI" : "Online"} → ${res.placement === "stem" ? "Question exhibit" : "Explanation figure"}: ${res.reason}`);
+      await onAttach(
+        {
+          id: replaceImageId ?? uid("fig"),
+          mediaId: res.media.id,
+          caption: res.media.caption,
+          attribution: res.media.attribution,
+          sourceRef: res.media.sourceRef,
+          placement: replaceImageId ? attachPlacement : res.placement,
+        },
+        replaceImageId,
+      );
+      flash(
+        replaceImageId
+          ? `Replaced figure with “${res.media.title}”`
+          : `${res.visionChecked ? "Vision AI" : "Online"} → ${res.placement === "stem" ? "Question exhibit" : "Explanation figure"}: ${res.reason}`,
+      );
     } catch (e) {
       setOnlineErr((e as Error).message);
     } finally {
@@ -211,7 +227,7 @@ export function VisualLookupDrawer({
         await ensureAtlasInReservoir(m.id);
       }
       const img: QuestionImage = {
-        id: uid("fig"),
+        id: replaceImageId ?? uid("fig"),
         mediaId: m.id,
         ...(m.graphSpec ? { graphSpec: m.graphSpec } : {}),
         caption: m.caption || defaultBlindedCaption(m.kind),
@@ -219,8 +235,12 @@ export function VisualLookupDrawer({
         sourceRef: m.sourceRef,
         placement: attachPlacement,
       };
-      await onAttach(img);
-      flash(`Attached “${m.title}” to ${attachPlacement === "stem" ? "Question" : "Explanation"}`);
+      await onAttach(img, replaceImageId);
+      flash(
+        replaceImageId
+          ? `Replaced figure with “${m.title}”`
+          : `Attached “${m.title}” to ${attachPlacement === "stem" ? "Question" : "Explanation"}`,
+      );
     } finally {
       setBusyId(null);
     }
@@ -236,15 +256,22 @@ export function VisualLookupDrawer({
       });
       setMedia((prev) => [saved, ...prev.filter((x) => x.id !== saved.id)]);
       if (alsoAttach) {
-        await onAttach({
-          id: uid("fig"),
-          mediaId: saved.id,
-          caption: saved.caption,
-          attribution: saved.attribution,
-          sourceRef: saved.sourceRef,
-          placement: attachPlacement,
-        });
-        flash(`Saved to Reservoir & attached to ${attachPlacement === "stem" ? "Question" : "Explanation"}`);
+        await onAttach(
+          {
+            id: replaceImageId ?? uid("fig"),
+            mediaId: saved.id,
+            caption: saved.caption,
+            attribution: saved.attribution,
+            sourceRef: saved.sourceRef,
+            placement: attachPlacement,
+          },
+          replaceImageId,
+        );
+        flash(
+          replaceImageId
+            ? "Saved to Reservoir & replaced figure"
+            : `Saved to Reservoir & attached to ${attachPlacement === "stem" ? "Question" : "Explanation"}`,
+        );
       } else {
         flash("Saved to Media Reservoir");
       }
@@ -255,6 +282,24 @@ export function VisualLookupDrawer({
     }
   };
 
+  const handleAttachCustomSvg = async (saved: MediaItem) => {
+    setMedia((prev) => [saved, ...prev.filter((x) => x.id !== saved.id)]);
+    await onAttach(
+      {
+        id: replaceImageId ?? uid("fig"),
+        mediaId: saved.id,
+        caption: saved.caption || saved.title,
+        attribution: saved.attribution,
+        sourceRef: saved.sourceRef,
+        placement: attachPlacement,
+      },
+      replaceImageId,
+    );
+    flash(replaceImageId ? `Replaced figure with “${saved.title}”` : `Attached “${saved.title}” to ${attachPlacement === "stem" ? "Question" : "Explanation"}`);
+  };
+
+  const defaultSvgTopic = q.explanation.faFactTag || q.sourceFact.title || q.system;
+
   return (
     <aside
       className="pt-safe pb-safe fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[410px] lg:shrink-0 lg:border-l lg:border-ex-border lg:p-0"
@@ -262,9 +307,13 @@ export function VisualLookupDrawer({
     >
       <div className="flex items-center justify-between bg-ex-bar px-3 py-2 text-ex-bar-text">
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold">Visual Lookup · Reservoir</div>
+          <div className="truncate text-sm font-semibold">{replaceImageId ? "Swap Question Figure" : "Visual Lookup · Reservoir"}</div>
           <div className="truncate text-[11px] opacity-80">
-            {reveal ? "Review mode · topic suggestions unlocked" : "Exam-safe lookup · no spoilers"}
+            {replaceImageId
+              ? "Pick a better figure from Atlas, Reservoir, Online, or draw a Custom SVG"
+              : reveal
+                ? "Review mode · topic suggestions unlocked"
+                : "Exam-safe lookup · no spoilers"}
           </div>
         </div>
         <button onClick={onClose} className="rounded px-2 py-0.5 text-sm hover:bg-white/10" aria-label="Close visual lookup">
@@ -279,25 +328,47 @@ export function VisualLookupDrawer({
       ) : (
         <>
           <div className="space-y-2 border-b border-ex-border p-3">
+            {replacingImg && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs">
+                <span className="min-w-0 truncate">
+                  Replacing: <strong>{replacingImg.caption || "Current figure"}</strong>
+                </span>
+                {onClearReplace && (
+                  <button type="button" onClick={onClearReplace} className="shrink-0 font-semibold text-ex-nav-active hover:underline">
+                    Cancel swap
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="flex gap-1 rounded-md bg-ex-panel p-1 text-xs">
               <button
                 type="button"
                 onClick={() => setTab("reservoir")}
                 className={`flex-1 rounded px-2 py-1 font-semibold transition ${tab === "reservoir" ? "bg-ex-nav-active text-white" : "text-ex-muted hover:text-ex-text"}`}
               >
-                My Reservoir ({media.length})
+                Reservoir ({media.length})
               </button>
               <button
                 type="button"
                 onClick={() => setTab("online")}
                 className={`flex-1 rounded px-2 py-1 font-semibold transition ${tab === "online" ? "bg-ex-nav-active text-white" : "text-ex-muted hover:text-ex-text"}`}
               >
-                Search Online (Free)
+                Search Online
               </button>
+              {reveal && (
+                <button
+                  type="button"
+                  onClick={() => setTab("svg")}
+                  className={`flex-1 rounded px-2 py-1 font-semibold transition ${tab === "svg" ? "bg-ex-nav-active text-white" : "text-ex-muted hover:text-ex-text"}`}
+                >
+                  Custom SVG
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="text-ex-muted">Attach new images to:</span>
+              <span className="text-ex-muted">{replaceImageId ? "Replacement placement:" : "Attach new images to:"}</span>
               <div className="inline-flex overflow-hidden rounded border border-ex-border" role="radiogroup" aria-label="Attach image placement">
                 {(["stem", "explanation"] as const).map((pl) => (
                   <button
@@ -324,8 +395,8 @@ export function VisualLookupDrawer({
                 {autoFinding
                   ? "Searching & checking with Vision AI…"
                   : imageAiConfig()
-                    ? "✨ Auto-find & verify with Vision AI (stem vs explanation)"
-                    : "✨ Auto-find best matching online image"}
+                    ? "Auto-find & verify with Vision AI (stem vs explanation)"
+                    : "Auto-find best matching online image"}
               </button>
             )}
 
@@ -335,32 +406,34 @@ export function VisualLookupDrawer({
               </p>
             )}
 
-            <form
-              className="flex gap-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (tab === "online") void runOnlineSearch();
-              }}
-            >
-              <input
-                ref={inputRef}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => e.stopPropagation()}
-                placeholder={tab === "reservoir" ? "Filter your Reservoir (e.g. ECG, glomerulus, rash)…" : "Search Wikimedia, Wellcome & Open-i (e.g. nephron, Auer rods)…"}
-                className="min-w-0 flex-1 rounded border border-ex-border bg-ex-bg px-2.5 py-1.5 text-sm text-ex-text focus:outline-none"
-                aria-label="Search visuals"
-              />
-              {tab === "online" && (
-                <button
-                  type="submit"
-                  disabled={searchingOnline || !query.trim()}
-                  className="shrink-0 rounded bg-ex-nav-active px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                >
-                  {searchingOnline ? "…" : "Search"}
-                </button>
-              )}
-            </form>
+            {tab !== "svg" && (
+              <form
+                className="flex gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (tab === "online") void runOnlineSearch();
+                }}
+              >
+                <input
+                  ref={inputRef}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  placeholder={tab === "reservoir" ? "Filter your Reservoir & 28 Atlas diagrams…" : "Search Wikimedia, Wellcome & Open-i (e.g. nephron, Auer rods)…"}
+                  className="min-w-0 flex-1 rounded border border-ex-border bg-ex-bg px-2.5 py-1.5 text-sm text-ex-text focus:outline-none"
+                  aria-label="Search visuals"
+                />
+                {tab === "online" && (
+                  <button
+                    type="submit"
+                    disabled={searchingOnline || !query.trim()}
+                    className="shrink-0 rounded bg-ex-nav-active px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    {searchingOnline ? "…" : "Search"}
+                  </button>
+                )}
+              </form>
+            )}
 
             {tab === "online" && (
               <div className="flex flex-wrap gap-1">
@@ -380,7 +453,7 @@ export function VisualLookupDrawer({
               </div>
             )}
 
-            {reveal && chips.length > 0 && (
+            {reveal && tab !== "svg" && chips.length > 0 && (
               <div className="space-y-1">
                 <div className="text-[11px] font-semibold text-ex-muted">Suggested for this question:</div>
                 <div className="flex flex-wrap gap-1">
@@ -405,7 +478,17 @@ export function VisualLookupDrawer({
           </div>
 
           <div className="thin-scroll flex-1 overflow-y-auto p-3">
-            {tab === "reservoir" ? (
+            {tab === "svg" ? (
+              <CustomSvgCreator
+                key={`${q.id}-${replaceImageId ?? "add"}`}
+                compact
+                initialPrompt={`Clear textbook mechanism diagram for ${defaultSvgTopic} (${q.system}). Show biological compartments, key substrates/enzymes/receptors, and relevant pathology or drug inhibition sites.`}
+                initialTitle={defaultSvgTopic}
+                initialSystem={q.system}
+                attachLabel={replaceImageId ? "Save & Replace Figure" : "Save & Attach to Question"}
+                onAttach={(item) => void handleAttachCustomSvg(item)}
+              />
+            ) : tab === "reservoir" ? (
               loadingReservoir ? (
                 <p className="text-xs text-ex-muted">Loading Media Reservoir…</p>
               ) : filteredMedia.length === 0 ? (

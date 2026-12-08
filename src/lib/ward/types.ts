@@ -83,9 +83,9 @@ export const MODIFIER_LABEL: Record<WardModifier, string> = {
 };
 
 export const PERSONA_LABEL: Record<WardPersona, string> = {
-  nurse_2am: "📟 2 AM nurse page",
-  skeptical_consultant: "🧐 Skeptical consultant",
-  rounds_attending: "🩺 Rounds attending",
+  nurse_2am: "2 AM nurse page",
+  skeptical_consultant: "Skeptical consultant",
+  rounds_attending: "Rounds attending",
 };
 
 export interface WardVitals {

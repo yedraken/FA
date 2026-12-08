@@ -180,7 +180,7 @@ export function MultiPdfTopicGatherer({
             <div key={g.docId} className="space-y-1.5 border-b border-app-border/60 pb-2.5 last:border-b-0 last:pb-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="truncate text-xs font-semibold text-app-text">
-                  📄 {g.docName.replace(/\.pdf$/i, "")}
+                  {g.docName.replace(/\.pdf$/i, "")}
                 </span>
                 <span className="text-[11px] text-app-muted">{g.hits.length} top match{g.hits.length === 1 ? "" : "es"}</span>
               </div>

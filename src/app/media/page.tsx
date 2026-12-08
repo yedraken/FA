@@ -442,7 +442,7 @@ export default function MediaStudioPage() {
         {(
           [
             ["reservoir", `My Reservoir (${items.length})`],
-            ["atlas", `🏛️ High-Yield Atlas (${BUILTIN_ATLAS.length})`],
+            ["atlas", `High-Yield Atlas (${BUILTIN_ATLAS.length})`],
             ["crop", "From a PDF"],
             ["online", "Find Online (Wikimedia, Wellcome & Open-i)"],
             ["graphs", "Graph & SVG Studio"],
@@ -531,7 +531,7 @@ export default function MediaStudioPage() {
                       {m.system}
                     </span>
                     <span className="absolute bottom-2 right-2 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                      🔍 Zoom
+                      Zoom
                     </span>
                   </button>
                   <div className="flex flex-1 flex-col gap-2 border-t border-app-border p-3.5">
@@ -1102,7 +1102,7 @@ export default function MediaStudioPage() {
                 studioMode === "parametric" ? "bg-app-surface text-app-accent shadow-sm" : "text-app-muted hover:text-app-text"
               }`}
             >
-              📊 Parametric Graphs &amp; ECGs ($0 API)
+              Parametric Graphs &amp; ECGs ($0 API)
             </button>
             <button
               type="button"
@@ -1111,7 +1111,7 @@ export default function MediaStudioPage() {
                 studioMode === "custom_svg" ? "bg-app-surface text-app-accent shadow-sm" : "text-app-muted hover:text-app-text"
               }`}
             >
-              ✨ AI Custom SVG Creator (1000×800)
+              AI Custom SVG Creator (1000×800)
             </button>
           </div>
           {studioMode === "parametric" ? (
