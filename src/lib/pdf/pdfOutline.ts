@@ -1082,3 +1082,77 @@ export function summarizeOutlineDiff(
     topics: after.filter((n) => n.level === 3).length,
   };
 }
+
+export interface OutlineChapterGroup {
+  parent: PdfOutlineNode | null;
+  children: PdfOutlineNode[];
+}
+
+/** Groups a flat sorted outline into collapsible Level-1 chapters with nested Level-2/3 subchapters & topics. */
+export function groupOutlineByChapter(outline: readonly PdfOutlineNode[]): OutlineChapterGroup[] {
+  const groups: OutlineChapterGroup[] = [];
+  for (const node of outline) {
+    if (node.level === 1) {
+      groups.push({ parent: node, children: [] });
+    } else {
+      const last = groups[groups.length - 1];
+      if (last) last.children.push(node);
+      else groups.push({ parent: null, children: [node] });
+    }
+  }
+  return groups;
+}
+
+/** Returns clamped, ascending 1-based page numbers for an outline section. */
+export function outlineSectionPages(startPage: number, endPage: number, maxPage: number): number[] {
+  if (maxPage < 1) return [];
+  const lo = Math.max(1, Math.min(maxPage, Math.floor(Math.min(startPage, endPage))));
+  const hi = Math.max(lo, Math.min(maxPage, Math.floor(Math.max(startPage, endPage))));
+  const out: number[] = [];
+  for (let p = lo; p <= hi; p++) out.push(p);
+  return out;
+}
+
+/**
+ * Updates a sorted page selection from an outline section:
+ * - "replace": selects exactly that section's pages
+ * - "toggle": removes those pages if all of them are already selected, otherwise unions them in
+ */
+export function mergePageRangeSelection(
+  currentPages: readonly number[],
+  startPage: number,
+  endPage: number,
+  maxPage: number,
+  mode: "replace" | "toggle",
+): number[] {
+  const section = outlineSectionPages(startPage, endPage, maxPage);
+  if (!section.length) return [...currentPages].sort((a, b) => a - b);
+  if (mode === "replace") return section;
+
+  const set = new Set(currentPages.filter((p) => p >= 1 && p <= maxPage));
+  const allSelected = section.every((p) => set.has(p));
+  if (allSelected) {
+    for (const p of section) set.delete(p);
+  } else {
+    for (const p of section) set.add(p);
+  }
+  return [...set].sort((a, b) => a - b);
+}
+
+/** Returns whether none, some, or all of an outline section's pages are in `selectedPages`. */
+export function sectionSelectionState(
+  selectedPages: ReadonlySet<number>,
+  startPage: number,
+  endPage: number,
+  maxPage: number,
+): "none" | "partial" | "full" {
+  const section = outlineSectionPages(startPage, endPage, maxPage);
+  if (!section.length || selectedPages.size === 0) return "none";
+  let hits = 0;
+  for (const p of section) {
+    if (selectedPages.has(p)) hits++;
+  }
+  if (hits === 0) return "none";
+  return hits === section.length ? "full" : "partial";
+}
+

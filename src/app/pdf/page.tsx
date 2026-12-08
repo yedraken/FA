@@ -37,10 +37,12 @@ import {
 import {
   ensurePdfOutline,
   findSectionForPage,
+  groupOutlineByChapter,
   rebuildLocalPdfOutline,
   savePdfOutline,
   searchPdfOutline,
   summarizeOutlineDiff,
+  type OutlineChapterGroup,
 } from "@/lib/pdf/pdfOutline";
 import { closePdf, formatPageList, openPdf } from "@/lib/pdf/pdfProcessor";
 import { normalizePdfName } from "@/lib/pdf/pdfIdentity";
@@ -65,11 +67,6 @@ import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { canReadPagesWithAi, confirmPageText, readPageWithAi, restoreOriginalPageText, savePageTextEdit } from "@/lib/pdf/aiPageReader";
 
 type DocMeta = Omit<PdfDoc, "blob">;
-
-interface OutlineChapterGroup {
-  parent: PdfOutlineNode | null;
-  children: PdfOutlineNode[];
-}
 
 export default function PdfLibraryPage() {
   const router = useRouter();
@@ -118,6 +115,8 @@ export default function PdfLibraryPage() {
   const [expandedW, setExpandedW] = useState(1120);
   const [expandedH, setExpandedH] = useState(680);
   const [expandedFitMode, setExpandedFitMode] = useState<"page" | "width">("page");
+  const [expandedNavOpen, setExpandedNavOpen] = useState(false);
+  const [expandedNavTab, setExpandedNavTab] = useState<"outline" | "search">("outline");
   const [pageAspect, setPageAspect] = useState(0.77);
   const [folderPdfs, setFolderPdfs] = useState<FolderPdfItem[]>([]);
   const [folderPdfReady, setFolderPdfReady] = useState(false);
@@ -348,8 +347,9 @@ export default function PdfLibraryPage() {
   useEffect(() => {
     if (!expandedReader) return;
     const updateDims = () => {
+      const navReserve = expandedNavOpen && window.innerWidth >= 1024 ? 320 : 0;
       const drawerReserve = studyDrawer && window.innerWidth >= 1024 ? 440 : 0;
-      const availW = window.innerWidth - drawerReserve - 48;
+      const availW = window.innerWidth - navReserve - drawerReserve - 48;
       const availH = window.innerHeight - 104;
       setExpandedW(Math.max(280, Math.min(1440, availW)));
       setExpandedH(Math.max(260, availH));
@@ -363,7 +363,14 @@ export default function PdfLibraryPage() {
         return;
       }
       if (e.key === "Escape") {
-        setExpandedReader(false);
+        if (expandedNavOpen && window.innerWidth < 1024) {
+          setExpandedNavOpen(false);
+        } else {
+          setExpandedReader(false);
+        }
+      } else if (e.key === "c" || e.key === "C") {
+        e.preventDefault();
+        setExpandedNavOpen((v) => !v);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         setPage((p) => Math.max(1, p - 1));
@@ -386,7 +393,7 @@ export default function PdfLibraryPage() {
       window.removeEventListener("resize", updateDims);
       window.removeEventListener("keydown", onKey);
     };
-  }, [expandedReader, studyDrawer, doc]);
+  }, [expandedReader, expandedNavOpen, studyDrawer, doc]);
 
   const hits: SearchHit[] = useMemo(() => (submitted ? searchPageTexts(pages, submitted) : []), [pages, submitted]);
   const outlineSearchHits = useMemo(
@@ -397,19 +404,7 @@ export default function PdfLibraryPage() {
     () => (outlineFilter.trim() ? searchPdfOutline(outline, outlineFilter) : outline),
     [outline, outlineFilter],
   );
-  const chapterGroups = useMemo<OutlineChapterGroup[]>(() => {
-    const groups: OutlineChapterGroup[] = [];
-    for (const node of outline) {
-      if (node.level === 1) {
-        groups.push({ parent: node, children: [] });
-      } else {
-        const last = groups[groups.length - 1];
-        if (last) last.children.push(node);
-        else groups.push({ parent: null, children: [node] });
-      }
-    }
-    return groups;
-  }, [outline]);
+  const chapterGroups = useMemo<OutlineChapterGroup[]>(() => groupOutlineByChapter(outline), [outline]);
   const activeSection = useMemo(() => findSectionForPage(outline, page), [outline, page]);
 
   // Auto-expand the active chapter whenever the user navigates to a new chapter
@@ -1409,9 +1404,9 @@ export default function PdfLibraryPage() {
                                       disabled={!!outlineBusy}
                                       onClick={() => void handleAiEnrichChapter(parent)}
                                       title={`AI-enrich subchapters & subtopics inside "${parent.title}" (pp. ${parent.startPage}–${parent.endPage})`}
-                                      className="shrink-0 rounded border border-transparent px-1 py-0.5 text-[11px] text-app-muted opacity-75 transition hover:border-app-accent/40 hover:bg-app-accent-soft hover:text-app-accent group-hover:opacity-100 disabled:opacity-40"
+                                      className="shrink-0 rounded border border-transparent px-1.5 py-0.5 text-[10px] font-semibold text-app-muted opacity-80 transition hover:border-app-accent/40 hover:bg-app-accent-soft hover:text-app-accent group-hover:opacity-100 disabled:opacity-40"
                                     >
-                                     
+                                      AI
                                     </button>
                                   )}
                                   <button
@@ -1851,11 +1846,30 @@ export default function PdfLibraryPage() {
                   aria-label={`Expanded PDF reader: ${doc.name}`}
                 >
                   <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface px-4 py-2.5 text-sm shadow-sm">
-                    <strong className="max-w-[220px] truncate sm:max-w-xs" title={doc.name}>
+                    <button
+                      type="button"
+                      className={expandedNavOpen ? btn.primary : btn.secondary}
+                      onClick={() => setExpandedNavOpen((v) => !v)}
+                      aria-expanded={expandedNavOpen}
+                      title="Browse chapters, subchapters & search inside this PDF (shortcut: C)"
+                    >
+                      Chapters{outline.length > 0 ? ` (${outline.length})` : ""}
+                    </button>
+                    <strong className="max-w-[180px] truncate sm:max-w-xs" title={doc.name}>
                       {doc.name}
                     </strong>
                     {activeSection.breadcrumb && (
-                      <span className="hidden max-w-xs truncate text-xs text-app-muted xl:inline">· {activeSection.breadcrumb}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedNavTab("outline");
+                          setExpandedNavOpen(true);
+                        }}
+                        className="hidden max-w-xs truncate rounded-md border border-app-border bg-app-bg px-2 py-0.5 text-xs text-app-muted transition hover:border-app-accent hover:text-app-text xl:inline"
+                        title={`Current section: ${activeSection.breadcrumb} — click to browse chapters`}
+                      >
+                        {activeSection.breadcrumb}
+                      </button>
                     )}
                     <div className="flex items-center gap-1">
                       <button
@@ -2024,7 +2038,384 @@ export default function PdfLibraryPage() {
                     </button>
                   </div>
 
-                  <div className={`min-h-0 flex-1 overflow-hidden ${studyDrawer ? "grid lg:grid-cols-[1fr_420px]" : "flex flex-col"}`}>
+                  <div
+                    className={`relative min-h-0 flex-1 overflow-hidden ${
+                      expandedNavOpen && studyDrawer
+                        ? "grid lg:grid-cols-[320px_1fr_420px]"
+                        : expandedNavOpen
+                          ? "grid lg:grid-cols-[320px_1fr]"
+                          : studyDrawer
+                            ? "grid lg:grid-cols-[1fr_420px]"
+                            : "flex flex-col"
+                    }`}
+                  >
+                    {/* In-Reader Chapters / Subchapters & Search Drawer */}
+                    {expandedNavOpen && (
+                      <>
+                        <div
+                          className="fixed inset-0 top-[52px] z-10 bg-black/40 lg:hidden"
+                          onClick={() => setExpandedNavOpen(false)}
+                          aria-hidden="true"
+                        />
+                        <aside
+                          aria-label="Expanded reader chapters and search"
+                          className="absolute inset-y-0 left-0 z-20 flex w-[min(320px,88vw)] flex-col border-r border-app-border bg-app-surface p-3 shadow-xl lg:static lg:z-auto lg:w-auto lg:shadow-none"
+                        >
+                          <div className="mb-2.5 flex items-center gap-1.5">
+                            <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg bg-app-bg p-1 text-xs font-semibold">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedNavTab("outline")}
+                                className={`rounded-md px-2 py-1 transition ${
+                                  expandedNavTab === "outline" ? "bg-app-surface text-app-text shadow-sm" : "text-app-muted hover:text-app-text"
+                                }`}
+                              >
+                                Chapters ({outline.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedNavTab("search")}
+                                className={`rounded-md px-2 py-1 transition ${
+                                  expandedNavTab === "search" ? "bg-app-surface text-app-text shadow-sm" : "text-app-muted hover:text-app-text"
+                                }`}
+                              >
+                                Search{submitted ? ` (${hits.length})` : ""}
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedNavOpen(false)}
+                              className="rounded-lg px-2 py-1 text-xs text-app-muted hover:bg-app-bg hover:text-app-text"
+                              aria-label="Close chapters panel"
+                              title="Close chapters panel"
+                            >
+                              ✕
+                            </button>
+                          </div>
+
+                          {expandedNavTab === "outline" ? (
+                            <div className="flex min-h-0 flex-1 flex-col gap-2">
+                              <input
+                                className={`${input} py-1.5 text-xs`}
+                                value={outlineFilter}
+                                onChange={(e) => setOutlineFilter(e.target.value)}
+                                placeholder="Filter chapters, subchapters & topics…"
+                              />
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <button
+                                  type="button"
+                                  disabled={!!outlineBusy || !pages.length}
+                                  onClick={() => void handleAiFixBookOutline()}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-app-accent/40 bg-app-accent-soft px-2 py-1 font-semibold text-app-accent transition hover:bg-app-accent hover:text-white disabled:opacity-50"
+                                >
+                                  AI Fix Index
+                                </button>
+                                {!outlineFilter.trim() && chapterGroups.some((g) => g.children.length > 0) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const expandableIds = chapterGroups
+                                        .filter((g) => g.parent && g.children.length > 0)
+                                        .map((g) => g.parent!.id);
+                                      const allExpanded = expandableIds.every((id) => expandedChapters.has(id));
+                                      setExpandedChapters(allExpanded ? new Set() : new Set(expandableIds));
+                                    }}
+                                    className="ml-auto text-app-muted hover:text-app-text"
+                                  >
+                                    {chapterGroups.filter((g) => g.parent && g.children.length > 0).every((g) => expandedChapters.has(g.parent!.id))
+                                      ? "Collapse all"
+                                      : "Expand all"}
+                                  </button>
+                                )}
+                              </div>
+
+                              {outlineBusy && (
+                                <div className="rounded-lg border border-app-accent/30 bg-app-accent-soft/60 px-2.5 py-1.5 text-xs text-app-accent animate-pulse">
+                                  {outlineBusy}
+                                </div>
+                              )}
+                              {outlineErr && (
+                                <div className="flex items-start justify-between gap-2 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-app-bad">
+                                  <span>{outlineErr}</span>
+                                  <button type="button" onClick={() => setOutlineErr(null)} aria-label="Dismiss error">
+                                    ✕
+                                  </button>
+                                </div>
+                              )}
+                              {aiSuggestion && (() => {
+                                const diff = summarizeOutlineDiff(outline, aiSuggestion.nodes);
+                                return (
+                                  <div className="space-y-1.5 rounded-xl border border-app-accent/40 bg-app-accent-soft/40 p-2.5 text-xs">
+                                    <div className="font-semibold text-app-accent">AI Fix Ready ({diff.afterCount} items)</div>
+                                    <p className="text-[11px] text-app-text">{aiSuggestion.summary}</p>
+                                    <div className="flex gap-1.5">
+                                      <button type="button" className={`${btn.primary} flex-1 py-1 text-xs`} onClick={() => void handleApplyAiSuggestion()}>
+                                        Apply
+                                      </button>
+                                      <button type="button" className={`${btn.ghost} py-1 text-xs`} onClick={() => setAiSuggestion(null)}>
+                                        Discard
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+
+                              {outline.length === 0 ? (
+                                <p className="py-4 text-center text-xs text-app-muted">
+                                  No chapters indexed yet. Click <strong>AI Fix Index</strong> or use the Search tab.
+                                </p>
+                              ) : outlineFilter.trim() ? (
+                                filteredOutline.length === 0 ? (
+                                  <p className="py-4 text-center text-xs text-app-muted">No chapters match “{outlineFilter}”.</p>
+                                ) : (
+                                  <ul className="thin-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
+                                    {filteredOutline.map((node) => {
+                                      const isActive =
+                                        activeSection.topic?.id === node.id ||
+                                        activeSection.subchapter?.id === node.id ||
+                                        activeSection.chapter?.id === node.id;
+                                      const startP = printedPage(node.startPage, offset);
+                                      const endP = printedPage(node.endPage, offset);
+                                      const rangeLabel = node.startPage === node.endPage ? `p.${startP}` : `pp.${startP}–${endP}`;
+                                      return (
+                                        <li
+                                          key={node.id}
+                                          className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition ${
+                                            isActive ? "bg-app-accent-soft text-app-accent" : "hover:bg-app-bg"
+                                          }`}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setPage(Math.max(1, Math.min(total, node.startPage)));
+                                              if (window.innerWidth < 1024) setExpandedNavOpen(false);
+                                            }}
+                                            className="min-w-0 flex-1 text-left"
+                                          >
+                                            <div className={`truncate ${node.level === 1 ? "font-semibold" : node.level === 2 ? "font-medium" : ""}`}>
+                                              {node.title}
+                                            </div>
+                                            <div className="flex items-center gap-1.5 text-[10px] text-app-muted">
+                                              <span>{rangeLabel}</span>
+                                              <span className="uppercase opacity-70">{node.level === 1 ? "ch" : node.level === 2 ? "sub" : "topic"}</span>
+                                            </div>
+                                          </button>
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                )
+                              ) : (
+                                <>
+                                  <div className="text-[11px] text-app-muted">
+                                    {chapterGroups.filter((g) => g.parent).length || outline.length} chapters · {outline.length} sections
+                                    {outline.some((n) => n.source === "ai") ? " · AI-fixed" : outline.some((n) => n.source === "inferred") ? " · hybrid" : " · TOC"}
+                                  </div>
+                                  <ul className="thin-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
+                                    {chapterGroups.map((group, gIdx) => {
+                                      const parent = group.parent;
+                                      const isExpanded = parent ? expandedChapters.has(parent.id) : true;
+                                      const jumpInExpanded = (targetPage: number) => {
+                                        setPage(Math.max(1, Math.min(total, targetPage)));
+                                        if (window.innerWidth < 1024) setExpandedNavOpen(false);
+                                      };
+                                      const renderExpChild = (child: PdfOutlineNode) => {
+                                        const isActiveChild =
+                                          activeSection.topic?.id === child.id ||
+                                          (!activeSection.topic && activeSection.subchapter?.id === child.id);
+                                        const startP = printedPage(child.startPage, offset);
+                                        const endP = printedPage(child.endPage, offset);
+                                        const label = child.startPage === child.endPage ? `p.${startP}` : `pp.${startP}–${endP}`;
+                                        const sectionNotes = countNotesInRange(child.startPage, child.endPage);
+                                        return (
+                                          <li
+                                            key={child.id}
+                                            className={`flex items-center gap-1 rounded-lg py-1 pr-1.5 text-xs transition ${
+                                              child.level === 3 ? "pl-6" : "pl-3"
+                                            } ${isActiveChild ? "bg-app-accent-soft text-app-accent" : "hover:bg-app-bg"}`}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => jumpInExpanded(child.startPage)}
+                                              className="min-w-0 flex-1 text-left"
+                                              title={`${child.title} (PDF pp. ${child.startPage}–${child.endPage})`}
+                                            >
+                                              <div className={`truncate ${child.level === 2 ? "font-medium text-app-text" : "text-app-muted"}`}>
+                                                {child.level === 3 ? "• " : ""}{child.title}
+                                              </div>
+                                              <div className="flex items-center gap-1.5 text-[10px] text-app-muted">
+                                                <span>{label}</span>
+                                                {sectionNotes > 0 && (
+                                                  <span className="rounded bg-app-bg px-1 font-medium text-app-text">{sectionNotes}</span>
+                                                )}
+                                              </div>
+                                            </button>
+                                          </li>
+                                        );
+                                      };
+
+                                      if (!parent) {
+                                        return (
+                                          <li key={`exp_orphan_${gIdx}`}>
+                                            <ul className="space-y-0.5">{group.children.map(renderExpChild)}</ul>
+                                          </li>
+                                        );
+                                      }
+
+                                      const isActiveChapter = activeSection.chapter?.id === parent.id;
+                                      const startP = printedPage(parent.startPage, offset);
+                                      const endP = printedPage(parent.endPage, offset);
+                                      const rangeLabel = parent.startPage === parent.endPage ? `p.${startP}` : `pp.${startP}–${endP}`;
+                                      const sectionNotes = countNotesInRange(parent.startPage, parent.endPage);
+
+                                      return (
+                                        <li key={parent.id} className="rounded-lg">
+                                          <div
+                                            className={`flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs transition ${
+                                              isActiveChapter && !activeSection.subchapter && !activeSection.topic
+                                                ? "bg-app-accent-soft text-app-accent"
+                                                : isActiveChapter
+                                                  ? "bg-app-bg/80 text-app-text"
+                                                  : "hover:bg-app-bg"
+                                            }`}
+                                          >
+                                            {group.children.length > 0 ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => toggleChapter(parent.id)}
+                                                aria-label={isExpanded ? `Collapse ${parent.title}` : `Expand ${parent.title}`}
+                                                className="flex h-5 w-4 shrink-0 items-center justify-center rounded text-[10px] text-app-muted hover:bg-app-surface hover:text-app-text"
+                                              >
+                                                {isExpanded ? "▾" : "▸"}
+                                              </button>
+                                            ) : (
+                                              <span className="inline-block w-4 shrink-0 text-center text-[10px] text-app-muted/50">·</span>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                jumpInExpanded(parent.startPage);
+                                                if (group.children.length > 0 && !isExpanded) toggleChapter(parent.id);
+                                              }}
+                                              className="min-w-0 flex-1 text-left"
+                                              title={`${parent.title} (PDF pp. ${parent.startPage}–${parent.endPage})`}
+                                            >
+                                              <div className="truncate font-semibold">{parent.title}</div>
+                                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-app-muted">
+                                                <span>{rangeLabel}</span>
+                                                {group.children.length > 0 && (
+                                                  <span className="rounded bg-app-surface px-1 text-[10px] text-app-muted">
+                                                    {group.children.length} sub
+                                                  </span>
+                                                )}
+                                                {sectionNotes > 0 && (
+                                                  <span className="rounded bg-app-bg px-1 font-medium text-app-text">{sectionNotes}</span>
+                                                )}
+                                              </div>
+                                            </button>
+                                          </div>
+                                          {isExpanded && group.children.length > 0 && (
+                                            <ul className="ml-3 mt-0.5 space-y-0.5 border-l border-app-border/70 pl-1">
+                                              {group.children.map(renderExpChild)}
+                                            </ul>
+                                          )}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                </>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex min-h-0 flex-1 flex-col gap-2">
+                              <form
+                                className="flex gap-1.5"
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  setSubmitted(query);
+                                }}
+                              >
+                                <input
+                                  className={`${input} py-1.5 text-xs`}
+                                  value={query}
+                                  onChange={(e) => setQuery(e.target.value)}
+                                  placeholder="Search topic, drug, gene…"
+                                />
+                                <button type="submit" className={`${btn.primary} py-1.5 text-xs`}>
+                                  Go
+                                </button>
+                              </form>
+                              <div className="thin-scroll min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+                                {submitted && outlineSearchHits.length > 0 && (
+                                  <div>
+                                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-app-muted">
+                                      Matching chapters ({outlineSearchHits.length})
+                                    </div>
+                                    <ul className="space-y-1">
+                                      {outlineSearchHits.slice(0, 12).map((n) => (
+                                        <li key={n.id}>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setPage(Math.max(1, Math.min(total, n.startPage)));
+                                              if (window.innerWidth < 1024) setExpandedNavOpen(false);
+                                            }}
+                                            className="w-full rounded-lg border border-app-border bg-app-bg px-2 py-1 text-left text-xs hover:border-app-accent"
+                                          >
+                                            <div className="truncate font-medium text-app-text">{n.title}</div>
+                                            <div className="text-[10px] text-app-muted">
+                                              p. {printedPage(n.startPage, offset)}
+                                              {n.endPage > n.startPage ? `–${printedPage(n.endPage, offset)}` : ""}
+                                            </div>
+                                          </button>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                                {submitted ? (
+                                  hits.length === 0 ? (
+                                    <p className="py-3 text-center text-xs text-app-muted">No page matches for “{submitted}”.</p>
+                                  ) : (
+                                    <ul className="space-y-1">
+                                      {hits.slice(0, 80).map((h) => (
+                                        <li key={h.page}>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setPage(Math.max(1, Math.min(total, h.page)));
+                                              if (window.innerWidth < 1024) setExpandedNavOpen(false);
+                                            }}
+                                            className={`w-full rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                                              h.page === page ? "bg-app-accent-soft text-app-accent" : "hover:bg-app-bg"
+                                            }`}
+                                          >
+                                            <div className="font-semibold">
+                                              PDF p. {h.page}
+                                              {offset ? ` (FA ${printedPage(h.page, offset)})` : ""} · {h.score} match{h.score === 1 ? "" : "es"}
+                                            </div>
+                                            <div className="line-clamp-2 text-[11px] text-app-muted">
+                                              {h.snippet.before}
+                                              <mark className="rounded bg-amber-200/70 px-0.5 text-app-text dark:bg-amber-500/30">{h.snippet.match}</mark>
+                                              {h.snippet.after}
+                                            </div>
+                                          </button>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )
+                                ) : (
+                                  <p className="py-4 text-center text-xs text-app-muted">
+                                    Search all indexed pages without leaving full-screen mode.
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </aside>
+                      </>
+                    )}
+
                     <div className="min-h-0 flex-1 overflow-auto bg-neutral-100/70 p-3 dark:bg-neutral-900/60 sm:p-5">
                       {(() => {
                         const baseW =
