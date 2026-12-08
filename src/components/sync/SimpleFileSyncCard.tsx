@@ -5,6 +5,8 @@ import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { FILE_SYNC_UPDATED_EVENT } from "@/components/sync/FileSyncWatcher";
 import { btn, card, inputBase } from "@/components/ui/buttons";
 import { downloadText } from "@/lib/export/anki";
+import { NOTES_CHANGED_EVENT } from "@/lib/notes";
+import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
 import { loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs, type SyncPrefs } from "@/lib/sync/backup";
 import { DEFAULT_SYNC_FILENAME } from "@/lib/sync/fileSync";
 import {
@@ -30,6 +32,12 @@ const PLATFORM_LABELS: Record<FileSyncPlatform, string> = {
   web_fsa: "Browser File System Access",
   universal_manual: "Universal 1-Tap File Picker",
 };
+
+function notifyAllStudyStores(): void {
+  window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+  window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
+  window.dispatchEvent(new Event(PDF_HIGHLIGHTS_CHANGED_EVENT));
+}
 
 export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBanner }: Props) {
   const [platform, setPlatform] = useState<FileSyncPlatform>("universal_manual");
@@ -82,7 +90,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
       const res = await runFileSyncRound({ interactive: true, onStatus: setBusy });
       onPrefsChanged(loadSyncPrefs());
       await onDataChanged();
-      if (res.summary.pulledRemote) window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      if (res.summary.pulledRemote) notifyAllStudyStores();
       onBanner("msg", `Linked "${linked.targetName}" — ${res.message}.`);
     } catch (e) {
       onBanner("err", (e as Error).message);
@@ -98,7 +106,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
       onPrefsChanged(loadSyncPrefs());
       await refreshPermission(platform);
       await onDataChanged();
-      if (res.summary.pulledRemote) window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      if (res.summary.pulledRemote) notifyAllStudyStores();
       onBanner("msg", `File sync complete — ${res.message}.`);
     } catch (e) {
       onBanner("err", (e as Error).message);
@@ -120,7 +128,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
       const text = await file.text();
       const res = await mergeUploadedSyncFile(text, prefs.includeMediaInCore);
       await onDataChanged();
-      if (res.summary.pulledRemote) window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      if (res.summary.pulledRemote) notifyAllStudyStores();
       // Save updated merged file back so the user can drop it into Drive/OneDrive/Syncthing
       const outName = file.name.endsWith(".json") ? file.name : DEFAULT_SYNC_FILENAME;
       downloadText(outName, res.mergedJson, "application/json;charset=utf-8");
@@ -213,6 +221,17 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
                   Grant Permission &amp; Sync
                 </button>
               )}
+            </div>
+          )}
+
+          {platform === "web_fsa" && fsPrefs.mode === "file" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-app-accent/30 bg-app-accent-soft/40 px-3 py-2 text-xs">
+              <span className="min-w-0 flex-1 text-app-text">
+                <strong>Tip for OneDrive / Google Drive:</strong> Link your <strong>Sync Folder</strong> instead of a single file — browsers invalidate single-file handles when cloud apps replace the file on disk, and Folder mode also lets you import PDFs directly from your folder.
+              </span>
+              <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void handleLink("folder")}>
+                Switch to Sync Folder
+              </button>
             </div>
           )}
 

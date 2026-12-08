@@ -192,26 +192,80 @@ function mergeByKey<T>(
   return { items: [...map.values()], addedFromRemote, updatedFromRemote };
 }
 
+function mergeBlock(local: Block, remote: Block): Block {
+  const lt = local.updatedAt ?? local.createdAt;
+  const rt = remote.updatedAt ?? remote.createdAt;
+  if (rt > lt) return remote;
+  if (lt > rt) return local;
+  // Same timestamp: union questionIds so neither device drops newly added items
+  const localIds = Array.isArray(local.questionIds) ? local.questionIds : [];
+  const remoteIds = Array.isArray(remote.questionIds) ? remote.questionIds : [];
+  const mergedIds = Array.from(new Set([...localIds, ...remoteIds]));
+  if (mergedIds.length !== localIds.length) {
+    return { ...local, questionIds: mergedIds };
+  }
+  return local;
+}
+
+function mergeNote(local: Note, remote: Note): Note {
+  const winner = remote.updatedAt > local.updatedAt ? remote : local;
+  const loser = remote.updatedAt > local.updatedAt ? local : remote;
+  const localTags = Array.isArray(local.tags) ? local.tags : [];
+  const remoteTags = Array.isArray(remote.tags) ? remote.tags : [];
+  const mergedTags = Array.from(new Set([...localTags, ...remoteTags]));
+  const localCards = Array.isArray(local.flashcardIds) ? local.flashcardIds : [];
+  const remoteCards = Array.isArray(remote.flashcardIds) ? remote.flashcardIds : [];
+  const mergedCards = Array.from(new Set([...localCards, ...remoteCards]));
+  const mergedRef = winner.sourceRef || loser.sourceRef
+    ? {
+        ...(loser.sourceRef ?? {}),
+        ...(winner.sourceRef ?? {}),
+        docFingerprint: winner.sourceRef?.docFingerprint ?? loser.sourceRef?.docFingerprint,
+      }
+    : undefined;
+  const changed =
+    winner !== local ||
+    mergedTags.length !== localTags.length ||
+    mergedCards.length !== localCards.length ||
+    mergedRef?.docFingerprint !== local.sourceRef?.docFingerprint;
+  if (!changed) return local;
+  return {
+    ...winner,
+    ...(mergedTags.length ? { tags: mergedTags } : {}),
+    flashcardIds: mergedCards,
+    ...(mergedRef ? { sourceRef: mergedRef } : {}),
+  };
+}
+
 function mergeQuestion(local: Question, remote: Question): Question {
-  const mergedTags = Array.from(new Set([...(local.tags ?? []), ...(remote.tags ?? [])]));
+  const localTags = Array.isArray(local.tags) ? local.tags : [];
+  const remoteTags = Array.isArray(remote.tags) ? remote.tags : [];
+  const mergedTags = Array.from(new Set([...localTags, ...remoteTags]));
   // Merge attached images by id or mediaId without losing figures attached on either device
   const imgMap = new Map<string, NonNullable<Question["images"]>[number]>();
-  for (const im of [...(local.images ?? []), ...(remote.images ?? [])]) {
+  const lt = local.updatedAt ?? local.createdAt;
+  const rt = remote.updatedAt ?? remote.createdAt;
+  const localImgs = Array.isArray(local.images) ? local.images : [];
+  const remoteImgs = Array.isArray(remote.images) ? remote.images : [];
+  const orderedImgs = rt > lt ? [...remoteImgs, ...localImgs] : [...localImgs, ...remoteImgs];
+  for (const im of orderedImgs) {
     const k = im.mediaId ? `m:${im.mediaId}` : im.assetId ? `a:${im.assetId}` : im.id;
     if (!imgMap.has(k)) imgMap.set(k, im);
   }
   const mergedImages = [...imgMap.values()];
-  // Prefer whichever has a generated explanation if the other is missing one
+  // Prefer newer explicit edit/regeneration, or whichever has a generated explanation if the other is missing one
   const base =
-    remote.explanationStatus === "generated" && local.explanationStatus !== "generated"
-      ? remote
-      : local.createdAt >= remote.createdAt
-        ? local
-        : remote;
+    rt !== lt
+      ? rt > lt
+        ? remote
+        : local
+      : remote.explanationStatus === "generated" && local.explanationStatus !== "generated"
+        ? remote
+        : local;
   const changed =
     base !== local ||
-    mergedTags.length !== (local.tags?.length ?? 0) ||
-    mergedImages.length !== (local.images?.length ?? 0);
+    mergedTags.length !== localTags.length ||
+    mergedImages.length !== localImgs.length;
   if (!changed) return local;
   return {
     ...base,
@@ -313,13 +367,13 @@ export function mergeStudySnapshots(
   local: StudySnapshot,
   remote: StudySnapshot,
 ): { merged: StudySnapshot; summary: MergeSummary } {
-  const blocks = mergeByKey(local.blocks, remote.blocks, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const blocks = mergeByKey(local.blocks, remote.blocks, (x) => x.id, mergeBlock);
   const questions = mergeByKey(local.questions, remote.questions, (x) => x.id, mergeQuestion);
   const sessions = mergeByKey(local.sessions, remote.sessions, (x) => x.blockId, mergeSession);
   const sources = mergeByKey(local.sources, remote.sources, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
   const cards = mergeByKey(local.cards, remote.cards, (x) => x.id, mergeCard);
   const reviewLogs = mergeByKey(local.reviewLogs, remote.reviewLogs, (x) => x.id, (a, b) => (b.reviewedAt > a.reviewedAt ? b : a));
-  const notes = mergeByKey(local.notes, remote.notes, (x) => x.id, (a, b) => (b.updatedAt > a.updatedAt ? b : a));
+  const notes = mergeByKey(local.notes, remote.notes, (x) => x.id, mergeNote);
   const flashcards = mergeByKey(local.flashcards, remote.flashcards, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
   const pdfHighlights = mergeByKey(local.pdfHighlights ?? [], remote.pdfHighlights ?? [], (x) => x.id, (a, b) => (b.updatedAt > a.updatedAt ? b : a));
   const tutorThreads = mergeByKey(local.tutorThreads, remote.tutorThreads, (x) => x.questionId, mergeTutorThread);

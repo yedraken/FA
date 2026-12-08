@@ -50,6 +50,13 @@
   --app-good-soft: #132c20;
   --app-bad: #e05d53;
   --app-bad-soft: #31191a;
+
+  /* Default dark tokens for Markdown tables/code/diagrams outside ExamView */
+  --ex-bg: #171f2b;
+  --ex-text: #e6ebf2;
+  --ex-muted: #93a3b8;
+  --ex-border: #334155;
+  --ex-panel: #1f2a3a;
 }
 
 [data-exam-theme="prometric"] {
@@ -152,12 +159,38 @@ mark.hl {
   opacity: 0.45;
 }
 
-/* ---------- Markdown (explanations) ---------- */
+/* ---------- Markdown (explanations, notes, tutor) ---------- */
 .md {
-  line-height: 1.6;
+  line-height: 1.62;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 .md p {
-  margin: 0 0 0.8em;
+  margin: 0 0 0.75em;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 1em 0 0.45em;
+  color: inherit;
+}
+.md h1 {
+  font-size: 1.2em;
+}
+.md h2 {
+  font-size: 1.1em;
+}
+.md h3,
+.md h4 {
+  font-size: 1em;
+}
+.md > :first-child {
+  margin-top: 0;
 }
 .md strong {
   font-weight: 700;
@@ -166,23 +199,43 @@ mark.hl {
 .md ol {
   margin: 0 0 0.8em 1.3em;
 }
+.md li {
+  margin-bottom: 0.25em;
+}
 .md ul {
   list-style: disc;
 }
 .md ol {
   list-style: decimal;
 }
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--ex-border);
+  margin: 0.9em 0;
+}
+.md blockquote {
+  margin: 0.6em 0 0.9em;
+  padding: 0.45em 0.85em;
+  border-left: 3px solid var(--app-accent);
+  background: var(--ex-panel);
+  border-radius: 0 6px 6px 0;
+}
+.md blockquote p:last-child {
+  margin-bottom: 0;
+}
 .md .md-table-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  margin: 0.45em 0 1em;
+  margin: 0.55em 0 1em;
   max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--ex-border);
 }
 .md table {
   border-collapse: collapse;
   width: 100%;
   margin: 0.4em 0 1em;
-  font-size: 0.92em;
+  font-size: 0.9em;
 }
 .md .md-table-wrap table {
   margin: 0;
@@ -190,17 +243,63 @@ mark.hl {
 .md th,
 .md td {
   border: 1px solid var(--ex-border);
-  padding: 6px 9px;
+  padding: 7px 10px;
   text-align: left;
   vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.md .md-table-wrap th:first-child,
+.md .md-table-wrap td:first-child {
+  border-left: 0;
+}
+.md .md-table-wrap th:last-child,
+.md .md-table-wrap td:last-child {
+  border-right: 0;
+}
+.md .md-table-wrap tr:first-child th {
+  border-top: 0;
+}
+.md .md-table-wrap tr:last-child td {
+  border-bottom: 0;
 }
 .md th {
   background: var(--ex-panel);
+  color: var(--ex-text);
   font-weight: 700;
+  overflow-wrap: normal;
+}
+.md pre {
+  margin: 0.6em 0 1em;
+  padding: 10px 12px;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--ex-panel);
+  color: var(--ex-text);
+  border: 1px solid var(--ex-border);
+  border-radius: 8px;
+  font-size: 0.84em;
+  line-height: 1.5;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .md code {
-  font-family: ui-monospace, monospace;
-  font-size: 0.9em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+}
+.md :not(pre) > code {
+  background: var(--ex-panel);
+  border: 1px solid var(--ex-border);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+.md pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+  white-space: pre;
 }
 
 /* ---------- Clinical & biological pathway diagrams (```diagram / ```flowchart) ---------- */

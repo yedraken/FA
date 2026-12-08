@@ -256,44 +256,61 @@ function sanitizeDocId(docId) {
 }
 
 async function listFolderPdfs(target) {
+  const { dir } = resolveSyncFilePath(target);
   const pdfDir = resolvePdfSubdir(target);
-  let entries = [];
-  try {
-    entries = await fs.promises.readdir(pdfDir, { withFileTypes: true });
-  } catch (e) {
-    if (e && e.code === "ENOENT") return [];
-    throw e;
-  }
-
   const out = [];
-  for (const e of entries) {
-    if (!e.isFile()) continue;
-    const m = e.name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.pdf$/i);
-    if (!m) continue;
-    const docId = m[1];
-    const pdfPath = path.join(pdfDir, e.name);
-    const metaPath = path.join(pdfDir, e.name.replace(/\.pdf$/i, ".meta.json"));
+  const seen = new Set();
+
+  const scanDir = async (folderPath, relativeDir) => {
+    let entries = [];
     try {
-      const st = await fs.promises.stat(pdfPath);
-      let meta = {};
-      try {
-        meta = JSON.parse(await fs.promises.readFile(metaPath, "utf8"));
-      } catch {
-        /* fallback to filename */
-      }
-      out.push({
-        docId,
-        fileName: e.name,
-        name: typeof meta.name === "string" && meta.name.trim() ? meta.name.trim() : `${docId}.pdf`,
-        size: st.size,
-        pageCount: Number(meta.pageCount) || 0,
-        pageOffset: typeof meta.pageOffset === "number" ? meta.pageOffset : 0,
-        addedAt: Number(meta.addedAt) || st.mtimeMs,
-        mtimeMs: st.mtimeMs,
-      });
-    } catch {
-      /* skip unreadable file */
+      entries = await fs.promises.readdir(folderPath, { withFileTypes: true });
+    } catch (e) {
+      if (e && e.code === "ENOENT") return;
+      throw e;
     }
+
+    for (const e of entries) {
+      if (!e.isFile()) continue;
+      if (!/\.pdf$/i.test(e.name) || e.name.includes(".tmp.")) continue;
+      const managedMatch = e.name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.pdf$/i);
+      const docId = managedMatch
+        ? managedMatch[1]
+        : `folder_${crypto.createHash("sha1").update(`${relativeDir}/${e.name}`).digest("hex").slice(0, 12)}`;
+      const pdfPath = path.join(folderPath, e.name);
+      const metaPath = path.join(folderPath, e.name.replace(/\.pdf$/i, ".meta.json"));
+      try {
+        const st = await fs.promises.stat(pdfPath);
+        let meta = {};
+        try {
+          meta = JSON.parse(await fs.promises.readFile(metaPath, "utf8"));
+        } catch {
+          /* plain PDF without sidecar metadata */
+        }
+        const key = `${relativeDir}:${e.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          docId,
+          fileName: e.name,
+          relativeDir,
+          name: typeof meta.name === "string" && meta.name.trim() ? meta.name.trim() : e.name,
+          size: st.size,
+          pageCount: Number(meta.pageCount) || 0,
+          pageOffset: typeof meta.pageOffset === "number" ? meta.pageOffset : 0,
+          addedAt: Number(meta.addedAt) || st.mtimeMs,
+          mtimeMs: st.mtimeMs,
+          ...(typeof meta.fingerprint === "string" ? { fingerprint: meta.fingerprint } : {}),
+        });
+      } catch {
+        /* skip unreadable file */
+      }
+    }
+  };
+
+  await scanDir(pdfDir, "pdfs");
+  if (target.mode === "folder") {
+    await scanDir(dir, "root");
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -327,6 +344,7 @@ async function writeFolderPdf(req) {
     pageCount: Number(meta?.pageCount) || 0,
     pageOffset: typeof meta?.pageOffset === "number" ? meta.pageOffset : 0,
     addedAt: Number(meta?.addedAt) || Date.now(),
+    ...(meta?.fingerprint ? { fingerprint: meta.fingerprint } : {}),
   });
   const tmpMeta = path.join(pdfDir, `.${safeId}.meta.tmp.${process.pid}.${rand}`);
   try {
@@ -341,22 +359,25 @@ async function writeFolderPdf(req) {
   return {
     docId: safeId,
     fileName,
+    relativeDir: "pdfs",
     name: meta?.name || `${safeId}.pdf`,
     size: st.size,
     pageCount: Number(meta?.pageCount) || 0,
     pageOffset: typeof meta?.pageOffset === "number" ? meta.pageOffset : 0,
     addedAt: Number(meta?.addedAt) || st.mtimeMs,
     mtimeMs: st.mtimeMs,
+    ...(meta?.fingerprint ? { fingerprint: meta.fingerprint } : {}),
   };
 }
 
 async function readFolderPdf(req) {
-  const { mode, targetPath, docId, fileName } = req || {};
+  const { mode, targetPath, docId, fileName, relativeDir } = req || {};
   const safeId = sanitizeDocId(docId);
-  const pdfDir = resolvePdfSubdir({ mode, targetPath });
+  const { dir } = resolveSyncFilePath({ mode, targetPath });
+  const baseDir = relativeDir === "root" ? dir : resolvePdfSubdir({ mode, targetPath });
   const preferred = fileName && !fileName.includes("/") && !fileName.includes("\\") ? fileName : `mqb-pdf-${safeId}.pdf`;
-  const pdfPath = path.join(pdfDir, preferred);
-  const metaPath = path.join(pdfDir, preferred.replace(/\.pdf$/i, ".meta.json"));
+  const pdfPath = path.join(baseDir, preferred);
+  const metaPath = path.join(baseDir, preferred.replace(/\.pdf$/i, ".meta.json"));
 
   const buf = await fs.promises.readFile(pdfPath);
   let meta = {};
@@ -373,12 +394,13 @@ async function readFolderPdf(req) {
 }
 
 async function deleteFolderPdf(req) {
-  const { mode, targetPath, docId, fileName } = req || {};
+  const { mode, targetPath, docId, fileName, relativeDir } = req || {};
   const safeId = sanitizeDocId(docId);
-  const pdfDir = resolvePdfSubdir({ mode, targetPath });
+  const { dir } = resolveSyncFilePath({ mode, targetPath });
+  const baseDir = relativeDir === "root" ? dir : resolvePdfSubdir({ mode, targetPath });
   const preferred = fileName && !fileName.includes("/") && !fileName.includes("\\") ? fileName : `mqb-pdf-${safeId}.pdf`;
-  await fs.promises.unlink(path.join(pdfDir, preferred)).catch(() => {});
-  await fs.promises.unlink(path.join(pdfDir, preferred.replace(/\.pdf$/i, ".meta.json"))).catch(() => {});
+  await fs.promises.unlink(path.join(baseDir, preferred)).catch(() => {});
+  await fs.promises.unlink(path.join(baseDir, preferred.replace(/\.pdf$/i, ".meta.json"))).catch(() => {});
   return { ok: true };
 }
 

@@ -246,7 +246,7 @@ export async function renameBlock(blockId: string, newTitle: string): Promise<Bl
   if (!clean) return undefined;
   const block = await getOne("blocks", blockId);
   if (!block) return undefined;
-  const updated: Block = { ...block, title: clean };
+  const updated: Block = { ...block, title: clean, updatedAt: Date.now() };
   await putOne("blocks", updated);
   return updated;
 }

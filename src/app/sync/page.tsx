@@ -46,6 +46,9 @@ import {
   uploadSelectedPdfToSyncFolder,
   type FolderPdfItem,
 } from "@/lib/sync/fileSyncAdapter";
+import { NOTES_CHANGED_EVENT } from "@/lib/notes";
+import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
+import { normalizePdfName } from "@/lib/pdf/pdfIdentity";
 import { getOne } from "@/lib/db/qbankDb";
 import type { PdfDoc } from "@/lib/types";
 
@@ -132,14 +135,23 @@ export default function SyncPage() {
     updatePrefs({ syncedPdfIds: [...set] });
   };
 
-  // Unified local + sync-folder + Google Drive PDF rows
+  // Unified local + sync-folder + Google Drive PDF rows (reconciled by id, fingerprint, or size+name)
   const pdfRows = useMemo<UnifiedPdfRow[]>(() => {
     const map = new Map<string, UnifiedPdfRow>();
     for (const d of localPdfs) {
       map.set(d.id, { docId: d.id, name: d.name, size: d.size, pageCount: d.pageCount, local: d });
     }
     for (const f of folderPdfs) {
-      const existing = map.get(f.docId);
+      let existing = map.get(f.docId);
+      if (!existing && f.fingerprint) {
+        existing = [...map.values()].find((r) => r.local?.fingerprint && r.local.fingerprint === f.fingerprint);
+      }
+      if (!existing) {
+        const fn = normalizePdfName(f.name);
+        existing = [...map.values()].find(
+          (r) => r.size === f.size && (fn ? normalizePdfName(r.name) === fn : true),
+        );
+      }
       if (existing) {
         existing.folder = f;
       } else {
@@ -291,11 +303,15 @@ export default function SyncPage() {
       setDriveState(state);
       await refreshLocal();
       window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
+      window.dispatchEvent(new Event(PDF_HIGHLIGHTS_CHANGED_EVENT));
 
       const detailParts: string[] = [];
       if (summary.addedQuestions) detailParts.push(`+${summary.addedQuestions} Q(s)`);
       if (summary.addedBlocks) detailParts.push(`+${summary.addedBlocks} block(s)`);
       if (summary.mergedSessions) detailParts.push(`${summary.mergedSessions} session(s) updated`);
+      if (summary.addedNotes) detailParts.push(`+${summary.addedNotes} note(s)`);
+      if (summary.addedHighlights) detailParts.push(`+${summary.addedHighlights} highlight(s)`);
       if (summary.addedFlashcards) detailParts.push(`+${summary.addedFlashcards} flashcard(s)`);
       if (summary.addedMedia) detailParts.push(`+${summary.addedMedia} Reservoir item(s)`);
       if (uploadedPdfs) detailParts.push(`${uploadedPdfs} selected PDF(s) uploaded`);
@@ -520,8 +536,10 @@ export default function SyncPage() {
       const { summary } = await importStudySnapshot(parsed, restoreMode);
       await refreshLocal();
       window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+      window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
+      window.dispatchEvent(new Event(PDF_HIGHLIGHTS_CHANGED_EVENT));
       setMsg(
-        `${restoreMode === "merge" ? "Merged" : "Restored"} backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s), +${summary.addedFlashcards} flashcard(s), +${summary.addedMedia} Reservoir figure(s).`,
+        `${restoreMode === "merge" ? "Merged" : "Restored"} backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s), +${summary.addedNotes} note(s), +${summary.addedFlashcards} flashcard(s), +${summary.addedMedia} Reservoir figure(s).`,
       );
     } catch (e) {
       setErr((e as Error).message);

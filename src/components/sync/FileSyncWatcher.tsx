@@ -25,8 +25,10 @@ export function FileSyncWatcher() {
     if (platform === "universal_manual") return;
 
     let timer: ReturnType<typeof setInterval> | null = null;
+    let localPushTimer: ReturnType<typeof setTimeout> | null = null;
     let toastTimer: ReturnType<typeof setTimeout> | null = null;
     let lastFocusRun = 0;
+    let suppressingSelfEvents = false;
 
     const showToast = (msg: string) => {
       setToast(msg);
@@ -43,9 +45,14 @@ export function FileSyncWatcher() {
           interactive: false,
         });
         if (res.summary.pulledRemote) {
-          window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-          window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
-          window.dispatchEvent(new Event(PDF_HIGHLIGHTS_CHANGED_EVENT));
+          suppressingSelfEvents = true;
+          try {
+            window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+            window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
+            window.dispatchEvent(new Event(PDF_HIGHLIGHTS_CHANGED_EVENT));
+          } finally {
+            suppressingSelfEvents = false;
+          }
           const detail = formatFileSyncSummary(res.summary);
           if (detail && detail !== "Already up to date") {
             showToast(`Synced: ${detail}`);
@@ -57,6 +64,17 @@ export function FileSyncWatcher() {
       } catch {
         /* silently ignore transient cloud lock or missing browser permission in background */
       }
+    };
+
+    const onLocalDataChanged = () => {
+      if (suppressingSelfEvents) return;
+      const fs = loadSyncPrefs().fileSync;
+      if (!fs?.targetPath || !fs.autoSync) return;
+      if (localPushTimer) clearTimeout(localPushTimer);
+      localPushTimer = setTimeout(() => {
+        localPushTimer = null;
+        void triggerSync(false);
+      }, 2500);
     };
 
     const schedule = () => {
@@ -81,7 +99,7 @@ export function FileSyncWatcher() {
       const now = Date.now();
       if (now - lastFocusRun < 10_000) return; // debounce rapid tab switches
       lastFocusRun = now;
-      void triggerSync(true);
+      void triggerSync(false);
     };
 
     schedule();
@@ -89,14 +107,21 @@ export function FileSyncWatcher() {
     document.addEventListener("visibilitychange", onFocusOrVisible);
     window.addEventListener(FILE_SYNC_UPDATED_EVENT, schedule);
     window.addEventListener("storage", schedule);
+    window.addEventListener(NOTES_CHANGED_EVENT, onLocalDataChanged);
+    window.addEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, onLocalDataChanged);
+    window.addEventListener(DECK_CHANGED_EVENT, onLocalDataChanged);
 
     return () => {
       if (timer) clearInterval(timer);
+      if (localPushTimer) clearTimeout(localPushTimer);
       if (toastTimer) clearTimeout(toastTimer);
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
       window.removeEventListener(FILE_SYNC_UPDATED_EVENT, schedule);
       window.removeEventListener("storage", schedule);
+      window.removeEventListener(NOTES_CHANGED_EVENT, onLocalDataChanged);
+      window.removeEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, onLocalDataChanged);
+      window.removeEventListener(DECK_CHANGED_EVENT, onLocalDataChanged);
     };
   }, []);
 

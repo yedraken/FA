@@ -451,9 +451,10 @@ export function ExamView() {
           };
         }
       }
+      const finalStamped: Question = { ...finalQ, updatedAt: Date.now() };
       setUndoByQid((u) => ({ ...u, [q.id]: prev }));
-      await putOne("questions", finalQ);
-      setQuestions((qs) => qs.map((x) => (x.id === q.id ? finalQ : x)));
+      await putOne("questions", finalStamped);
+      setQuestions((qs) => qs.map((x) => (x.id === q.id ? finalStamped : x)));
       // In tutor mode (not completed), reset the item attempt so the student can re-try the fixed question cleanly
       if (session && session.mode === "tutor" && session.status !== "completed") {
         patchItem(q.id, () => emptyItemState());
@@ -466,17 +467,19 @@ export function ExamView() {
 
   const quickEditCurrentQuestion = async (updated: Question) => {
     if (!q) return;
+    const stamped: Question = { ...updated, updatedAt: Date.now() };
     setUndoByQid((u) => ({ ...u, [q.id]: q }));
-    await putOne("questions", updated);
-    setQuestions((qs) => qs.map((x) => (x.id === q.id ? updated : x)));
+    await putOne("questions", stamped);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? stamped : x)));
   };
 
   const undoCurrentQuestion = async () => {
     if (!q) return;
     const prev = undoByQid[q.id];
     if (!prev) return;
-    await putOne("questions", prev);
-    setQuestions((qs) => qs.map((x) => (x.id === q.id ? prev : x)));
+    const restored: Question = { ...prev, updatedAt: Date.now() };
+    await putOne("questions", restored);
+    setQuestions((qs) => qs.map((x) => (x.id === q.id ? restored : x)));
     setUndoByQid((u) => {
       const next = { ...u };
       delete next[q.id];
@@ -493,6 +496,7 @@ export function ExamView() {
     const nextBlock: Block = {
       ...block,
       questionIds: remainingIds,
+      updatedAt: Date.now(),
       ...(updatedSections ? { sections: updatedSections } : {}),
     };
     await putOne("blocks", nextBlock);

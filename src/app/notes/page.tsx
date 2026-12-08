@@ -161,7 +161,7 @@ export default function NotesPage() {
               {shown.map((n) => {
                 const q = n.questionId ? questions.get(n.questionId) : undefined;
                 return (
-                  <article key={n.id} className={`${card} flex min-w-0 flex-col p-4`}>
+                  <article key={n.id} className={`${card} flex min-w-0 flex-col overflow-hidden p-4`}>
                     <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-app-muted">
                       <button onClick={() => void updateNote(n, { starred: !n.starred })} className={`text-base ${n.starred ? "text-amber-500" : "hover:text-app-text"}`} aria-label={n.starred ? "Unstar" : "Star"}>
                         {n.starred ? "★" : "☆"}
@@ -195,8 +195,8 @@ export default function NotesPage() {
                       </div>
                     ) : (
                       <>
-                        {!(n.source === "user" && n.text.replace(/\s+/g, " ").startsWith(n.title.replace(/…$/, ""))) && <h3 className="mb-1 font-semibold">{n.title}</h3>}
-                        <Markdown text={n.text} className="text-sm [&_p:last-child]:mb-0" />
+                        {!(n.source === "user" && n.text.replace(/^[\s#*_>-]+/, "").replace(/\s+/g, " ").startsWith(n.title.replace(/…$/, ""))) && <h3 className="mb-1.5 font-semibold">{n.title}</h3>}
+                        <Markdown text={n.text} className="min-w-0 max-w-full text-sm [&_p:last-child]:mb-0" />
                         {n.tags && n.tags.length > 0 && (
                           <div className="mt-2 flex flex-wrap gap-1">
                             {n.tags.map((tag) => (

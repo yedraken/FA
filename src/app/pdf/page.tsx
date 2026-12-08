@@ -43,6 +43,14 @@ import {
   summarizeOutlineDiff,
 } from "@/lib/pdf/pdfOutline";
 import { closePdf, formatPageList, openPdf } from "@/lib/pdf/pdfProcessor";
+import { normalizePdfName } from "@/lib/pdf/pdfIdentity";
+import { loadSyncPrefs } from "@/lib/sync/backup";
+import {
+  canSyncPdfsToFolder,
+  downloadFolderPdfToDevice,
+  listFolderSyncedPdfs,
+  type FolderPdfItem,
+} from "@/lib/sync/fileSyncAdapter";
 import { DEFAULT_XBERG_CONFIG, getXbergStatus, loadXbergConfig, saveXbergConfig, type XbergConfig, type XbergStatus } from "@/lib/pdf/xbergClient";
 import {
   PDF_HIGHLIGHT_COLORS,
@@ -108,6 +116,65 @@ export default function PdfLibraryPage() {
   const [hideSidebar, setHideSidebar] = useState(false);
   const [expandedReader, setExpandedReader] = useState(false);
   const [expandedW, setExpandedW] = useState(1120);
+  const [expandedH, setExpandedH] = useState(680);
+  const [expandedFitMode, setExpandedFitMode] = useState<"page" | "width">("page");
+  const [pageAspect, setPageAspect] = useState(0.77);
+  const [folderPdfs, setFolderPdfs] = useState<FolderPdfItem[]>([]);
+  const [folderPdfReady, setFolderPdfReady] = useState(false);
+  const [folderImporting, setFolderImporting] = useState<string | null>(null);
+  const [folderImportStatus, setFolderImportStatus] = useState<string | null>(null);
+  const [folderImportErr, setFolderImportErr] = useState<string | null>(null);
+
+  const refreshFolderPdfs = useCallback(async (interactive = false) => {
+    const ready = canSyncPdfsToFolder(loadSyncPrefs().fileSync);
+    setFolderPdfReady(ready);
+    if (!ready) {
+      setFolderPdfs([]);
+      return;
+    }
+    const list = await listFolderSyncedPdfs(interactive).catch(() => [] as FolderPdfItem[]);
+    setFolderPdfs(list);
+  }, []);
+
+  const findLocalDocForFolderPdf = useCallback(
+    (item: FolderPdfItem) =>
+      docs.find(
+        (d) =>
+          d.id === item.docId ||
+          (item.fingerprint && d.fingerprint && item.fingerprint === d.fingerprint) ||
+          (d.size === item.size && normalizePdfName(d.name) === normalizePdfName(item.name)),
+      ),
+    [docs],
+  );
+
+  const handleImportFolderPdf = useCallback(
+    async (item: FolderPdfItem) => {
+      const existing = findLocalDocForFolderPdf(item);
+      if (existing) {
+        setDocId(existing.id);
+        setPage(existing.lastPage && existing.lastPage > 1 ? existing.lastPage : 1);
+        return;
+      }
+      setFolderImporting(item.fileName);
+      setFolderImportErr(null);
+      setFolderImportStatus(`Importing ${item.name} from Sync Folder…`);
+      try {
+        const imported = await downloadFolderPdfToDevice(item, (m) => setFolderImportStatus(m));
+        const nextDocs = await listPdfDocs();
+        setDocs(nextDocs);
+        setLoaded(true);
+        setDocId(imported.id);
+        setPage(imported.lastPage && imported.lastPage > 1 ? imported.lastPage : 1);
+        setFolderImportStatus(null);
+      } catch (e) {
+        setFolderImportErr(e instanceof Error ? e.message : "Could not import PDF from Sync Folder.");
+        setFolderImportStatus(null);
+      } finally {
+        setFolderImporting(null);
+      }
+    },
+    [findLocalDocForFolderPdf],
+  );
 
   const refreshXberg = useCallback(async (force = false) => {
     setXbergTesting(true);
@@ -137,7 +204,8 @@ export default function PdfLibraryPage() {
   useEffect(() => {
     setXbergCfg(loadXbergConfig());
     void refreshXberg(false);
-  }, [refreshXberg]);
+    void refreshFolderPdfs(false);
+  }, [refreshXberg, refreshFolderPdfs]);
 
   useEffect(() => {
     void (async () => {
@@ -203,6 +271,24 @@ export default function PdfLibraryPage() {
     };
   }, [docId]);
 
+  // Measure actual page aspect ratio for accurate Fit-to-Page sizing
+  useEffect(() => {
+    if (!pdf || page < 1) return;
+    let alive = true;
+    void pdf
+      .getPage(page)
+      .then((p) => {
+        if (!alive) return;
+        const vp = p.getViewport({ scale: 1 });
+        if (vp.width > 0 && vp.height > 0) setPageAspect(vp.width / vp.height);
+        p.cleanup();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pdf, page]);
+
   // Persist last viewed page (debounced) so reopening or syncing resumes where you left off
   useEffect(() => {
     if (!docId || !pdf || page < 1) return;
@@ -261,13 +347,15 @@ export default function PdfLibraryPage() {
 
   useEffect(() => {
     if (!expandedReader) return;
-    const updateW = () => {
+    const updateDims = () => {
       const drawerReserve = studyDrawer && window.innerWidth >= 1024 ? 440 : 0;
-      const avail = window.innerWidth - drawerReserve - 48;
-      setExpandedW(Math.max(320, Math.min(1360, avail)));
+      const availW = window.innerWidth - drawerReserve - 48;
+      const availH = window.innerHeight - 104;
+      setExpandedW(Math.max(280, Math.min(1440, availW)));
+      setExpandedH(Math.max(260, availH));
     };
-    updateW();
-    window.addEventListener("resize", updateW);
+    updateDims();
+    window.addEventListener("resize", updateDims);
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
@@ -284,10 +372,10 @@ export default function PdfLibraryPage() {
         setPage((p) => (doc ? Math.min(doc.pageCount, p + 1) : p));
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
-        setPdfZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100));
+        setPdfZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100));
       } else if (e.key === "-") {
         e.preventDefault();
-        setPdfZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100));
+        setPdfZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100));
       } else if (e.key === "0") {
         e.preventDefault();
         setPdfZoom(1);
@@ -295,7 +383,7 @@ export default function PdfLibraryPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("resize", updateW);
+      window.removeEventListener("resize", updateDims);
       window.removeEventListener("keydown", onKey);
     };
   }, [expandedReader, studyDrawer, doc]);
@@ -706,6 +794,84 @@ export default function PdfLibraryPage() {
           )}
         </div>
       </details>
+
+      {folderPdfReady && (
+        <details className={`${card} px-4 py-3 text-sm`} open={!docs.length && folderPdfs.length > 0}>
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2.5">
+            <span className="font-semibold">Import from Sync Folder</span>
+            <span className="rounded-full bg-app-bg px-2.5 py-0.5 text-xs text-app-muted">
+              {folderPdfs.length > 0 ? `${folderPdfs.length} PDF${folderPdfs.length === 1 ? "" : "s"} found` : "Click Scan Folder"}
+            </span>
+            <span className="ml-auto text-xs font-medium text-app-accent">Browse folder ▾</span>
+          </summary>
+
+          <div className="mt-3 space-y-2.5 border-t border-app-border pt-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-app-muted">
+                Pick any PDF inside your linked Sync Folder (or its <code className="rounded bg-app-bg px-1 py-0.5">pdfs/</code> subfolder).
+                Importing computes a content fingerprint so your page notes, highlights, and bookmarks link automatically across devices.
+              </p>
+              <button
+                type="button"
+                className={`${btn.secondary} py-1 text-xs`}
+                disabled={!!folderImporting}
+                onClick={() => void refreshFolderPdfs(true)}
+              >
+                Scan Sync Folder
+              </button>
+            </div>
+
+            {folderImportStatus && (
+              <p className="rounded-lg border border-app-accent/30 bg-app-accent-soft px-3 py-2 text-xs text-app-accent">
+                {folderImportStatus}
+              </p>
+            )}
+            {folderImportErr && (
+              <p className="rounded-lg border border-app-bad/30 bg-red-500/10 px-3 py-2 text-xs text-app-bad">
+                {folderImportErr}
+              </p>
+            )}
+
+            {folderPdfs.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-app-border px-3 py-2.5 text-app-muted">
+                No PDFs detected yet. Place any textbook or QBank PDF in your Sync Folder (or <code className="rounded bg-app-bg px-1">pdfs/</code>) and click{" "}
+                <strong>Scan Sync Folder</strong>.
+              </p>
+            ) : (
+              <ul className="divide-y divide-app-border rounded-lg border border-app-border bg-app-bg/50">
+                {folderPdfs.map((item) => {
+                  const localMatch = findLocalDocForFolderPdf(item);
+                  const busy = folderImporting === item.fileName;
+                  return (
+                    <li key={`${item.relativeDir ?? "pdfs"}:${item.fileName}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-app-text" title={item.name}>
+                          {item.name}
+                        </div>
+                        <div className="text-[11px] text-app-muted">
+                          {(item.size / 1024 / 1024).toFixed(1)} MB
+                          {item.pageCount > 0 ? ` · ${item.pageCount} pages` : ""}
+                          {" · "}
+                          {item.relativeDir === "root" ? "Sync Folder root" : "pdfs/"}
+                          {localMatch ? " · Linked on this device" : ""}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!!folderImporting}
+                        className={localMatch ? `${btn.ghost} py-1 text-xs` : `${btn.primary} py-1 text-xs`}
+                        onClick={() => void handleImportFolderPdf(item)}
+                      >
+                        {busy ? "Importing…" : localMatch ? "Open" : "Import & Link"}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </details>
+      )}
 
       {xbergNotice && <p className="rounded-xl border border-app-good/30 bg-app-good-soft px-4 py-2 text-sm text-app-good">✓ {xbergNotice}</p>}
 
@@ -1472,9 +1638,9 @@ export default function PdfLibraryPage() {
                   <button
                     type="button"
                     className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
-                    disabled={pdfZoom <= 0.75}
-                    onClick={() => setPdfZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100))}
-                    title="Zoom out"
+                    disabled={pdfZoom <= 0.25}
+                    onClick={() => setPdfZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100))}
+                    title="Zoom out (down to 25%)"
                     aria-label="Zoom out"
                   >
                     −
@@ -1483,16 +1649,16 @@ export default function PdfLibraryPage() {
                     type="button"
                     className="border-x border-app-border px-2 py-1 font-medium tabular-nums text-app-text hover:bg-app-surface"
                     onClick={() => setPdfZoom(1)}
-                    title="Reset zoom to Fit width (100%)"
+                    title="Reset zoom to 100%"
                   >
                     {Math.round(pdfZoom * 100)}%
                   </button>
                   <button
                     type="button"
                     className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
-                    disabled={pdfZoom >= 2}
-                    onClick={() => setPdfZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100))}
-                    title="Zoom in"
+                    disabled={pdfZoom >= 2.5}
+                    onClick={() => setPdfZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100))}
+                    title="Zoom in (up to 250%)"
                     aria-label="Zoom in"
                   >
                     +
@@ -1648,7 +1814,7 @@ export default function PdfLibraryPage() {
 
               {pdf ? (
                 !expandedReader && (() => {
-                  const renderW = Math.min(2200, Math.round(viewerW * pdfZoom));
+                  const renderW = Math.max(180, Math.min(2600, Math.round(viewerW * pdfZoom)));
                   return (
                     <div className="overflow-x-auto rounded-xl border border-app-border bg-white shadow-sm">
                       <div className={pdfZoom <= 1 ? "mx-auto w-fit" : "w-fit"}>
@@ -1733,13 +1899,50 @@ export default function PdfLibraryPage() {
                       />
                     </form>
 
-                    {/* Expanded Zoom Controls */}
+                    {/* Expanded Fit Mode Toggle (Fit Page vs Fit Width) */}
+                    <div className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-bg text-xs" role="group" aria-label="Page fit mode">
+                      <button
+                        type="button"
+                        className={`px-2.5 py-1 font-medium transition ${
+                          expandedFitMode === "page"
+                            ? "bg-app-accent text-white"
+                            : "text-app-muted hover:bg-app-surface hover:text-app-text"
+                        }`}
+                        onClick={() => {
+                          setExpandedFitMode("page");
+                          setPdfZoom(1);
+                        }}
+                        aria-pressed={expandedFitMode === "page"}
+                        title="Fit the entire page inside the screen height"
+                      >
+                        Fit Page
+                      </button>
+                      <button
+                        type="button"
+                        className={`border-l border-app-border px-2.5 py-1 font-medium transition ${
+                          expandedFitMode === "width"
+                            ? "bg-app-accent text-white"
+                            : "text-app-muted hover:bg-app-surface hover:text-app-text"
+                        }`}
+                        onClick={() => {
+                          setExpandedFitMode("width");
+                          setPdfZoom(1);
+                        }}
+                        aria-pressed={expandedFitMode === "width"}
+                        title="Fill the full screen width"
+                      >
+                        Fit Width
+                      </button>
+                    </div>
+
+                    {/* Expanded Zoom Controls (25% - 250%) */}
                     <div className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-bg text-xs">
                       <button
                         type="button"
                         className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
-                        disabled={pdfZoom <= 0.75}
-                        onClick={() => setPdfZoom((z) => Math.max(0.75, Math.round((z - 0.15) * 100) / 100))}
+                        disabled={pdfZoom <= 0.25}
+                        onClick={() => setPdfZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100))}
+                        title="Zoom out (down to 25%)"
                         aria-label="Zoom out"
                       >
                         −
@@ -1748,15 +1951,16 @@ export default function PdfLibraryPage() {
                         type="button"
                         className="border-x border-app-border px-2 py-1 font-medium tabular-nums text-app-text hover:bg-app-surface"
                         onClick={() => setPdfZoom(1)}
-                        title="Fit width (100%)"
+                        title={`Reset zoom to 100% (${expandedFitMode === "page" ? "Fit Page" : "Fit Width"})`}
                       >
                         {Math.round(pdfZoom * 100)}%
                       </button>
                       <button
                         type="button"
                         className="px-2 py-1 font-semibold text-app-muted hover:bg-app-surface hover:text-app-text disabled:opacity-40"
-                        disabled={pdfZoom >= 2}
-                        onClick={() => setPdfZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100))}
+                        disabled={pdfZoom >= 2.5}
+                        onClick={() => setPdfZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100))}
+                        title="Zoom in (up to 250%)"
                         aria-label="Zoom in"
                       >
                         +
@@ -1823,7 +2027,11 @@ export default function PdfLibraryPage() {
                   <div className={`min-h-0 flex-1 overflow-hidden ${studyDrawer ? "grid lg:grid-cols-[1fr_420px]" : "flex flex-col"}`}>
                     <div className="min-h-0 flex-1 overflow-auto bg-neutral-100/70 p-3 dark:bg-neutral-900/60 sm:p-5">
                       {(() => {
-                        const fullW = Math.min(2200, Math.round(expandedW * pdfZoom));
+                        const baseW =
+                          expandedFitMode === "page"
+                            ? Math.max(220, Math.min(expandedW, Math.floor((expandedH - 24) * pageAspect)))
+                            : expandedW;
+                        const fullW = Math.max(180, Math.min(2600, Math.round(baseW * pdfZoom)));
                         return (
                           <div className="mx-auto w-fit overflow-hidden rounded-xl border border-app-border bg-white shadow-lg">
                             <PdfPageCanvas

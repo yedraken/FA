@@ -220,6 +220,8 @@ export interface Question {
   id: string;
   blockId: string;
   createdAt: number;
+  /** Set when edited or regenerated in-place so newer revisions win during cross-device sync */
+  updatedAt?: number;
   style: ItemStyle;
   format: ItemFormat;
   granularity: FactKind;
@@ -435,6 +437,8 @@ export interface Block {
   id: string;
   title: string;
   createdAt: number;
+  /** Set on rename or question list edits so newer edits win during sync */
+  updatedAt?: number;
   questionIds: string[];
   settings: BlockSettings;
   sourceId?: string;

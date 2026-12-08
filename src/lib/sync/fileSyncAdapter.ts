@@ -19,8 +19,9 @@ import {
 } from "./fileSync";
 import { loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs } from "./backup";
 
-import { getOne, putOne } from "../db/qbankDb";
+import { getAll, getOne, listPdfDocs, putOne } from "../db/qbankDb";
 import { indexPdf } from "../pdf/pdfLibrary";
+import { computePdfFingerprint, loadSyncedPdfManifestCache, matchCanonicalPdfIdentity } from "../pdf/pdfIdentity";
 import type { PdfDoc } from "../types";
 
 export type FileSyncPlatform = "electron" | "web_fsa" | "capacitor_saf" | "universal_manual";
@@ -28,12 +29,24 @@ export type FileSyncPlatform = "electron" | "web_fsa" | "capacitor_saf" | "unive
 export interface FolderPdfItem {
   docId: string;
   fileName: string;
+  /** "pdfs" = <SyncFolder>/pdfs/, "root" = plain PDF dropped directly into <SyncFolder>/ */
+  relativeDir?: "pdfs" | "root";
   name: string;
   size: number;
   pageCount: number;
   pageOffset: number;
   addedAt: number;
   mtimeMs: number;
+  fingerprint?: string;
+}
+
+export interface SyncedSnapshotCounts {
+  blocks: number;
+  questions: number;
+  notes: number;
+  flashcards: number;
+  highlights: number;
+  media: number;
 }
 
 interface NativeFileSyncBridge {
@@ -78,19 +91,21 @@ interface NativeFileSyncBridge {
     targetPath: string;
     docId: string;
     bytes: Uint8Array;
-    meta: { name: string; pageCount: number; pageOffset: number; addedAt: number };
+    meta: { name: string; pageCount: number; pageOffset: number; addedAt: number; fingerprint?: string };
   }) => Promise<FolderPdfItem>;
   fileSyncPdfRead?: (req: {
     mode: "file" | "folder";
     targetPath: string;
     docId: string;
     fileName?: string;
+    relativeDir?: "pdfs" | "root";
   }) => Promise<{ docId: string; bytes: Uint8Array; meta?: Partial<FolderPdfItem> }>;
   fileSyncPdfDelete?: (req: {
     mode: "file" | "folder";
     targetPath: string;
     docId: string;
     fileName?: string;
+    relativeDir?: "pdfs" | "root";
   }) => Promise<{ ok: boolean }>;
 }
 
@@ -104,11 +119,15 @@ interface CapacitorSafPlugin {
 interface FsaPermissionOpts {
   mode?: "read" | "readwrite";
 }
-interface FsaFileHandle {
+export interface FsaFileHandle {
   kind: "file";
   name: string;
   getFile(): Promise<File>;
-  createWritable(): Promise<{ write(data: string | Blob | Uint8Array): Promise<void>; close(): Promise<void> }>;
+  createWritable(opts?: { keepExistingData?: boolean }): Promise<{
+    write(data: string | Blob | Uint8Array): Promise<void>;
+    close(): Promise<void>;
+    abort?(reason?: unknown): Promise<void>;
+  }>;
   queryPermission?(opts?: FsaPermissionOpts): Promise<"granted" | "denied" | "prompt">;
   requestPermission?(opts?: FsaPermissionOpts): Promise<"granted" | "denied" | "prompt">;
 }
@@ -231,6 +250,111 @@ export async function checkWebHandlePermission(requestIfNeeded = false): Promise
   return requested === "granted" ? "granted" : "prompt";
 }
 
+const RETRY_DELAYS_MS = [150, 350, 700, 1200];
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/** True when Chromium's File System Access API throws because a cloud agent (OneDrive/Drive/Dropbox/Syncthing) updated the file on disk. */
+export function isStaleDiskStateError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string };
+  const name = (e.name ?? "").toLowerCase();
+  const msg = (e.message ?? "").toLowerCase();
+  if (name === "notreadableerror" || name === "invalidstateerror" || name === "nomodificationallowederror") {
+    return true;
+  }
+  return (
+    msg.includes("state cached in an interface object") ||
+    msg.includes("changed since it was read from disk") ||
+    msg.includes("could not be read")
+  );
+}
+
+/**
+ * Safely reads a Web File System Access file with fresh handle re-acquisition & retry.
+ * CRITICAL: ONLY returns `{ exists: false }` on `NotFoundError` — NEVER swallows stale-handle or
+ * permission errors as "file missing" (which would otherwise overwrite remote data with local-only state).
+ */
+export async function readWebFileWithRetry(
+  getHandle: () => Promise<FsaFileHandle>,
+  opts?: { allowNotFound?: boolean; isSingleFileHandle?: boolean; retryDelaysMs?: number[] },
+): Promise<{ exists: boolean; text: string | null; lastModified: number }> {
+  const delays = opts?.retryDelaysMs ?? RETRY_DELAYS_MS;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      const fh = await getHandle();
+      const file = await fh.getFile();
+      const txt = await file.text();
+      return { exists: true, text: txt.trim() ? txt : null, lastModified: file.lastModified };
+    } catch (e) {
+      const name = (e as { name?: string })?.name;
+      if (name === "NotFoundError" && opts?.allowNotFound) {
+        return { exists: false, text: null, lastModified: 0 };
+      }
+      lastErr = e;
+      if (isStaleDiskStateError(e) && attempt < delays.length) {
+        await waitMs(delays[attempt]);
+        continue;
+      }
+      break;
+    }
+  }
+  if (isStaleDiskStateError(lastErr)) {
+    throw new Error(
+      opts?.isSingleFileHandle
+        ? "Your cloud app (OneDrive/Drive/Dropbox) updated this file on disk, which invalidated the browser's single-file handle. Link your Sync Folder instead (recommended — handles cloud updates automatically), or click Change File to re-link it."
+        : "Your cloud app is currently updating the sync file on disk. Wait 2 seconds and click Sync Now again (nothing was overwritten).",
+    );
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "Could not read sync file."));
+}
+
+/**
+ * Safely writes a Web File System Access file with fresh handle re-acquisition & retry.
+ * Always aborts failed writables so no dangling `.crswap` lock blocks OneDrive/Drive.
+ */
+export async function writeWebFileWithRetry(
+  getHandle: () => Promise<FsaFileHandle>,
+  data: string | Blob | Uint8Array,
+  opts?: { isSingleFileHandle?: boolean; retryDelaysMs?: number[] },
+): Promise<{ lastModified: number; size: number }> {
+  const delays = opts?.retryDelaysMs ?? RETRY_DELAYS_MS;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    let writable: Awaited<ReturnType<FsaFileHandle["createWritable"]>> | null = null;
+    try {
+      const fh = await getHandle();
+      writable = await fh.createWritable({ keepExistingData: false });
+      await writable.write(data);
+      await writable.close();
+      writable = null;
+      const updated = await fh.getFile();
+      return { lastModified: updated.lastModified, size: updated.size };
+    } catch (e) {
+      if (writable) {
+        await writable.abort?.().catch(() => {});
+      }
+      lastErr = e;
+      if (isStaleDiskStateError(e) && attempt < delays.length) {
+        await waitMs(delays[attempt]);
+        continue;
+      }
+      break;
+    }
+  }
+  if (isStaleDiskStateError(lastErr)) {
+    throw new Error(
+      opts?.isSingleFileHandle
+        ? "Could not save because your cloud app replaced this file on disk. Switch to Link Sync Folder (recommended — handles cloud updates automatically), or click Change File to re-select it."
+        : "Your cloud app briefly locked the sync file while saving. Wait 2 seconds and click Sync Now again.",
+    );
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "Could not write sync file."));
+}
+
 // ---------- Link / Unlink Sync Target ----------
 
 export async function linkSyncTarget(kind: "file" | "create_file" | "folder"): Promise<FileSyncPrefs | null> {
@@ -259,7 +383,7 @@ export async function linkSyncTarget(kind: "file" | "create_file" | "folder"): P
       mode: "file",
       targetPath: picked.uri,
       targetName: picked.name || DEFAULT_SYNC_FILENAME,
-      autoSync: false,
+      autoSync: true,
       pollSeconds: 0, // Never aggressively poll Android Google Drive SAF!
       syncOnFocus: true,
     };
@@ -296,7 +420,7 @@ export async function linkSyncTarget(kind: "file" | "create_file" | "folder"): P
       mode: handle.kind === "directory" ? "folder" : "file",
       targetPath: `web:${handle.kind}:${handle.name}`,
       targetName: handle.name,
-      autoSync: false,
+      autoSync: true,
       pollSeconds: 0,
       syncOnFocus: true,
     };
@@ -417,32 +541,36 @@ async function executeFileSyncRound(opts?: {
     }
     opts?.onStatus?.("Reading linked browser file…");
     if (webHandle.kind === "directory") {
-      try {
-        const fh = await webHandle.getFileHandle(DEFAULT_SYNC_FILENAME, { create: false });
-        const f = await fh.getFile();
-        remoteMtimeMs = f.lastModified;
-        const txt = await f.text();
-        rawText = txt.trim() ? txt : null;
-      } catch {
-        rawText = null;
-      }
+      const dir = webHandle;
+      const readRes = await readWebFileWithRetry(
+        () => dir.getFileHandle(DEFAULT_SYNC_FILENAME, { create: false }),
+        { allowNotFound: true, isSingleFileHandle: false },
+      );
+      rawText = readRes.text;
+      remoteMtimeMs = readRes.lastModified;
+
       // Scan folder for cloud conflicted copies
-      for await (const [name, entry] of webHandle.entries()) {
+      for await (const [name, entry] of dir.entries()) {
         if (entry.kind === "file" && isWebConflictName(name, DEFAULT_SYNC_FILENAME)) {
           try {
-            const cf = await entry.getFile();
-            const txt = await cf.text();
-            if (txt.trim()) rawConflicts.push({ name, text: txt });
+            const cRes = await readWebFileWithRetry(
+              () => dir.getFileHandle(name, { create: false }),
+              { allowNotFound: true, isSingleFileHandle: false },
+            );
+            if (cRes.text) rawConflicts.push({ name, text: cRes.text });
           } catch {
             /* skip unreadable conflict */
           }
         }
       }
     } else {
-      const f = await webHandle.getFile();
-      remoteMtimeMs = f.lastModified;
-      const txt = await f.text();
-      rawText = txt.trim() ? txt : null;
+      const single = webHandle;
+      const readRes = await readWebFileWithRetry(() => Promise.resolve(single), {
+        allowNotFound: false,
+        isSingleFileHandle: true,
+      });
+      rawText = readRes.text;
+      remoteMtimeMs = readRes.lastModified;
     }
   } else {
     throw new Error("Use the 1-Tap File Sync workflow on this browser.");
@@ -501,18 +629,19 @@ async function executeFileSyncRound(opts?: {
       });
       nextMtimeMs = wr.mtimeMs || Date.now();
     } else if (platform === "web_fsa" && webHandle) {
-      const targetFh =
-        webHandle.kind === "directory"
-          ? await webHandle.getFileHandle(DEFAULT_SYNC_FILENAME, { create: true })
-          : webHandle;
-      const writable = await targetFh.createWritable();
-      await writable.write(payloadText);
-      await writable.close();
-      const updatedFile = await targetFh.getFile();
-      nextMtimeMs = updatedFile.lastModified;
-      if (webHandle.kind === "directory") {
+      const handleRef = webHandle;
+      const wr = await writeWebFileWithRetry(
+        () =>
+          handleRef.kind === "directory"
+            ? handleRef.getFileHandle(DEFAULT_SYNC_FILENAME, { create: true })
+            : Promise.resolve(handleRef),
+        payloadText,
+        { isSingleFileHandle: handleRef.kind !== "directory" },
+      );
+      nextMtimeMs = wr.lastModified;
+      if (handleRef.kind === "directory") {
         for (const cname of resolvedConflictNames) {
-          await webHandle.removeEntry(cname).catch(() => {});
+          await handleRef.removeEntry(cname).catch(() => {});
         }
       }
     }
@@ -520,7 +649,16 @@ async function executeFileSyncRound(opts?: {
 
   // Update sync baseline & prefs
   saveIdBaseline(targetKey, extractIdBaseline(res.mergedForLocal));
-  const summaryText = formatFileSyncSummary(res.summary);
+  const counts: SyncedSnapshotCounts = {
+    blocks: res.mergedForLocal.blocks.length,
+    questions: res.mergedForLocal.questions.length,
+    notes: res.mergedForLocal.notes.length,
+    flashcards: res.mergedForLocal.flashcards.length,
+    highlights: res.mergedForLocal.pdfHighlights?.length ?? 0,
+    media: res.mergedForLocal.media.length,
+  };
+  const baseSummary = formatFileSyncSummary(res.summary);
+  const summaryText = `${baseSummary} (${counts.blocks} blocks · ${counts.questions} Qs · ${counts.notes} notes${counts.highlights ? ` · ${counts.highlights} highlights` : ""})`;
   const updatedFsPrefs: FileSyncPrefs = {
     ...fsPrefs,
     lastSyncAt: Date.now(),
@@ -585,48 +723,66 @@ export async function listFolderSyncedPdfs(interactive = false): Promise<FolderP
     if (!handle || handle.kind !== "directory" || !handle.getDirectoryHandle) return [];
     const perm = await checkWebHandlePermission(interactive);
     if (perm !== "granted") return [];
-    let pdfDir: FsaDirHandle;
-    try {
-      pdfDir = await handle.getDirectoryHandle("pdfs", { create: false });
-    } catch {
-      return [];
-    }
-    const metaById = new Map<string, Partial<FolderPdfItem>>();
-    const pdfEntries: { docId: string; fileName: string; fh: FsaFileHandle }[] = [];
-    for await (const [name, entry] of pdfDir.entries()) {
-      if (entry.kind !== "file") continue;
-      const mm = name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.meta\.json$/i);
-      if (mm) {
-        try {
-          const f = await entry.getFile();
-          metaById.set(mm[1], JSON.parse(await f.text()) as Partial<FolderPdfItem>);
-        } catch {
-          /* ignore */
-        }
-        continue;
-      }
-      const pm = name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.pdf$/i);
-      if (pm) pdfEntries.push({ docId: pm[1], fileName: name, fh: entry });
-    }
+
     const out: FolderPdfItem[] = [];
-    for (const item of pdfEntries) {
-      try {
-        const f = await item.fh.getFile();
-        const meta = metaById.get(item.docId);
-        out.push({
-          docId: item.docId,
-          fileName: item.fileName,
-          name: (typeof meta?.name === "string" && meta.name.trim()) ? meta.name.trim() : `${item.docId}.pdf`,
-          size: f.size,
-          pageCount: Number(meta?.pageCount) || 0,
-          pageOffset: typeof meta?.pageOffset === "number" ? meta.pageOffset : 0,
-          addedAt: Number(meta?.addedAt) || f.lastModified,
-          mtimeMs: f.lastModified,
-        });
-      } catch {
-        /* skip */
+    const scanWebDir = async (dir: FsaDirHandle, relativeDir: "pdfs" | "root") => {
+      const metaByBase = new Map<string, Partial<FolderPdfItem>>();
+      const pdfEntries: { docId: string; fileName: string; fh: FsaFileHandle; isManaged: boolean }[] = [];
+
+      for await (const [name, entry] of dir.entries()) {
+        if (entry.kind !== "file" || name.includes(".tmp.")) continue;
+        if (/\.meta\.json$/i.test(name)) {
+          try {
+            const f = await entry.getFile();
+            const key = name.replace(/\.meta\.json$/i, "").toLowerCase();
+            metaByBase.set(key, JSON.parse(await f.text()) as Partial<FolderPdfItem>);
+          } catch {
+            /* ignore */
+          }
+          continue;
+        }
+        if (/\.pdf$/i.test(name)) {
+          const pm = name.match(/^(?:mqb-pdf-|usmle-studio-pdf-)(.+)\.pdf$/i);
+          const docId = pm ? pm[1] : `folder_${relativeDir}_${name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+          pdfEntries.push({ docId, fileName: name, fh: entry, isManaged: !!pm });
+        }
       }
+
+      for (const item of pdfEntries) {
+        try {
+          const f = await item.fh.getFile();
+          const baseKey = item.fileName.replace(/\.pdf$/i, "").toLowerCase();
+          const meta = metaByBase.get(baseKey);
+          out.push({
+            docId: item.docId,
+            fileName: item.fileName,
+            relativeDir,
+            name:
+              typeof meta?.name === "string" && meta.name.trim()
+                ? meta.name.trim()
+                : item.isManaged
+                  ? `${item.docId}.pdf`
+                  : item.fileName,
+            size: f.size,
+            pageCount: Number(meta?.pageCount) || 0,
+            pageOffset: typeof meta?.pageOffset === "number" ? meta.pageOffset : 0,
+            addedAt: Number(meta?.addedAt) || f.lastModified,
+            mtimeMs: f.lastModified,
+            ...(typeof meta?.fingerprint === "string" ? { fingerprint: meta.fingerprint } : {}),
+          });
+        } catch {
+          /* skip */
+        }
+      }
+    };
+
+    try {
+      const pdfDir = await handle.getDirectoryHandle("pdfs", { create: false });
+      await scanWebDir(pdfDir, "pdfs");
+    } catch {
+      /* pdfs/ subfolder may not exist yet */
     }
+    await scanWebDir(handle, "root");
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -641,6 +797,11 @@ export async function uploadSelectedPdfToSyncFolder(
   if (!fsPrefs?.targetPath) throw new Error("Link a Sync Folder above first.");
   const doc = await getOne("pdfDocs", docId);
   if (!doc) throw new Error("PDF not found locally.");
+
+  const fingerprint = doc.fingerprint ?? (await computePdfFingerprint(doc.blob));
+  if (!doc.fingerprint) {
+    await putOne("pdfDocs", { ...doc, fingerprint });
+  }
 
   const plat = detectFileSyncPlatform();
   onStatus?.(`Copying ${doc.name} (${(doc.size / 1024 / 1024).toFixed(1)} MB) to sync folder…`);
@@ -659,6 +820,7 @@ export async function uploadSelectedPdfToSyncFolder(
         pageCount: doc.pageCount,
         pageOffset: doc.pageOffset,
         addedAt: doc.addedAt,
+        fingerprint,
       },
     });
   }
@@ -674,14 +836,14 @@ export async function uploadSelectedPdfToSyncFolder(
     const fileName = `mqb-pdf-${doc.id}.pdf`;
     const metaName = `mqb-pdf-${doc.id}.meta.json`;
 
-    const pdfFh = await pdfDir.getFileHandle(fileName, { create: true });
-    const wPdf = await pdfFh.createWritable();
-    await wPdf.write(doc.blob);
-    await wPdf.close();
+    const savedPdf = await writeWebFileWithRetry(
+      () => pdfDir.getFileHandle(fileName, { create: true }),
+      doc.blob,
+      { isSingleFileHandle: false },
+    );
 
-    const metaFh = await pdfDir.getFileHandle(metaName, { create: true });
-    const wMeta = await metaFh.createWritable();
-    await wMeta.write(
+    await writeWebFileWithRetry(
+      () => pdfDir.getFileHandle(metaName, { create: true }),
       JSON.stringify({
         id: doc.id,
         name: doc.name,
@@ -689,20 +851,22 @@ export async function uploadSelectedPdfToSyncFolder(
         pageCount: doc.pageCount,
         pageOffset: doc.pageOffset,
         addedAt: doc.addedAt,
+        fingerprint,
       }),
+      { isSingleFileHandle: false },
     );
-    await wMeta.close();
 
-    const savedFile = await pdfFh.getFile();
     return {
       docId: doc.id,
       fileName,
+      relativeDir: "pdfs",
       name: doc.name,
-      size: savedFile.size,
+      size: savedPdf.size,
       pageCount: doc.pageCount,
       pageOffset: doc.pageOffset,
       addedAt: doc.addedAt,
-      mtimeMs: savedFile.lastModified,
+      mtimeMs: savedPdf.lastModified,
+      fingerprint,
     };
   }
 
@@ -729,6 +893,7 @@ export async function downloadFolderPdfToDevice(
       targetPath: fsPrefs.targetPath,
       docId: item.docId,
       fileName: item.fileName,
+      relativeDir: item.relativeDir,
     });
     const copy = new Uint8Array(res.bytes.byteLength);
     copy.set(res.bytes);
@@ -741,24 +906,72 @@ export async function downloadFolderPdfToDevice(
     }
     const perm = await checkWebHandlePermission(true);
     if (perm !== "granted") throw new Error("Browser folder permission was not granted.");
-    const pdfDir = await handle.getDirectoryHandle("pdfs", { create: false });
-    const fh = await pdfDir.getFileHandle(item.fileName, { create: false });
+    const targetDir =
+      item.relativeDir === "root"
+        ? handle
+        : await handle.getDirectoryHandle("pdfs", { create: false });
+    const fh = await targetDir.getFileHandle(item.fileName, { create: false });
     const f = await fh.getFile();
     blob = new Blob([await f.arrayBuffer()], { type: "application/pdf" });
   } else {
     throw new Error("Sync Folder PDF import requires a linked folder.");
   }
 
-  const { openPdf } = await import("../pdf/pdfProcessor");
-  const pdf = await openPdf(item.docId, blob);
+  const fingerprint = await computePdfFingerprint(blob);
+  const { closePdf, openPdf } = await import("../pdf/pdfProcessor");
+  const { extractPdfBookmarkOutline } = await import("../pdf/pdfOutline");
+  const probeId = `probe_${Date.now()}`;
+  const pdf = await openPdf(probeId, blob);
+  const pageCount = pdf.numPages;
+  const bookmarkOutline = await extractPdfBookmarkOutline(pdf).catch(() => []);
+  closePdf(probeId);
+
+  // Match canonical cross-device identity so notes, highlights, offset, outline & lastPage stay linked!
+  const [localDocs, notes, highlights] = await Promise.all([
+    listPdfDocs().catch(() => []),
+    getAll("notes").catch(() => []),
+    getAll("pdfHighlights").catch(() => []),
+  ]);
+  const manifest = loadSyncedPdfManifestCache();
+  const matched = matchCanonicalPdfIdentity(
+    { name: meta.name || item.name, size: blob.size, pageCount, fingerprint },
+    { localDocs, manifest, notes, highlights },
+  );
+
+  if (matched?.source === "local") {
+    const existing = await getOne("pdfDocs", matched.id);
+    if (existing) {
+      const patched: PdfDoc = { ...existing, fingerprint: existing.fingerprint ?? fingerprint };
+      if (!existing.fingerprint) await putOne("pdfDocs", patched);
+      return patched.indexedPages < patched.pageCount
+        ? indexPdf(patched, (done, total) => onStatus?.(`Indexing ${patched.name} (${done}/${total} pages)…`))
+        : patched;
+    }
+  }
+
+  const isManagedId = !item.docId.startsWith("folder_");
+  const canonicalId = matched?.id ?? (isManagedId ? item.docId : `pdf_${fingerprint.slice(3, 15)}`);
+  const syncedMeta = matched?.meta;
+  const now = Date.now();
   const doc: PdfDoc = {
-    id: item.docId,
-    name: meta.name || item.name,
+    id: canonicalId,
+    name: syncedMeta?.name || meta.name || item.name,
     size: blob.size,
-    pageCount: pdf.numPages,
-    addedAt: meta.addedAt || Date.now(),
+    pageCount,
+    addedAt: syncedMeta?.addedAt ?? meta.addedAt ?? now,
+    updatedAt: syncedMeta?.updatedAt ?? now,
+    fingerprint,
+    ...(syncedMeta?.lastPage ? { lastPage: syncedMeta.lastPage } : {}),
+    ...(syncedMeta?.category ? { category: syncedMeta.category } : {}),
     indexedPages: 0,
-    pageOffset: typeof meta.pageOffset === "number" ? meta.pageOffset : item.pageOffset,
+    pageOffset:
+      syncedMeta?.pageOffset ??
+      (typeof meta.pageOffset === "number" ? meta.pageOffset : item.pageOffset),
+    ...(syncedMeta?.outline?.length
+      ? { outline: syncedMeta.outline, outlineVersion: syncedMeta.outlineVersion }
+      : bookmarkOutline.length
+        ? { outline: bookmarkOutline }
+        : {}),
     blob,
   };
   await putOne("pdfDocs", doc);
@@ -766,7 +979,7 @@ export async function downloadFolderPdfToDevice(
   return indexPdf(doc, (done, total) => onStatus?.(`Indexing ${doc.name} (${done}/${total} pages)…`));
 }
 
-export async function deleteFolderSyncedPdf(item: Pick<FolderPdfItem, "docId" | "fileName">): Promise<void> {
+export async function deleteFolderSyncedPdf(item: Pick<FolderPdfItem, "docId" | "fileName" | "relativeDir">): Promise<void> {
   const fsPrefs = loadSyncPrefs().fileSync;
   if (!fsPrefs?.targetPath) return;
   const plat = detectFileSyncPlatform();
@@ -777,6 +990,7 @@ export async function deleteFolderSyncedPdf(item: Pick<FolderPdfItem, "docId" | 
       targetPath: fsPrefs.targetPath,
       docId: item.docId,
       fileName: item.fileName,
+      relativeDir: item.relativeDir,
     });
     return;
   }
@@ -787,9 +1001,12 @@ export async function deleteFolderSyncedPdf(item: Pick<FolderPdfItem, "docId" | 
     const perm = await checkWebHandlePermission(true);
     if (perm !== "granted") return;
     try {
-      const pdfDir = await handle.getDirectoryHandle("pdfs", { create: false });
-      await pdfDir.removeEntry(item.fileName).catch(() => {});
-      await pdfDir.removeEntry(item.fileName.replace(/\.pdf$/i, ".meta.json")).catch(() => {});
+      const targetDir =
+        item.relativeDir === "root"
+          ? handle
+          : await handle.getDirectoryHandle("pdfs", { create: false });
+      await targetDir.removeEntry(item.fileName).catch(() => {});
+      await targetDir.removeEntry(item.fileName.replace(/\.pdf$/i, ".meta.json")).catch(() => {});
     } catch {
       /* ignore */
     }
