@@ -2,6 +2,7 @@
 // Anki recomputes scheduling on import with its own FSRS settings; memory state cannot be imported via text.
 
 import { runtimeName } from "../ai/transport";
+import { hasClozeSyntax, maskClozeFront, revealClozeAnswer } from "../flashcards/medicalPipeline";
 import { deckOfFlashcard, type Flashcard, type Question, type SrsCard } from "../types";
 import { formatSourceRefLabel } from "../util/sourceRef";
 
@@ -101,20 +102,39 @@ export function buildAnkiTsv(
   }
   for (const fc of flashcards) {
     const fcSrc = formatSourceRefLabel(fc.sourceRef);
+    const isCloze = fc.cardType === "cloze" || hasClozeSyntax(fc.front);
+    const clozeInfo = isCloze ? revealClozeAnswer(fc.front) : null;
+    const frontHtml = isCloze ? mdLite(maskClozeFront(fc.front)) : mdLite(fc.front);
+    const primaryBack = fc.back.trim()
+      ? mdLite(fc.back)
+      : clozeInfo?.revealedMarkdown
+        ? mdLite(clozeInfo.revealedMarkdown)
+        : "";
     const backParts = [
-      mdLite(fc.back),
-      fc.context ? `<i>Hook: ${mdLite(fc.context)}</i>` : "",
+      primaryBack,
+      fc.mechanismPearl
+        ? `<b>Mechanism Pearl:</b> ${mdLite(fc.mechanismPearl)}`
+        : fc.context
+          ? `<i>Hook: ${mdLite(fc.context)}</i>`
+          : "",
+      fc.distractorContrast ? `<b>Look-Alike Contrast:</b> ${mdLite(fc.distractorContrast)}` : "",
       fcSrc ? `<i>Source: ${esc(fcSrc)}</i>` : "",
     ].filter(Boolean);
-    const tags = [
-      "usmle-qbank",
-      "flashcard",
-      `deck::${deckOfFlashcard(fc)}`,
-      ...(fc.tier ? [`tier::${fc.tier}`] : []),
-      ...(fc.system ? [tag(fc.system)] : []),
-      ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : []),
-    ].join(" ");
-    lines.push([mdLite(fc.front), backParts.join("<br><br>"), tags].join("\t"));
+    const tags = Array.from(
+      new Set([
+        "usmle-qbank",
+        "flashcard",
+        `type::${isCloze ? "cloze" : "qa"}`,
+        `deck::${deckOfFlashcard(fc)}`,
+        ...(fc.cognitiveLevel ? [`level::${fc.cognitiveLevel}`] : []),
+        ...(fc.sourceType ? [`source::${fc.sourceType}`] : []),
+        ...(fc.tier ? [`tier::${fc.tier}`] : []),
+        ...(fc.system ? [tag(fc.system)] : []),
+        ...(fc.topic ? [tag(fc.topic).slice(0, 60)] : []),
+        ...(fc.tags ?? []).map((t) => tag(t).slice(0, 40)),
+      ].filter(Boolean)),
+    ).join(" ");
+    lines.push([frontHtml, backParts.join("<br><br>"), tags].join("\t"));
   }
   return lines.join("\n") + "\n";
 }

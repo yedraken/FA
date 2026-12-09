@@ -8,16 +8,28 @@ import { EhrChartView } from "@/components/simulator/EhrChartView";
 import { HL } from "@/components/simulator/Highlight";
 import { OptionList } from "@/components/simulator/OptionList";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
+import { GuidelineCheckBadge, GuidelineStyleToggle } from "@/components/ui/GuidelineCheckBadge";
 import { Markdown } from "@/components/ui/Markdown";
+import { Modal } from "@/components/ui/Modal";
 import { ClinicalLinksButton } from "@/components/ward/ClinicalLinksButton";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
-import { btn, card, inputBase } from "@/components/ui/buttons";
+import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
 import { makeQuestionFlashcards } from "@/lib/ai/service";
 import { deleteOne, getAll, putMany, putOne } from "@/lib/db/qbankDb";
+import { useExam } from "@/lib/exam";
 import { buildAnkiTsv, downloadText } from "@/lib/export/anki";
-import { hasClozeSyntax, maskClozeFront, revealClozeAnswer } from "@/lib/flashcards/medicalPipeline";
-import { addFlashcards, allFlashcards, deleteFlashcard, quickDraftQuestionFlashcards } from "@/lib/notes";
+import {
+  cognitiveLevelToTier,
+  detectContextLeaks,
+  examFocusForExam,
+  hasClozeSyntax,
+  maskClozeFront,
+  revealClozeAnswer,
+  wordCount,
+} from "@/lib/flashcards/medicalPipeline";
+import { useGuidelineStyle } from "@/lib/guidelines";
+import { addFlashcards, allFlashcards, deleteFlashcard, quickDraftQuestionFlashcards, updateFlashcard } from "@/lib/notes";
 import { loadDeck, recordReview, syncMistakeCards, dueCards } from "@/lib/srs/deck";
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
 import { summarizeSrs } from "@/lib/stats";
@@ -27,8 +39,12 @@ import {
   FLASHCARD_TIERS,
   deckOfFlashcard,
   type Flashcard,
+  type FlashcardCognitiveLevel,
   type FlashcardDeck,
+  type FlashcardExamFocus,
+  type FlashcardSourceType,
   type FlashcardTier,
+  type FlashcardType,
   type Question,
   type ReviewLog,
   type SrsCard,
@@ -43,6 +59,16 @@ const RATINGS: { r: SrsRating; label: string; cls: string }[] = [
   { r: 4, label: "Easy", cls: "bg-sky-600" },
 ];
 
+const COGNITIVE_LEVELS = Object.keys(COGNITIVE_LEVEL_META) as FlashcardCognitiveLevel[];
+
+const SOURCE_TYPES: { id: FlashcardSourceType; label: string }[] = [
+  { id: "question", label: "Question" },
+  { id: "pdf", label: "PDF" },
+  { id: "tutor", label: "Tutor" },
+  { id: "note", label: "Note" },
+  { id: "ward", label: "Ward" },
+];
+
 type DeckMode = "all" | "flashcards" | "questions";
 type ExportScope = "both" | "flashcards" | "questions";
 
@@ -55,7 +81,21 @@ function deckMetaFor(fc: Flashcard) {
   return FLASHCARD_DECKS.find((d) => d.id === id) ?? FLASHCARD_DECKS[0];
 }
 
+function cardFormatOf(fc: Flashcard): FlashcardType {
+  return fc.cardType === "cloze" || hasClozeSyntax(fc.front) ? "cloze" : "qa";
+}
+
+function sourceTypeOf(fc: Flashcard): FlashcardSourceType {
+  if (fc.sourceType) return fc.sourceType;
+  if (fc.questionId) return "question";
+  if (fc.sourceRef?.docId) return "pdf";
+  return "note";
+}
+
 export default function ReviewPage() {
+  const exam = useExam();
+  const guidelineRegion = useGuidelineStyle();
+
   const [cards, setCards] = useState<SrsCard[]>([]);
   const [logs, setLogs] = useState<ReviewLog[]>([]);
   const [qs, setQs] = useState<Map<string, Question>>(new Map());
@@ -64,7 +104,12 @@ export default function ReviewPage() {
 
   const [deckMode, setDeckMode] = useState<DeckMode>("all");
   const [deckFilter, setDeckFilter] = useState<FlashcardDeck | "all">("all");
+  const [formatFilter, setFormatFilter] = useState<FlashcardType | "all">("all");
+  const [cognitiveFilter, setCognitiveFilter] = useState<FlashcardCognitiveLevel | "all">("all");
+  const [sourceFilter, setSourceFilter] = useState<FlashcardSourceType | "all">("all");
   const [tierFilter, setTierFilter] = useState<FlashcardTier | "all">("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [examFocus, setExamFocus] = useState<FlashcardExamFocus>(() => examFocusForExam(exam));
   const [studyMode, setStudyMode] = useState<"due" | "cram">("due");
   const [cramQueue, setCramQueue] = useState<SrsCard[]>([]);
 
@@ -77,12 +122,17 @@ export default function ReviewPage() {
   const [onlyNewExport, setOnlyNewExport] = useState(true);
   const [exportScope, setExportScope] = useState<ExportScope>("both");
 
-  const [makerTarget, setMakerTarget] = useState<{ q: Question; missedChoiceId?: string } | null>(null);
+  const [makerTarget, setMakerTarget] = useState<{ q?: Question; missedChoiceId?: string; blank?: boolean } | null>(null);
+  const [editingCard, setEditingCard] = useState<Flashcard | null>(null);
   const [batchState, setBatchState] = useState<{ done: number; total: number } | null>(null);
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
   const [batchErr, setBatchErr] = useState<string | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
   const ratingBusyRef = useRef(false);
+
+  useEffect(() => {
+    setExamFocus(examFocusForExam(exam));
+  }, [exam]);
 
   useEffect(() => () => batchAbortRef.current?.abort(), []);
 
@@ -109,22 +159,70 @@ export default function ReviewPage() {
     return map;
   }, [fcs]);
 
+  const hasFlashcardOnlyFilter =
+    deckFilter !== "all" ||
+    formatFilter !== "all" ||
+    cognitiveFilter !== "all" ||
+    sourceFilter !== "all" ||
+    tierFilter !== "all";
+
+  const hasAnyFilter = hasFlashcardOnlyFilter || !!searchQuery.trim();
+
+  const clearAllFilters = () => {
+    setDeckFilter("all");
+    setFormatFilter("all");
+    setCognitiveFilter("all");
+    setSourceFilter("all");
+    setTierFilter("all");
+    setSearchQuery("");
+  };
+
   const matchesFilter = useCallback(
-    (c: SrsCard, mode: DeckMode = deckMode, tier: FlashcardTier | "all" = tierFilter, deck: FlashcardDeck | "all" = deckFilter) => {
-      if (mode === "questions") return !c.flashcardId;
+    (
+      c: SrsCard,
+      mode: DeckMode = deckMode,
+      tier: FlashcardTier | "all" = tierFilter,
+      deck: FlashcardDeck | "all" = deckFilter,
+      fmt: FlashcardType | "all" = formatFilter,
+      cog: FlashcardCognitiveLevel | "all" = cognitiveFilter,
+      src: FlashcardSourceType | "all" = sourceFilter,
+      needleRaw: string = searchQuery,
+    ) => {
+      const needle = needleRaw.trim().toLowerCase();
+      if (mode === "questions") {
+        if (c.flashcardId) return false;
+        if (needle) {
+          const q = qs.get(c.questionId);
+          const hay = `${q?.sourceFact.title ?? ""} ${q?.system ?? ""} ${q?.explanation.faFactTag ?? ""} ${(q?.tags ?? []).join(" ")}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
+        return true;
+      }
       if (mode === "flashcards" && !c.flashcardId) return false;
       if (c.flashcardId) {
         const fc = fcs.get(c.flashcardId);
         if (!fc) return false;
         if (deck !== "all" && deckOfFlashcard(fc) !== deck) return false;
+        if (fmt !== "all" && cardFormatOf(fc) !== fmt) return false;
+        if (cog !== "all" && fc.cognitiveLevel !== cog) return false;
+        if (src !== "all" && sourceTypeOf(fc) !== src) return false;
         if (tier !== "all" && (fc.tier ?? "key_fact") !== tier) return false;
+        if (needle) {
+          const hay = `${fc.front} ${fc.back} ${fc.mechanismPearl ?? ""} ${fc.context ?? ""} ${fc.distractorContrast ?? ""} ${fc.topic ?? ""} ${fc.system ?? ""} ${(fc.tags ?? []).join(" ")}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
         return true;
       }
-      // Question cards: hide when the user narrowed to a specific flashcard deck
-      if (deck !== "all") return false;
+      // Question cards: hide when the user narrowed to a flashcard-specific filter
+      if (deck !== "all" || fmt !== "all" || cog !== "all" || src !== "all" || tier !== "all") return false;
+      if (needle) {
+        const q = qs.get(c.questionId);
+        const hay = `${q?.sourceFact.title ?? ""} ${q?.system ?? ""} ${q?.explanation.faFactTag ?? ""} ${(q?.tags ?? []).join(" ")}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
       return true;
     },
-    [deckMode, tierFilter, deckFilter, fcs],
+    [deckMode, tierFilter, deckFilter, formatFilter, cognitiveFilter, sourceFilter, searchQuery, fcs, qs],
   );
 
   const filteredAllCards = useMemo(() => cards.filter((c) => matchesFilter(c)), [cards, matchesFilter]);
@@ -149,6 +247,25 @@ export default function ReviewPage() {
       my_insights: 0,
       ward_dominoes: 0,
     };
+    const byFormat: Record<FlashcardType, number> = {
+      cloze: 0,
+      qa: 0,
+    };
+    const byCognitive: Record<FlashcardCognitiveLevel, number> = {
+      diagnosis: 0,
+      mechanism: 0,
+      investigation: 0,
+      management: 0,
+      pharmacology: 0,
+      differentiator: 0,
+    };
+    const bySource: Record<FlashcardSourceType, number> = {
+      question: 0,
+      pdf: 0,
+      tutor: 0,
+      note: 0,
+      ward: 0,
+    };
     for (const c of flashcardCards) {
       const fc = c.flashcardId ? fcs.get(c.flashcardId) : undefined;
       if (!fc) continue;
@@ -156,6 +273,9 @@ export default function ReviewPage() {
       byTier[t] = (byTier[t] ?? 0) + 1;
       const d = deckOfFlashcard(fc);
       byDeck[d] = (byDeck[d] ?? 0) + 1;
+      byFormat[cardFormatOf(fc)] += 1;
+      if (fc.cognitiveLevel) byCognitive[fc.cognitiveLevel] = (byCognitive[fc.cognitiveLevel] ?? 0) + 1;
+      bySource[sourceTypeOf(fc)] += 1;
     }
     return {
       all: cards.length,
@@ -163,6 +283,9 @@ export default function ReviewPage() {
       questions: questionCards.length,
       byTier,
       byDeck,
+      byFormat,
+      byCognitive,
+      bySource,
     };
   }, [cards, fcs]);
 
@@ -177,9 +300,18 @@ export default function ReviewPage() {
         if (c.suspended) return false;
         if (onlyNewExport && c.exportedAt) return false;
         const scopeMode: DeckMode = exportScope === "flashcards" ? "flashcards" : exportScope === "questions" ? "questions" : "all";
-        return matchesFilter(c, scopeMode, tierFilter, exportScope === "questions" ? "all" : deckFilter);
+        return matchesFilter(
+          c,
+          scopeMode,
+          exportScope === "questions" ? "all" : tierFilter,
+          exportScope === "questions" ? "all" : deckFilter,
+          exportScope === "questions" ? "all" : formatFilter,
+          exportScope === "questions" ? "all" : cognitiveFilter,
+          exportScope === "questions" ? "all" : sourceFilter,
+          searchQuery,
+        );
       }),
-    [cards, onlyNewExport, exportScope, matchesFilter, tierFilter, deckFilter],
+    [cards, onlyNewExport, exportScope, matchesFilter, tierFilter, deckFilter, formatFilter, cognitiveFilter, sourceFilter, searchQuery],
   );
 
   const nextDue = useCallback(
@@ -271,7 +403,7 @@ export default function ReviewPage() {
   };
 
   useEffect(() => {
-    if (!studying || !current || makerTarget) return;
+    if (!studying || !current || makerTarget || editingCard) return;
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -310,13 +442,15 @@ export default function ReviewPage() {
         topic: q.sourceFact.title,
         system: q.system,
         sourceRef: q.sourceFact.ref,
+        sourceType: "question",
+        parentSourceId: q.id,
       });
       added += drafted.length;
       processed += 1;
     }
     await load();
     setBatchMsg(
-      `Created ${added} key-fact flashcard${added === 1 ? "" : "s"} from ${processed} missed question${processed === 1 ? "" : "s"} ($0 offline).`,
+      `Created ${added} medical flashcard${added === 1 ? "" : "s"} (Q&A + Cloze with contrast) from ${processed} missed question${processed === 1 ? "" : "s"} ($0 offline).`,
     );
   };
 
@@ -332,7 +466,8 @@ export default function ReviewPage() {
     const ac = new AbortController();
     batchAbortRef.current = ac;
     setBatchState({ done: 0, total: targets.length });
-    let added = 0;
+    let created = 0;
+    let enriched = 0;
     let processed = 0;
     try {
       let runningExisting = await allFlashcards().catch(() => []);
@@ -343,10 +478,14 @@ export default function ReviewPage() {
         if (q) {
           const drafted = await makeQuestionFlashcards(q, {
             missedChoiceId: c.missedWith,
+            examFocus,
+            guidelineRegion,
             existingCards: runningExisting,
             signal: ac.signal,
           });
           if (drafted.length) {
+            const batchEnriched = drafted.filter((d) => d.action === "enrich_existing" && d.targetCardId).length;
+            const batchCreated = drafted.length - batchEnriched;
             const saved = await addFlashcards(drafted, {
               questionId: q.id,
               topic: q.sourceFact.title,
@@ -355,26 +494,34 @@ export default function ReviewPage() {
               sourceType: "question",
               parentSourceId: q.id,
             });
-            runningExisting = [...saved, ...runningExisting];
-            added += drafted.length;
+            const savedIds = new Set(saved.map((s) => s.id));
+            runningExisting = [...saved, ...runningExisting.filter((e) => !savedIds.has(e.id))];
+            created += batchCreated;
+            enriched += batchEnriched;
           }
           processed += 1;
         }
         setBatchState({ done: i + 1, total: targets.length });
       }
       await load();
+      const summaryParts = [
+        created > 0 ? `${created} new` : "",
+        enriched > 0 ? `${enriched} enriched existing` : "",
+      ]
+        .filter(Boolean)
+        .join(" + ");
       if (ac.signal.aborted) {
-        setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${added} card${added === 1 ? "" : "s"}.`);
+        setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${summaryParts || "0 cards"}.`);
       } else {
         setBatchMsg(
-          `Generated ${added} AI key-fact flashcard${added === 1 ? "" : "s"} across ${processed} missed question${processed === 1 ? "" : "s"}.`,
+          `Saved ${summaryParts || "0"} medical flashcard${created + enriched === 1 ? "" : "s"} (${examFocus} focus) across ${processed} missed question${processed === 1 ? "" : "s"}.`,
         );
       }
     } catch (e) {
       await load();
       if (e instanceof DOMException && e.name === "AbortError") {
-        if (added > 0 || processed > 0) {
-          setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${added} card${added === 1 ? "" : "s"}.`);
+        if (created + enriched > 0 || processed > 0) {
+          setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${created} new${enriched ? ` + ${enriched} enriched` : ""}.`);
         }
       } else {
         setBatchErr(e instanceof Error ? e.message : "AI flashcard batch failed");
@@ -433,10 +580,26 @@ export default function ReviewPage() {
       open={!!makerTarget}
       q={makerTarget?.q}
       missedChoiceId={makerTarget?.missedChoiceId}
+      initialDeck={deckFilter !== "all" ? deckFilter : undefined}
       onClose={() => setMakerTarget(null)}
       onDone={(n) => {
         void load();
-        setBatchMsg(`Added ${n} key-fact flashcard${n === 1 ? "" : "s"} to your review deck.`);
+        setBatchMsg(`Saved ${n} medical flashcard${n === 1 ? "" : "s"} to your review deck.`);
+      }}
+    />
+  );
+
+  const editModal = (
+    <EditFlashcardModal
+      card={editingCard}
+      onClose={() => setEditingCard(null)}
+      onSaved={(updated) => {
+        setFcs((prev) => {
+          const next = new Map(prev);
+          next.set(updated.id, updated);
+          return next;
+        });
+        setEditingCard(null);
       }}
     />
   );
@@ -464,10 +627,11 @@ export default function ReviewPage() {
           </div>
 
           {current && fc ? (() => {
-            const isCloze = fc.cardType === "cloze" || hasClozeSyntax(fc.front);
+            const isCloze = cardFormatOf(fc) === "cloze";
             const clozeRevealed = isCloze ? revealClozeAnswer(fc.front) : null;
             const cogMeta = fc.cognitiveLevel ? COGNITIVE_LEVEL_META[fc.cognitiveLevel] : undefined;
             const pearl = fc.mechanismPearl || fc.context;
+            const leaks = detectContextLeaks(fc.front);
             return (
             <div className={`${card} overflow-hidden`}>
               <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-bg px-5 py-2 text-xs text-app-muted">
@@ -491,9 +655,25 @@ export default function ReviewPage() {
                 {fc.system && <span>{fc.system}</span>}
                 {fc.topic && <span>· {fc.topic}</span>}
                 {fc.topic && <ClinicalLinksButton topic={fc.topic} context={`${fc.front}\n${fc.back}`} system={fc.system} questionId={fc.questionId} className="rounded px-1.5 py-0.5 text-xs font-medium text-app-accent hover:bg-app-surface" />}
-                {studyMode === "cram" && <span className="ml-auto font-medium text-app-accent">Self-paced consolidation</span>}
+                <span className="flex-1" />
+                {studyMode === "cram" && <span className="font-medium text-app-accent">Self-paced consolidation</span>}
+                <button
+                  type="button"
+                  onClick={() => setEditingCard(fc)}
+                  className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-xs font-medium text-app-text hover:border-app-accent/50"
+                >
+                  Edit card
+                </button>
               </div>
               <div className="px-6 py-8">
+                {leaks.length > 0 && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-app-amber/40 bg-app-amber-soft/60 px-3 py-2 text-xs text-app-amber">
+                    <span>Context leak in front ({leaks.join(", ")}) — rewrite so this card stands alone.</span>
+                    <button type="button" className="font-semibold underline" onClick={() => setEditingCard(fc)}>
+                      Fix front
+                    </button>
+                  </div>
+                )}
                 <Markdown
                   text={isCloze ? (shown ? clozeRevealed!.revealedMarkdown : maskClozeFront(fc.front)) : fc.front}
                   className="text-lg font-medium"
@@ -537,6 +717,25 @@ export default function ReviewPage() {
                         ))}
                       </div>
                     )}
+                    <div className="mt-3">
+                      <GuidelineCheckBadge
+                        text={`Q: ${fc.front}\nA: ${fc.back || clozeRevealed?.answers.join(", ") || ""}`}
+                        topic={fc.topic}
+                        context={pearl}
+                        compact
+                        onApplyCorrection={async (corrected) => {
+                          const updated = await updateFlashcard(fc, {
+                            mechanismPearl: corrected,
+                            context: corrected,
+                          });
+                          setFcs((prev) => {
+                            const next = new Map(prev);
+                            next.set(updated.id, updated);
+                            return next;
+                          });
+                        }}
+                      />
+                    </div>
                     {(fc.sourceRef || origQ?.sourceFact.ref || origQ || fc.sourceType) && (
                       <div className="mt-4 flex flex-wrap items-center gap-2">
                         {fc.sourceType && (
@@ -595,7 +794,7 @@ export default function ReviewPage() {
               </p>
               <p className="mt-1 text-sm text-app-muted">
                 {studyMode === "cram"
-                  ? "You worked through every card in this filter. Switch decks/tiers, restart consolidation, or return to the deck."
+                  ? "You worked through every card in this filter. Switch decks/filters, restart consolidation, or return to the deck."
                   : "Nothing else is due in the current filter. FSRS will bring cards back right before you are likely to forget them."}
               </p>
             </div>
@@ -673,7 +872,7 @@ export default function ReviewPage() {
                         className={btn.secondary}
                         onClick={() => setMakerTarget({ q, missedChoiceId: current.missedWith })}
                       >
-                        Make key-fact flashcards
+                        Extract medical flashcards
                       </button>
                     </div>
                     {studyMode === "cram" && (
@@ -706,6 +905,7 @@ export default function ReviewPage() {
           )}
         </div>
         {makerModal}
+        {editModal}
       </>
     );
   }
@@ -718,12 +918,16 @@ export default function ReviewPage() {
       <div className="space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Mistakes &amp; Key-Fact Review</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">Mistakes &amp; Medical Flashcards</h1>
             <p className="mt-1 text-sm text-app-muted">
-              Missed questions and tiered key-fact flashcards extracted from them — scheduled with {FSRS6.name} at 90% desired retention, or drilled self-paced.
+              Missed vignettes and single-decision Cloze / Q&amp;A medical flashcards with mechanism pearls &amp; look-alike contrast — scheduled with {FSRS6.name} at 90% desired retention, or drilled self-paced.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <GuidelineStyleToggle />
+            <button type="button" className={btn.secondary} onClick={() => setMakerTarget({ blank: true })}>
+              + New flashcard
+            </button>
             <button className={btn.primary} onClick={() => startStudy("due")} disabled={!filteredDue.length}>
               {filteredDue.length ? `Review ${filteredDue.length} due` : "Nothing due"}
             </button>
@@ -733,8 +937,8 @@ export default function ReviewPage() {
           </div>
         </div>
 
-        {/* Deck mode, Flashcard Deck & Tier filter bar */}
-        <div className="space-y-2.5">
+        {/* Deck mode, Flashcard Deck, Format, Cognitive Level, Source & Search filter bar */}
+        <div className={`${card} space-y-3 p-4`}>
           <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Deck mode">
               {(
@@ -751,7 +955,13 @@ export default function ReviewPage() {
                   aria-selected={deckMode === m}
                   onClick={() => {
                     setDeckMode(m);
-                    if (m === "questions") setDeckFilter("all");
+                    if (m === "questions") {
+                      setDeckFilter("all");
+                      setFormatFilter("all");
+                      setCognitiveFilter("all");
+                      setSourceFilter("all");
+                      setTierFilter("all");
+                    }
                   }}
                   className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
                     deckMode === m
@@ -764,12 +974,31 @@ export default function ReviewPage() {
               ))}
             </div>
 
-            {deckMode !== "questions" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                className={`${inputBase} w-full min-w-0 py-1.5 text-xs sm:w-64`}
+                placeholder="Search fronts, answers, pearls, #tags…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Search review cards"
+              />
+              {hasAnyFilter && (
+                <button type="button" className="text-xs font-medium text-app-accent hover:underline" onClick={clearAllFilters}>
+                  Clear filters
+                </button>
+              )}
+            </div>
+          </div>
+
+          {deckMode !== "questions" && (
+            <>
               <div className="flex flex-wrap items-center gap-1.5" aria-label="Flashcard deck filter">
+                <span className="mr-1 text-xs font-medium text-app-muted">Deck:</span>
                 <button
                   type="button"
                   onClick={() => setDeckFilter("all")}
-                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
                     deckFilter === "all"
                       ? "border-app-accent bg-app-accent text-white"
                       : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
@@ -783,49 +1012,106 @@ export default function ReviewPage() {
                     type="button"
                     title={d.hint}
                     onClick={() => setDeckFilter(d.id)}
-                    className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
                       deckFilter === d.id
                         ? "border-app-accent bg-app-accent text-white"
                         : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
                     }`}
                   >
-                    {d.icon} {d.short} ({counts.byDeck[d.id] ?? 0})
+                    {d.icon ? `${d.icon} ` : ""}{d.short} ({counts.byDeck[d.id] ?? 0})
                   </button>
                 ))}
               </div>
-            )}
-          </div>
 
-          {deckMode !== "questions" && (
-            <div className="flex flex-wrap items-center gap-1.5" aria-label="Flashcard tier filter">
-              <span className="mr-1 text-xs font-medium text-app-muted">Tier:</span>
-              <button
-                type="button"
-                onClick={() => setTierFilter("all")}
-                className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
-                  tierFilter === "all"
-                    ? "border-app-accent bg-app-accent-soft text-app-accent"
-                    : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
-                }`}
-              >
-                All tiers
-              </button>
-              {FLASHCARD_TIERS.map((t) => (
+              <div className="flex flex-wrap items-center gap-1.5" aria-label="Cognitive level filter">
+                <span className="mr-1 text-xs font-medium text-app-muted">Level:</span>
                 <button
-                  key={t.id}
                   type="button"
-                  title={t.hint}
-                  onClick={() => setTierFilter(t.id)}
+                  onClick={() => setCognitiveFilter("all")}
                   className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
-                    tierFilter === t.id
+                    cognitiveFilter === "all"
                       ? "border-app-accent bg-app-accent-soft text-app-accent"
                       : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
                   }`}
                 >
-                  {t.short} ({counts.byTier[t.id] ?? 0})
+                  All levels
                 </button>
-              ))}
-            </div>
+                {COGNITIVE_LEVELS.map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setCognitiveFilter(lvl)}
+                    className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                      cognitiveFilter === lvl
+                        ? "border-app-accent bg-app-accent-soft text-app-accent"
+                        : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                    }`}
+                  >
+                    {COGNITIVE_LEVEL_META[lvl].label} ({counts.byCognitive[lvl] ?? 0})
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                <div className="flex flex-wrap items-center gap-1" aria-label="Card format filter">
+                  <span className="mr-1 font-medium text-app-muted">Format:</span>
+                  {(
+                    [
+                      ["all", "All"],
+                      ["cloze", `Cloze (${counts.byFormat.cloze})`],
+                      ["qa", `Q&A (${counts.byFormat.qa})`],
+                    ] as const
+                  ).map(([fmt, label]) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => setFormatFilter(fmt)}
+                      className={`rounded-full border px-2.5 py-0.5 font-medium transition-colors ${
+                        formatFilter === fmt
+                          ? "border-app-accent bg-app-accent-soft text-app-accent"
+                          : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-1.5 text-app-muted">
+                  <span className="font-medium">Source:</span>
+                  <select
+                    aria-label="Filter by source type"
+                    className={`${inputBase} w-auto py-1 text-xs`}
+                    value={sourceFilter}
+                    onChange={(e) => setSourceFilter(e.target.value as FlashcardSourceType | "all")}
+                  >
+                    <option value="all">All sources</option>
+                    {SOURCE_TYPES.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label} ({counts.bySource[s.id] ?? 0})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-1.5 text-app-muted">
+                  <span className="font-medium">Tier:</span>
+                  <select
+                    aria-label="Filter by legacy tier"
+                    className={`${inputBase} w-auto py-1 text-xs`}
+                    value={tierFilter}
+                    onChange={(e) => setTierFilter(e.target.value as FlashcardTier | "all")}
+                  >
+                    <option value="all">All tiers</option>
+                    {FLASHCARD_TIERS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.short} ({counts.byTier[t.id] ?? 0})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </>
           )}
         </div>
 
@@ -847,20 +1133,46 @@ export default function ReviewPage() {
         {(missesWithoutCards.length > 0 || batchMsg || batchErr) && (
           <section className={`${card} border-app-accent/30 bg-app-accent-soft/20 p-5`}>
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold">Extract key-fact flashcards from missed questions</h2>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-base font-semibold">Extract medical flashcards from missed questions</h2>
                 <p className="mt-1 text-sm text-app-muted">
                   {missesWithoutCards.length > 0
-                    ? `${missesWithoutCards.length} missed question${missesWithoutCards.length === 1 ? " does" : "s do"} not have standalone key-fact flashcards yet. Distill them into Big Picture, Key Fact, Vs Mimic, and Fine Detail cards to consolidate on your own schedule.`
-                    : "All missed questions currently have key-fact flashcards linked."}
+                    ? `${missesWithoutCards.length} missed question${missesWithoutCards.length === 1 ? " does" : "s do"} not have medical flashcards yet. Distill each into 1–3 single-decision Cloze or Q&A cards (<30w front, 1–8w back) with Mechanism Pearls, Look-Alike Contrast against your missed option, and automatic deduplication.`
+                    : "All missed questions currently have medical flashcards linked."}
                 </p>
               </div>
               {missesWithoutCards.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-surface text-xs"
+                    role="group"
+                    aria-label="Exam focus for batch extraction"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setExamFocus("preclinical")}
+                      className={`px-2.5 py-2 font-medium transition ${
+                        examFocus === "preclinical" ? "bg-app-accent text-white" : "text-app-muted hover:text-app-text"
+                      }`}
+                      title="Emphasize pathophysiology, biochemistry, microbiology, histopathology, and drug mechanisms"
+                    >
+                      Preclinical
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExamFocus("clinical")}
+                      className={`border-l border-app-border px-2.5 py-2 font-medium transition ${
+                        examFocus === "clinical" ? "bg-app-accent text-white" : "text-app-muted hover:text-app-text"
+                      }`}
+                      title="Emphasize initial vs gold-standard investigations, first-line management, red flags, and stabilization"
+                    >
+                      Clinical
+                    </button>
+                  </div>
                   <button className={btn.primary} onClick={() => void batchExtractAi()} disabled={!!batchState}>
                     {batchState
                       ? `Extracting ${batchState.done}/${batchState.total}…`
-                      : `Generate tiered flashcards (AI${missesWithoutCards.length > 10 ? " · next 10" : ""})`}
+                      : `Generate medical flashcards (AI${missesWithoutCards.length > 10 ? " · next 10" : ""})`}
                   </button>
                   <button className={btn.secondary} onClick={() => void batchExtractQuick()} disabled={!!batchState}>
                     Quick-extract ($0 offline)
@@ -882,9 +1194,8 @@ export default function ReviewPage() {
           <h2 className="mb-1 text-base font-semibold">Export to Anki</h2>
           <p className="mb-3 text-sm text-app-muted">
             Downloads a tab-separated file Anki imports directly (File → Import) into{" "}
-            <code>{exportScope === "flashcards" ? "Step 1 QBank::Key Facts" : "Step 1 QBank::Mistakes"}</code> with deck tags (
-            <code>deck::clinical_pearls</code>, <code>deck::my_insights</code>, <code>deck::ward_dominoes</code>, <code>deck::qbank</code>), tier tags, memory hooks, and source page
-            citations.
+            <code>{exportScope === "flashcards" ? "Step 1 QBank::Key Facts" : "Step 1 QBank::Mistakes"}</code> with Cloze &amp; Q&amp;A formatting, Mechanism Pearls, Look-Alike Contrast, deck/level/source tags (
+            <code>deck::...</code>, <code>level::...</code>, <code>source::...</code>, <code>type::cloze</code>), and source page citations.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <select
@@ -905,11 +1216,26 @@ export default function ReviewPage() {
               Only cards not exported before
             </label>
           </div>
-          {(tierFilter !== "all" || deckFilter !== "all") && exportScope !== "questions" && (
+          {hasAnyFilter && exportScope !== "questions" && (
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-app-muted">
               {deckFilter !== "all" && (
                 <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
                   Deck: {FLASHCARD_DECKS.find((d) => d.id === deckFilter)?.label}
+                </span>
+              )}
+              {formatFilter !== "all" && (
+                <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
+                  Format: {formatFilter === "cloze" ? "Cloze" : "Q&A"}
+                </span>
+              )}
+              {cognitiveFilter !== "all" && (
+                <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
+                  Level: {COGNITIVE_LEVEL_META[cognitiveFilter].label}
+                </span>
+              )}
+              {sourceFilter !== "all" && (
+                <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
+                  Source: {SOURCE_TYPES.find((s) => s.id === sourceFilter)?.label}
                 </span>
               )}
               {tierFilter !== "all" && (
@@ -917,13 +1243,15 @@ export default function ReviewPage() {
                   Tier: {tierMetaFor(tierFilter).label}
                 </span>
               )}
+              {searchQuery.trim() && (
+                <span className="rounded bg-app-accent-soft px-2 py-0.5 font-medium text-app-accent">
+                  Query: “{searchQuery.trim()}”
+                </span>
+              )}
               <button
                 type="button"
                 className="font-medium text-app-accent hover:underline"
-                onClick={() => {
-                  setDeckFilter("all");
-                  setTierFilter("all");
-                }}
+                onClick={clearAllFilters}
               >
                 Clear filters
               </button>
@@ -934,14 +1262,19 @@ export default function ReviewPage() {
         <section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-app-border px-5 py-3">
             <h2 className="text-base font-semibold">Cards ({sorted.length})</h2>
-            <Link href="/notes/" prefetch={false} className="text-xs font-medium text-app-accent hover:underline">
-              Browse &amp; edit flashcards in Notes →
-            </Link>
+            <div className="flex items-center gap-3 text-xs">
+              <button type="button" className="font-medium text-app-accent hover:underline" onClick={() => setMakerTarget({ blank: true })}>
+                + New flashcard
+              </button>
+              <Link href="/notes/" prefetch={false} className="font-medium text-app-muted hover:text-app-accent hover:underline">
+                Open Notes &amp; Cards →
+              </Link>
+            </div>
           </div>
           {loaded && !sorted.length ? (
             <p className="px-5 py-8 text-center text-sm text-app-muted">
               {cards.length ? (
-                "No cards match the current deck / tier filter."
+                "No cards match the current filters."
               ) : (
                 <>
                   No mistakes yet. Missed questions appear here automatically — try the{" "}
@@ -957,7 +1290,7 @@ export default function ReviewPage() {
               <table className="w-full text-sm">
                 <thead className="bg-app-bg text-left text-xs text-app-muted">
                   <tr>
-                    <th className="px-5 py-2">Topic</th>
+                    <th className="px-5 py-2">Card / Topic</th>
                     <th className="px-3 py-2">State</th>
                     <th className="px-3 py-2">Due</th>
                     <th className="px-3 py-2">Stability</th>
@@ -973,20 +1306,43 @@ export default function ReviewPage() {
                     const qCardCount = q ? fcCountByQ.get(q.id) ?? 0 : 0;
                     const tierMeta = f ? tierMetaFor(f.tier) : undefined;
                     const deckMeta = f ? deckMetaFor(f) : undefined;
+                    const isCloze = f ? cardFormatOf(f) === "cloze" : false;
+                    const cogMeta = f?.cognitiveLevel ? COGNITIVE_LEVEL_META[f.cognitiveLevel] : undefined;
+                    const srcType = f ? sourceTypeOf(f) : undefined;
+                    const hasLeak = f ? detectContextLeaks(f.front).length > 0 : false;
+                    const displayFront = f ? (isCloze ? maskClozeFront(f.front) : f.front) : q?.sourceFact.title ?? c.questionId;
                     const ref = f?.sourceRef ?? q?.sourceFact.ref;
                     const dueIn = c.due - Date.now();
                     return (
                       <tr key={c.id} className={c.suspended ? "opacity-50" : ""}>
-                        <td className="max-w-[20rem] px-4 py-2">
+                        <td className="max-w-[26rem] px-4 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {f && deckMeta && (
-                              <span className="rounded bg-app-bg px-1.5 py-0.5 text-[10px] font-semibold text-app-text">
-                                {deckMeta.icon} {deckMeta.short}
+                            {f && (
+                              <span className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-semibold text-app-text">
+                                {isCloze ? "Cloze" : "Q&A"}
                               </span>
                             )}
-                            {f && tierMeta && (
+                            {f && deckMeta && (
+                              <span className="rounded bg-app-bg px-1.5 py-0.5 text-[10px] font-semibold text-app-text">
+                                {deckMeta.short}
+                              </span>
+                            )}
+                            {f && (cogMeta || tierMeta) && (
                               <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-app-accent">
-                                {tierMeta.short}
+                                {cogMeta ? cogMeta.short : tierMeta?.short}
+                              </span>
+                            )}
+                            {f && srcType && (
+                              <span className="rounded bg-app-bg px-1.5 py-0.5 text-[10px] font-medium uppercase text-app-muted">
+                                {srcType}
+                              </span>
+                            )}
+                            {hasLeak && (
+                              <span
+                                className="rounded bg-app-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-app-amber"
+                                title="Front contains context-dependent phrasing — click Edit to make it standalone"
+                              >
+                                Context leak
                               </span>
                             )}
                             {q && qCardCount > 0 && (
@@ -994,9 +1350,32 @@ export default function ReviewPage() {
                                 {qCardCount} card{qCardCount === 1 ? "" : "s"}
                               </span>
                             )}
-                            <span className="max-w-[17rem] truncate font-medium">{f ? f.front : q?.sourceFact.title ?? c.questionId}</span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="max-w-[22rem] truncate font-medium" title={displayFront}>
+                              {displayFront}
+                            </span>
                             {ref && <SourceAnchorLink sourceRef={ref} titleHint={f?.topic ?? q?.sourceFact.title} compact />}
                           </div>
+                          {f && (f.mechanismPearl || f.distractorContrast || (f.tags && f.tags.length > 0)) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-app-muted">
+                              {f.mechanismPearl && (
+                                <span className="rounded bg-app-bg px-1.5 py-0.5 text-app-text" title={f.mechanismPearl}>
+                                  Pearl
+                                </span>
+                              )}
+                              {f.distractorContrast && (
+                                <span className="rounded bg-app-amber-soft/70 px-1.5 py-0.5 text-app-amber" title={f.distractorContrast}>
+                                  Contrast
+                                </span>
+                              )}
+                              {(f.tags ?? []).slice(0, 3).map((t) => (
+                                <span key={t} className="rounded-full border border-app-border px-1.5 py-0.5">
+                                  {t}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="px-2.5 py-2">{c.state}</td>
                         <td className="px-2.5 py-2 tabular-nums">
@@ -1009,6 +1388,11 @@ export default function ReviewPage() {
                           {q && (
                             <button className={`${btn.ghost} px-2 py-1 text-xs`} onClick={() => setMakerTarget({ q, missedChoiceId: c.missedWith })}>
                               + Flashcards
+                            </button>
+                          )}
+                          {f && (
+                            <button className={`${btn.ghost} px-2 py-1 text-xs`} onClick={() => setEditingCard(f)}>
+                              Edit
                             </button>
                           )}
                           <button className={`${btn.ghost} px-2 py-1 text-xs`} onClick={() => void toggleSuspend(c)}>
@@ -1028,6 +1412,192 @@ export default function ReviewPage() {
         </section>
       </div>
       {makerModal}
+      {editModal}
     </>
+  );
+}
+
+function EditFlashcardModal({
+  card: fc,
+  onClose,
+  onSaved,
+}: {
+  card: Flashcard | null;
+  onClose: () => void;
+  onSaved: (updated: Flashcard) => void;
+}) {
+  const [cardType, setCardType] = useState<FlashcardType>("qa");
+  const [front, setFront] = useState("");
+  const [back, setBack] = useState("");
+  const [pearl, setPearl] = useState("");
+  const [contrast, setContrast] = useState("");
+  const [cognitiveLevel, setCognitiveLevel] = useState<FlashcardCognitiveLevel>("diagnosis");
+  const [deck, setDeck] = useState<FlashcardDeck>("qbank");
+  const [tagsText, setTagsText] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!fc) return;
+    setCardType(cardFormatOf(fc));
+    setFront(fc.front);
+    setBack(fc.back);
+    setPearl(fc.mechanismPearl ?? fc.context ?? "");
+    setContrast(fc.distractorContrast ?? "");
+    setCognitiveLevel(fc.cognitiveLevel ?? "diagnosis");
+    setDeck(deckOfFlashcard(fc));
+    setTagsText((fc.tags ?? []).join(", "));
+  }, [fc]);
+
+  const isCloze = cardType === "cloze" || hasClozeSyntax(front);
+  const fWords = wordCount(front);
+  const bWords = wordCount(back);
+  const leaks = detectContextLeaks(front);
+  const canSave = !!fc && !!front.trim() && (isCloze ? hasClozeSyntax(front) : !!back.trim());
+
+  const save = async () => {
+    if (!fc || !canSave) return;
+    setSaving(true);
+    try {
+      const cleanTags = tagsText
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const updated = await updateFlashcard(fc, {
+        cardType: isCloze ? "cloze" : "qa",
+        front: front.trim(),
+        back: isCloze ? back.trim() : back.trim(),
+        mechanismPearl: pearl.trim() || undefined,
+        context: pearl.trim() || undefined,
+        distractorContrast: contrast.trim() || undefined,
+        cognitiveLevel,
+        tier: cognitiveLevelToTier(cognitiveLevel),
+        deck,
+        tags: cleanTags.length ? Array.from(new Set(cleanTags)) : undefined,
+      });
+      onSaved(updated);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal open={!!fc} onClose={onClose} title="Edit medical flashcard" width="max-w-2xl">
+      {fc && (
+        <div className="space-y-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              className={`${inputBase} w-auto py-1 text-xs font-medium`}
+              value={isCloze ? "cloze" : "qa"}
+              aria-label="Card format"
+              onChange={(e) => {
+                const next = e.target.value as FlashcardType;
+                setCardType(next);
+                if (next === "cloze") setBack("");
+              }}
+            >
+              <option value="qa">Q&amp;A</option>
+              <option value="cloze">Cloze ({"{{c1::...}}"})</option>
+            </select>
+            <select
+              className={`${inputBase} w-auto py-1 text-xs font-medium`}
+              value={cognitiveLevel}
+              aria-label="Cognitive level"
+              onChange={(e) => setCognitiveLevel(e.target.value as FlashcardCognitiveLevel)}
+            >
+              {COGNITIVE_LEVELS.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {COGNITIVE_LEVEL_META[lvl].label}
+                </option>
+              ))}
+            </select>
+            <select
+              className={`${inputBase} w-auto py-1 text-xs font-medium`}
+              value={deck}
+              aria-label="Flashcard deck"
+              onChange={(e) => setDeck(e.target.value as FlashcardDeck)}
+            >
+              {FLASHCARD_DECKS.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+            <span className="flex-1" />
+            <span className={`text-[11px] tabular-nums ${fWords > 30 ? "font-semibold text-app-amber" : "text-app-muted"}`}>
+              Front: {fWords}/30w
+            </span>
+          </div>
+
+          {leaks.length > 0 && (
+            <p className="rounded-md bg-app-amber-soft px-2.5 py-1.5 text-xs font-medium text-app-amber">
+              Context leak detected ({leaks.join(", ")}) — rewrite front so it stands alone weeks later.
+            </p>
+          )}
+
+          <div className={isCloze ? "space-y-2" : "grid gap-3 sm:grid-cols-[1.5fr_1fr]"}>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-app-muted">
+                {isCloze ? "Cloze sentence (use {{c1::answer}})" : "Front (decisive clinical prompt, <30 words)"}
+              </span>
+              <textarea className={`${input} min-h-20 text-xs`} value={front} onChange={(e) => setFront(e.target.value)} />
+              {isCloze && hasClozeSyntax(front) && (
+                <div className="mt-1 rounded bg-app-bg px-2 py-1 text-[11px] text-app-muted">
+                  Preview: <span className="text-app-text">{maskClozeFront(front)}</span>
+                </div>
+              )}
+            </label>
+            {!isCloze && (
+              <label className="block">
+                <span className="mb-1 flex items-center justify-between text-xs font-medium text-app-muted">
+                  <span>Back (1–8 words)</span>
+                  <span className={bWords > 8 ? "font-semibold text-app-amber" : ""}>{bWords}/8w</span>
+                </span>
+                <textarea className={`${input} min-h-20 text-xs font-medium`} value={back} onChange={(e) => setBack(e.target.value)} />
+              </label>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-app-muted">Mechanism pearl (1–2 sentences)</span>
+              <textarea
+                className={`${input} min-h-16 text-xs`}
+                value={pearl}
+                placeholder="Pathophysiology, rationale, or memory hook…"
+                onChange={(e) => setPearl(e.target.value)}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-app-muted">Look-alike contrast (vs closest mimic)</span>
+              <textarea
+                className={`${input} min-h-16 text-xs`}
+                value={contrast}
+                placeholder="Separates this answer from its closest clinical mimic…"
+                onChange={(e) => setContrast(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-app-muted">Tags (comma-separated)</span>
+            <input
+              className={`${input} py-1.5 text-xs`}
+              value={tagsText}
+              placeholder="e.g. Cardiology, Pharmacology"
+              onChange={(e) => setTagsText(e.target.value)}
+            />
+          </label>
+
+          <div className="flex justify-end gap-2 border-t border-app-border pt-3">
+            <button type="button" className={btn.secondary} onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className={btn.primary} disabled={!canSave || saving} onClick={() => void save()}>
+              {saving ? "Saving…" : "Save changes"}
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }

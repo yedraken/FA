@@ -81,43 +81,44 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
   const selPxH = normBox && natH ? Math.round((normBox.y2 - normBox.y1) * natH) : 0;
 
   return (
-    <div className="select-none">
-      <div
-        ref={ref}
-        className="relative inline-block max-w-full cursor-crosshair touch-none overflow-hidden rounded-lg border border-app-border bg-white shadow-sm"
-        onPointerDown={(e: PtrEvent) => {
-          if (!ready()) return;
-          e.preventDefault();
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            /* capture isn't essential */
-          }
-          const p = pos(e);
-          start.current = p;
-          update([p.x, p.y, p.x, p.y]);
-        }}
-        onPointerMove={(e: PtrEvent) => {
-          if (!start.current) return;
-          const p = pos(e);
-          update([start.current.x, start.current.y, p.x, p.y]);
-        }}
-        onPointerUp={finish}
-        onPointerCancel={finish}
-        onLostPointerCapture={() => {
-          if (start.current) finish();
-        }}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          ref={imgRef}
-          src={src}
-          alt="Source page"
-          className="block max-h-[72vh] max-w-full"
-          draggable={false}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-        />
+    <div className="w-full min-w-0 select-none">
+      <div className="flex w-full justify-center overflow-hidden">
+        <div
+          ref={ref}
+          className="relative inline-block max-w-full cursor-crosshair touch-none overflow-hidden rounded-lg border border-app-border bg-white shadow-sm"
+          onPointerDown={(e: PtrEvent) => {
+            if (!ready()) return;
+            e.preventDefault();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              /* capture isn't essential */
+            }
+            const p = pos(e);
+            start.current = p;
+            update([p.x, p.y, p.x, p.y]);
+          }}
+          onPointerMove={(e: PtrEvent) => {
+            if (!start.current) return;
+            const p = pos(e);
+            update([start.current.x, start.current.y, p.x, p.y]);
+          }}
+          onPointerUp={finish}
+          onPointerCancel={finish}
+          onLostPointerCapture={() => {
+            if (start.current) finish();
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            ref={imgRef}
+            src={src}
+            alt="Source page"
+            className="block h-auto max-h-[72vh] w-auto max-w-full object-contain"
+            draggable={false}
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+          />
 
         {/* Strictly bounded PDF-only dimming overlay: never bleeds outside the PDF canvas */}
         {!normBox && ready() && (
@@ -180,6 +181,7 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
             </div>
           </>
         )}
+        </div>
       </div>
       <p className="mt-1.5 text-xs text-app-muted">
         {ready() ? "Drag across the PDF page to select a figure or pathway diagram. Draw again to adjust." : "Loading page image…"}

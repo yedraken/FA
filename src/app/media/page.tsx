@@ -745,7 +745,7 @@ export default function MediaStudioPage() {
 
       {/* Tab 2a: Find figures in a PDF automatically */}
       {tab === "crop" && docs.length > 0 && (
-        <section className={`${card} space-y-4 p-5`}>
+        <section className={`${card} space-y-4 overflow-hidden p-5`}>
           <div>
             <h2 className="text-base font-semibold">Find figures, pathways &amp; cartoon diagrams automatically</h2>
             <p className="mt-0.5 text-xs text-app-muted">
@@ -756,7 +756,7 @@ export default function MediaStudioPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <select className={`${inputBase} min-w-52`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); setCands([]); }} aria-label="PDF">
+            <select className={`${inputBase} min-w-0 max-w-full flex-1 basis-52 sm:max-w-md`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); setCands([]); }} aria-label="PDF">
               {docs.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name} ({d.pageCount} pages)
@@ -907,16 +907,16 @@ export default function MediaStudioPage() {
 
       {/* Tab 2: Crop from PDF */}
       {tab === "crop" && (
-        <section className={`${card} p-5`}>
+        <section className={`${card} overflow-hidden p-5`}>
           {!docs.length ? (
             <div className="py-8 text-center text-sm text-app-muted">
               No PDFs in your library yet. <Link href="/pdf/" prefetch={false} className="font-semibold text-app-accent underline">Add a PDF</Link> (First Aid, a question bank export, lecture slides…) first, then come back to pull its figures into your Reservoir.
             </div>
           ) : (
-            <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
-              <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(300px,1fr)]">
+              <div className="min-w-0 space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <select className={`${inputBase} min-w-52 flex-1`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); }}>
+                  <select className={`${inputBase} min-w-0 max-w-full flex-1 basis-52`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); }}>
                     {docs.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.name} ({d.pageCount} pages)
@@ -949,7 +949,7 @@ export default function MediaStudioPage() {
                     <span className="text-xs text-app-muted">Printed p. {printedPage(pageNum, selectedDoc.pageOffset)}</span>
                   ) : null}
                 </div>
-                <div className="rounded-xl border border-app-border bg-white p-2">
+                <div className="overflow-hidden rounded-xl border border-app-border bg-white p-2">
                   {renderingPage ? (
                     <div className="grid h-96 place-items-center text-sm text-app-muted">Rendering PDF page…</div>
                   ) : !pageDataUrl ? (
@@ -962,8 +962,8 @@ export default function MediaStudioPage() {
                 </div>
               </div>
 
-              <div className="space-y-3 text-sm">
-                <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 space-y-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-base font-semibold">Crop details</h2>
                   {hasKey() && (
                     <button type="button" className={btn.secondary} disabled={!cropBox || cropBusy} onClick={() => void autoTagCrop()}>
@@ -982,7 +982,7 @@ export default function MediaStudioPage() {
                   <span className="mb-1 block font-medium">Blinded exhibit caption</span>
                   <input className={input} value={cropCaption} onChange={(e) => setCropCaption(e.target.value)} placeholder="e.g. Electron micrograph of glomerulus" />
                 </label>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 [&>*]:min-w-0">
                   <label>
                     <span className="mb-1 block font-medium">Type</span>
                     <select

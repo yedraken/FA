@@ -18,6 +18,7 @@ import {
   revealClozeAnswer,
   validateMedicalCardDraft,
 } from "../src/lib/flashcards/medicalPipeline";
+import { buildAnkiTsv } from "../src/lib/export/anki";
 import { quickDraftQuestionFlashcards } from "../src/lib/notes";
 import { BACKUP_APP_ID, BACKUP_VERSION, mergeStudySnapshots, type StudySnapshot } from "../src/lib/sync/backup";
 import { clusterVectorGraphicBoxes } from "../src/lib/pdf/pdfProcessor";
@@ -361,5 +362,45 @@ describe("Crop Editor Bounded Mask, Expanded Sidebar Layout & Reference SVG Guar
     const ai = fs.readFileSync(path.join(root, "src/lib/media/customSvgAi.ts"), "utf8");
     assert.match(creator, /Reference PDF diagram:/);
     assert.match(ai, /referenceImage/);
+  });
+
+  it("prevents Media PDF Crop grid from overflowing Crop details outside its card", () => {
+    const mediaPage = fs.readFileSync(path.join(root, "src/app/media/page.tsx"), "utf8");
+    const crop = fs.readFileSync(path.join(root, "src/components/import/CropEditor.tsx"), "utf8");
+    assert.match(mediaPage, /lg:grid-cols-\[minmax\(0,1\.35fr\)_minmax\(300px,1fr\)\]/);
+    assert.doesNotMatch(mediaPage, /lg:grid-cols-\[1\.35fr_1fr\]/);
+    assert.match(crop, /w-full min-w-0 select-none/);
+  });
+
+  it("exposes advanced medical flashcard filters, exam focus, editing, and Anki export in Review", () => {
+    const reviewPage = fs.readFileSync(path.join(root, "src/app/review/page.tsx"), "utf8");
+    assert.match(reviewPage, /aria-label="Cognitive level filter"/);
+    assert.match(reviewPage, /aria-label="Card format filter"/);
+    assert.match(reviewPage, /aria-label="Filter by source type"/);
+    assert.match(reviewPage, /aria-label="Exam focus for batch extraction"/);
+    assert.match(reviewPage, /EditFlashcardModal/);
+    assert.match(reviewPage, /Extract medical flashcards from missed questions/);
+
+    const clozeCard: Flashcard = {
+      id: "fc_ank_1",
+      front: "PFK-1 is allosterically activated by {{c1::fructose-2,6-bisphosphate}} in the fed state.",
+      back: "",
+      cardType: "cloze",
+      mechanismPearl: "Insulin increases PFK-2 activity, raising F-2,6-BP and driving glycolysis.",
+      distractorContrast: "Unlike F-2,6-BP (activates PFK-1), ATP and citrate allosterically inhibit PFK-1.",
+      cognitiveLevel: "mechanism",
+      sourceType: "pdf",
+      tags: ["Biochemistry", "Glycolysis"],
+      system: "Biochemistry",
+      createdAt: 1000,
+    };
+    const tsv = buildAnkiTsv([], { deck: "Step 1 QBank::Key Facts", includeDiscriminatorCards: true }, [clozeCard]);
+    assert.match(tsv, /PFK-1 is allosterically activated by \[\.\.\.\] in the fed state\./);
+    assert.match(tsv, /<b>fructose-2,6-bisphosphate<\/b>/);
+    assert.match(tsv, /<b>Mechanism Pearl:<\/b>/);
+    assert.match(tsv, /<b>Look-Alike Contrast:<\/b>/);
+    assert.match(tsv, /type::cloze/);
+    assert.match(tsv, /level::mechanism/);
+    assert.match(tsv, /source::pdf/);
   });
 });
