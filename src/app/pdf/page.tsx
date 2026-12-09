@@ -2038,30 +2038,20 @@ export default function PdfLibraryPage() {
                     </button>
                   </div>
 
-                  <div
-                    className={`relative min-h-0 flex-1 overflow-hidden ${
-                      expandedNavOpen && studyDrawer
-                        ? "grid lg:grid-cols-[320px_1fr_420px]"
-                        : expandedNavOpen
-                          ? "grid lg:grid-cols-[320px_1fr]"
-                          : studyDrawer
-                            ? "grid lg:grid-cols-[1fr_420px]"
-                            : "flex flex-col"
-                    }`}
-                  >
+                  <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
                     {/* In-Reader Chapters / Subchapters & Search Drawer */}
                     {expandedNavOpen && (
                       <>
                         <div
-                          className="fixed inset-0 top-[52px] z-10 bg-black/40 lg:hidden"
+                          className="absolute inset-0 z-10 bg-black/45 lg:hidden"
                           onClick={() => setExpandedNavOpen(false)}
                           aria-hidden="true"
                         />
                         <aside
                           aria-label="Expanded reader chapters and search"
-                          className="absolute inset-y-0 left-0 z-20 flex w-[min(320px,88vw)] flex-col border-r border-app-border bg-app-surface p-3 shadow-xl lg:static lg:z-auto lg:w-auto lg:shadow-none"
+                          className="absolute inset-y-0 left-0 z-20 flex h-full min-h-0 w-[min(320px,88vw)] shrink-0 flex-col overflow-hidden border-r border-app-border bg-app-surface p-3 shadow-xl lg:static lg:z-auto lg:w-[320px] lg:shadow-none"
                         >
-                          <div className="mb-2.5 flex items-center gap-1.5">
+                          <div className="mb-2.5 flex shrink-0 items-center gap-1.5">
                             <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg bg-app-bg p-1 text-xs font-semibold">
                               <button
                                 type="button"
@@ -2416,7 +2406,7 @@ export default function PdfLibraryPage() {
                       </>
                     )}
 
-                    <div className="min-h-0 flex-1 overflow-auto bg-neutral-100/70 p-3 dark:bg-neutral-900/60 sm:p-5">
+                    <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-neutral-100/70 p-3 dark:bg-neutral-900/60 sm:p-5">
                       {(() => {
                         const baseW =
                           expandedFitMode === "page"
@@ -2446,7 +2436,7 @@ export default function PdfLibraryPage() {
                       })()}
                     </div>
                     {studyDrawer && (
-                      <div className="min-h-0 overflow-y-auto border-t border-app-border bg-app-surface p-3 lg:border-l lg:border-t-0">
+                      <div className="min-h-0 max-h-[45vh] overflow-y-auto border-t border-app-border bg-app-surface p-3 lg:h-full lg:max-h-none lg:w-[420px] lg:shrink-0 lg:border-l lg:border-t-0">
                         <PdfStudyDrawer
                           doc={doc}
                           pdf={pdf}

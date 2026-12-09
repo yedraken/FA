@@ -217,7 +217,7 @@ export default function OriginalPages({
         ) : src ? (
           <div
             ref={imgWrapRef}
-            className={`relative select-none ${cropping ? "cursor-crosshair touch-none" : ""}`}
+            className={`relative overflow-hidden select-none ${cropping ? "cursor-crosshair touch-none" : ""}`}
             onPointerDown={(e) => {
               if (!cropping) return;
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -238,15 +238,27 @@ export default function OriginalPages({
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={src} alt={cur.label} draggable={false} className={full && !cropping ? "max-w-none" : "block w-full"} />
             {cropping && (
-              <div
-                className="pointer-events-none absolute border-2 border-sky-500 bg-sky-500/15 shadow-[0_0_0_9999px_rgba(15,23,42,0.38)]"
-                style={{
-                  left: `${box[0] * 100}%`,
-                  top: `${box[1] * 100}%`,
-                  width: `${(box[2] - box[0]) * 100}%`,
-                  height: `${(box[3] - box[1]) * 100}%`,
-                }}
-              />
+              <>
+                <div className="pointer-events-none absolute left-0 right-0 top-0 bg-slate-900/45" style={{ height: `${box[1] * 100}%` }} />
+                <div className="pointer-events-none absolute bottom-0 left-0 right-0 bg-slate-900/45" style={{ top: `${box[3] * 100}%` }} />
+                <div
+                  className="pointer-events-none absolute left-0 bg-slate-900/45"
+                  style={{ top: `${box[1] * 100}%`, height: `${(box[3] - box[1]) * 100}%`, width: `${box[0] * 100}%` }}
+                />
+                <div
+                  className="pointer-events-none absolute right-0 bg-slate-900/45"
+                  style={{ top: `${box[1] * 100}%`, height: `${(box[3] - box[1]) * 100}%`, left: `${box[2] * 100}%` }}
+                />
+                <div
+                  className="pointer-events-none absolute border-2 border-sky-500 bg-transparent"
+                  style={{
+                    left: `${box[0] * 100}%`,
+                    top: `${box[1] * 100}%`,
+                    width: `${(box[2] - box[0]) * 100}%`,
+                    height: `${(box[3] - box[1]) * 100}%`,
+                  }}
+                />
+              </>
             )}
           </div>
         ) : (

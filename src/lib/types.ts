@@ -764,10 +764,44 @@ export function deckOfFlashcard(fc: Pick<Flashcard, "deck" | "tier" | "context" 
   return "qbank";
 }
 
+export type FlashcardType = "cloze" | "qa";
+
+export type FlashcardCognitiveLevel =
+  | "diagnosis"
+  | "mechanism"
+  | "investigation"
+  | "management"
+  | "pharmacology"
+  | "differentiator";
+
+export const COGNITIVE_LEVEL_META: Record<FlashcardCognitiveLevel, { label: string; short: string }> = {
+  diagnosis: { label: "Diagnosis", short: "Dx" },
+  mechanism: { label: "Mechanism", short: "Mech" },
+  investigation: { label: "Investigation", short: "Ix" },
+  management: { label: "Management", short: "Mgmt" },
+  pharmacology: { label: "Pharmacology", short: "Pharm" },
+  differentiator: { label: "Differentiator", short: "Diff" },
+};
+
+export type FlashcardSourceType = "pdf" | "question" | "tutor" | "note" | "ward";
+export type FlashcardExamFocus = "preclinical" | "clinical";
+
 export interface Flashcard {
   id: string;
   front: string;
   back: string;
+  /** "cloze" uses {{c1::...}} inside front with empty/concise back; "qa" uses decisive front + 1-8 word back */
+  cardType?: FlashcardType;
+  /** 1-2 sentences on pathophysiology, management rationale, or Tutor Mode analogy/hook */
+  mechanismPearl?: string;
+  /** 1 sentence explicitly contrasting the answer against its closest clinical look-alike or missed choice */
+  distractorContrast?: string;
+  cognitiveLevel?: FlashcardCognitiveLevel;
+  /** Organ system and specialty tags (e.g. ["Cardiology", "Pharmacology"]) */
+  tags?: string[];
+  /** Provenance for jumping back to the exact PDF page, question stem, or tutor note */
+  sourceType?: FlashcardSourceType;
+  parentSourceId?: string;
   tier?: FlashcardTier;
   deck?: FlashcardDeck;
   context?: string;
@@ -777,6 +811,8 @@ export interface Flashcard {
   questionId?: string;
   topic?: string;
   createdAt: number;
+  /** Updated when enriched in-place across repeated questions or Tutor Mode sessions */
+  updatedAt?: number;
 }
 
 export function emptyItemState(): ItemState {

@@ -92,6 +92,8 @@ export default function MediaStudioPage() {
   // Auto-find figures in a PDF
   const [autoPages, setAutoPages] = useState("");
   const [autoLabel, setAutoLabel] = useState(true);
+  const [includeVectors, setIncludeVectors] = useState(true);
+  const [useAiLocator, setUseAiLocator] = useState(true);
   const [cands, setCands] = useState<FigureCandidate[]>([]);
   const [finding, setFinding] = useState<string | null>(null);
   const [findMsg, setFindMsg] = useState<string | null>(null);
@@ -205,11 +207,14 @@ export default function MediaStudioPage() {
     setFindMsg(null);
     setCands([]);
     try {
-      const found = await findPdfFigures(selectedDoc.id, pages, items, setFinding, ctrl.signal);
+      const found = await findPdfFigures(selectedDoc.id, pages, items, setFinding, ctrl.signal, {
+        includeVectorDiagrams: includeVectors,
+        useAiDiagramLocator: useAiLocator && canAutoLabel(),
+      });
       setCands(found);
       const fresh = found.filter((c) => c.status === "found");
       if (!found.length) {
-        setFindMsg("No embedded figures on these pages. Figures that are drawn (vector art) or part of a scanned page can't be pulled out — draw a box around them below instead.");
+        setFindMsg("No embedded images, vector pathways, or diagrams detected on these pages. You can still draw a manual box around any region below.");
         return;
       }
       if (autoLabel && canAutoLabel()) {
@@ -742,12 +747,12 @@ export default function MediaStudioPage() {
       {tab === "crop" && docs.length > 0 && (
         <section className={`${card} space-y-4 p-5`}>
           <div>
-            <h2 className="text-base font-semibold">Find figures automatically</h2>
+            <h2 className="text-base font-semibold">Find figures, pathways &amp; cartoon diagrams automatically</h2>
             <p className="mt-0.5 text-xs text-app-muted">
-              Pulls every embedded image (histology, radiology, ECGs, photos, image tables) out of the pages you choose — works on any PDF, indexed or not.
+              Extracts embedded images (histology, radiology, ECGs, photos) AND crops vector-drawn pathways, flowcharts, and cartoon diagrams directly from your PDF pages.
               {canAutoLabel()
-                ? " Your vision model labels each one; anything it isn't sure about is flagged for you to label."
-                : " Add a vision-capable AI key in Settings to label them automatically — otherwise they're saved as “Needs your label”."}
+                ? " Your vision model also catches complex cartoons/diagrams and labels each one automatically."
+                : " Add a vision-capable AI key in Settings for AI diagram detection & automatic labelling."}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -771,7 +776,13 @@ export default function MediaStudioPage() {
             <button type="button" className={btn.ghost} onClick={() => setAutoPages(`1-${selectedDoc?.pageCount ?? 1}`)}>
               Whole PDF
             </button>
-            <label className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 text-xs" title="Detect vector-drawn biochemical pathways, flowcharts, graphs & cartoon illustrations locally ($0)">
+              <input type="checkbox" checked={includeVectors} onChange={(e) => setIncludeVectors(e.target.checked)} /> Pathways &amp; vector diagrams
+            </label>
+            <label className="flex items-center gap-1.5 text-xs" title="Use your vision model on up to 12 pages to box complex cartoon diagrams or scanned figures">
+              <input type="checkbox" checked={useAiLocator && canAutoLabel()} disabled={!canAutoLabel()} onChange={(e) => setUseAiLocator(e.target.checked)} /> AI cartoon/diagram scan
+            </label>
+            <label className="flex items-center gap-1.5 text-xs">
               <input type="checkbox" checked={autoLabel && canAutoLabel()} disabled={!canAutoLabel()} onChange={(e) => setAutoLabel(e.target.checked)} /> Label with AI
             </label>
             <button type="button" className={btn.primary} disabled={!!finding} onClick={() => void runFindFigures()}>
@@ -827,6 +838,11 @@ export default function MediaStudioPage() {
                         />
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={c.dataUrl} alt={c.label.title} className="max-h-full max-w-full object-contain" />
+                        {c.sourceKind && c.sourceKind !== "raster" && (
+                          <span className="absolute bottom-1 left-1 rounded bg-app-accent/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            {c.sourceKind === "ai_diagram" ? "AI Diagram" : "Pathway / Vector"}
+                          </span>
+                        )}
                         <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[10px] text-white">p. {c.page}</span>
                       </label>
                       <div className="space-y-1.5 border-t border-app-border p-2.5 text-xs">

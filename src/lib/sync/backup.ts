@@ -362,6 +362,31 @@ function mergePdfManifestEntry(a: PdfManifestEntry, b: PdfManifestEntry): PdfMan
   };
 }
 
+function mergeFlashcard(local: Flashcard, remote: Flashcard): Flashcard {
+  const lt = local.updatedAt ?? local.createdAt;
+  const rt = remote.updatedAt ?? remote.createdAt;
+  const winner = rt > lt ? remote : local;
+  const loser = rt > lt ? local : remote;
+  const localTags = Array.isArray(local.tags) ? local.tags : [];
+  const remoteTags = Array.isArray(remote.tags) ? remote.tags : [];
+  const mergedTags = Array.from(new Set([...localTags, ...remoteTags]));
+  const pearl = winner.mechanismPearl || loser.mechanismPearl;
+  const contrast = winner.distractorContrast || loser.distractorContrast;
+  const changed =
+    winner !== local ||
+    mergedTags.length !== localTags.length ||
+    pearl !== local.mechanismPearl ||
+    contrast !== local.distractorContrast;
+  if (!changed) return local;
+  return {
+    ...winner,
+    ...(pearl ? { mechanismPearl: pearl } : {}),
+    ...(contrast ? { distractorContrast: contrast } : {}),
+    ...(mergedTags.length ? { tags: mergedTags } : {}),
+    updatedAt: Math.max(lt, rt),
+  };
+}
+
 /** Pure, non-destructive merge of two study snapshots (local + remote). */
 export function mergeStudySnapshots(
   local: StudySnapshot,
@@ -374,7 +399,7 @@ export function mergeStudySnapshots(
   const cards = mergeByKey(local.cards, remote.cards, (x) => x.id, mergeCard);
   const reviewLogs = mergeByKey(local.reviewLogs, remote.reviewLogs, (x) => x.id, (a, b) => (b.reviewedAt > a.reviewedAt ? b : a));
   const notes = mergeByKey(local.notes, remote.notes, (x) => x.id, mergeNote);
-  const flashcards = mergeByKey(local.flashcards, remote.flashcards, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));
+  const flashcards = mergeByKey(local.flashcards, remote.flashcards, (x) => x.id, mergeFlashcard);
   const pdfHighlights = mergeByKey(local.pdfHighlights ?? [], remote.pdfHighlights ?? [], (x) => x.id, (a, b) => (b.updatedAt > a.updatedAt ? b : a));
   const tutorThreads = mergeByKey(local.tutorThreads, remote.tutorThreads, (x) => x.questionId, mergeTutorThread);
   const assets = mergeByKey(local.assets, remote.assets, (x) => x.id, (a, b) => (b.createdAt > a.createdAt ? b : a));

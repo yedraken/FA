@@ -16,11 +16,13 @@ import { hasKey } from "@/lib/ai/client";
 import { makeQuestionFlashcards } from "@/lib/ai/service";
 import { deleteOne, getAll, putMany, putOne } from "@/lib/db/qbankDb";
 import { buildAnkiTsv, downloadText } from "@/lib/export/anki";
-import { addFlashcards, deleteFlashcard, quickDraftQuestionFlashcards } from "@/lib/notes";
+import { hasClozeSyntax, maskClozeFront, revealClozeAnswer } from "@/lib/flashcards/medicalPipeline";
+import { addFlashcards, allFlashcards, deleteFlashcard, quickDraftQuestionFlashcards } from "@/lib/notes";
 import { loadDeck, recordReview, syncMistakeCards, dueCards } from "@/lib/srs/deck";
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
 import { summarizeSrs } from "@/lib/stats";
 import {
+  COGNITIVE_LEVEL_META,
   FLASHCARD_DECKS,
   FLASHCARD_TIERS,
   deckOfFlashcard,
@@ -333,19 +335,27 @@ export default function ReviewPage() {
     let added = 0;
     let processed = 0;
     try {
+      let runningExisting = await allFlashcards().catch(() => []);
       for (let i = 0; i < targets.length; i++) {
         if (ac.signal.aborted) break;
         const c = targets[i];
         const q = qs.get(c.questionId);
         if (q) {
-          const drafted = await makeQuestionFlashcards(q, { missedChoiceId: c.missedWith, signal: ac.signal });
+          const drafted = await makeQuestionFlashcards(q, {
+            missedChoiceId: c.missedWith,
+            existingCards: runningExisting,
+            signal: ac.signal,
+          });
           if (drafted.length) {
-            await addFlashcards(drafted, {
+            const saved = await addFlashcards(drafted, {
               questionId: q.id,
               topic: q.sourceFact.title,
               system: q.system,
               sourceRef: q.sourceFact.ref,
+              sourceType: "question",
+              parentSourceId: q.id,
             });
+            runningExisting = [...saved, ...runningExisting];
             added += drafted.length;
           }
           processed += 1;
@@ -453,43 +463,87 @@ export default function ReviewPage() {
             </span>
           </div>
 
-          {current && fc ? (
+          {current && fc ? (() => {
+            const isCloze = fc.cardType === "cloze" || hasClozeSyntax(fc.front);
+            const clozeRevealed = isCloze ? revealClozeAnswer(fc.front) : null;
+            const cogMeta = fc.cognitiveLevel ? COGNITIVE_LEVEL_META[fc.cognitiveLevel] : undefined;
+            const pearl = fc.mechanismPearl || fc.context;
+            return (
             <div className={`${card} overflow-hidden`}>
               <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-bg px-5 py-2 text-xs text-app-muted">
                 <span className="rounded bg-app-surface px-1.5 py-0.5 font-semibold uppercase">{current.state}</span>
+                <span className="rounded bg-app-surface px-1.5 py-0.5 font-semibold text-app-text">
+                  {isCloze ? "Cloze" : "Q&A"}
+                </span>
                 {(() => {
                   const dm = deckMetaFor(fc);
                   return (
                     <span className="rounded bg-app-surface px-1.5 py-0.5 font-semibold text-app-text">
-                      {dm.icon} {dm.short}
+                      {dm.short}
                     </span>
                   );
                 })()}
-                {fcTier && <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{fcTier.label}</span>}
+                {cogMeta ? (
+                  <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{cogMeta.label}</span>
+                ) : (
+                  fcTier && <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{fcTier.label}</span>
+                )}
                 {fc.system && <span>{fc.system}</span>}
                 {fc.topic && <span>· {fc.topic}</span>}
                 {fc.topic && <ClinicalLinksButton topic={fc.topic} context={`${fc.front}\n${fc.back}`} system={fc.system} questionId={fc.questionId} className="rounded px-1.5 py-0.5 text-xs font-medium text-app-accent hover:bg-app-surface" />}
                 {studyMode === "cram" && <span className="ml-auto font-medium text-app-accent">Self-paced consolidation</span>}
               </div>
               <div className="px-6 py-8">
-                <Markdown text={fc.front} className="text-lg font-medium" />
+                <Markdown
+                  text={isCloze ? (shown ? clozeRevealed!.revealedMarkdown : maskClozeFront(fc.front)) : fc.front}
+                  className="text-lg font-medium"
+                />
                 {!shown ? (
                   <button className={`${btn.primary} mt-6`} onClick={() => setShown(true)}>
                     Show answer <span className="opacity-70">(Space)</span>
                   </button>
                 ) : (
                   <>
-                    <div className="mt-5 border-t border-app-border pt-5">
-                      <Markdown text={fc.back} />
-                    </div>
-                    {fc.context && (
-                      <div className="mt-4 rounded-lg border border-app-border bg-app-bg px-3.5 py-2.5 text-xs text-app-muted">
-                        <span className="font-semibold text-app-text">Memory hook: </span>
-                        {fc.context}
+                    {(!isCloze || fc.back.trim() || (clozeRevealed && clozeRevealed.answers.length > 0)) && (
+                      <div className="mt-5 border-t border-app-border pt-5">
+                        <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-app-muted">Answer</div>
+                        {isCloze && !fc.back.trim() ? (
+                          <div className="text-base font-semibold text-app-accent">
+                            {clozeRevealed?.answers.join(" · ")}
+                          </div>
+                        ) : (
+                          <Markdown text={fc.back} className="text-base font-semibold" />
+                        )}
                       </div>
                     )}
-                    {(fc.sourceRef || origQ?.sourceFact.ref || origQ) && (
+                    {pearl && (
+                      <div className="mt-4 rounded-lg border border-app-border bg-app-bg px-3.5 py-2.5 text-xs text-app-text">
+                        <span className="font-semibold text-app-accent">Mechanism Pearl: </span>
+                        {pearl}
+                      </div>
+                    )}
+                    {fc.distractorContrast && (
+                      <div className="mt-2.5 rounded-lg border border-app-amber/40 bg-app-amber-soft/50 px-3.5 py-2.5 text-xs text-app-text">
+                        <span className="font-semibold text-app-amber">Look-Alike Contrast: </span>
+                        {fc.distractorContrast}
+                      </div>
+                    )}
+                    {fc.tags && fc.tags.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-1">
+                        {fc.tags.map((t) => (
+                          <span key={t} className="rounded-full border border-app-border bg-app-bg px-2 py-0.5 text-[11px] text-app-muted">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {(fc.sourceRef || origQ?.sourceFact.ref || origQ || fc.sourceType) && (
                       <div className="mt-4 flex flex-wrap items-center gap-2">
+                        {fc.sourceType && (
+                          <span className="rounded border border-app-border bg-app-bg px-2 py-0.5 text-[11px] font-medium uppercase text-app-muted">
+                            Source: {fc.sourceType}
+                          </span>
+                        )}
                         <SourceAnchorLink
                           sourceRef={fc.sourceRef ?? origQ?.sourceFact.ref}
                           titleHint={fc.topic ?? origQ?.sourceFact.title}
@@ -533,7 +587,8 @@ export default function ReviewPage() {
                 )}
               </div>
             </div>
-          ) : !current || !q ? (
+            );
+          })() : !current || !q ? (
             <div className={`${card} p-10 text-center`}>
               <p className="text-lg font-semibold">
                 {studyMode === "cram" ? "Consolidation session complete" : "All caught up"}

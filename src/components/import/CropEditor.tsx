@@ -66,11 +66,25 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
     );
   }
 
+  const normBox = live
+    ? {
+        x1: Math.min(live[0], live[2]),
+        y1: Math.min(live[1], live[3]),
+        x2: Math.max(live[0], live[2]),
+        y2: Math.max(live[1], live[3]),
+      }
+    : null;
+
+  const natW = imgRef.current?.naturalWidth ?? 0;
+  const natH = imgRef.current?.naturalHeight ?? 0;
+  const selPxW = normBox && natW ? Math.round((normBox.x2 - normBox.x1) * natW) : 0;
+  const selPxH = normBox && natH ? Math.round((normBox.y2 - normBox.y1) * natH) : 0;
+
   return (
     <div className="select-none">
       <div
         ref={ref}
-        className="relative inline-block max-w-full cursor-crosshair touch-none"
+        className="relative inline-block max-w-full cursor-crosshair touch-none overflow-hidden rounded-lg border border-app-border bg-white shadow-sm"
         onPointerDown={(e: PtrEvent) => {
           if (!ready()) return;
           e.preventDefault();
@@ -99,24 +113,77 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
           ref={imgRef}
           src={src}
           alt="Source page"
-          className="block max-h-[70vh] max-w-full"
+          className="block max-h-[72vh] max-w-full"
           draggable={false}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
         />
-        {live && (
-          <div
-            className="pointer-events-none absolute border-2 border-app-accent bg-app-accent/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]"
-            style={{
-              left: `${Math.min(live[0], live[2]) * 100}%`,
-              top: `${Math.min(live[1], live[3]) * 100}%`,
-              width: `${Math.abs(live[2] - live[0]) * 100}%`,
-              height: `${Math.abs(live[3] - live[1]) * 100}%`,
-            }}
-          />
+
+        {/* Strictly bounded PDF-only dimming overlay: never bleeds outside the PDF canvas */}
+        {!normBox && ready() && (
+          <div className="pointer-events-none absolute inset-0 bg-black/15 transition-opacity" aria-hidden="true" />
+        )}
+
+        {normBox && (
+          <>
+            {/* Top mask */}
+            <div
+              className="pointer-events-none absolute left-0 right-0 top-0 bg-black/45"
+              style={{ height: `${normBox.y1 * 100}%` }}
+              aria-hidden="true"
+            />
+            {/* Bottom mask */}
+            <div
+              className="pointer-events-none absolute bottom-0 left-0 right-0 bg-black/45"
+              style={{ top: `${normBox.y2 * 100}%` }}
+              aria-hidden="true"
+            />
+            {/* Left mask */}
+            <div
+              className="pointer-events-none absolute left-0 bg-black/45"
+              style={{
+                top: `${normBox.y1 * 100}%`,
+                height: `${(normBox.y2 - normBox.y1) * 100}%`,
+                width: `${normBox.x1 * 100}%`,
+              }}
+              aria-hidden="true"
+            />
+            {/* Right mask */}
+            <div
+              className="pointer-events-none absolute right-0 bg-black/45"
+              style={{
+                top: `${normBox.y1 * 100}%`,
+                height: `${(normBox.y2 - normBox.y1) * 100}%`,
+                left: `${normBox.x2 * 100}%`,
+              }}
+              aria-hidden="true"
+            />
+            {/* Clear bright selection frame with corner guides */}
+            <div
+              className="pointer-events-none absolute border-2 border-app-accent bg-transparent shadow-sm"
+              style={{
+                left: `${normBox.x1 * 100}%`,
+                top: `${normBox.y1 * 100}%`,
+                width: `${(normBox.x2 - normBox.x1) * 100}%`,
+                height: `${(normBox.y2 - normBox.y1) * 100}%`,
+              }}
+            >
+              <span className="absolute -left-1 -top-1 h-2.5 w-2.5 rounded-sm bg-app-accent" />
+              <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-sm bg-app-accent" />
+              <span className="absolute -bottom-1 -left-1 h-2.5 w-2.5 rounded-sm bg-app-accent" />
+              <span className="absolute -bottom-1 -right-1 h-2.5 w-2.5 rounded-sm bg-app-accent" />
+              {selPxW > 20 && selPxH > 20 && (
+                <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white">
+                  {selPxW}×{selPxH}px
+                </span>
+              )}
+            </div>
+          </>
         )}
       </div>
-      <p className="mt-1 text-xs text-app-muted">{ready() ? "Drag on the image to draw the figure's box. Draw again to adjust." : "Loading page image…"}</p>
+      <p className="mt-1.5 text-xs text-app-muted">
+        {ready() ? "Drag across the PDF page to select a figure or pathway diagram. Draw again to adjust." : "Loading page image…"}
+      </p>
     </div>
   );
 }

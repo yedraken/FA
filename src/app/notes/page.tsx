@@ -9,9 +9,21 @@ import { ClinicalLinksButton } from "@/components/ward/ClinicalLinksButton";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { getAll } from "@/lib/db/qbankDb";
+import { hasClozeSyntax, revealClozeAnswer } from "@/lib/flashcards/medicalPipeline";
 import { NOTES_CHANGED_EVENT, allNotes, createNote, deleteFlashcard, deleteNote, updateFlashcard, updateNote } from "@/lib/notes";
 import { formatInterval } from "@/lib/srs/fsrs";
-import { FLASHCARD_DECKS, FLASHCARD_TIERS, deckOfFlashcard, type Flashcard, type FlashcardDeck, type FlashcardTier, type Note, type Question, type SrsCard } from "@/lib/types";
+import {
+  COGNITIVE_LEVEL_META,
+  FLASHCARD_DECKS,
+  FLASHCARD_TIERS,
+  deckOfFlashcard,
+  type Flashcard,
+  type FlashcardDeck,
+  type FlashcardTier,
+  type Note,
+  type Question,
+  type SrsCard,
+} from "@/lib/types";
 
 type Filter = "all" | "starred" | "pdf" | "user" | "tutor" | "insight" | "ward";
 const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight", ward: "Ward", pdf: "PDF note" };
@@ -285,13 +297,20 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
   const [edit, setEdit] = useState(false);
   const [front, setFront] = useState(f.front);
   const [back, setBack] = useState(f.back);
+  const [pearl, setPearl] = useState(f.mechanismPearl ?? f.context ?? "");
+  const [contrast, setContrast] = useState(f.distractorContrast ?? "");
   const [tier, setTier] = useState<FlashcardTier>(f.tier ?? "key_fact");
   const [deck, setDeck] = useState<FlashcardDeck>(deckOfFlashcard(f));
   const dueIn = c ? c.due - Date.now() : 0;
   const tierMeta = FLASHCARD_TIERS.find((t) => t.id === (f.tier ?? "key_fact"));
   const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deckOfFlashcard(f));
+  const isCloze = f.cardType === "cloze" || hasClozeSyntax(f.front);
+  const clozeRevealed = isCloze ? revealClozeAnswer(f.front) : null;
+  const cogMeta = f.cognitiveLevel ? COGNITIVE_LEVEL_META[f.cognitiveLevel] : undefined;
+  const shownPearl = f.mechanismPearl || f.context;
+
   return (
-    <div className={`${card} p-4 text-sm`}>
+    <div className={`${card} overflow-hidden p-4 text-sm`}>
       {edit ? (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
@@ -303,7 +322,7 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
             >
               {FLASHCARD_DECKS.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.icon} {d.label}
+                  {d.label}
                 </option>
               ))}
             </select>
@@ -320,13 +339,24 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
               ))}
             </select>
           </div>
-          <textarea className={`${input} min-h-16`} value={front} onChange={(e) => setFront(e.target.value)} />
-          <textarea className={`${input} min-h-16`} value={back} onChange={(e) => setBack(e.target.value)} />
+          <textarea className={`${input} min-h-16 text-xs`} value={front} onChange={(e) => setFront(e.target.value)} placeholder="Front or Cloze sentence…" />
+          <textarea className={`${input} min-h-14 text-xs`} value={back} onChange={(e) => setBack(e.target.value)} placeholder="Short answer (1–8 words; blank for Cloze)" />
+          <textarea className={`${input} min-h-14 text-xs`} value={pearl} onChange={(e) => setPearl(e.target.value)} placeholder="Mechanism pearl (1–2 sentences)…" />
+          <textarea className={`${input} min-h-14 text-xs`} value={contrast} onChange={(e) => setContrast(e.target.value)} placeholder="Look-alike contrast sentence…" />
           <div className="flex gap-2">
             <button
               className={btn.primary}
               onClick={async () => {
-                await updateFlashcard(f, { front, back, tier, deck });
+                await updateFlashcard(f, {
+                  front,
+                  back,
+                  cardType: hasClozeSyntax(front) ? "cloze" : "qa",
+                  mechanismPearl: pearl.trim() || undefined,
+                  context: pearl.trim() || undefined,
+                  distractorContrast: contrast.trim() || undefined,
+                  tier,
+                  deck,
+                });
                 setEdit(false);
               }}
             >
@@ -339,23 +369,52 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
         </div>
       ) : (
         <>
-          <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs">
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="rounded bg-app-bg px-1.5 py-0.5 font-semibold text-app-text">
+              {isCloze ? "Cloze" : "Q&A"}
+            </span>
             {deckMeta && (
               <span className="rounded bg-app-bg px-1.5 py-0.5 font-semibold text-app-text">
-                {deckMeta.icon} {deckMeta.short}
+                {deckMeta.short}
               </span>
             )}
-            <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">{tierMeta?.short ?? "Key Fact"}</span>
+            <span className="rounded bg-app-accent-soft px-1.5 py-0.5 font-semibold text-app-accent">
+              {cogMeta?.label ?? tierMeta?.short ?? "Key Fact"}
+            </span>
             {f.system && <span className="text-app-muted">{f.system}</span>}
           </div>
-          <div className="font-medium">{f.front}</div>
-          <div className="mt-1 border-t border-app-border pt-1 text-app-muted">{f.back}</div>
-          {f.context && <div className="mt-1 text-xs italic text-app-muted">{f.context}</div>}
+          {isCloze ? (
+            <Markdown text={clozeRevealed!.revealedMarkdown} className="font-medium [&_p:last-child]:mb-0" />
+          ) : (
+            <>
+              <div className="font-medium">{f.front}</div>
+              <div className="mt-1 border-t border-app-border pt-1 font-semibold text-app-accent">{f.back}</div>
+            </>
+          )}
+          {shownPearl && (
+            <div className="mt-1.5 rounded-md bg-app-bg px-2.5 py-1.5 text-xs text-app-muted">
+              <strong className="text-app-text">Pearl:</strong> {shownPearl}
+            </div>
+          )}
+          {f.distractorContrast && (
+            <div className="mt-1 rounded-md bg-app-amber-soft/50 px-2.5 py-1.5 text-xs text-app-text">
+              <strong className="text-app-amber">Contrast:</strong> {f.distractorContrast}
+            </div>
+          )}
+          {f.tags && f.tags.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {f.tags.map((t) => (
+                <span key={t} className="rounded-full border border-app-border bg-app-bg px-2 py-0.5 text-[10px] text-app-muted">
+                  {t}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="mt-2">
             <GuidelineCheckBadge
-              text={`Q: ${f.front}\nA: ${f.back}`}
+              text={`Q: ${f.front}\nA: ${f.back || clozeRevealed?.answers.join(", ") || ""}`}
               topic={f.topic}
-              context={f.context}
+              context={shownPearl}
               compact
               onApplyCorrection={async (corrected) => {
                 await updateFlashcard(f, { back: corrected });
@@ -367,6 +426,7 @@ function FlashcardRow({ f, card: c }: { f: Flashcard; card?: SrsCard }) {
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-app-muted">
         {c && <span>{c.state} · {dueIn <= 0 ? "due now" : `due in ${formatInterval(dueIn)}`}</span>}
+        {f.sourceType && <span className="uppercase opacity-80">· {f.sourceType}</span>}
         {f.topic && <span className="truncate">· {f.topic}</span>}
         <SourceAnchorLink sourceRef={f.sourceRef} titleHint={f.topic} compact />
         <span className="flex-1" />

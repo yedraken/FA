@@ -364,6 +364,10 @@ export interface ExtractedPdfImage {
   /** Vertical position on the page as fractions from the top (0 = top edge, 1 = bottom), when known */
   yTop?: number;
   yBottom?: number;
+  /** Normalized [x1, y1, x2, y2] page bounding box (0..1 top-left origin) when known */
+  bbox?: [number, number, number, number];
+  /** How this figure was pulled from the PDF (embedded raster vs vector pathway/cartoon vs AI box crop) */
+  sourceKind?: "raster" | "vector_diagram" | "ai_diagram";
 }
 
 type Mat = [number, number, number, number, number, number];
@@ -634,6 +638,306 @@ export async function extractPdfPageImages(
     }
   } finally {
     page.cleanup();
+  }
+  return out;
+}
+
+export interface NormGraphicBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  ops?: number;
+}
+
+function boxOverlapRatio(a: [number, number, number, number], b: [number, number, number, number]): number {
+  const ix1 = Math.max(a[0], b[0]);
+  const iy1 = Math.max(a[1], b[1]);
+  const ix2 = Math.min(a[2], b[2]);
+  const iy2 = Math.min(a[3], b[3]);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(1e-6, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1e-6, (b[2] - b[0]) * (b[3] - b[1]));
+  return Math.max(inter / Math.min(areaA, areaB), inter / (areaA + areaB - inter));
+}
+
+/**
+ * Pure clustering algorithm that groups nearby PDF vector drawing primitives (arrows, ovals,
+ * cartoon paths, callout boxes, small sub-icons) into cohesive pathway / diagram regions [x1, y1, x2, y2].
+ * Filters out full-page background rectangles, thin divider lines, and regions already captured as raster images.
+ */
+export function clusterVectorGraphicBoxes(
+  rawBoxes: readonly NormGraphicBox[],
+  opts?: {
+    existingBoxes?: readonly [number, number, number, number][];
+    padX?: number;
+    padY?: number;
+    minWidth?: number;
+    minHeight?: number;
+    maxClusters?: number;
+  },
+): [number, number, number, number][] {
+  const padX = opts?.padX ?? 0.04;
+  const padY = opts?.padY ?? 0.035;
+  const minW = opts?.minWidth ?? 0.14;
+  const minH = opts?.minHeight ?? 0.09;
+  const maxClusters = opts?.maxClusters ?? 6;
+  const existing = opts?.existingBoxes ?? [];
+
+  // 1. Clean & discard full-page backgrounds, page borders, and thin horizontal/vertical rules
+  const filtered: { x1: number; y1: number; x2: number; y2: number; ops: number }[] = [];
+  for (const b of rawBoxes) {
+    const x1 = Math.max(0, Math.min(1, Math.min(b.x1, b.x2)));
+    const y1 = Math.max(0, Math.min(1, Math.min(b.y1, b.y2)));
+    const x2 = Math.max(0, Math.min(1, Math.max(b.x1, b.x2)));
+    const y2 = Math.max(0, Math.min(1, Math.max(b.y1, b.y2)));
+    const w = x2 - x1;
+    const h = y2 - y1;
+    // Ignore full-page background fills or margins
+    if (w > 0.88 && h > 0.82) continue;
+    // Ignore thin horizontal divider rules (e.g. header/footer separator lines)
+    if (h < 0.006 && w > 0.35) continue;
+    // Ignore thin vertical column dividers
+    if (w < 0.006 && h > 0.45) continue;
+    // Ignore degenerate specks
+    if (w < 0.002 && h < 0.002) continue;
+    filtered.push({ x1, y1, x2, y2, ops: Math.max(1, b.ops ?? 1) });
+  }
+  if (!filtered.length) return [];
+
+  // 2. Agglomerative overlap/proximity clustering until fixed point
+  const clusters = filtered.map((b) => ({ ...b }));
+  let mergedAny = true;
+  let guard = 0;
+  while (mergedAny && guard < 12) {
+    mergedAny = false;
+    guard++;
+    for (let i = 0; i < clusters.length; i++) {
+      const a = clusters[i];
+      if (!a) continue;
+      for (let j = i + 1; j < clusters.length; j++) {
+        const b = clusters[j];
+        if (!b) continue;
+        const nearX = a.x1 - padX <= b.x2 && b.x1 - padX <= a.x2;
+        const nearY = a.y1 - padY <= b.y2 && b.y1 - padY <= a.y2;
+        if (nearX && nearY) {
+          a.x1 = Math.min(a.x1, b.x1);
+          a.y1 = Math.min(a.y1, b.y1);
+          a.x2 = Math.max(a.x2, b.x2);
+          a.y2 = Math.max(a.y2, b.y2);
+          a.ops += b.ops;
+          clusters.splice(j, 1);
+          j--;
+          mergedAny = true;
+        }
+      }
+    }
+  }
+
+  // 3. Keep diagram-sized multi-op clusters, add slight label margin, and deduplicate against raster images
+  const out: [number, number, number, number][] = [];
+  for (const c of clusters) {
+    const w = c.x2 - c.x1;
+    const h = c.y2 - c.y1;
+    const area = w * h;
+    if (w < minW || h < minH) continue;
+    if (area > 0.86) continue;
+    // Require either rich vector complexity (>= 5 ops) or meaningful standalone diagram box
+    if (c.ops < 5 && area < 0.04) continue;
+    // Expand slightly to keep surrounding text labels / axis titles inside the crop
+    const box: [number, number, number, number] = [
+      Math.max(0, c.x1 - 0.022),
+      Math.max(0, c.y1 - 0.022),
+      Math.min(1, c.x2 + 0.022),
+      Math.min(1, c.y2 + 0.022),
+    ];
+    if (existing.some((ex) => boxOverlapRatio(box, ex) >= 0.55)) continue;
+    if (out.some((prev) => boxOverlapRatio(box, prev) >= 0.6)) continue;
+    out.push(box);
+  }
+
+  return out
+    .sort((a, b) => a[1] - b[1] || a[0] - b[0])
+    .slice(0, maxClusters);
+}
+
+function transformPt(m: Mat, x: number, y: number): [number, number] {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+}
+
+/**
+ * Detects and crops vector-drawn pathways, flowcharts, graphs, and cartoon diagrams on a PDF page
+ * by clustering PDF vector operator bounding boxes and cropping from a single rendered page canvas.
+ */
+export async function extractPdfVectorDiagramRegions(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+  opts?: { existingBoxes?: readonly [number, number, number, number][]; renderWidth?: number },
+): Promise<ExtractedPdfImage[]> {
+  const pdfjs = await loadPdfJs();
+  const page = await doc.getPage(pageNumber);
+  let regions: [number, number, number, number][] = [];
+  try {
+    const opList = await page.getOperatorList();
+    const { OPS } = pdfjs;
+    const [vx0, vy0, vx1, vy1] = page.view;
+    const vw = Math.max(1, vx1 - vx0);
+    const vh = Math.max(1, vy1 - vy0);
+
+    const toNormBox = (pts: [number, number][], ops = 1): NormGraphicBox | null => {
+      if (!pts.length) return null;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [px, py] of pts) {
+        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+      }
+      if (!Number.isFinite(minX)) return null;
+      // PDF Y axis is bottom-up; convert to top-down normalized [0..1]
+      return {
+        x1: (minX - vx0) / vw,
+        y1: (vy1 - maxY) / vh,
+        x2: (maxX - vx0) / vw,
+        y2: (vy1 - minY) / vh,
+        ops,
+      };
+    };
+
+    const rawBoxes: NormGraphicBox[] = [];
+    let ctm: Mat = IDENTITY;
+    const stack: Mat[] = [];
+
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i];
+      const args = opList.argsArray[i] as unknown[] | null;
+
+      if (fn === OPS.save) {
+        stack.push(ctm);
+        continue;
+      }
+      if (fn === OPS.restore) {
+        ctm = stack.pop() ?? IDENTITY;
+        continue;
+      }
+      if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+        ctm = mul(ctm, args.slice(0, 6).map(Number) as Mat);
+        continue;
+      }
+      if (fn === OPS.paintFormXObjectBegin) {
+        stack.push(ctm);
+        const m = Array.isArray(args?.[0]) ? (args![0] as number[]) : null;
+        if (m && m.length >= 6) ctm = mul(ctm, m.slice(0, 6).map(Number) as Mat);
+        continue;
+      }
+      if (fn === OPS.paintFormXObjectEnd) {
+        ctm = stack.pop() ?? IDENTITY;
+        continue;
+      }
+
+      if (fn === OPS.rectangle && Array.isArray(args) && args.length >= 4) {
+        const [x, y, w, h] = args.map(Number);
+        const box = toNormBox(
+          [
+            transformPt(ctm, x, y),
+            transformPt(ctm, x + w, y),
+            transformPt(ctm, x, y + h),
+            transformPt(ctm, x + w, y + h),
+          ],
+          1,
+        );
+        if (box) rawBoxes.push(box);
+      } else if (fn === OPS.constructPath && Array.isArray(args) && args.length >= 2) {
+        const opsArr = Array.isArray(args[0]) ? (args[0] as number[]) : [];
+        const coords = Array.isArray(args[1]) || ArrayBuffer.isView(args[1]) ? Array.from(args[1] as ArrayLike<number>) : [];
+        const pts: [number, number][] = [];
+        let ci = 0;
+        for (const subOp of opsArr) {
+          if (subOp === OPS.moveTo || subOp === OPS.lineTo) {
+            if (ci + 1 < coords.length) pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
+            ci += 2;
+          } else if (subOp === OPS.curveTo) {
+            for (let k = 0; k < 3 && ci + 1 < coords.length; k++, ci += 2) {
+              pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
+            }
+          } else if (subOp === OPS.curveTo2 || subOp === OPS.curveTo3) {
+            for (let k = 0; k < 2 && ci + 1 < coords.length; k++, ci += 2) {
+              pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
+            }
+          } else if (subOp === OPS.rectangle) {
+            if (ci + 3 < coords.length) {
+              const rx = Number(coords[ci]);
+              const ry = Number(coords[ci + 1]);
+              const rw = Number(coords[ci + 2]);
+              const rh = Number(coords[ci + 3]);
+              pts.push(
+                transformPt(ctm, rx, ry),
+                transformPt(ctm, rx + rw, ry),
+                transformPt(ctm, rx, ry + rh),
+                transformPt(ctm, rx + rw, ry + rh),
+              );
+            }
+            ci += 4;
+          }
+        }
+        const box = toNormBox(pts, Math.max(1, opsArr.length));
+        if (box) rawBoxes.push(box);
+      } else if (
+        fn === OPS.paintImageXObject ||
+        fn === OPS.paintImageXObjectRepeat ||
+        fn === OPS.paintInlineImageXObject
+      ) {
+        // Include small sub-icons (e.g., cartoon cells/organelles inside a composite pathway figure)
+        const box = toNormBox(
+          [
+            transformPt(ctm, 0, 0),
+            transformPt(ctm, 1, 0),
+            transformPt(ctm, 0, 1),
+            transformPt(ctm, 1, 1),
+          ],
+          3,
+        );
+        if (box) rawBoxes.push(box);
+      }
+    }
+
+    regions = clusterVectorGraphicBoxes(rawBoxes, { existingBoxes: opts?.existingBoxes });
+  } finally {
+    page.cleanup();
+  }
+
+  if (!regions.length) return [];
+
+  // Render the page once at crisp resolution and crop every detected pathway / cartoon diagram
+  const pageB64 = await renderPagePng(doc, pageNumber, opts?.renderWidth ?? 1500);
+  const pageUrl = `data:image/png;base64,${pageB64}`;
+  const { cropDataUrl } = await import("../import/figures");
+  const out: ExtractedPdfImage[] = [];
+  for (const box of regions) {
+    try {
+      const cropped = await cropDataUrl(pageUrl, box);
+      if (cropped.width < 120 || cropped.height < 90) continue;
+      out.push({
+        page: pageNumber,
+        dataUrl: cropped.dataUrl,
+        width: cropped.width,
+        height: cropped.height,
+        yTop: box[1],
+        yBottom: box[3],
+        bbox: box,
+        sourceKind: "vector_diagram",
+        signature: `vec:${cropped.width}x${cropped.height}:${box.map((n) => n.toFixed(2)).join(",")}`,
+      });
+    } catch {
+      /* skip uncroppable region */
+    }
   }
   return out;
 }

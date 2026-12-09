@@ -96,116 +96,251 @@ export async function allNotes(): Promise<Note[]> {
 }
 
 export interface DraftedCard {
+  action?: "create" | "enrich_existing";
+  targetCardId?: string | null;
+  cardType?: import("./types").FlashcardType;
   front: string;
   back: string;
+  mechanismPearl?: string;
+  distractorContrast?: string;
+  cognitiveLevel?: import("./types").FlashcardCognitiveLevel;
+  tags?: string[];
   tier?: FlashcardTier;
   deck?: FlashcardDeck;
   context?: string;
 }
 
-/** Deterministic $0-API flashcard extractor from a question's objective, source fact, and missed distractor. */
+export async function allFlashcards(): Promise<Flashcard[]> {
+  return (await getAll("flashcards")).sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
+}
+
+function compactWords(text: string, maxWords: number): string {
+  const words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  if (words.length <= maxWords) return words.join(" ");
+  return `${words.slice(0, maxWords).join(" ")}…`;
+}
+
+function stripContextLeakPhrases(text: string): string {
+  return text
+    .replace(/\b(?:this|the|that)\s+patient(?:'s)?\b/gi, "a patient")
+    .replace(/\bwhich\s+of\s+the\s+following\b/gi, "what")
+    .replace(/\b(?:this|the)\s+case\b/gi, "this presentation")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Deterministic $0-API medical flashcard extractor following single-decision, <30w front, 1-8w back & contrast rules. */
 export function quickDraftQuestionFlashcards(q: Question, missedChoiceId?: string, tiers?: FlashcardTier[]): DraftedCard[] {
   const want = new Set<FlashcardTier>(tiers?.length ? tiers : ["big_picture", "key_fact", "discriminator", "detail"]);
-  const topic = q.explanation.faFactTag?.trim() || q.sourceFact.title || q.system;
+  const topic = (q.explanation.faFactTag?.trim() || q.sourceFact.title || q.system).replace(/\s+/g, " ");
   const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId);
-  const correctText =
-    q.format === "arrow" && correctChoice?.cells?.length ? correctChoice.cells.join(" / ") : correctChoice?.text ?? q.correctChoiceId;
+  const correctText = (
+    q.format === "arrow" && correctChoice?.cells?.length ? correctChoice.cells.join(" / ") : correctChoice?.text ?? q.correctChoiceId
+  ).trim();
 
+  const wrongId =
+    missedChoiceId && missedChoiceId !== q.correctChoiceId
+      ? missedChoiceId
+      : q.explanation.choiceBreakdown.find((b) => b.choiceId !== q.correctChoiceId)?.choiceId;
+  const wrongChoice = wrongId ? q.choices.find((c) => c.id === wrongId) : undefined;
+  const wrongText = (
+    q.format === "arrow" && wrongChoice?.cells?.length ? wrongChoice.cells.join(" / ") : wrongChoice?.text ?? ""
+  ).trim();
+  const whyWrong = wrongId ? q.explanation.choiceBreakdown.find((b) => b.choiceId === wrongId)?.text?.trim() : undefined;
+
+  const obj = q.explanation.educationalObjective?.trim() || q.sourceFact.fact?.trim() || "";
+  const mech = q.explanation.walkthrough?.replace(/[*_`#>]/g, "").trim() || obj;
+  const contrastLine =
+    wrongText && wrongText !== correctText
+      ? whyWrong
+        ? `Unlike ${wrongText}, ${correctText} fits here because ${whyWrong.replace(/^[A-Z]\.\s*/, "")}`
+        : `Distinguish ${correctText} from ${wrongText} using the key clinical/lab discriminator in ${topic}.`
+      : `Separate ${correctText} from look-alike ${q.system} mimics by confirming its defining mechanism.`;
+
+  const baseTags = Array.from(new Set([q.system, q.yieldTag, ...(q.tags ?? [])].filter(Boolean))).slice(0, 4);
   const out: DraftedCard[] = [];
-  const obj = q.explanation.educationalObjective?.trim();
 
-  if (want.has("big_picture") && (obj || q.sourceFact.fact)) {
+  // 1. Primary Q&A clinical decision card (concise <30w front + 1-8w back + pearl + contrast)
+  if ((want.has("key_fact") || want.has("big_picture")) && correctText) {
+    const cleanLead = stripContextLeakPhrases(q.leadIn || `what is the key finding or management for ${topic}?`);
+    const cue = compactWords(stripContextLeakPhrases(q.sourceFact.fact || q.stem), 16);
+    const front = compactWords(`${topic} (${cue}): ${cleanLead}`, 28);
     out.push({
-      tier: "big_picture",
-      front: `Core principle — ${topic}: what overarching mechanism or management rule decides this case?`,
-      back: obj || q.sourceFact.fact,
-      context: `Big picture · ${q.system}`,
-    });
-  }
-
-  if (want.has("discriminator")) {
-    const wrongId =
-      missedChoiceId && missedChoiceId !== q.correctChoiceId
-        ? missedChoiceId
-        : q.explanation.choiceBreakdown.find((b) => b.choiceId !== q.correctChoiceId)?.choiceId;
-    const wrongChoice = wrongId ? q.choices.find((c) => c.id === wrongId) : undefined;
-    const wrongText =
-      q.format === "arrow" && wrongChoice?.cells?.length ? wrongChoice.cells.join(" / ") : wrongChoice?.text;
-    const whyWrong = wrongId ? q.explanation.choiceBreakdown.find((b) => b.choiceId === wrongId)?.text : undefined;
-    if (correctText && wrongText && wrongText !== correctText) {
-      out.push({
-        tier: "discriminator",
-        front: `${topic}: what discriminates **${correctText}** from **${wrongText}**?`,
-        back: whyWrong ? `**${correctText}** applies here. ${whyWrong}` : `Choose **${correctText}** rather than **${wrongText}**${obj ? ` — ${obj}` : "."}`,
-        context:
-          missedChoiceId && missedChoiceId !== q.correctChoiceId
-            ? `Missed trap (you chose ${missedChoiceId})`
-            : "Closest differential discriminator",
-      });
-    }
-  }
-
-  if (want.has("key_fact") && q.sourceFact.fact?.trim()) {
-    out.push({
+      action: "create",
+      targetCardId: null,
+      cardType: "qa",
+      front,
+      back: compactWords(correctText, 8),
+      mechanismPearl: compactWords(mech || obj || `${correctText} is the defining mechanism/answer for ${topic}.`, 38),
+      distractorContrast: compactWords(contrastLine, 32),
+      cognitiveLevel: q.exam === "step2ck" || q.exam === "msra_cps" ? "management" : "diagnosis",
+      tags: baseTags,
       tier: "key_fact",
-      front: `Key takeaway (${q.sourceFact.title || topic}): what essential relationship must you recall?`,
-      back: q.sourceFact.fact.trim(),
-      context: q.explanation.faFactTag ? `Source tag: ${q.explanation.faFactTag}` : undefined,
+      context: compactWords(mech || obj, 28),
     });
   }
 
-  if (want.has("detail") && correctText) {
-    const firstCompareRow = q.explanation.comparisonTable
-      ?.split("\n")
-      .map((r) => r.trim())
-      .filter((r) => r.startsWith("|") && !/^[\s|:-]+$/.test(r))[2];
-    const detailBack = firstCompareRow
-      ? `**${correctText}** (${firstCompareRow.replace(/^\|+|\|+$/g, "").replace(/\s*\|\s*/g, " · ")})`
-      : obj
-        ? `**${correctText}** — ${obj}`
-        : `**${correctText}**`;
+  // 2. Forced look-alike discriminator card (Q&A)
+  if (want.has("discriminator") && correctText && wrongText && wrongText !== correctText) {
+    const front = compactWords(`${topic}: which finding favors ${correctText} over ${wrongText}?`, 24);
     out.push({
+      action: "create",
+      targetCardId: null,
+      cardType: "qa",
+      front,
+      back: compactWords(correctText, 8),
+      mechanismPearl: compactWords(obj || mech || `${correctText} explains the defining clinical cue.`, 36),
+      distractorContrast: compactWords(contrastLine, 34),
+      cognitiveLevel: "differentiator",
+      tags: baseTags,
+      tier: "discriminator",
+      context:
+        missedChoiceId && missedChoiceId !== q.correctChoiceId
+          ? `Missed trap (chose ${wrongText})`
+          : `Contrast vs ${wrongText}`,
+    });
+  }
+
+  // 3. Mechanism Cloze card (only if distinct from the Q&A answer)
+  if (want.has("detail") && correctText && (q.sourceFact.fact?.trim() || obj)) {
+    const factBase = stripContextLeakPhrases(q.sourceFact.fact?.trim() || obj);
+    const hasMatch = factBase.toLowerCase().includes(correctText.toLowerCase());
+    const clozeFront = hasMatch
+      ? compactWords(
+          factBase.replace(new RegExp(correctText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), `{{c1::${correctText}}}`),
+          28,
+        )
+      : compactWords(`${topic}: the key mechanism/answer is {{c1::${compactWords(correctText, 6)}}}.`, 28);
+    out.push({
+      action: "create",
+      targetCardId: null,
+      cardType: "cloze",
+      front: clozeFront,
+      back: "",
+      mechanismPearl: compactWords(mech || obj, 36),
+      distractorContrast: compactWords(contrastLine, 32),
+      cognitiveLevel: "mechanism",
+      tags: baseTags,
       tier: "detail",
-      front: `Fine detail (${topic}): ${q.leadIn || `what specific finding points to ${correctText}?`}`,
-      back: detailBack,
       context: `${q.system}${q.yieldTag ? ` · ${q.yieldTag}` : ""}`,
     });
   }
 
-  return out;
+  return out.slice(0, 3);
 }
 
-/** Saves flashcards and schedules each as a new FSRS card. */
+/** Saves new flashcards or enriches existing matching cards in-place, scheduling new ones in FSRS. */
 export async function addFlashcards(
-  cards: { front: string; back: string; tier?: FlashcardTier; deck?: FlashcardDeck; context?: string }[],
-  from: { note?: Note; questionId?: string; topic?: string; system?: OrganSystem; sourceRef?: SourceRef; deck?: FlashcardDeck },
+  cards: DraftedCard[],
+  from: {
+    note?: Note;
+    questionId?: string;
+    topic?: string;
+    system?: OrganSystem;
+    sourceRef?: SourceRef;
+    sourceType?: import("./types").FlashcardSourceType;
+    parentSourceId?: string;
+    deck?: FlashcardDeck;
+  },
 ): Promise<Flashcard[]> {
   const now = Date.now();
   const out: Flashcard[] = [];
+  const createdIds: string[] = [];
+
+  const resolvedSourceType: import("./types").FlashcardSourceType =
+    from.sourceType ??
+    (from.note?.source === "tutor"
+      ? "tutor"
+      : from.note?.source === "pdf"
+        ? "pdf"
+        : from.note?.source === "ward"
+          ? "ward"
+          : from.note
+            ? "note"
+            : from.questionId
+              ? "question"
+              : from.sourceRef?.docId
+                ? "pdf"
+                : "note");
+
+  const resolvedParentId =
+    from.parentSourceId ?? from.questionId ?? from.note?.id ?? from.sourceRef?.docId ?? undefined;
+
   for (const c of cards) {
+    const cleanFront = c.front.trim();
+    const cleanBack = c.back.trim();
+    const isCloze = c.cardType === "cloze" || /\{\{c\d+::[^}:]+(?:::[^}]+)?\}\}/.test(cleanFront);
+    if (!cleanFront || (!isCloze && !cleanBack)) continue;
+
+    // Enrich existing card in-place to prevent duplicate cards across repeated questions & Tutor Mode
+    if (c.action === "enrich_existing" && c.targetCardId) {
+      const existing = await getOne("flashcards", c.targetCardId);
+      if (existing) {
+        const mergedTags = Array.from(
+          new Set([...(existing.tags ?? []), ...(c.tags ?? [])].map((t) => t.trim()).filter(Boolean)),
+        );
+        const nextPearl = c.mechanismPearl?.trim()
+          ? existing.mechanismPearl && !existing.mechanismPearl.includes(c.mechanismPearl.trim())
+            ? `${existing.mechanismPearl}\n${c.mechanismPearl.trim()}`.slice(0, 600)
+            : c.mechanismPearl.trim()
+          : existing.mechanismPearl;
+        const nextContrast = c.distractorContrast?.trim() || existing.distractorContrast;
+        const enriched: Flashcard = {
+          ...existing,
+          ...(nextPearl ? { mechanismPearl: nextPearl, context: nextPearl } : {}),
+          ...(nextContrast ? { distractorContrast: nextContrast } : {}),
+          ...(c.cognitiveLevel ? { cognitiveLevel: c.cognitiveLevel } : {}),
+          ...(mergedTags.length ? { tags: mergedTags } : {}),
+          ...(from.sourceRef && !existing.sourceRef ? { sourceRef: from.sourceRef } : {}),
+          updatedAt: now,
+        };
+        await putOne("flashcards", enriched);
+        out.push(enriched);
+        continue;
+      }
+    }
+
     const deck = c.deck ?? from.deck;
+    const cleanTags = c.tags?.map((t) => t.trim()).filter(Boolean);
+    const pearl = c.mechanismPearl?.trim() || c.context?.trim();
+    const contrast = c.distractorContrast?.trim();
     const fc: Flashcard = {
       id: uid("fc"),
-      front: c.front.trim(),
-      back: c.back.trim(),
+      front: cleanFront,
+      back: isCloze ? cleanBack : cleanBack,
+      cardType: isCloze ? "cloze" : "qa",
+      ...(pearl ? { mechanismPearl: pearl, context: pearl } : {}),
+      ...(contrast ? { distractorContrast: contrast } : {}),
+      ...(c.cognitiveLevel ? { cognitiveLevel: c.cognitiveLevel } : {}),
+      ...(cleanTags?.length ? { tags: Array.from(new Set(cleanTags)) } : {}),
+      sourceType: resolvedSourceType,
+      ...(resolvedParentId ? { parentSourceId: resolvedParentId } : {}),
       tier: c.tier ?? "key_fact",
       ...(deck ? { deck } : {}),
-      ...(c.context?.trim() ? { context: c.context.trim() } : {}),
       ...(from.system ?? from.note?.system ? { system: from.system ?? from.note?.system } : {}),
       ...(from.sourceRef ? { sourceRef: from.sourceRef } : {}),
       noteId: from.note?.id,
       questionId: from.questionId ?? from.note?.questionId,
       topic: from.topic ?? from.note?.topic,
       createdAt: now,
+      updatedAt: now,
     };
     await putOne("flashcards", fc);
     const card: SrsCard = { ...newCard(fc.questionId ?? "", "flashcard", now), id: `card_fc_${fc.id}`, flashcardId: fc.id };
     await putOne("cards", card);
     out.push(fc);
+    createdIds.push(fc.id);
   }
-  if (from.note) {
+
+  if (from.note && createdIds.length) {
     const fresh = await getOne("notes", from.note.id);
-    if (fresh) await putOne("notes", { ...fresh, flashcardIds: [...fresh.flashcardIds, ...out.map((f) => f.id)], updatedAt: now });
+    if (fresh) {
+      await putOne("notes", {
+        ...fresh,
+        flashcardIds: Array.from(new Set([...fresh.flashcardIds, ...createdIds])),
+        updatedAt: now,
+      });
+    }
   }
   changed();
   if (typeof window !== "undefined") window.dispatchEvent(new Event("fa-qbank:deck-changed"));
@@ -213,7 +348,7 @@ export async function addFlashcards(
 }
 
 export async function updateFlashcard(fc: Flashcard, patch: Partial<Flashcard>): Promise<Flashcard> {
-  const next = { ...fc, ...patch };
+  const next = { ...fc, ...patch, updatedAt: Date.now() };
   await putOne("flashcards", next);
   changed();
   return next;

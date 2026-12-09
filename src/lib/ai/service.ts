@@ -1,6 +1,18 @@
 // Client-side facade over the AI pipeline. Every call uses the provider/key from Settings.
 
-import type { BlockSettings, Exam, ExtractedFact, FlashcardTier, MediaItem, Question } from "../types";
+import type { GuidelineStyle } from "../guidelines";
+import type {
+  BlockSettings,
+  Exam,
+  ExtractedFact,
+  Flashcard,
+  FlashcardCognitiveLevel,
+  FlashcardExamFocus,
+  FlashcardTier,
+  FlashcardType,
+  MediaItem,
+  Question,
+} from "../types";
 import { allocateSlots } from "./blueprint";
 import { activeAiConfig, helperAiConfig, tutorAiConfig } from "./client";
 import {
@@ -14,29 +26,36 @@ import {
   type WrittenItem,
 } from "./pipeline";
 import { callJson, callText, effectiveMaxOutput, PROVIDERS, type ChatMessage, type ImagePart } from "./providers";
+import { INSIGHT_SYSTEM, tutorSystem, type TutorStudentState } from "./prompts/tutor";
 import {
-  FLASHCARD_SYSTEM,
-  INSIGHT_SYSTEM,
-  QUESTION_FLASHCARD_SYSTEM,
-  flashcardPrompt,
-  questionFlashcardPrompt,
-  tutorSystem,
-  type TutorStudentState,
-} from "./prompts/tutor";
+  buildContextLeakRepairPrompt,
+  buildPdfFlashcardPrompt,
+  buildQuestionFlashcardPrompt,
+  buildTutorFlashcardPrompt,
+  chunkPdfWithHeadingContext,
+  distillTutorSessionForFlashcards,
+  examFocusForExam,
+  findMatchingExistingCards,
+  MEDICAL_FLASHCARD_SYSTEM,
+  parseMedicalFlashcardResponse,
+  validateMedicalCardDraft,
+  type MedicalCardDraft,
+} from "../flashcards/medicalPipeline";
 import type { BlueprintPlan, ExtractionResult } from "./schemas";
 import type { AiConfig } from "../types";
 
 export type { WrittenItem };
 
-const VALID_TIERS: FlashcardTier[] = ["big_picture", "key_fact", "discriminator", "causal_chain", "detail"];
-function coerceTier(raw: unknown): FlashcardTier {
-  const s = String(raw ?? "").toLowerCase().trim();
-  return VALID_TIERS.includes(s as FlashcardTier) ? (s as FlashcardTier) : "key_fact";
-}
-
 export interface DraftFlashcard {
+  action?: "create" | "enrich_existing";
+  targetCardId?: string | null;
+  cardType?: FlashcardType;
   front: string;
   back: string;
+  mechanismPearl?: string;
+  distractorContrast?: string;
+  cognitiveLevel?: FlashcardCognitiveLevel;
+  tags?: string[];
   tier?: FlashcardTier;
   context?: string;
 }
@@ -162,44 +181,260 @@ export async function extractInsights(q: Question, messages: ChatMessage[]): Pro
   return (out.insights ?? []).filter((i) => i.title && i.text).map((i) => ({ title: String(i.title), text: String(i.text) }));
 }
 
-export async function makeFlashcards(title: string, text: string, q?: Question): Promise<DraftFlashcard[]> {
-  const out = await callJson<{ cards?: { front?: string; back?: string; tier?: string; context?: string }[] }>(tutorAiConfig(), {
-    system: FLASHCARD_SYSTEM,
-    prompt: flashcardPrompt(title, text, q),
+async function runMedicalFlashcardCall(
+  prompt: string,
+  opts: {
+    clinicalSubject: string;
+    existingCards?: readonly Flashcard[];
+    defaultTags?: string[];
+    maxCards?: number;
+    signal?: AbortSignal;
+  },
+): Promise<MedicalCardDraft[]> {
+  const existingIds = new Set((opts.existingCards ?? []).map((c) => c.id));
+  const raw = await callJson<{ cards?: Record<string, unknown>[] }>(tutorAiConfig(), {
+    system: MEDICAL_FLASHCARD_SYSTEM,
+    prompt,
     maxTokens: 4096,
-    thinkingBudget: 512,
+    thinkingBudget: 1024,
     reasoningEffort: "low",
+    signal: opts.signal,
   });
-  return (out.cards ?? [])
-    .filter((c) => c.front && c.back)
-    .map((c) => ({
-      front: String(c.front),
-      back: String(c.back),
-      tier: coerceTier(c.tier),
-      ...(c.context ? { context: String(c.context).trim() } : {}),
-    }));
+
+  const parsed = parseMedicalFlashcardResponse(raw, {
+    existingCardIds: existingIds,
+    defaultTags: opts.defaultTags,
+    maxCards: opts.maxCards,
+  });
+  if (!parsed.length) return [];
+
+  // Post-processing guardrail: detect context leaks / multi-item list prompts and repair once automatically
+  const badEntries: { idx: number; card: MedicalCardDraft; issues: string[] }[] = [];
+  parsed.forEach((card, idx) => {
+    const check = validateMedicalCardDraft(card);
+    if (check.leaks.length > 0 || check.issues.some((i) => i.includes("multi-item list") || i.includes("missing {{c1"))) {
+      badEntries.push({ idx, card, issues: check.issues });
+    }
+  });
+
+  if (badEntries.length > 0 && !opts.signal?.aborted) {
+    try {
+      const repairedRaw = await callJson<{ cards?: Record<string, unknown>[] }>(tutorAiConfig(), {
+        system: MEDICAL_FLASHCARD_SYSTEM,
+        prompt: buildContextLeakRepairPrompt(
+          badEntries.map((b) => ({ card: b.card, issues: b.issues })),
+          opts.clinicalSubject,
+        ),
+        maxTokens: 2048,
+        thinkingBudget: 512,
+        reasoningEffort: "low",
+        signal: opts.signal,
+      });
+      const repaired = parseMedicalFlashcardResponse(repairedRaw, {
+        existingCardIds: existingIds,
+        defaultTags: opts.defaultTags,
+        maxCards: badEntries.length,
+      });
+      for (let i = 0; i < badEntries.length; i++) {
+        const rep = repaired[i];
+        if (rep && validateMedicalCardDraft(rep).leaks.length === 0) {
+          parsed[badEntries[i].idx] = rep;
+        }
+      }
+    } catch {
+      /* keep best-effort parsed cards if repair call fails */
+    }
+  }
+
+  return parsed;
+}
+
+export async function makeFlashcards(
+  title: string,
+  text: string,
+  q?: Question,
+  opts?: {
+    examFocus?: FlashcardExamFocus;
+    guidelineRegion?: GuidelineStyle;
+    existingCards?: readonly Flashcard[];
+    headingPath?: string;
+    sourceKind?: "pdf" | "tutor" | "note";
+    signal?: AbortSignal;
+  },
+): Promise<DraftFlashcard[]> {
+  const focus = opts?.examFocus ?? examFocusForExam(q?.exam);
+  const headingPath = opts?.headingPath?.trim() || [q?.system, title].filter(Boolean).join(" / ") || title;
+  const matched = opts?.existingCards
+    ? findMatchingExistingCards(opts.existingCards, {
+        questionId: q?.id,
+        topic: title,
+        system: q?.system,
+        keywords: [headingPath],
+      })
+    : [];
+
+  if (opts?.sourceKind === "pdf") {
+    const chunks = chunkPdfWithHeadingContext(text, headingPath);
+    const firstChunk = chunks[0] ?? {
+      index: 0,
+      headingPath,
+      text: `[Heading Path: ${headingPath}]\n\n${text.slice(0, 3400)}`,
+      approxTokens: Math.round(text.length / 4),
+    };
+    return runMedicalFlashcardCall(
+      buildPdfFlashcardPrompt({
+        chunk: firstChunk,
+        examFocus: focus,
+        guidelineRegion: opts.guidelineRegion,
+        existingCards: matched,
+        maxCards: 5,
+      }),
+      {
+        clinicalSubject: headingPath,
+        existingCards: matched,
+        defaultTags: q?.system ? [q.system] : [],
+        maxCards: 6,
+        signal: opts.signal,
+      },
+    );
+  }
+
+  const distilled = distillTutorSessionForFlashcards({
+    anchorTitle: headingPath,
+    noteText: text,
+  });
+  return runMedicalFlashcardCall(
+    buildTutorFlashcardPrompt({
+      session: distilled,
+      examFocus: focus,
+      guidelineRegion: opts?.guidelineRegion,
+      existingCards: matched,
+      maxCards: 3,
+    }),
+    {
+      clinicalSubject: headingPath,
+      existingCards: matched,
+      defaultTags: q?.system ? [q.system] : [],
+      maxCards: 3,
+      signal: opts?.signal,
+    },
+  );
 }
 
 export async function makeQuestionFlashcards(
   q: Question,
-  opts?: { missedChoiceId?: string; tiers?: FlashcardTier[]; signal?: AbortSignal },
+  opts?: {
+    missedChoiceId?: string;
+    tiers?: FlashcardTier[];
+    examFocus?: FlashcardExamFocus;
+    guidelineRegion?: GuidelineStyle;
+    existingCards?: readonly Flashcard[];
+    signal?: AbortSignal;
+  },
 ): Promise<DraftFlashcard[]> {
-  const out = await callJson<{ cards?: { front?: string; back?: string; tier?: string; context?: string }[] }>(tutorAiConfig(), {
-    system: QUESTION_FLASHCARD_SYSTEM,
-    prompt: questionFlashcardPrompt(q, opts),
-    maxTokens: 4096,
-    thinkingBudget: 1024,
-    reasoningEffort: "low",
-    signal: opts?.signal,
+  const focus = opts?.examFocus ?? examFocusForExam(q.exam);
+  const matched = opts?.existingCards
+    ? findMatchingExistingCards(opts.existingCards, {
+        questionId: q.id,
+        topic: q.sourceFact.title || q.explanation.faFactTag,
+        system: q.system,
+        keywords: q.tags,
+      })
+    : [];
+
+  return runMedicalFlashcardCall(
+    buildQuestionFlashcardPrompt({
+      q,
+      missedChoiceId: opts?.missedChoiceId,
+      examFocus: focus,
+      guidelineRegion: opts?.guidelineRegion,
+      existingCards: matched,
+      maxCards: 3,
+    }),
+    {
+      clinicalSubject: `${q.system} / ${q.sourceFact.title || q.explanation.faFactTag || "Clinical Concept"}`,
+      existingCards: matched,
+      defaultTags: [q.system, q.yieldTag].filter(Boolean),
+      maxCards: 3,
+      signal: opts?.signal,
+    },
+  );
+}
+
+/** Extracts 3–6 high-yield medical flashcards per 500–1,000 token heading-tagged PDF chunk. */
+export async function makePdfChunkFlashcards(input: {
+  pageText: string;
+  headingPath: string;
+  examFocus?: FlashcardExamFocus;
+  guidelineRegion?: GuidelineStyle;
+  existingCards?: readonly Flashcard[];
+  maxCardsPerChunk?: number;
+  signal?: AbortSignal;
+}): Promise<DraftFlashcard[]> {
+  const focus = input.examFocus ?? "preclinical";
+  const chunks = chunkPdfWithHeadingContext(input.pageText, input.headingPath);
+  if (!chunks.length) return [];
+
+  const matched = input.existingCards
+    ? findMatchingExistingCards(input.existingCards, { topic: input.headingPath, keywords: [input.headingPath] })
+    : [];
+
+  const all: DraftFlashcard[] = [];
+  // Cap at 2 chunks per single-page request to keep latency fast and focused
+  for (const chunk of chunks.slice(0, 2)) {
+    if (input.signal?.aborted) break;
+    const batch = await runMedicalFlashcardCall(
+      buildPdfFlashcardPrompt({
+        chunk,
+        examFocus: focus,
+        guidelineRegion: input.guidelineRegion,
+        existingCards: matched,
+        maxCards: input.maxCardsPerChunk ?? 5,
+      }),
+      {
+        clinicalSubject: chunk.headingPath,
+        existingCards: matched,
+        maxCards: input.maxCardsPerChunk ?? 6,
+        signal: input.signal,
+      },
+    );
+    all.push(...batch);
+  }
+  return all;
+}
+
+/** Distills a Tutor Mode conversation into 1–3 standalone flashcards without sending raw chat logs. */
+export async function makeTutorSessionFlashcards(input: {
+  anchorTitle: string;
+  messages: readonly { role: "user" | "assistant"; content: string }[];
+  examFocus?: FlashcardExamFocus;
+  guidelineRegion?: GuidelineStyle;
+  existingCards?: readonly Flashcard[];
+  signal?: AbortSignal;
+}): Promise<DraftFlashcard[]> {
+  const distilled = distillTutorSessionForFlashcards({
+    anchorTitle: input.anchorTitle,
+    messages: input.messages,
   });
-  return (out.cards ?? [])
-    .filter((c) => c.front && c.back)
-    .map((c) => ({
-      front: String(c.front),
-      back: String(c.back),
-      tier: coerceTier(c.tier),
-      ...(c.context ? { context: String(c.context).trim() } : {}),
-    }));
+  const matched = input.existingCards
+    ? findMatchingExistingCards(input.existingCards, { topic: input.anchorTitle, keywords: distilled.keyInsights.slice(0, 2) })
+    : [];
+
+  return runMedicalFlashcardCall(
+    buildTutorFlashcardPrompt({
+      session: distilled,
+      examFocus: input.examFocus ?? "preclinical",
+      guidelineRegion: input.guidelineRegion,
+      existingCards: matched,
+      maxCards: 3,
+    }),
+    {
+      clinicalSubject: distilled.clinicalAnchor,
+      existingCards: matched,
+      maxCards: 3,
+      signal: input.signal,
+    },
+  );
 }
 
 export interface AiOutlineSuggestion {

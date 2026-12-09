@@ -1,15 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { btn, input } from "@/components/ui/buttons";
-import { hasKey } from "@/lib/ai/client";
+import { activeVision, hasKey } from "@/lib/ai/client";
 import {
   CUSTOM_SVG_PRESETS,
   generateCustomMedicalSvg,
   sanitizeMedicalSvg,
   saveCustomSvgToReservoir,
 } from "@/lib/media/customSvgAi";
+import { downscaleDataUrl, listMedia } from "@/lib/media/reservoir";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
 
@@ -35,12 +36,29 @@ export function CustomSvgCreator({
   const [title, setTitle] = useState(initialTitle);
   const [system, setSystem] = useState<OrganSystem>(initialSystem);
   const [tags, setTags] = useState("");
+  const [reservoirImgs, setReservoirImgs] = useState<MediaItem[]>([]);
+  const [refMediaId, setRefMediaId] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [svg, setSvg] = useState<string | null>(null);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    void listMedia()
+      .then((all) =>
+        setReservoirImgs(
+          all.filter((m) => /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(m.dataUrl)).slice(0, 60),
+        ),
+      )
+      .catch(() => {});
+  }, []);
+
+  const selectedRef = useMemo(
+    () => reservoirImgs.find((m) => m.id === refMediaId) ?? null,
+    [reservoirImgs, refMediaId],
+  );
 
   const runGenerate = async (overridePrompt?: string, overrideTitle?: string, overrideSystem?: OrganSystem) => {
     const p = (overridePrompt ?? prompt).trim();
@@ -53,7 +71,18 @@ export function CustomSvgCreator({
     setErr(null);
     setSavedMsg(null);
     try {
-      const res = await generateCustomMedicalSvg(p, { system: overrideSystem ?? system });
+      let referenceImage: { mimeType: string; base64: string; title?: string } | undefined;
+      if (selectedRef && activeVision()) {
+        const scaled = await downscaleDataUrl(selectedRef.dataUrl, 1024);
+        const m = scaled.dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+        if (m) {
+          referenceImage = { mimeType: m[1], base64: m[2], title: selectedRef.title };
+        }
+      }
+      const res = await generateCustomMedicalSvg(p, {
+        system: overrideSystem ?? system,
+        referenceImage,
+      });
       setSvg(res.svg);
       setDataUrl(res.dataUrl);
       if (overrideTitle) setTitle(overrideTitle);
@@ -95,7 +124,7 @@ export function CustomSvgCreator({
           AI Custom SVG Diagram Creator (1000×800 Textbook Spec)
         </h3>
         <p className="mt-0.5 text-xs text-app-muted">
-          Generates medical pathway &amp; mechanism SVGs using compartments first, rectangles (substrates), ovals (enzymes), diamonds (drugs/pathology), and red inhibition T-bars — saved to your Media Reservoir.
+          Generates clean pathway &amp; mechanism SVGs — or attach any cropped PDF pathway/cartoon from your Reservoir as a visual reference so the AI models its layout on your real textbook diagram.
         </p>
       </div>
 
@@ -120,6 +149,42 @@ export function CustomSvgCreator({
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Optional Reference Image from Media Reservoir */}
+      {reservoirImgs.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-xs">
+          <label className="flex min-w-[220px] flex-1 items-center gap-2">
+            <span className="shrink-0 font-medium text-app-muted">Reference PDF diagram:</span>
+            <select
+              className={`${input} py-1 text-xs`}
+              value={refMediaId}
+              onChange={(e) => {
+                setRefMediaId(e.target.value);
+                const chosen = reservoirImgs.find((m) => m.id === e.target.value);
+                if (chosen) {
+                  setSystem(chosen.system);
+                  if (!prompt.trim()) setPrompt(`Recreate and clarify this medical diagram: ${chosen.title}`);
+                  if (!title.trim()) setTitle(chosen.title);
+                }
+              }}
+            >
+              <option value="">None (generate from text prompt)</option>
+              {reservoirImgs.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.title} ({m.system})
+                </option>
+              ))}
+            </select>
+          </label>
+          {selectedRef && (
+            <div className="flex items-center gap-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={selectedRef.dataUrl} alt={selectedRef.title} className="h-9 w-12 rounded border border-app-border bg-white object-contain" />
+              <span className="text-[11px] text-app-good">Grounded on reference</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -150,7 +215,7 @@ export function CustomSvgCreator({
             disabled={busy || !prompt.trim()}
             onClick={() => void runGenerate()}
           >
-            {busy ? "Drawing SVG…" : "Generate SVG Diagram"}
+            {busy ? "Drawing SVG…" : selectedRef ? "Generate from Reference" : "Generate SVG Diagram"}
           </button>
         </div>
       </div>

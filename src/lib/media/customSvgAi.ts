@@ -97,12 +97,19 @@ export function sanitizeMedicalSvg(raw: string): string {
 
 export async function generateCustomMedicalSvg(
   topicPrompt: string,
-  opts?: { system?: OrganSystem; signal?: AbortSignal },
+  opts?: {
+    system?: OrganSystem;
+    referenceImage?: { mimeType: string; base64: string; title?: string };
+    signal?: AbortSignal;
+  },
 ): Promise<{ svg: string; dataUrl: string }> {
   const cfg = activeAiConfig();
   const prompt = [
     `Create a clean, textbook-grade medical diagram SVG for: ${topicPrompt.trim()}`,
     opts?.system ? `Organ system context: ${opts.system}.` : "",
+    opts?.referenceImage
+      ? `REFERENCE DIAGRAM ATTACHED${opts.referenceImage.title ? ` (${opts.referenceImage.title})` : ""}: Study the attached textbook diagram's spatial layout, compartments, directional arrows, enzyme/drug targets, and clinical labels. Recreate and clarify its structure faithfully as a crisp zero-overlap 1000×800 textbook SVG.`
+      : "",
     "Remember: viewBox=\"0 0 1000 800\", white background, compartments first with top-left labels, centered sans-serif text inside shapes, zero overlapping text/arrows, red perpendicular T-bars for inhibition.",
   ]
     .filter(Boolean)
@@ -111,6 +118,9 @@ export async function generateCustomMedicalSvg(
   const raw = await callText(cfg, {
     system: CUSTOM_SVG_SYSTEM_PROMPT,
     prompt,
+    ...(opts?.referenceImage
+      ? { images: [{ mimeType: opts.referenceImage.mimeType, base64: opts.referenceImage.base64 }] }
+      : {}),
     maxTokens: 6000,
     thinkingBudget: 1024,
     reasoningEffort: "low",

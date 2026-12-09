@@ -124,24 +124,26 @@ test("normalizeExtraction captures valid integer page onto sourceRef.pdfPage", (
   assert.equal(res.facts[1].sourceRef, undefined);
 });
 
-test("quickDraftQuestionFlashcards generates tiered cards with missed distractor context", () => {
+test("quickDraftQuestionFlashcards generates 1-3 medical cards with missed distractor contrast and mechanism pearls", () => {
   const q = DEMO_QUESTIONS[0];
-  const wrongChoice = q.choices.find((c) => c.id !== q.correctChoiceId)!.id;
+  const wrongChoice = q.choices.find((c) => c.id !== q.correctChoiceId)!;
 
-  const allCards = quickDraftQuestionFlashcards(q, wrongChoice);
+  const allCards = quickDraftQuestionFlashcards(q, wrongChoice.id);
+  assert.ok(allCards.length >= 2 && allCards.length <= 3, `expected 1-3 cards, got ${allCards.length}`);
   const tiers = new Set(allCards.map((c) => c.tier));
-  assert.ok(tiers.has("big_picture"));
-  assert.ok(tiers.has("discriminator"));
   assert.ok(tiers.has("key_fact"));
+  assert.ok(tiers.has("discriminator"));
   assert.ok(tiers.has("detail"));
 
   const disc = allCards.find((c) => c.tier === "discriminator")!;
-  assert.match(disc.context ?? "", new RegExp(`you chose ${wrongChoice}`));
+  assert.ok(disc.distractorContrast && disc.distractorContrast.length > 5);
+  assert.ok(disc.mechanismPearl && disc.mechanismPearl.length > 5);
+  assert.match(disc.context ?? "", /Missed trap/i);
 
-  const subset = quickDraftQuestionFlashcards(q, wrongChoice, ["big_picture", "discriminator"]);
+  const subset = quickDraftQuestionFlashcards(q, wrongChoice.id, ["key_fact", "discriminator"]);
   assert.deepEqual(
     subset.map((c) => c.tier),
-    ["big_picture", "discriminator"],
+    ["key_fact", "discriminator"],
   );
 });
 
