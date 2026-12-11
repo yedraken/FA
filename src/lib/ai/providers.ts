@@ -216,6 +216,11 @@ export interface CallOptions {
   literal?: boolean;
   /** Short name for logs, e.g. "import:ocr p.3" */
   label?: string;
+  /**
+   * Send images to `cfg` itself instead of the Image reader. For callers that already chose a vision-capable model on
+   * purpose (e.g. diagram copying, where a stronger main model beats a cheap bulk-OCR reader).
+   */
+  keepModel?: boolean;
 }
 
 /** One finished AI call, for the import log / diagnostics. */
@@ -520,7 +525,7 @@ export function imageRouteFor(cfg: AiConfig): AiConfig {
 
 export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> {
   let routed = false;
-  if (o.images?.length && imageRouter) {
+  if (o.images?.length && imageRouter && !(o.keepModel && modelSupportsVision(cfg.provider, cfg.model))) {
     const r = imageRouter(cfg);
     if (r) {
       routed = r.provider !== cfg.provider || r.model !== cfg.model;

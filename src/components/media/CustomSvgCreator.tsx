@@ -1,20 +1,114 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { btn, input } from "@/components/ui/buttons";
 import { activeVision, hasKey } from "@/lib/ai/client";
 import {
   CUSTOM_SVG_PRESETS,
+  freeformResult,
   generateCustomMedicalSvg,
+  replaceSvgTextRun,
+  repairFreeformSvg,
+  reviewFreeformSvg,
+  reviewScene,
+  reviseFreeformSvg,
+  reviseSceneWithInstruction,
   sanitizeMedicalSvg,
   saveCustomSvgToReservoir,
+  sceneResult,
+  svgTextRuns,
+  type CustomSvgResult,
+  type SvgEngine,
+  type SvgReferenceImage,
 } from "@/lib/media/customSvgAi";
-import { downscaleDataUrl, listMedia } from "@/lib/media/reservoir";
+import { listMedia } from "@/lib/media/reservoir";
+import { applySceneOps, EDGE_TYPES, type DiagramScene, type EdgeType, type SceneOp } from "@/lib/media/svgScene";
+import { referenceFromDataUrl, referenceFromMedia } from "@/lib/media/svgReference";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
 
-/** On-demand AI Custom SVG Medical Diagram studio using the 6-rule textbook SVG specification. */
+const ENGINE_KEY = "fa-qbank:svg-engine";
+
+/** Sanitized + auto-repaired SVG source (falls back to the input if it can't be read yet). */
+function cleanSvg(src: string): string {
+  try {
+    return repairFreeformSvg(sanitizeMedicalSvg(src)).svg;
+  } catch {
+    return src;
+  }
+}
+
+/** Text box that edits a local draft and commits on blur / Enter (so typing isn't re-validated per keystroke). */
+function DraftField({
+  value,
+  onCommit,
+  className,
+  placeholder,
+  label,
+  multiline = false,
+}: {
+  value: string;
+  onCommit: (v: string) => void;
+  className: string;
+  placeholder?: string;
+  label: string;
+  multiline?: boolean;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    if (draft !== value) onCommit(draft);
+  };
+  return multiline ? (
+    <textarea
+      className={className}
+      rows={Math.min(3, Math.max(1, draft.split("\n").length))}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          commit();
+        }
+      }}
+      placeholder={placeholder}
+      aria-label={label}
+    />
+  ) : (
+    <input
+      className={className}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        }
+      }}
+      placeholder={placeholder}
+      aria-label={label}
+    />
+  );
+}
+
+const EDGE_TYPE_LABELS: Record<EdgeType, string> = {
+  arrow: "→ arrow",
+  inhibit: "⊣ inhibits",
+  both: "↔ both ways",
+  reversible: "⇌ reversible",
+  line: "— line",
+  dashed: "⇢ dashed",
+  dotted: "⋯ dotted",
+};
+
+/**
+ * AI Custom SVG Diagram studio. Default "Faithful" engine: the AI reads / plans the diagram as structured parts and
+ * the app draws them (text always fits, arrows land on their boxes), then a checker compares the drawing with the
+ * reference and fixes the differences. Results can be corrected in plain words or label by label.
+ */
 export function CustomSvgCreator({
   initialPrompt = "",
   initialTitle = "",
@@ -38,61 +132,211 @@ export function CustomSvgCreator({
   const [tags, setTags] = useState("");
   const [reservoirImgs, setReservoirImgs] = useState<MediaItem[]>([]);
   const [refMediaId, setRefMediaId] = useState<string>("");
+  const [refFilter, setRefFilter] = useState("");
+  const [uploadedRef, setUploadedRef] = useState<{ dataUrl: string; title: string } | null>(null);
+  const [engine, setEngine] = useState<SvgEngine>("structured");
+  const [verify, setVerify] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [svg, setSvg] = useState<string | null>(null);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
+  const [scene, setScene] = useState<DiagramScene | null>(null);
+  /** which kind of drawing is showing: structured scene, or SVG source (freehand / hand-edited) */
+  const [resultEngine, setResultEngine] = useState<SvgEngine | null>(null);
+  const [issues, setIssues] = useState<string[]>([]);
+  const [checkNote, setCheckNote] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [missingWords, setMissingWords] = useState<string[]>([]);
+  const [activeRef, setActiveRef] = useState<SvgReferenceImage | null>(null);
+  const [activeRefUrl, setActiveRefUrl] = useState<string | null>(null);
+  const [fixText, setFixText] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void listMedia()
-      .then((all) =>
-        setReservoirImgs(
-          all.filter((m) => /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(m.dataUrl)).slice(0, 60),
-        ),
-      )
+      .then((all) => setReservoirImgs(all.filter((m) => /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(m.dataUrl))))
       .catch(() => {});
+    try {
+      const saved = localStorage.getItem(ENGINE_KEY);
+      if (saved === "structured" || saved === "freeform") setEngine(saved);
+    } catch {
+      /* no storage */
+    }
   }, []);
 
-  const selectedRef = useMemo(
-    () => reservoirImgs.find((m) => m.id === refMediaId) ?? null,
-    [reservoirImgs, refMediaId],
-  );
+  const selectedRef = useMemo(() => reservoirImgs.find((m) => m.id === refMediaId) ?? null, [reservoirImgs, refMediaId]);
+  const filteredRefs = useMemo(() => {
+    const needle = refFilter.trim().toLowerCase();
+    if (!needle) return reservoirImgs;
+    return reservoirImgs.filter(
+      (m) => m.id === refMediaId || m.title.toLowerCase().includes(needle) || m.tags.some((t) => t.toLowerCase().includes(needle)) || (m.pdfDocName ?? "").toLowerCase().includes(needle),
+    );
+  }, [reservoirImgs, refFilter, refMediaId]);
+  const hasRef = !!uploadedRef || !!selectedRef;
+  const canSee = activeVision();
 
-  const runGenerate = async (overridePrompt?: string, overrideTitle?: string, overrideSystem?: OrganSystem) => {
-    const p = (overridePrompt ?? prompt).trim();
+  const pickEngine = (e: SvgEngine) => {
+    setEngine(e);
+    try {
+      localStorage.setItem(ENGINE_KEY, e);
+    } catch {
+      /* no storage */
+    }
+  };
+
+  const showResult = (res: CustomSvgResult) => {
+    setSvg(res.svg);
+    setDataUrl(res.dataUrl);
+    setScene(res.scene ?? null);
+    setResultEngine(res.engine);
+    setWarnings(res.warnings);
+    setMissingWords(res.missingWords ?? []);
+  };
+
+  const loadImageFile = async (file: File) => {
+    if (!file.type.startsWith("image/")) return;
+    const url = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+    const name = file.name && file.name !== "image.png" ? file.name.replace(/\.[a-z0-9]+$/i, "") : "Pasted diagram";
+    setUploadedRef({ dataUrl: url, title: name });
+    setRefMediaId("");
+    if (!prompt.trim()) setPrompt(`Recreate this diagram exactly: ${name}`);
+    if (!title.trim()) setTitle(name);
+  };
+
+  const runGenerate = async () => {
+    const p = prompt.trim() || (hasRef ? "Recreate this diagram exactly." : "");
     if (!p) return;
     if (!hasKey()) {
       openSettings();
       return;
     }
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setBusy(true);
     setErr(null);
     setSavedMsg(null);
+    setIssues([]);
+    setCheckNote(null);
+    setStatus(null);
     try {
-      let referenceImage: { mimeType: string; base64: string; title?: string } | undefined;
-      if (selectedRef && activeVision()) {
-        const scaled = await downscaleDataUrl(selectedRef.dataUrl, 1024);
-        const m = scaled.dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
-        if (m) {
-          referenceImage = { mimeType: m[1], base64: m[2], title: selectedRef.title };
-        }
+      let reference: SvgReferenceImage | null = null;
+      if (canSee && (uploadedRef || selectedRef)) {
+        setStatus("Preparing a sharp copy of the reference…");
+        reference = uploadedRef ? await referenceFromDataUrl(uploadedRef.dataUrl, uploadedRef.title) : await referenceFromMedia(selectedRef!);
       }
+      setActiveRef(reference);
+      setActiveRefUrl(reference ? `data:${reference.mimeType};base64,${reference.base64}` : null);
       const res = await generateCustomMedicalSvg(p, {
-        system: overrideSystem ?? system,
-        referenceImage,
+        system,
+        referenceImage: reference ?? undefined,
+        engine,
+        verify,
+        signal: ctrl.signal,
+        onStatus: setStatus,
       });
-      setSvg(res.svg);
-      setDataUrl(res.dataUrl);
-      if (overrideTitle) setTitle(overrideTitle);
-      else if (!title.trim()) setTitle(p.slice(0, 72));
+      showResult(res);
+      setIssues(res.issues);
+      if (res.issues.length) setCheckNote(`Checks found and fixed ${res.issues.length} problem(s):`);
+      else if (verify && canSee) setCheckNote(reference ? "Compared with the reference — no differences found." : "Checked — no problems found.");
+      if (!title.trim()) setTitle((selectedRef?.title ?? uploadedRef?.title ?? p).slice(0, 72));
     } catch (e) {
-      setErr((e as Error).message);
+      if (!ctrl.signal.aborted) setErr((e as Error).message);
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
+      setStatus(null);
     }
   };
+
+  const runCheckAgain = async () => {
+    if (!scene && !svg) return;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setBusy(true);
+    setErr(null);
+    setStatus(activeRef ? "Comparing the drawing with the reference again…" : "Checking the drawing again…");
+    try {
+      const reference = activeRef ?? undefined;
+      const r = scene
+        ? await reviewScene(scene, { reference, topic: prompt, signal: ctrl.signal }).then((x) => ({ ...x, result: sceneResult(x.scene, { reference }) }))
+        : await reviewFreeformSvg(cleanSvg(svg!), { reference, topic: prompt, signal: ctrl.signal }).then((x) => ({ ...x, result: freeformResult(x.svg, { reference }) }));
+      if (!r.checked) {
+        setIssues(r.issues);
+        setCheckNote(r.issues.length ? "Couldn't check:" : "No model here can look at images, so the drawing can't be checked automatically.");
+        return;
+      }
+      showResult(r.result);
+      setIssues(r.issues);
+      setCheckNote(r.issues.length ? `The check found ${r.issues.length} more problem(s) and fixed them:` : "No further differences found.");
+    } catch (e) {
+      if (!ctrl.signal.aborted) setErr((e as Error).message);
+    } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
+      setBusy(false);
+      setStatus(null);
+    }
+  };
+
+  const runFix = async () => {
+    if ((!scene && !svg) || !fixText.trim()) return;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setBusy(true);
+    setErr(null);
+    setStatus("Applying your correction…");
+    try {
+      const reference = activeRef ?? undefined;
+      const r = scene
+        ? await reviseSceneWithInstruction(scene, fixText, { reference, signal: ctrl.signal }).then((x) => ({ ...x, result: sceneResult(x.scene, { reference }) }))
+        : await reviseFreeformSvg(cleanSvg(svg!), fixText, { reference, signal: ctrl.signal }).then((x) => ({ ...x, result: freeformResult(x.svg, { reference }) }));
+      showResult(r.result);
+      setIssues(r.issues);
+      setCheckNote(r.applied ? `Applied ${r.applied} change(s):` : "Nothing was changed:");
+      if (r.applied) setFixText("");
+    } catch (e) {
+      if (!ctrl.signal.aborted) setErr((e as Error).message);
+    } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
+      setBusy(false);
+      setStatus(null);
+    }
+  };
+
+  /** Local edit (no AI): change a label, an arrow type, or delete a part. */
+  const editScene = (ops: SceneOp[]) => {
+    if (!scene) return;
+    const next = applySceneOps(scene, ops).scene;
+    try {
+      showResult(sceneResult(next, { reference: activeRef ?? undefined }));
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  /** Local edit of one label in SVG source (freehand / hand-edited drawings). */
+  const editSvgText = (index: number, text: string) => {
+    if (!svg) return;
+    const run = svgTextRuns(svg)[index];
+    if (!run) return;
+    try {
+      const next = sanitizeMedicalSvg(replaceSvgTextRun(svg, run, text));
+      showResult(freeformResult(next, { reference: activeRef ?? undefined }));
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const textRuns = useMemo(() => (svg && !scene ? svgTextRuns(svg) : []), [svg, scene]);
+  const canRefine = !!svg && (!!scene || resultEngine === "freeform");
 
   const handleSave = async (andAttach = false) => {
     if (!svg) return;
@@ -117,14 +361,24 @@ export function CustomSvgCreator({
     }
   };
 
+  const nodeName = (id: string) => scene?.nodes.find((n) => n.id === id)?.text.split("\n")[0].slice(0, 24) || (scene?.edges.some((e) => e.id === id) ? `arrow ${id}` : id);
+
   return (
-    <div className="space-y-4">
+    <div
+      className="space-y-4"
+      onPaste={(e) => {
+        const files: File[] = Array.from(e.clipboardData?.files ?? []);
+        const file = files.find((f) => f.type.startsWith("image/"));
+        if (file) {
+          e.preventDefault();
+          void loadImageFile(file);
+        }
+      }}
+    >
       <div>
-        <h3 className={compact ? "text-sm font-semibold" : "text-base font-semibold"}>
-          AI Custom SVG Diagram Creator (1000×800 Textbook Spec)
-        </h3>
+        <h3 className={compact ? "text-sm font-semibold" : "text-base font-semibold"}>AI Custom SVG Diagram Creator</h3>
         <p className="mt-0.5 text-xs text-app-muted">
-          Generates clean pathway &amp; mechanism SVGs — or attach any cropped PDF pathway/cartoon from your Reservoir as a visual reference so the AI models its layout on your real textbook diagram.
+          Copy a diagram from your PDFs, a screenshot or a photo — or describe a new one. In <b>Faithful</b> mode the AI reads every label, box and arrow and the app draws them cleanly, then compares the drawing with the reference and fixes any differences.
         </p>
       </div>
 
@@ -152,50 +406,82 @@ export function CustomSvgCreator({
         </div>
       )}
 
-      {/* Optional Reference Image from Media Reservoir */}
-      {reservoirImgs.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-xs">
-          <label className="flex min-w-[220px] flex-1 items-center gap-2">
-            <span className="shrink-0 font-medium text-app-muted">Reference PDF diagram:</span>
-            <select
-              className={`${input} py-1 text-xs`}
-              value={refMediaId}
-              onChange={(e) => {
-                setRefMediaId(e.target.value);
-                const chosen = reservoirImgs.find((m) => m.id === e.target.value);
-                if (chosen) {
-                  setSystem(chosen.system);
-                  if (!prompt.trim()) setPrompt(`Recreate and clarify this medical diagram: ${chosen.title}`);
-                  if (!title.trim()) setTitle(chosen.title);
-                }
-              }}
-            >
-              <option value="">None (generate from text prompt)</option>
-              {reservoirImgs.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.title} ({m.system})
-                </option>
-              ))}
-            </select>
-          </label>
-          {selectedRef && (
-            <div className="flex items-center gap-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={selectedRef.dataUrl} alt={selectedRef.title} className="h-9 w-12 rounded border border-app-border bg-white object-contain" />
-              <span className="text-[11px] text-app-good">Grounded on reference</span>
-            </div>
+      {/* Reference image: from the Reservoir, uploaded, or pasted */}
+      <div className="space-y-2 rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="shrink-0 font-medium text-app-muted">Reference PDF diagram:</span>
+          {reservoirImgs.length > 12 && (
+            <input className={`${input} w-36 flex-none py-1 text-xs`} value={refFilter} onChange={(e) => setRefFilter(e.target.value)} placeholder="Search Reservoir…" aria-label="Search reference diagrams" />
           )}
+          <select
+            className={`${input} min-w-0 flex-1 basis-48 py-1 text-xs`}
+            value={uploadedRef ? "__upload__" : refMediaId}
+            onChange={(e) => {
+              setUploadedRef(null);
+              setRefMediaId(e.target.value === "__upload__" ? "" : e.target.value);
+              const chosen = reservoirImgs.find((m) => m.id === e.target.value);
+              if (chosen) {
+                setSystem(chosen.system);
+                if (!prompt.trim()) setPrompt(`Recreate this diagram exactly: ${chosen.title}`);
+                if (!title.trim()) setTitle(chosen.title);
+              }
+            }}
+            aria-label="Reference diagram"
+          >
+            <option value="">None (generate from text prompt)</option>
+            {uploadedRef && <option value="__upload__">Uploaded: {uploadedRef.title}</option>}
+            {filteredRefs.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.title} ({m.system}){m.pdfPage ? ` · p. ${m.pdfPage}` : ""}
+              </option>
+            ))}
+          </select>
+          <button type="button" className={`${btn.secondary} px-2.5 py-1 text-xs`} onClick={() => fileRef.current?.click()}>
+            Upload image
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void loadImageFile(f);
+              e.target.value = "";
+            }}
+          />
         </div>
-      )}
+        {(selectedRef || uploadedRef) && (
+          <div className="flex items-center gap-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={uploadedRef?.dataUrl ?? selectedRef!.dataUrl} alt="Reference" className="h-12 w-16 rounded border border-app-border bg-white object-contain" />
+            {canSee ? (
+              <span className="text-[11px] text-app-good">
+                Grounded on reference{selectedRef?.pdfDocId ? " · re-read sharply from the PDF, with its printed words as a spelling guide" : ""}
+              </span>
+            ) : (
+              <span className="text-[11px] text-app-amber">Add a vision-capable model (or an Image reader) in Settings to copy references.</span>
+            )}
+            <button type="button" className={`${btn.ghost} ml-auto px-2 py-0.5 text-[11px]`} onClick={() => { setUploadedRef(null); setRefMediaId(""); }}>
+              Clear
+            </button>
+          </div>
+        )}
+        {!selectedRef && !uploadedRef && <p className="text-[11px] text-app-muted">Tip: paste a screenshot here (Ctrl+V) to copy it.</p>}
+      </div>
 
-      <div className={compact ? "space-y-2.5" : "grid gap-3 sm:grid-cols-[1fr_200px]"}>
+      <div className={compact ? "space-y-2.5" : "grid gap-3 sm:grid-cols-[1fr_220px]"}>
         <label className="block text-xs">
-          <span className="mb-1 block font-medium">Describe the pathway, compartments, enzymes &amp; drug targets</span>
+          <span className="mb-1 block font-medium">{hasRef ? "Notes for the copy (optional)" : "Describe the pathway, compartments, enzymes & drug targets"}</span>
           <textarea
             className={`${input} ${compact ? "min-h-20 text-xs" : "min-h-24 text-sm"}`}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="e.g. Heme synthesis across Mitochondria and Cytosol with red inhibition T-bars for Lead (ALA dehydratase, ferrochelatase) and heme feedback on ALA synthase…"
+            placeholder={
+              hasRef
+                ? "e.g. Recreate this diagram exactly"
+                : "e.g. Heme synthesis across Mitochondria and Cytosol with red inhibition T-bars for Lead (ALA dehydratase, ferrochelatase) and heme feedback on ALA synthase…"
+            }
           />
         </label>
         <div className="space-y-2 text-xs">
@@ -209,26 +495,100 @@ export function CustomSvgCreator({
               ))}
             </select>
           </label>
-          <button
-            type="button"
-            className={`${btn.primary} w-full`}
-            disabled={busy || !prompt.trim()}
-            onClick={() => void runGenerate()}
-          >
-            {busy ? "Drawing SVG…" : selectedRef ? "Generate from Reference" : "Generate SVG Diagram"}
-          </button>
+          <label className="block">
+            <span className="mb-1 block font-medium">Drawing engine</span>
+            <select className={input} value={engine} onChange={(e) => pickEngine(e.target.value as SvgEngine)} aria-label="Drawing engine">
+              <option value="structured">Faithful (recommended)</option>
+              <option value="freeform">Freehand (AI writes the SVG)</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5" title="Renders the drawing, shows it to your vision model next to the reference, and fixes the differences (one extra AI call)">
+            <input type="checkbox" checked={verify && canSee} disabled={!canSee} onChange={(e) => setVerify(e.target.checked)} />
+            {hasRef ? "Check against reference & fix" : "Check the drawing & fix"}
+          </label>
+          <div className="flex gap-1.5">
+            <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
+              {busy ? "Working…" : hasRef ? "Copy reference" : "Generate SVG Diagram"}
+            </button>
+            {busy && (
+              <button type="button" className={btn.ghost} onClick={() => abortRef.current?.abort()}>
+                Stop
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
+      {status && <p className="rounded-lg bg-app-accent-soft px-3 py-2 text-xs font-medium text-app-accent">{status}</p>}
       {err && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-app-bad">{err}</p>}
       {savedMsg && <p className="rounded-lg bg-app-good-soft px-3 py-2 text-xs font-medium text-app-good">✓ {savedMsg}</p>}
 
       {dataUrl && svg && (
         <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-3">
-          <div className="overflow-auto rounded-lg border border-app-border bg-white p-2 shadow-sm">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={dataUrl} alt={title || "Generated medical SVG"} className="mx-auto max-h-[540px] w-full max-w-[900px] object-contain" />
+          <div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
+            {activeRefUrl && !compact && (
+              <figure className="min-w-0 space-y-1">
+                <figcaption className="text-[11px] font-medium text-app-muted">Reference</figcaption>
+                <div className="overflow-auto rounded-lg border border-app-border bg-white p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={activeRefUrl} alt="Reference diagram" className="mx-auto max-h-[540px] w-full object-contain" />
+                </div>
+              </figure>
+            )}
+            <figure className="min-w-0 space-y-1">
+              {activeRefUrl && !compact && <figcaption className="text-[11px] font-medium text-app-muted">Redraw</figcaption>}
+              <div className="overflow-auto rounded-lg border border-app-border bg-white p-2 shadow-sm">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={dataUrl} alt={title || "Generated medical SVG"} className="mx-auto max-h-[540px] w-full max-w-[900px] object-contain" />
+              </div>
+            </figure>
           </div>
+
+          {checkNote && (
+            <div className="rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
+              <p className="font-medium">{checkNote}</p>
+              {issues.length > 0 && (
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-app-muted">
+                  {issues.slice(0, 12).map((x, i) => (
+                    <li key={i}>{x}</li>
+                  ))}
+                  {issues.length > 12 && <li>…and {issues.length - 12} more</li>}
+                </ul>
+              )}
+            </div>
+          )}
+          {missingWords.length > 0 && (
+            <p className="rounded-lg bg-app-amber-soft px-3 py-2 text-xs text-app-amber">
+              Printed in the PDF figure but not in the drawing: <b>{missingWords.join(", ")}</b>. Check the reference — use “Fix with AI” or edit the labels below if any are missing.
+            </p>
+          )}
+          {warnings.length > 0 && <p className="text-[11px] text-app-muted">{warnings.slice(0, 3).join(" ")}</p>}
+
+          {canRefine && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                className={`${input} min-w-0 flex-1 basis-60 py-1.5 text-xs`}
+                value={fixText}
+                onChange={(e) => setFixText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && fixText.trim() && !busy) {
+                    e.preventDefault();
+                    void runFix();
+                  }
+                }}
+                placeholder="Tell the AI what's wrong, e.g. “Lead should inhibit ferrochelatase too” or “move Heme under Protoporphyrin”"
+                aria-label="Describe a correction"
+              />
+              <button type="button" className={`${btn.secondary} py-1.5 text-xs`} disabled={busy || !fixText.trim()} onClick={() => void runFix()}>
+                Fix with AI
+              </button>
+              {canSee && (
+                <button type="button" className={`${btn.ghost} text-xs`} disabled={busy} onClick={() => void runCheckAgain()}>
+                  {activeRef ? "Compare with reference again" : "Check again"}
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="block text-xs">
@@ -264,6 +624,86 @@ export function CustomSvgCreator({
             </button>
           </div>
 
+          {scene && (
+            <details className="rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium">
+                Edit labels &amp; arrows ({scene.nodes.length} labels, {scene.edges.length} arrows)
+              </summary>
+              <div className="mt-2 grid gap-1.5">
+                {scene.nodes.map((n) => (
+                  <div key={n.id} className="flex items-start gap-1.5">
+                    <DraftField
+                      multiline
+                      className={`${input} min-h-0 flex-1 resize-y py-1 text-xs`}
+                      value={n.text}
+                      onCommit={(v) => editScene([{ op: "update", id: n.id, data: { text: v } }])}
+                      label={`Label ${n.id}`}
+                    />
+                    <button type="button" className={`${btn.ghost} px-1.5 py-1 text-[11px]`} title="Delete this box and its arrows" onClick={() => editScene([{ op: "remove", id: n.id }])}>
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                {scene.edges.length > 0 && <div className="mt-2 font-medium text-app-muted">Arrows</div>}
+                {scene.edges.map((e) => (
+                  <div key={e.id} className="flex flex-wrap items-center gap-1.5">
+                    <span className="min-w-0 flex-1 basis-40 truncate text-[11px] text-app-muted" title={`${nodeName(e.from)} → ${nodeName(e.to)}`}>
+                      {nodeName(e.from)} → {nodeName(e.to)}
+                    </span>
+                    <select
+                      className={`${input} w-32 flex-none py-1 text-[11px]`}
+                      value={e.type}
+                      onChange={(ev) => editScene([{ op: "update", id: e.id, data: { type: ev.target.value } }])}
+                      aria-label={`Arrow type ${e.id}`}
+                    >
+                      {EDGE_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {EDGE_TYPE_LABELS[t]}
+                        </option>
+                      ))}
+                    </select>
+                    <DraftField
+                      className={`${input} w-40 flex-none py-1 text-[11px]`}
+                      value={e.label ?? ""}
+                      onCommit={(v) => editScene([{ op: "update", id: e.id, data: { label: v } }])}
+                      placeholder="label"
+                      label={`Arrow label ${e.id}`}
+                    />
+                    <button
+                      type="button"
+                      className={`${btn.ghost} px-1.5 py-1 text-[11px]`}
+                      title="Reverse direction"
+                      onClick={() => editScene([{ op: "update", id: e.id, data: { from: e.to, to: e.from, via: e.via ? [...e.via].reverse() : undefined } }])}
+                    >
+                      ⇄
+                    </button>
+                    <button type="button" className={`${btn.ghost} px-1.5 py-1 text-[11px]`} title="Delete arrow" onClick={() => editScene([{ op: "remove", id: e.id }])}>
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+
+          {!scene && canRefine && textRuns.length > 0 && (
+            <details className="rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium">Edit labels ({textRuns.length})</summary>
+              <div className="mt-2 grid gap-1.5">
+                {textRuns.map((r, i) => (
+                  <DraftField
+                    key={`${i}-${r.start}`}
+                    className={`${input} py-1 text-xs`}
+                    value={r.text}
+                    onCommit={(v) => editSvgText(i, v)}
+                    label={`Label ${i + 1}`}
+                  />
+                ))}
+                <p className="text-[11px] text-app-muted">To change arrows or layout, describe it in “Fix with AI” above.</p>
+              </div>
+            </details>
+          )}
+
           {showCode && (
             <div className="space-y-2">
               <textarea
@@ -272,8 +712,11 @@ export function CustomSvgCreator({
                 onChange={(e) => {
                   const val = e.target.value;
                   setSvg(val);
+                  // hand-edited markup no longer matches the structured parts: from here on it is edited as SVG source
+                  setScene(null);
+                  setResultEngine("freeform");
                   try {
-                    const safe = sanitizeMedicalSvg(val);
+                    const safe = repairFreeformSvg(sanitizeMedicalSvg(val)).svg;
                     setDataUrl(svgToDataUrl(safe));
                     setErr(null);
                   } catch {
@@ -281,6 +724,7 @@ export function CustomSvgCreator({
                   }
                 }}
               />
+              <p className="text-[11px] text-app-muted">Hand-edited SVG is checked and fixed as SVG source (labels, Fix with AI, Compare again still work).</p>
             </div>
           )}
         </div>

@@ -25,8 +25,9 @@ import {
   canAutoLabel,
   candidateToMedia,
   findPdfFigures,
-  labelCandidate,
+  labelCandidates,
   type FigureCandidate,
+  type FindFiguresReport,
 } from "@/lib/media/pdfFigures";
 import {
   autoTagMediaImage,
@@ -97,7 +98,12 @@ export default function MediaStudioPage() {
   const [cands, setCands] = useState<FigureCandidate[]>([]);
   const [finding, setFinding] = useState<string | null>(null);
   const [findMsg, setFindMsg] = useState<string | null>(null);
+  const [confirmAiPages, setConfirmAiPages] = useState<number | null>(null);
   const findAbort = useRef<AbortController | null>(null);
+  // "Adjust crop" on a found figure: open its page in the crop editor with the box preselected
+  const pendingCropBox = useRef<BBox | null>(null);
+  const [adjustingKey, setAdjustingKey] = useState<string | null>(null);
+  const cropSectionRef = useRef<HTMLElement>(null);
 
   // Online search state
   const [onlineQ, setOnlineQ] = useState("");
@@ -161,6 +167,10 @@ export default function MediaStudioPage() {
       const pdf = await openPdf(full.id, full.blob);
       const b64 = await renderPagePng(pdf, clamped, 1500);
       setPageDataUrl(`data:image/png;base64,${b64}`);
+      if (pendingCropBox.current) {
+        setCropBox(pendingCropBox.current);
+        pendingCropBox.current = null;
+      }
     } catch (e) {
       setPageDataUrl(null);
       setCropMsg((e as Error).message || String(e));
@@ -194,41 +204,68 @@ export default function MediaStudioPage() {
 
   const patchCand = (key: string, fn: (c: FigureCandidate) => FigureCandidate) => setCands((cs) => cs.map((c) => (c.key === key ? fn(c) : c)));
 
-  const runFindFigures = async () => {
+  /** Pages the AI scan would look at (for the cost warning). */
+  const AI_CONFIRM_PAGES = 40;
+
+  const runFindFigures = async (confirmed = false) => {
     if (!selectedDoc) return;
     const pages = autoPages.trim() ? parsePageRange(autoPages, selectedDoc.pageCount) : [pageNum];
     if (!pages.length) {
       setFindMsg("Enter pages like 12, 40-55 or 1-" + selectedDoc.pageCount);
       return;
     }
+    const aiOn = useAiLocator && canAutoLabel();
+    if (aiOn && pages.length > AI_CONFIRM_PAGES && !confirmed) {
+      setConfirmAiPages(pages.length);
+      return;
+    }
+    setConfirmAiPages(null);
     findAbort.current?.abort();
     const ctrl = new AbortController();
     findAbort.current = ctrl;
     setFindMsg(null);
     setCands([]);
+    let report: FindFiguresReport | null = null;
     try {
       const found = await findPdfFigures(selectedDoc.id, pages, items, setFinding, ctrl.signal, {
         includeVectorDiagrams: includeVectors,
-        useAiDiagramLocator: useAiLocator && canAutoLabel(),
+        useAiDiagramLocator: aiOn,
+        onPartial: (partial) => {
+          // keep edits the user already made to figures that are still there
+          setCands((prev) => {
+            const byKey = new Map(prev.map((c) => [c.key, c]));
+            return partial.map((c) => byKey.get(c.key) ?? c);
+          });
+        },
+        onReport: (r) => {
+          report = r;
+        },
       });
-      setCands(found);
-      const fresh = found.filter((c) => c.status === "found");
+      setCands((prev) => {
+        const byKey = new Map(prev.map((c) => [c.key, c]));
+        return found.map((c) => byKey.get(c.key) ?? c);
+      });
+      const r = report as FindFiguresReport | null;
+      const summary = [
+        `${found.length} figure(s) on ${r?.pagesScanned ?? pages.length} page(s)`,
+        r && aiOn ? `AI looked at ${r.aiPages} page(s)${r.aiSkippedTextPages ? `, skipped ${r.aiSkippedTextPages} text-only page(s)` : ""}` : "",
+        r?.aiFailedPages.length ? `AI failed on page(s) ${r.aiFailedPages.slice(0, 15).join(", ")}${r.aiFailedPages.length > 15 ? "…" : ""}${r.aiError ? ` (${r.aiError.slice(0, 140)})` : ""} — local results for those pages are still shown` : "",
+        r?.stopped ? "stopped early — everything found so far is below" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
       if (!found.length) {
-        setFindMsg("No embedded images, vector pathways, or diagrams detected on these pages. You can still draw a manual box around any region below.");
+        setFindMsg(`${summary}. No embedded images, vector pathways, or diagrams detected on these pages. You can still draw a manual box around any region below.`);
         return;
       }
-      if (autoLabel && canAutoLabel()) {
-        for (let i = 0; i < fresh.length; i++) {
-          if (ctrl.signal.aborted) break;
-          setFinding(`Labelling figure ${i + 1}/${fresh.length} with AI…`);
-          patchCand(fresh[i].key, (c) => ({ ...c, status: "labelling" }));
-          try {
-            const labelled = await labelCandidate(selectedDoc.id, fresh[i], exam);
-            patchCand(fresh[i].key, () => labelled);
-          } catch (e) {
-            patchCand(fresh[i].key, (c) => ({ ...c, status: "error", note: (e as Error).message }));
-          }
-        }
+      setFindMsg(summary + ".");
+      const fresh = found.filter((c) => c.status === "found");
+      if (autoLabel && canAutoLabel() && fresh.length && !ctrl.signal.aborted) {
+        await labelCandidates(selectedDoc.id, fresh, exam, {
+          signal: ctrl.signal,
+          onEach: (c) => patchCand(c.key, (prev) => (prev.status === "saved" ? prev : { ...c, selected: c.status === "not_figure" ? false : prev.selected })),
+          onProgress: (done, total, atOnce) => setFinding(`Labelling figures with AI — ${done}/${total}${atOnce > 1 ? ` (${atOnce} at a time)` : ""}…`),
+        });
       }
     } catch (e) {
       setFindMsg((e as Error).message);
@@ -236,6 +273,24 @@ export default function MediaStudioPage() {
       if (findAbort.current === ctrl) findAbort.current = null;
       setFinding(null);
     }
+  };
+
+  /** Opens a found figure's page in the crop editor below with its box selected, to fix a tight / loose crop. */
+  const adjustCandidate = (c: FigureCandidate) => {
+    if (!c.bbox) return;
+    setAdjustingKey(c.key);
+    setCropTitle(c.label.title);
+    setCropCaption(c.label.caption);
+    setCropDesc(c.label.description);
+    setCropKind(c.label.kind);
+    setCropSystem(c.label.system);
+    setCropTags(c.label.tags.join(", "));
+    if (c.page === pageNum && pageDataUrl) setCropBox(c.bbox);
+    else {
+      pendingCropBox.current = c.bbox;
+      setPageNum(c.page);
+    }
+    setTimeout(() => cropSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   };
 
   const saveCandidates = async () => {
@@ -361,6 +416,7 @@ export default function MediaStudioPage() {
               pdfDocId: selectedDoc.id,
               pdfDocName: selectedDoc.name,
               pdfPage: pageNum,
+              pdfBox: cropBox,
               ...(selectedDoc.pageOffset ? { pdfPrintedPage: printedPage(pageNum, selectedDoc.pageOffset) } : {}),
             }
           : {}),
@@ -374,6 +430,10 @@ export default function MediaStudioPage() {
       setCropTitle("");
       setCropDesc("");
       setCropTags("");
+      if (adjustingKey) {
+        patchCand(adjustingKey, (x) => ({ ...x, status: "saved", selected: false, note: "Saved with your adjusted crop." }));
+        setAdjustingKey(null);
+      }
       setCropMsg("Saved to Reservoir! Drag another box or switch pages to keep cropping.");
       await refresh();
     } catch (e) {
@@ -779,7 +839,7 @@ export default function MediaStudioPage() {
             <label className="flex items-center gap-1.5 text-xs" title="Detect vector-drawn biochemical pathways, flowcharts, graphs & cartoon illustrations locally ($0)">
               <input type="checkbox" checked={includeVectors} onChange={(e) => setIncludeVectors(e.target.checked)} /> Pathways &amp; vector diagrams
             </label>
-            <label className="flex items-center gap-1.5 text-xs" title="Use your vision model on up to 12 pages to box complex cartoon diagrams or scanned figures">
+            <label className="flex items-center gap-1.5 text-xs" title="Your vision model boxes cartoons, pathways and scanned figures on every page that has any drawing on it (text-only pages are skipped), several pages at a time">
               <input type="checkbox" checked={useAiLocator && canAutoLabel()} disabled={!canAutoLabel()} onChange={(e) => setUseAiLocator(e.target.checked)} /> AI cartoon/diagram scan
             </label>
             <label className="flex items-center gap-1.5 text-xs">
@@ -794,6 +854,29 @@ export default function MediaStudioPage() {
               </button>
             )}
           </div>
+          {confirmAiPages != null && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-amber/60 bg-app-amber-soft px-3 py-2 text-xs text-app-amber">
+              <span className="min-w-0 flex-1">
+                The AI scan will look at up to <b>{confirmAiPages}</b> pages (one vision call per page that has drawings; text-only pages are skipped{autoLabel ? ", plus one call per figure to label it" : ""}). Large scans can take a while and use API credit.
+              </span>
+              <button type="button" className={btn.primary} onClick={() => void runFindFigures(true)}>
+                Scan {confirmAiPages} pages
+              </button>
+              <button
+                type="button"
+                className={btn.secondary}
+                onClick={() => {
+                  setConfirmAiPages(null);
+                  setUseAiLocator(false);
+                }}
+              >
+                Without AI scan
+              </button>
+              <button type="button" className={btn.ghost} onClick={() => setConfirmAiPages(null)}>
+                Cancel
+              </button>
+            </div>
+          )}
           {findMsg && <p className="text-xs text-app-muted">{findMsg}</p>}
           {cands.length > 0 && (
             <>
@@ -844,6 +927,19 @@ export default function MediaStudioPage() {
                           </span>
                         )}
                         <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[10px] text-white">p. {c.page}</span>
+                        {c.bbox && c.status !== "saved" && c.status !== "duplicate" && (
+                          <button
+                            type="button"
+                            className="absolute right-1 top-1 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-app-accent shadow-sm hover:bg-white"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              adjustCandidate(c);
+                            }}
+                            title="Open this page below with the box selected, to make the crop tighter or looser"
+                          >
+                            Adjust crop
+                          </button>
+                        )}
                       </label>
                       <div className="space-y-1.5 border-t border-app-border p-2.5 text-xs">
                         <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge[1]}`}>{badge[0]}</span>
@@ -907,7 +1003,7 @@ export default function MediaStudioPage() {
 
       {/* Tab 2: Crop from PDF */}
       {tab === "crop" && (
-        <section className={`${card} overflow-hidden p-5`}>
+        <section ref={cropSectionRef} className={`${card} scroll-mt-4 overflow-hidden p-5`}>
           {!docs.length ? (
             <div className="py-8 text-center text-sm text-app-muted">
               No PDFs in your library yet. <Link href="/pdf/" prefetch={false} className="font-semibold text-app-accent underline">Add a PDF</Link> (First Aid, a question bank export, lecture slides…) first, then come back to pull its figures into your Reservoir.
@@ -971,6 +1067,14 @@ export default function MediaStudioPage() {
                     </button>
                   )}
                 </div>
+                {adjustingKey && (
+                  <p className="rounded-lg bg-app-accent-soft px-3 py-2 text-xs text-app-accent">
+                    Adjusting a found figure — drag the box edges, then “Save crop to Reservoir” (it is saved instead of the original crop).{" "}
+                    <button type="button" className="font-semibold underline" onClick={() => setAdjustingKey(null)}>
+                      Cancel
+                    </button>
+                  </p>
+                )}
                 <p className="text-xs text-app-muted">
                   Drag a rectangle around any diagram, histology photo, or table on the left — useful for drawn diagrams and tables that “Find figures” can&apos;t pull out on its own. Keep the exam caption blinded (no diagnosis spoiler).
                 </p>
@@ -1127,7 +1231,7 @@ export default function MediaStudioPage() {
                 studioMode === "custom_svg" ? "bg-app-surface text-app-accent shadow-sm" : "text-app-muted hover:text-app-text"
               }`}
             >
-              AI Custom SVG Creator (1000×800)
+              AI Custom SVG Creator
             </button>
           </div>
           {studioMode === "parametric" ? (
