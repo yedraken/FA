@@ -14,6 +14,7 @@
 import { activeAiConfig, hasKey, imageAiConfig, loadAiSettings } from "../ai/client";
 import { callJson, callText, modelSupportsVision, ProviderError } from "../ai/providers";
 import type { AiConfig, MediaItem, OrganSystem } from "../types";
+import { escXml } from "./graphEngine";
 import { newMediaId, normalizeTags, saveMedia } from "./reservoir";
 import { svgToDataUrl } from "./svgPrimitives";
 import {
@@ -21,6 +22,7 @@ import {
   BIO_SHAPES,
   canvasForAspect,
   EDGE_TYPES,
+  missingWordsFromTexts,
   normalizeScene,
   parseSceneOps,
   renderSceneSvg,
@@ -51,7 +53,20 @@ COPY MODE — A REFERENCE DIAGRAM IS ATTACHED. These rules OVERRIDE the design r
 - Copy every label EXACTLY as printed (spelling, capitals, abbreviations, Greek letters, ⁺/₂ sub/superscripts). Never paraphrase, never add facts.
 - Do NOT add a legend, title or compartments that the reference does not have.
 - Use viewBox="0 0 1000 H" where H keeps the reference's proportions.
-- Before writing, silently list every text string in the reference and make sure each appears exactly once.`;
+- Before writing, silently list every text string in the reference and make sure each appears exactly once, then check every arrowhead's direction.`;
+
+/** Appended to every freehand drawing: the mistakes hand-written SVG diagrams most often contain. */
+const FREEFORM_QUALITY_RULES = `
+
+QUALITY CHECKLIST (go through it silently before answering):
+- Every marker-start / marker-end url(#id) points at a <marker id="id"> you defined in <defs>. Arrowheads point the right way (orient="auto-start-reverse").
+- Arrows start and end ON the border of the shapes they connect — not at their centres and not in empty space. A drug/T-bar that blocks a step ends ON that step's arrow.
+- Text fits inside its shape: width ≈ 0.55 × font-size × number of characters. Make the shape bigger or wrap with <tspan x="…" dy="1.2em"> rather than letting text spill out or overlap.
+- Inside text, write & as &amp; and < as &lt;. Use Unicode for Greek letters and charges (α, β, Ca²⁺, NAD⁺, H₂O).
+- Everything stays inside the viewBox.`;
+
+const FREEFORM_ACCURACY_RULES = `
+- Facts at First Aid level and nothing invented: correct order of intermediates, the right enzyme on each step, correct cofactors and regulation, drugs and diseases attached to the exact step they affect.`;
 
 export const CUSTOM_SVG_PRESETS: { label: string; system: OrganSystem; prompt: string }[] = [
   {
@@ -225,6 +240,281 @@ Keep every id that you don't change. New items need new unique ids. Coordinates 
 Return JSON: { "issues": ["what you changed, one short line each"], "ops": [ … ] } using
  { "op": "update", "id": "n3", "data": { …fields to change } }, { "op": "add", "type": "node|edge|compartment|shape", "data": { …new object } }, { "op": "remove", "id": "e7" }.
 ${SCENE_SCHEMA.split("\n").slice(1).join("\n")}`;
+
+// ---------------------------------------------------------------- freehand engine toolkit
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function markerDefFor(id: string, color?: string): string {
+  const inhibit = /inhib|block|tbar|t-bar|bar|stop|neg|repress|minus/i.test(id);
+  const c = color && /^#[0-9a-f]{3,8}$/i.test(color) ? color : inhibit ? "#dc2626" : "#334155";
+  return inhibit
+    ? `<marker id="${id}" viewBox="0 0 6 20" refX="3" refY="10" markerWidth="6" markerHeight="20" markerUnits="userSpaceOnUse" orient="auto"><path d="M3,1.5 L3,18.5" stroke="${c}" stroke-width="3.6" stroke-linecap="round"/></marker>`
+    : `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0.6 L10,5 L0,9.4 z" fill="${c}"/></marker>`;
+}
+
+/**
+ * Fixes, without any AI call, the mistakes that make hand-written SVGs blank or misleading:
+ * a bare "&" or "<" in a label (the whole drawing fails to load), arrows pointing at a marker that was never
+ * defined (arrowheads vanish, so direction is lost), and a missing width/height (the image has no real size).
+ */
+export function repairFreeformSvg(svg: string): { svg: string; fixes: string[] } {
+  const fixes: string[] = [];
+  let out = svg;
+  const amp = out.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, "&amp;");
+  if (amp !== out) {
+    fixes.push("Escaped “&” characters that would have stopped the drawing from loading.");
+    out = amp;
+  }
+  const lt = out.replace(/<(?=[\s\d=.])/g, "&lt;");
+  if (lt !== out) {
+    fixes.push("Escaped “<” signs inside labels.");
+    out = lt;
+  }
+  out = out.replace(/<svg\b([^>]*)>/i, (full, attrs: string) => {
+    const vb = attrs.match(/viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
+    if (!vb) return full;
+    let a = attrs;
+    if (!/\swidth\s*=/i.test(a)) a += ` width="${vb[1]}"`;
+    if (!/\sheight\s*=/i.test(a)) a += ` height="${vb[2]}"`;
+    return a === attrs ? full : `<svg${a}>`;
+  });
+  const refs = new Map<string, string | undefined>();
+  for (const m of out.matchAll(/<[a-z]+\b([^>]*?)marker-(?:start|mid|end)\s*[:=]\s*["']?\s*url\(\s*["']?#([\w.:-]+)["']?\s*\)/gi)) {
+    const id = m[2];
+    if (!refs.has(id) || !refs.get(id)) refs.set(id, m[0].match(/\bstroke\s*=\s*["'](#[0-9a-fA-F]{3,8})["']/)?.[1]);
+  }
+  const missing = [...refs.keys()].filter((id) => !new RegExp(`<marker\\b[^>]*\\bid\\s*=\\s*["']${escapeRe(id)}["']`, "i").test(out));
+  if (missing.length) {
+    const defs = missing.map((id) => markerDefFor(id, refs.get(id))).join("");
+    out = /<defs\b[^>]*>/i.test(out) ? out.replace(/<defs\b[^>]*>/i, (d) => d + defs) : out.replace(/<svg\b[^>]*>/i, (o) => `${o}<defs>${defs}</defs>`);
+    fixes.push(`Added ${missing.length} missing arrowhead / T-bar definition(s) so arrows show their direction.`);
+  }
+  return { svg: out, fixes };
+}
+
+/** XML error in an SVG (browser only — null when the SVG parses or no parser is available). */
+export function svgParseError(svg: string): string | null {
+  if (typeof DOMParser === "undefined") return null;
+  try {
+    const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+    const err = doc.getElementsByTagName("parsererror")[0];
+    return err ? (err.textContent || "XML error").replace(/\s+/g, " ").trim().slice(0, 300) : null;
+  } catch {
+    return null;
+  }
+}
+
+const decodeXml = (t: string) =>
+  t
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&amp;/g, "&");
+
+export interface SvgTextRun {
+  /** offsets of the raw text in the SVG source */
+  start: number;
+  end: number;
+  /** decoded text */
+  text: string;
+}
+
+/** Every piece of visible text in an SVG (each run between tags inside <text>), with its position in the source. */
+export function svgTextRuns(svg: string): SvgTextRun[] {
+  const runs: SvgTextRun[] = [];
+  for (const m of svg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/gi)) {
+    const innerStart = (m.index ?? 0) + m[0].indexOf(">") + 1;
+    for (const t of m[1].matchAll(/<[^>]*>|[^<]+/g)) {
+      const tok = t[0];
+      if (tok.startsWith("<") || !tok.trim()) continue;
+      const lead = tok.length - tok.trimStart().length;
+      const start = innerStart + (t.index ?? 0) + lead;
+      const raw = tok.trim();
+      runs.push({ start, end: start + raw.length, text: decodeXml(raw) });
+    }
+  }
+  return runs;
+}
+
+/** Replaces one text run (from svgTextRuns) with new, escaped text. */
+export function replaceSvgTextRun(svg: string, run: SvgTextRun, text: string): string {
+  return svg.slice(0, run.start) + escXml(text.replace(/\s+/g, " ").trim()) + svg.slice(run.end);
+}
+
+/**
+ * Applies find → replace edits to SVG source. A "find" must occur exactly once (copied whitespace / quote style
+ * may differ slightly); ambiguous or unmatched edits are skipped rather than guessed.
+ */
+export function applySvgEdits(svg: string, edits: { find: string; replace: string }[]): { svg: string; applied: number; skipped: number } {
+  let out = svg;
+  let applied = 0;
+  let skipped = 0;
+  for (const e of edits) {
+    if (!e.find || e.find === e.replace) {
+      skipped++;
+      continue;
+    }
+    const count = out.split(e.find).length - 1;
+    if (count === 1) {
+      const i = out.indexOf(e.find);
+      out = out.slice(0, i) + e.replace + out.slice(i + e.find.length);
+      applied++;
+      continue;
+    }
+    if (count > 1) {
+      skipped++;
+      continue;
+    }
+    const pattern = e.find
+      .trim()
+      .split(/\s+/)
+      .map(escapeRe)
+      .join("\\s+")
+      .replace(/["']/g, `["']`);
+    if (!pattern) {
+      skipped++;
+      continue;
+    }
+    const hits = [...out.matchAll(new RegExp(pattern, "g"))];
+    if (hits.length === 1) {
+      const i = hits[0].index ?? 0;
+      out = out.slice(0, i) + e.replace + out.slice(i + hits[0][0].length);
+      applied++;
+    } else skipped++;
+  }
+  return { svg: out, applied, skipped };
+}
+
+/** Sanitize + repair, the last step for every freehand SVG. */
+function finalizeFreeform(raw: string): { svg: string; fixes: string[] } {
+  return repairFreeformSvg(sanitizeMedicalSvg(raw));
+}
+
+const FREEFORM_ANSWER_FORMAT = `Fix it with the smallest possible edits to the SVG SOURCE:
+{ "issues": ["one short line per problem found"], "edits": [ { "find": "a snippet copied character-for-character from the current SVG source, long enough to occur only once", "replace": "the replacement snippet" } ] }
+Edits must keep valid SVG (inside text write & as &amp; and < as &lt;; every marker you reference must be defined).
+If there are many changes or the layout has to be redone, return { "issues": [ … ], "svg": "<svg …>…</svg>" } — the complete corrected SVG — instead of edits.`;
+
+const FREEFORM_REVIEW_COPY_SYSTEM = `You proofread an SVG medical diagram that was drawn to copy a reference.
+IMAGE 1 = the reference (ground truth). IMAGE 2 = how the current SVG renders. The SVG source is in the message.
+Find every difference that changes meaning or makes the copy hard to read. Check, in order:
+1. Text — every label of the reference present once and spelled exactly (Greek letters, ⁺/₂, capitals, abbreviations). Remove text that is not in the reference.
+2. Arrows — each arrow present, same start and end, same DIRECTION, same type (arrow vs flat inhibition T-bar vs ⇌ vs dashed), same label; arrowheads actually visible.
+3. Structure — compartments / membranes present, each element in the right region and roughly the right place.
+4. Legibility of IMAGE 2 — text overflowing its box, overlapping text, arrows crossing labels or ending in empty space, anything outside the viewBox.
+Ignore pure style (font, exact shade, line width) unless it changes meaning (red T-bar vs black arrow).
+${FREEFORM_ANSWER_FORMAT}
+If the SVG already matches the reference and reads cleanly, return { "issues": [], "edits": [] }. Never change what is already right.`;
+
+const FREEFORM_REVIEW_PLAN_SYSTEM = `You review an SVG medical teaching diagram for a USMLE student. IMAGE 1 is how the current SVG renders; the SVG source is in the message.
+Check, in order:
+1. Medical accuracy for the requested topic — wrong or missing intermediates, wrong enzyme on a step, wrong arrow direction, inhibition drawn as activation (or vice versa), a drug or disease attached to the wrong step, invented facts. Only fix what is definitely wrong at First Aid level.
+2. Legibility — text overflowing its box, overlapping text, arrows crossing labels or ending in empty space, missing arrowheads, anything outside the viewBox.
+${FREEFORM_ANSWER_FORMAT}
+If it is correct and readable, return { "issues": [], "edits": [] }.`;
+
+const FREEFORM_EDIT_SYSTEM = `You edit an SVG medical diagram. Apply the user's requested change exactly — and nothing else.
+The SVG source is in the message; when an image is attached it is the reference diagram the SVG copies.
+${FREEFORM_ANSWER_FORMAT.replace("one short line per problem found", "what you changed, one short line each")}`;
+
+function applyFreeformAnswer(svg: string, raw: Record<string, unknown>): { svg: string; issues: string[]; applied: number } {
+  const issues = (Array.isArray(raw.issues) ? raw.issues : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 40);
+  if (typeof raw.svg === "string" && /<svg[\s\S]*<\/svg>/i.test(raw.svg)) {
+    try {
+      const fixed = finalizeFreeform(raw.svg);
+      if (!svgParseError(fixed.svg)) return { svg: fixed.svg, issues, applied: Math.max(1, issues.length) };
+    } catch {
+      /* fall through to edits */
+    }
+  }
+  const edits = (Array.isArray(raw.edits) ? raw.edits : Array.isArray(raw.ops) ? raw.ops : [])
+    .map((e) => (e && typeof e === "object" ? (e as Record<string, unknown>) : {}))
+    .map((e) => ({ find: String(e.find ?? e.old ?? e.old_text ?? ""), replace: String(e.replace ?? e.new ?? e.new_text ?? "") }))
+    .filter((e) => e.find);
+  if (!edits.length) return { svg, issues, applied: 0 };
+  const r = applySvgEdits(svg, edits);
+  if (!r.applied) return { svg, issues: [...issues, `None of the ${edits.length} suggested edit(s) matched the SVG source, so nothing was changed.`], applied: 0 };
+  try {
+    const fixed = finalizeFreeform(r.svg);
+    if (svgParseError(fixed.svg)) return { svg, issues: [...issues, "The suggested edits would have broken the SVG, so they were not applied."], applied: 0 };
+    return { svg: fixed.svg, issues: r.skipped ? [...issues, `${r.skipped} suggested edit(s) didn't match the source and were skipped.`] : issues, applied: r.applied };
+  } catch {
+    return { svg, issues: [...issues, "The suggested edits would have broken the SVG, so they were not applied."], applied: 0 };
+  }
+}
+
+/** Freehand: renders the SVG, shows it to a vision model next to the reference (or alone) and applies its fixes. */
+export async function reviewFreeformSvg(
+  svg: string,
+  opts: { reference?: SvgReferenceImage; topic?: string; signal?: AbortSignal } = {},
+): Promise<{ svg: string; issues: string[]; applied: number; checked: boolean }> {
+  const cfg = diagramVisionConfig();
+  if (!cfg) return { svg, issues: [], applied: 0, checked: false };
+  if (svg.length > 80_000) return { svg, issues: ["This SVG is too large to check automatically."], applied: 0, checked: false };
+  const drawn = await rasterizeSvgToPng(svg, 1400);
+  if (!drawn) return { svg, issues: ["The SVG couldn't be drawn for checking — try “Fix with AI” or Regenerate."], applied: 0, checked: false };
+  const ref = opts.reference;
+  const missing = ref?.vocabulary && ref.vocabularyScope === "figure" ? missingWordsFromTexts(svgTextRuns(svg).map((r) => r.text), ref.vocabulary) : [];
+  const raw = await callJson<Record<string, unknown>>(cfg, {
+    system: ref ? FREEFORM_REVIEW_COPY_SYSTEM : FREEFORM_REVIEW_PLAN_SYSTEM,
+    prompt: [
+      ref ? "IMAGE 1 = reference, IMAGE 2 = current SVG rendered." : "IMAGE 1 = current SVG rendered.",
+      opts.topic?.trim() ? `Topic: ${opts.topic.trim().slice(0, 600)}` : "",
+      missing.length ? `Words printed in the reference figure that the SVG does not contain anywhere (add each where it belongs, if it really is part of the figure): ${missing.join(", ")}` : "",
+      `Current SVG source:\n${svg}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+    images: ref ? [{ mimeType: ref.mimeType, base64: ref.base64 }, drawn] : [drawn],
+    maxTokens: 16000,
+    thinkingBudget: 3072,
+    reasoningEffort: "medium",
+    timeoutMs: 240_000,
+    keepModel: true,
+    label: "svg:check-freehand",
+    signal: opts.signal,
+  });
+  return { ...applyFreeformAnswer(svg, raw), checked: true };
+}
+
+/** Freehand: applies a plain-language correction from the user to the SVG source. */
+export async function reviseFreeformSvg(
+  svg: string,
+  instruction: string,
+  opts: { reference?: SvgReferenceImage; signal?: AbortSignal } = {},
+): Promise<{ svg: string; issues: string[]; applied: number }> {
+  const vision = opts.reference ? diagramVisionConfig() : null;
+  const raw = await callJson<Record<string, unknown>>(vision ?? activeAiConfig(), {
+    system: FREEFORM_EDIT_SYSTEM,
+    prompt: [`Current SVG source:\n${svg}`, `Requested change: ${instruction.trim().slice(0, 1200)}`].join("\n\n"),
+    ...(vision && opts.reference ? { images: [{ mimeType: opts.reference.mimeType, base64: opts.reference.base64 }], keepModel: true } : {}),
+    maxTokens: 16000,
+    thinkingBudget: 1024,
+    reasoningEffort: "medium",
+    timeoutMs: 180_000,
+    label: "svg:edit-freehand",
+    signal: opts.signal,
+  });
+  const r = applyFreeformAnswer(svg, raw);
+  return r.applied ? r : { ...r, issues: r.issues.length ? r.issues : ["The AI didn't suggest any change."] };
+}
+
+/** Packages a freehand SVG for the UI (with the missing-words check when the reference came from a PDF figure). */
+export function freeformResult(svg: string, extra: { issues?: string[]; warnings?: string[]; reference?: SvgReferenceImage } = {}): CustomSvgResult {
+  const ref = extra.reference;
+  return {
+    svg,
+    dataUrl: svgToDataUrl(svg),
+    engine: "freeform",
+    issues: extra.issues ?? [],
+    warnings: extra.warnings ?? [],
+    ...(ref?.vocabulary && ref.vocabularyScope === "figure" ? { missingWords: missingWordsFromTexts(svgTextRuns(svg).map((r) => r.text), ref.vocabulary, 25) } : {}),
+  };
+}
 
 // ---------------------------------------------------------------- engine
 
@@ -457,37 +747,63 @@ export function sceneResult(scene: DiagramScene, extra: { issues?: string[]; war
 
 async function generateFreeformSvg(
   topicPrompt: string,
-  opts: { system?: OrganSystem; referenceImage?: SvgReferenceImage; signal?: AbortSignal },
-): Promise<CustomSvgResult> {
+  opts: { system?: OrganSystem; referenceImage?: SvgReferenceImage; signal?: AbortSignal; onStatus?: (msg: string) => void },
+): Promise<{ svg: string; fixes: string[]; warnings: string[] }> {
   const ref = opts.referenceImage;
   const vision = ref ? diagramVisionConfig() : null;
   const cfg = vision ?? activeAiConfig();
+  const copying = !!(ref && vision);
   const prompt = [
     `Create a clean, textbook-grade medical diagram SVG for: ${topicPrompt.trim()}`,
     opts.system ? `Organ system context: ${opts.system}.` : "",
-    ref && vision
-      ? `REFERENCE DIAGRAM ATTACHED${ref.title ? ` (${ref.title})` : ""}: Recreate it faithfully as a crisp, zero-overlap SVG — same elements, positions, arrow directions/types and exact labels.`
+    copying
+      ? `REFERENCE DIAGRAM ATTACHED${ref!.title ? ` (${ref!.title})` : ""}: Recreate it faithfully as a crisp, zero-overlap SVG — same elements, positions, arrow directions/types and exact labels.`
       : "",
-    ref && vision ? vocabularyNote(ref) : "",
-    ref && vision
+    copying ? vocabularyNote(ref) : "",
+    copying
       ? "Remember: copy mode — exact labels, no legend or extra compartments, proportions of the reference."
       : "Remember: viewBox=\"0 0 1000 800\", white background, compartments first with top-left labels, centered sans-serif text inside shapes, zero overlapping text/arrows, red perpendicular T-bars for inhibition.",
   ]
     .filter(Boolean)
     .join("\n");
   const raw = await callText(cfg, {
-    system: CUSTOM_SVG_SYSTEM_PROMPT + (ref && vision ? FREEFORM_COPY_OVERRIDE : ""),
+    system: CUSTOM_SVG_SYSTEM_PROMPT + (copying ? FREEFORM_COPY_OVERRIDE : "") + FREEFORM_QUALITY_RULES + (copying ? "" : FREEFORM_ACCURACY_RULES),
     prompt,
-    ...(ref && vision ? { images: [{ mimeType: ref.mimeType, base64: ref.base64 }], keepModel: true } : {}),
-    maxTokens: 12000,
+    ...(copying ? { images: [{ mimeType: ref!.mimeType, base64: ref!.base64 }], keepModel: true } : {}),
+    maxTokens: 14000,
     thinkingBudget: 2048,
     reasoningEffort: "medium",
     timeoutMs: 180_000,
     label: "svg:freeform",
     signal: opts.signal,
   });
-  const svg = sanitizeMedicalSvg(raw);
-  return { svg, dataUrl: svgToDataUrl(svg), engine: "freeform", issues: [], warnings: [] };
+  let { svg, fixes } = finalizeFreeform(raw);
+  const warnings: string[] = [];
+  // markup the browser can't read shows as a blank image: send the error back once for a fix
+  const xmlError = svgParseError(svg);
+  if (xmlError && !opts.signal?.aborted) {
+    opts.onStatus?.("The SVG had a markup error — asking the AI to repair it…");
+    try {
+      const repaired = await callText(activeAiConfig(), {
+        system: "You repair broken SVG markup. Return ONLY the complete corrected <svg …>…</svg>, changing nothing except what is needed to make it valid XML.",
+        prompt: `XML error reported by the browser: ${xmlError}\n\nSVG:\n${svg}`,
+        maxTokens: 14000,
+        reasoningEffort: "low",
+        timeoutMs: 120_000,
+        label: "svg:repair",
+        signal: opts.signal,
+      });
+      const fixed = finalizeFreeform(repaired);
+      if (!svgParseError(fixed.svg)) {
+        svg = fixed.svg;
+        fixes = [...fixes, "Repaired a markup error that would have left the drawing blank.", ...fixed.fixes];
+      } else warnings.push(`The SVG still has a markup error (${xmlError}). Try Regenerate.`);
+    } catch (e) {
+      if (opts.signal?.aborted) throw e;
+      warnings.push(`The SVG has a markup error (${xmlError}). Try Regenerate.`);
+    }
+  }
+  return { svg, fixes, warnings };
 }
 
 export async function generateCustomMedicalSvg(
@@ -510,7 +826,7 @@ export async function generateCustomMedicalSvg(
   if (opts?.referenceImage && !canSee) status("No model here can read images — drawing from your text instead of the reference.");
   if (engine === "freeform") {
     status(ref ? "Copying the reference as freehand SVG…" : "Drawing the SVG…");
-    return generateFreeformSvg(topicPrompt, { ...opts, referenceImage: ref });
+    return freeformWithCheck(topicPrompt, { ...opts, referenceImage: ref, canSee });
   }
   try {
     status(ref ? "Reading the reference diagram (every label, arrow and box)…" : "Planning the diagram…");
@@ -534,9 +850,31 @@ export async function generateCustomMedicalSvg(
   } catch (e) {
     if (opts?.signal?.aborted || !isContentFailure(e)) throw e;
     status("The structured copy failed — drawing it freehand instead…");
-    const res = await generateFreeformSvg(topicPrompt, { ...opts, referenceImage: ref });
-    return { ...res, warnings: [`Structured drawing failed (${(e as Error).message}); this one was drawn freehand.`] };
+    const res = await freeformWithCheck(topicPrompt, { ...opts, referenceImage: ref, canSee });
+    return { ...res, warnings: [`Structured drawing failed (${(e as Error).message}); this one was drawn freehand.`, ...res.warnings] };
   }
+}
+
+async function freeformWithCheck(
+  topicPrompt: string,
+  opts: { system?: OrganSystem; referenceImage?: SvgReferenceImage; signal?: AbortSignal; verify?: boolean; onStatus?: (msg: string) => void; canSee: boolean },
+): Promise<CustomSvgResult> {
+  const ref = opts.referenceImage;
+  const first = await generateFreeformSvg(topicPrompt, opts);
+  let svg = first.svg;
+  const issues = [...first.fixes];
+  if (opts.verify !== false && opts.canSee && !opts.signal?.aborted) {
+    opts.onStatus?.(ref ? "Comparing the drawing with the reference…" : "Checking the drawing for errors…");
+    try {
+      const checked = await reviewFreeformSvg(svg, { reference: ref, topic: topicPrompt, signal: opts.signal });
+      svg = checked.svg;
+      issues.push(...checked.issues);
+    } catch (e) {
+      if (opts.signal?.aborted) throw e;
+      issues.push(`The check step failed (${(e as Error).message}) — showing the first draft.`);
+    }
+  }
+  return freeformResult(svg, { issues, warnings: first.warnings, reference: ref });
 }
 
 export async function saveCustomSvgToReservoir(input: {
@@ -547,7 +885,7 @@ export async function saveCustomSvgToReservoir(input: {
   tags: string[];
   usage?: "exhibit" | "teaching";
 }): Promise<MediaItem> {
-  const safe = sanitizeMedicalSvg(input.svg);
+  const safe = repairFreeformSvg(sanitizeMedicalSvg(input.svg)).svg;
   const { width, height } = svgDimensions(safe);
   const item: MediaItem = {
     id: newMediaId(),

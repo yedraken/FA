@@ -18,7 +18,17 @@ import {
   toEdgeType,
   toNodeShape,
 } from "../src/lib/media/svgScene";
-import { CUSTOM_SVG_SYSTEM_PROMPT, sanitizeMedicalSvg, svgDimensions } from "../src/lib/media/customSvgAi";
+import {
+  applySvgEdits,
+  CUSTOM_SVG_SYSTEM_PROMPT,
+  freeformResult,
+  replaceSvgTextRun,
+  repairFreeformSvg,
+  sanitizeMedicalSvg,
+  svgDimensions,
+  svgTextRuns,
+} from "../src/lib/media/customSvgAi";
+import { missingWordsFromTexts } from "../src/lib/media/svgScene";
 import { boxCover, boxIou, pageNeedsAiScan, parseAiDiagramBoxes, reconcilePageFigures } from "../src/lib/media/pdfFigures";
 import { imagePageBox, type ExtractedPdfImage } from "../src/lib/pdf/pdfProcessor";
 import { addCallObserver, callModel, setImageRouter, type CallRecord } from "../src/lib/ai/providers";
@@ -237,6 +247,82 @@ describe("Structured SVG scene: parsing, safety and drawing", () => {
     assert.deepEqual(svgDimensions('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -4 1016 712" width="1016" height="712"></svg>'), { width: 1016, height: 712 });
     assert.deepEqual(svgDimensions("<svg><rect/></svg>"), { width: 1000, height: 800 });
     assert.ok(CUSTOM_SVG_SYSTEM_PROMPT.includes('viewBox="0 0 1000 800"'));
+  });
+});
+
+describe("Freehand engine: repairs, label editing and AI edits on SVG source", () => {
+  const LEGACY = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 800">',
+    "<defs></defs>",
+    '<rect x="10" y="10" width="200" height="60" rx="8" fill="#dbeafe" stroke="#2563eb"/>',
+    '<text x="110" y="45" text-anchor="middle">Na+/K+ & Ca2+ pump</text>',
+    '<text x="500" y="45"><tspan x="500" dy="0">pH < 7.35</tspan><tspan x="500" dy="1.2em">HCO&#8323;&#8315; low</tspan></text>',
+    '<line x1="210" y1="40" x2="400" y2="40" stroke="#334155" marker-end="url(#arrowhead)"/>',
+    '<line x1="210" y1="90" x2="400" y2="90" stroke="#b91c1c" style="marker-end:url(#inhibitBar)"/>',
+    "</svg>",
+  ].join("");
+
+  it("repairs the hand-written SVG mistakes that blank the drawing or hide arrow direction", () => {
+    const { svg, fixes } = repairFreeformSvg(sanitizeMedicalSvg(LEGACY));
+    assert.match(svg, /Na\+\/K\+ &amp; Ca2\+ pump/, "bare & escaped");
+    assert.match(svg, /pH &lt; 7\.35/, "bare < escaped");
+    assert.match(svg, /HCO&#8323;&#8315; low/, "existing entities untouched");
+    assert.match(svg, /<marker id="arrowhead"[^>]*orient="auto-start-reverse"><path d="M0,0\.6 L10,5 L0,9\.4 z" fill="#334155"/);
+    assert.match(svg, /<marker id="inhibitBar"[^>]*><path d="M3,1\.5 L3,18\.5" stroke="#b91c1c"/, "T-bar marker in the line's own colour");
+    assert.match(svg, /<svg[^>]*width="1000"[^>]*height="800"/);
+    assert.equal(fixes.length, 3);
+    // already-correct SVG is left alone
+    const again = repairFreeformSvg(svg);
+    assert.equal(again.svg, svg);
+    assert.equal(again.fixes.length, 0);
+  });
+
+  it("lists every label (inside <text> and <tspan>) and edits one without touching the rest", () => {
+    const svg = repairFreeformSvg(sanitizeMedicalSvg(LEGACY)).svg;
+    const runs = svgTextRuns(svg);
+    assert.deepEqual(
+      runs.map((r) => r.text),
+      ["Na+/K+ & Ca2+ pump", "pH < 7.35", "HCO₃⁻ low"],
+    );
+    const edited = replaceSvgTextRun(svg, runs[1], "pH < 7.30 & falling");
+    assert.match(edited, /<tspan x="500" dy="0">pH &lt; 7\.30 &amp; falling<\/tspan>/);
+    assert.deepEqual(svgTextRuns(edited).map((r) => r.text), ["Na+/K+ & Ca2+ pump", "pH < 7.30 & falling", "HCO₃⁻ low"]);
+    assert.ok(freeformResult(edited).dataUrl.startsWith("data:image/svg+xml;base64,"));
+  });
+
+  it("applies the checker's find → replace edits: exact, whitespace/quote tolerant, never ambiguous ones", () => {
+    const svg = '<svg viewBox="0 0 10 10"><text x="1">Lead</text><text x="2">Lead</text><line x1="0" y1="0" x2="5" y2="5" stroke="#334155"/></svg>';
+    const r = applySvgEdits(svg, [
+      { find: ">Lead<", replace: ">Pb<" },
+      { find: '<text x="1">Lead</text>', replace: '<text x="1">Lead (Pb)</text>' },
+      { find: "<line  x1='0' y1='0'   x2='5'", replace: '<line x1="0" y1="0" x2="9"' },
+      { find: "not in the svg", replace: "x" },
+    ]);
+    assert.equal(r.applied, 2);
+    assert.equal(r.skipped, 2);
+    assert.match(r.svg, /<text x="1">Lead \(Pb\)<\/text><text x="2">Lead<\/text>/);
+    assert.match(r.svg, /x2="9" y2="5"/);
+  });
+
+  it("flags PDF words missing from a freehand drawing", () => {
+    assert.deepEqual(missingWordsFromTexts(["Na+/K+ ATPase", "Digoxin"], "Na+/K+ ATPase digoxin ouabain"), ["ouabain"]);
+    const res = freeformResult('<svg viewBox="0 0 10 10"><text>Digoxin</text></svg>', {
+      reference: { mimeType: "image/png", base64: "AA", vocabulary: "Digoxin Ouabain", vocabularyScope: "figure" },
+    });
+    assert.deepEqual(res.missingWords, ["ouabain"]);
+    assert.equal(res.engine, "freeform");
+  });
+
+  it("wires the Freehand engine to the same check / fix / label tools as Faithful", () => {
+    const ai = fs.readFileSync(path.join(root, "src/lib/media/customSvgAi.ts"), "utf8");
+    assert.match(ai, /freeformWithCheck/);
+    assert.match(ai, /reviewFreeformSvg\(svg, \{ reference: ref/);
+    assert.match(ai, /svgParseError\(svg\)/);
+    const ui = fs.readFileSync(path.join(root, "src/components/media/CustomSvgCreator.tsx"), "utf8");
+    assert.match(ui, /reviseFreeformSvg\(/);
+    assert.match(ui, /reviewFreeformSvg\(/);
+    assert.match(ui, /Edit labels \(\{textRuns\.length\}\)/);
+    assert.doesNotMatch(ui, /\{engine === "structured" && \(\s*<label/);
   });
 });
 

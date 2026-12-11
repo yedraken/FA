@@ -6,12 +6,18 @@ import { btn, input } from "@/components/ui/buttons";
 import { activeVision, hasKey } from "@/lib/ai/client";
 import {
   CUSTOM_SVG_PRESETS,
+  freeformResult,
   generateCustomMedicalSvg,
+  replaceSvgTextRun,
+  repairFreeformSvg,
+  reviewFreeformSvg,
   reviewScene,
+  reviseFreeformSvg,
   reviseSceneWithInstruction,
   sanitizeMedicalSvg,
   saveCustomSvgToReservoir,
   sceneResult,
+  svgTextRuns,
   type CustomSvgResult,
   type SvgEngine,
   type SvgReferenceImage,
@@ -23,6 +29,15 @@ import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
 
 const ENGINE_KEY = "fa-qbank:svg-engine";
+
+/** Sanitized + auto-repaired SVG source (falls back to the input if it can't be read yet). */
+function cleanSvg(src: string): string {
+  try {
+    return repairFreeformSvg(sanitizeMedicalSvg(src)).svg;
+  } catch {
+    return src;
+  }
+}
 
 /** Text box that edits a local draft and commits on blur / Enter (so typing isn't re-validated per keystroke). */
 function DraftField({
@@ -127,6 +142,8 @@ export function CustomSvgCreator({
   const [svg, setSvg] = useState<string | null>(null);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [scene, setScene] = useState<DiagramScene | null>(null);
+  /** which kind of drawing is showing: structured scene, or SVG source (freehand / hand-edited) */
+  const [resultEngine, setResultEngine] = useState<SvgEngine | null>(null);
   const [issues, setIssues] = useState<string[]>([]);
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -175,6 +192,7 @@ export function CustomSvgCreator({
     setSvg(res.svg);
     setDataUrl(res.dataUrl);
     setScene(res.scene ?? null);
+    setResultEngine(res.engine);
     setWarnings(res.warnings);
     setMissingWords(res.missingWords ?? []);
   };
@@ -228,15 +246,8 @@ export function CustomSvgCreator({
       });
       showResult(res);
       setIssues(res.issues);
-      if (res.engine === "structured" && verify && canSee) {
-        setCheckNote(
-          res.issues.length
-            ? `The check found ${res.issues.length} problem(s) and fixed them:`
-            : reference
-              ? "Compared with the reference — no differences found."
-              : "Checked — no problems found.",
-        );
-      }
+      if (res.issues.length) setCheckNote(`Checks found and fixed ${res.issues.length} problem(s):`);
+      else if (verify && canSee) setCheckNote(reference ? "Compared with the reference — no differences found." : "Checked — no problems found.");
       if (!title.trim()) setTitle((selectedRef?.title ?? uploadedRef?.title ?? p).slice(0, 72));
     } catch (e) {
       if (!ctrl.signal.aborted) setErr((e as Error).message);
@@ -248,19 +259,23 @@ export function CustomSvgCreator({
   };
 
   const runCheckAgain = async () => {
-    if (!scene) return;
+    if (!scene && !svg) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setBusy(true);
     setErr(null);
     setStatus(activeRef ? "Comparing the drawing with the reference again…" : "Checking the drawing again…");
     try {
-      const r = await reviewScene(scene, { reference: activeRef ?? undefined, topic: prompt, signal: ctrl.signal });
+      const reference = activeRef ?? undefined;
+      const r = scene
+        ? await reviewScene(scene, { reference, topic: prompt, signal: ctrl.signal }).then((x) => ({ ...x, result: sceneResult(x.scene, { reference }) }))
+        : await reviewFreeformSvg(cleanSvg(svg!), { reference, topic: prompt, signal: ctrl.signal }).then((x) => ({ ...x, result: freeformResult(x.svg, { reference }) }));
       if (!r.checked) {
-        setCheckNote("No model here can look at images, so the drawing can't be checked automatically.");
+        setIssues(r.issues);
+        setCheckNote(r.issues.length ? "Couldn't check:" : "No model here can look at images, so the drawing can't be checked automatically.");
         return;
       }
-      showResult(sceneResult(r.scene, { reference: activeRef ?? undefined }));
+      showResult(r.result);
       setIssues(r.issues);
       setCheckNote(r.issues.length ? `The check found ${r.issues.length} more problem(s) and fixed them:` : "No further differences found.");
     } catch (e) {
@@ -273,15 +288,18 @@ export function CustomSvgCreator({
   };
 
   const runFix = async () => {
-    if (!scene || !fixText.trim()) return;
+    if ((!scene && !svg) || !fixText.trim()) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setBusy(true);
     setErr(null);
     setStatus("Applying your correction…");
     try {
-      const r = await reviseSceneWithInstruction(scene, fixText, { reference: activeRef ?? undefined, signal: ctrl.signal });
-      showResult(sceneResult(r.scene, { reference: activeRef ?? undefined }));
+      const reference = activeRef ?? undefined;
+      const r = scene
+        ? await reviseSceneWithInstruction(scene, fixText, { reference, signal: ctrl.signal }).then((x) => ({ ...x, result: sceneResult(x.scene, { reference }) }))
+        : await reviseFreeformSvg(cleanSvg(svg!), fixText, { reference, signal: ctrl.signal }).then((x) => ({ ...x, result: freeformResult(x.svg, { reference }) }));
+      showResult(r.result);
       setIssues(r.issues);
       setCheckNote(r.applied ? `Applied ${r.applied} change(s):` : "Nothing was changed:");
       if (r.applied) setFixText("");
@@ -304,6 +322,21 @@ export function CustomSvgCreator({
       setErr((e as Error).message);
     }
   };
+
+  /** Local edit of one label in SVG source (freehand / hand-edited drawings). */
+  const editSvgText = (index: number, text: string) => {
+    if (!svg) return;
+    const run = svgTextRuns(svg)[index];
+    if (!run) return;
+    try {
+      const next = sanitizeMedicalSvg(replaceSvgTextRun(svg, run, text));
+      showResult(freeformResult(next, { reference: activeRef ?? undefined }));
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const textRuns = useMemo(() => (svg && !scene ? svgTextRuns(svg) : []), [svg, scene]);
+  const canRefine = !!svg && (!!scene || resultEngine === "freeform");
 
   const handleSave = async (andAttach = false) => {
     if (!svg) return;
@@ -469,12 +502,10 @@ export function CustomSvgCreator({
               <option value="freeform">Freehand (AI writes the SVG)</option>
             </select>
           </label>
-          {engine === "structured" && (
-            <label className="flex items-center gap-1.5" title="Renders the drawing, shows it to your vision model next to the reference, and fixes the differences (one extra AI call)">
-              <input type="checkbox" checked={verify && canSee} disabled={!canSee} onChange={(e) => setVerify(e.target.checked)} />
-              {hasRef ? "Check against reference & fix" : "Check the drawing & fix"}
-            </label>
-          )}
+          <label className="flex items-center gap-1.5" title="Renders the drawing, shows it to your vision model next to the reference, and fixes the differences (one extra AI call)">
+            <input type="checkbox" checked={verify && canSee} disabled={!canSee} onChange={(e) => setVerify(e.target.checked)} />
+            {hasRef ? "Check against reference & fix" : "Check the drawing & fix"}
+          </label>
           <div className="flex gap-1.5">
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
               {busy ? "Working…" : hasRef ? "Copy reference" : "Generate SVG Diagram"}
@@ -533,7 +564,7 @@ export function CustomSvgCreator({
           )}
           {warnings.length > 0 && <p className="text-[11px] text-app-muted">{warnings.slice(0, 3).join(" ")}</p>}
 
-          {scene && (
+          {canRefine && (
             <div className="flex flex-wrap items-center gap-2">
               <input
                 className={`${input} min-w-0 flex-1 basis-60 py-1.5 text-xs`}
@@ -655,6 +686,24 @@ export function CustomSvgCreator({
             </details>
           )}
 
+          {!scene && canRefine && textRuns.length > 0 && (
+            <details className="rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium">Edit labels ({textRuns.length})</summary>
+              <div className="mt-2 grid gap-1.5">
+                {textRuns.map((r, i) => (
+                  <DraftField
+                    key={`${i}-${r.start}`}
+                    className={`${input} py-1 text-xs`}
+                    value={r.text}
+                    onCommit={(v) => editSvgText(i, v)}
+                    label={`Label ${i + 1}`}
+                  />
+                ))}
+                <p className="text-[11px] text-app-muted">To change arrows or layout, describe it in “Fix with AI” above.</p>
+              </div>
+            </details>
+          )}
+
           {showCode && (
             <div className="space-y-2">
               <textarea
@@ -663,10 +712,11 @@ export function CustomSvgCreator({
                 onChange={(e) => {
                   const val = e.target.value;
                   setSvg(val);
-                  // hand-edited markup no longer matches the structured parts
+                  // hand-edited markup no longer matches the structured parts: from here on it is edited as SVG source
                   setScene(null);
+                  setResultEngine("freeform");
                   try {
-                    const safe = sanitizeMedicalSvg(val);
+                    const safe = repairFreeformSvg(sanitizeMedicalSvg(val)).svg;
                     setDataUrl(svgToDataUrl(safe));
                     setErr(null);
                   } catch {
@@ -674,7 +724,7 @@ export function CustomSvgCreator({
                   }
                 }}
               />
-              {!scene && engine === "structured" && <p className="text-[11px] text-app-muted">Hand-edited SVG: label editing and AI fixes are off until you regenerate.</p>}
+              <p className="text-[11px] text-app-muted">Hand-edited SVG is checked and fixed as SVG source (labels, Fix with AI, Compare again still work).</p>
             </div>
           )}
         </div>

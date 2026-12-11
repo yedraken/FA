@@ -788,7 +788,12 @@ function words(s: string): string[] {
  * Used to tell the checker what was missed, and to warn the user.
  */
 export function sceneMissingWords(scene: DiagramScene, vocabulary: string, limit = 40): string[] {
-  const have = new Set(words(sceneTexts(scene).join(" ")));
+  return missingWordsFromTexts(sceneTexts(scene), vocabulary, limit);
+}
+
+/** Words of `vocabulary` that appear in none of `texts` (plural / hyphen tolerant). Works for any drawing's labels. */
+export function missingWordsFromTexts(texts: string[], vocabulary: string, limit = 40): string[] {
+  const have = new Set(words(texts.join(" ")));
   const haveJoined = [...have].join(" ");
   const out: string[] = [];
   const seen = new Set<string>();
