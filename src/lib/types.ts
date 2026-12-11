@@ -311,6 +311,8 @@ export interface MediaItem {
   pdfDocName?: string;
   pdfPage?: number;
   pdfPrintedPage?: number;
+  /** Where on the PDF page the figure was cut from: normalized [x0, y0, x1, y1] (0..1, top-left origin) */
+  pdfBox?: [number, number, number, number];
   /** Author / license credit shown only in Explanations */
   attribution?: string;
   dataUrl: string;

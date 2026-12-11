@@ -368,6 +368,21 @@ export interface ExtractedPdfImage {
   bbox?: [number, number, number, number];
   /** How this figure was pulled from the PDF (embedded raster vs vector pathway/cartoon vs AI box crop) */
   sourceKind?: "raster" | "vector_diagram" | "ai_diagram";
+  /** Where an embedded image is drawn on the page, normalized [x0, y0, x1, y1] (only with `withPageBox`) */
+  pageBox?: [number, number, number, number];
+}
+
+/** Normalized page rectangle [x0, y0, x1, y1] (top-left origin) of the unit-square image drawn with `ctm`. */
+export function imagePageBox(ctm: number[], view: number[]): [number, number, number, number] | null {
+  const [a, b, c, d, e, f] = ctm;
+  const xs = [e, a + e, c + e, a + c + e];
+  const ys = [f, b + f, d + f, b + d + f];
+  const [vx0, vy0, vx1, vy1] = view;
+  const vw = vx1 - vx0;
+  const vh = vy1 - vy0;
+  if (!(vw > 0) || !(vh > 0) || [...xs, ...ys].some((v) => !Number.isFinite(v))) return null;
+  const cl = (v: number) => Math.min(1, Math.max(0, v));
+  return [cl((Math.min(...xs) - vx0) / vw), cl((vy1 - Math.max(...ys)) / vh), cl((Math.max(...xs) - vx0) / vw), cl((vy1 - Math.min(...ys)) / vh)];
 }
 
 type Mat = [number, number, number, number, number, number];
@@ -549,7 +564,7 @@ export async function extractPdfPageImages(
   doc: PDFDocumentProxy,
   pageNumber: number,
   /** Page screenshots meant for reading are kept at full size and higher quality. */
-  opts: { maxSide?: number; quality?: number } = {},
+  opts: { maxSide?: number; quality?: number; withPageBox?: boolean } = {},
 ): Promise<ExtractedPdfImage[]> {
   const pdfjs = await loadPdfJs();
   const page = await doc.getPage(pageNumber);
@@ -587,7 +602,9 @@ export async function extractPdfPageImages(
         ctm = stack.pop() ?? IDENTITY;
         continue;
       }
-      const span = fn === OPS.paintImageXObject || fn === OPS.paintImageXObjectRepeat || fn === OPS.paintInlineImageXObject ? imageVerticalSpan(ctm, view) : null;
+      const isPaint = fn === OPS.paintImageXObject || fn === OPS.paintImageXObjectRepeat || fn === OPS.paintInlineImageXObject;
+      const span = isPaint ? imageVerticalSpan(ctm, view) : null;
+      const pageBox = isPaint && opts.withPageBox ? imagePageBox(ctm, view) : null;
       if (fn === OPS.paintImageXObject || fn === OPS.paintImageXObjectRepeat) {
         const name = String(opList.argsArray[i]?.[0] ?? "");
         if (!name || seenNames.has(name)) continue;
@@ -616,6 +633,7 @@ export async function extractPdfPageImages(
               page: pageNumber,
               ...converted,
               ...(span ?? {}),
+              ...(pageBox ? { pageBox } : {}),
               signature: `${converted.width}x${converted.height}:${converted.dataUrl.slice(0, 80)}:${converted.dataUrl.slice(-40)}`,
             });
           }
@@ -631,6 +649,7 @@ export async function extractPdfPageImages(
             page: pageNumber,
             ...converted,
             ...(span ?? {}),
+            ...(pageBox ? { pageBox } : {}),
             signature: `${converted.width}x${converted.height}:${converted.dataUrl.slice(0, 80)}:${converted.dataUrl.slice(-40)}`,
           });
         }
@@ -775,11 +794,17 @@ function transformPt(m: Mat, x: number, y: number): [number, number] {
 export async function extractPdfVectorDiagramRegions(
   doc: PDFDocumentProxy,
   pageNumber: number,
-  opts?: { existingBoxes?: readonly [number, number, number, number][]; renderWidth?: number },
+  opts?: {
+    existingBoxes?: readonly [number, number, number, number][];
+    renderWidth?: number;
+    /** Told how much drawing the page has: vector shapes (rules, boxes, paths) and painted images. */
+    onStats?: (s: { graphicBoxes: number; images: number }) => void;
+  },
 ): Promise<ExtractedPdfImage[]> {
   const pdfjs = await loadPdfJs();
   const page = await doc.getPage(pageNumber);
   let regions: [number, number, number, number][] = [];
+  let imageOps = 0;
   try {
     const opList = await page.getOperatorList();
     const { OPS } = pdfjs;
@@ -895,6 +920,7 @@ export async function extractPdfVectorDiagramRegions(
         fn === OPS.paintInlineImageXObject
       ) {
         // Include small sub-icons (e.g., cartoon cells/organelles inside a composite pathway figure)
+        imageOps++;
         const box = toNormBox(
           [
             transformPt(ctm, 0, 0),
@@ -909,6 +935,7 @@ export async function extractPdfVectorDiagramRegions(
     }
 
     regions = clusterVectorGraphicBoxes(rawBoxes, { existingBoxes: opts?.existingBoxes });
+    opts?.onStats?.({ graphicBoxes: Math.max(0, rawBoxes.length - imageOps), images: imageOps });
   } finally {
     page.cleanup();
   }
