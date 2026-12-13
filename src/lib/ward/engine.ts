@@ -8,7 +8,7 @@ import { buildBedsideGraphSpec, defaultBedsideExhibitCaption, detectBedsideExhib
 import { curatedLinksFor, CURATED_LINKS } from "./ddxCatalog";
 import { ORDER_CATALOG, findResult, orderDef } from "./orderCatalog";
 import { computeMews, computeNews2, parseDiastolicBp, parseSystolicBp, rollModifier, sameDiagnosis } from "./scoring";
-import { compileWardEncounter, questionTopic } from "./service";
+import { compileWardEncounter, formatClinicalItem, questionTopic } from "./service";
 import { getBridge, loadCatalog, putEncounter } from "./store";
 import type {
   CausalLink,
@@ -20,6 +20,7 @@ import type {
   WardEncounter,
   WardExamItem,
   WardHistoryItem,
+  WardHxStyle,
   WardModifier,
   WardOrder,
   WardTruthSheet,
@@ -40,6 +41,10 @@ export interface StartOptions {
   blindSpotFocus?: string;
   /** Hide topic/diagnosis everywhere until debrief (Feature #4) */
   blindedTopic?: boolean;
+  /** History interview style: "free_recall" hides guided ROS buttons so the student formulates questions themselves */
+  hxStyle?: WardHxStyle;
+  /** Realistic noisy patient mode: adds irrelevant tangents & erroneous lay theories during history */
+  noisyPatient?: boolean;
   /** Require Pre-Test 3-tier DDx commit before unlocking lab orders (default true unless speed_hx) (Feature #3) */
   reasoningGateEnabled?: boolean;
   signal?: AbortSignal;
@@ -132,6 +137,7 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
     link: domino,
     blindSpotFocus: o.blindSpotFocus,
     blindedTopic: o.blindedTopic,
+    noisyPatient: o.noisyPatient,
     signal: o.signal,
   });
   const now = Date.now();
@@ -145,6 +151,8 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
     modifier,
     blindModifier: blind,
     ...(o.blindedTopic ? { blindedTopic: true } : {}),
+    ...(o.hxStyle ? { hxStyle: o.hxStyle } : {}),
+    ...(o.noisyPatient ? { noisyPatient: true } : {}),
     reasoningGateEnabled: o.reasoningGateEnabled ?? o.mode !== "speed_hx",
     ...(o.blindSpotFocus ? { blindSpotFocus: o.blindSpotFocus } : {}),
     status: "active",
@@ -594,24 +602,81 @@ export function saveOrderStudentRead(enc: WardEncounter, orderId: string, read: 
   return { ...enc, orders, turns: [...(enc.turns ?? []), turn] };
 }
 
+/**
+ * Normalizes `truth.meds` into clean, unique medication strings so the Kardex NEVER renders
+ * `[object Object]` or shares keys across rows (even on encounters saved before the parser fix).
+ */
+export function normalizeMedList(rawMeds: unknown, history?: WardHistoryItem[]): string[] {
+  const arr = Array.isArray(rawMeds) ? rawMeds : typeof rawMeds === "string" && rawMeds.trim() ? [rawMeds] : [];
+  const formatted = arr.map((item) => formatClinicalItem(item)).filter(Boolean);
+
+  // Rescue already-saved legacy encounters whose meds were stringified as "[object Object]"
+  const brokenCount = formatted.filter((m) => /^\[object\s+object\]$/i.test(m)).length;
+  let rescued: string[] = [];
+  if (brokenCount > 0 && Array.isArray(history) && history.length > 0) {
+    const medHx = history.find((h) => /\b(meds?|medications?|drugs?|prescriptions?|tablets?|pills?)\b/i.test(h.topic));
+    if (medHx?.answer) {
+      rescued = medHx.answer
+        .replace(/^.*?(?:take|taking|on|include[s]?|regularly)\s*:?\s*/i, "")
+        .split(/\s*(?:,|;|\band\b|\n)\s*/i)
+        .map((s) => s.replace(/[.!?]+$/, "").trim())
+        .filter((s) => s.length >= 3 && s.length <= 80 && !/^(no|none|nothing|regular|daily|sometimes|missed)$/i.test(s));
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let brokenIdx = 0;
+
+  for (const raw of formatted) {
+    let label = raw;
+    if (/^\[object\s+object\]$/i.test(label)) {
+      label = rescued[brokenIdx] || `Home medication #${brokenIdx + 1}`;
+      brokenIdx++;
+    }
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+  }
+  return out;
+}
+
 /** Records a Home Medication Reconciliation decision (Continue / Hold / Dose-Adjust) on the Kardex. */
 export function setMedRecDecision(enc: WardEncounter, med: string, decision: MedRecDecision, note?: string): WardEncounter {
-  const cleanMed = med.trim();
-  if (!cleanMed) return enc;
+  const cleanMed = formatClinicalItem(med);
+  if (!cleanMed || /^\[object\s+object\]$/i.test(cleanMed)) return enc;
   const existing = enc.medRec ?? [];
+  const prev = existing.find((m) => m.med.toLowerCase() === cleanMed.toLowerCase());
+  const cleanNote = note !== undefined ? note.trim() : prev?.note?.trim() ?? "";
   const nextRec = [
     ...existing.filter((m) => m.med.toLowerCase() !== cleanMed.toLowerCase()),
-    { med: cleanMed, decision, ...(note?.trim() ? { note: note.trim() } : {}), updatedAtMin: enc.clockMin },
+    { med: cleanMed, decision, ...(cleanNote ? { note: cleanNote } : {}), updatedAtMin: enc.clockMin },
   ];
   const label = decision === "continue" ? "Continue" : decision === "hold" ? "Hold" : "Dose-adjust";
   const turn: WardTurn = {
     id: uid("t"),
     atMin: enc.clockMin,
     kind: "medrec",
-    input: `Med Rec: ${label} ${cleanMed}${note?.trim() ? ` (${note.trim()})` : ""}`,
-    reply: `Drug chart updated — ${cleanMed}: ${label.toUpperCase()}${note?.trim() ? ` (${note.trim()})` : ""}.`,
+    input: `Med Rec: ${label} ${cleanMed}${cleanNote ? ` (${cleanNote})` : ""}`,
+    reply: `Drug chart updated — ${cleanMed}: ${label.toUpperCase()}${cleanNote ? ` (${cleanNote})` : ""}.`,
   };
   return { ...enc, medRec: nextRec, turns: [...(enc.turns ?? []), turn] };
+}
+
+/** Updates the optional clinical rationale note on an already-reconciled Kardex medication without spamming extra turns. */
+export function updateMedRecNote(enc: WardEncounter, med: string, note: string): WardEncounter {
+  const cleanMed = formatClinicalItem(med);
+  if (!cleanMed) return enc;
+  const existing = enc.medRec ?? [];
+  const idx = existing.findIndex((m) => m.med.toLowerCase() === cleanMed.toLowerCase());
+  if (idx < 0) return enc;
+  const cleanNote = note.trim();
+  if ((existing[idx].note ?? "") === cleanNote) return enc;
+  const nextRec = existing.map((m, i) =>
+    i === idx ? { ...m, ...(cleanNote ? { note: cleanNote } : { note: undefined }), updatedAtMin: enc.clockMin } : m,
+  );
+  return { ...enc, medRec: nextRec };
 }
 
 export function fmtDuration(min: number): string {

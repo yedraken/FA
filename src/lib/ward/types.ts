@@ -309,6 +309,8 @@ export interface WardEvaluation {
   orderJustificationNote?: string;
 }
 
+export type WardHxStyle = "guided" | "free_recall";
+
 export interface WardEncounter {
   id: string;
   mode: WardMode;
@@ -321,6 +323,10 @@ export interface WardEncounter {
   blindModifier?: boolean;
   /** When true, hide topic/title everywhere until debrief so the diagnosis isn't spoiled (Feature #4) */
   blindedTopic?: boolean;
+  /** History interview style: "free_recall" hides pre-written ROS/Ask chips so the student formulates questions themselves */
+  hxStyle?: WardHxStyle;
+  /** When true, the patient mixes in realistic irrelevant tangents, vague lay wording, and erroneous home theories */
+  noisyPatient?: boolean;
   /** Reasoning Mode: require pre-test 3-tier DDx commit before unlocking lab orders (default true) (Feature #3) */
   reasoningGateEnabled?: boolean;
   /** Student's committed pre-test DDx before unlocking labs (Feature #3) */

@@ -41,12 +41,14 @@ import {
   getVitalsLog,
   isSerializableOrder,
   minutesToNextEvent,
+  normalizeMedList,
   placeOrder,
   preTestGateStatus,
   saveOrderStudentRead,
   setMedRecDecision,
   speedDrillQuota,
   submitTriageWarmup,
+  updateMedRecNote,
 } from "@/lib/ward/engine";
 import { ORDER_CATALOG, type OrderCategory } from "@/lib/ward/orderCatalog";
 import { computeMews, computeNews2 } from "@/lib/ward/scoring";
@@ -57,6 +59,7 @@ import {
   type SyndromeDdxSchema,
   type WardCommit,
   type WardEncounter,
+  type WardHxStyle,
   type WardOrder,
   type WardTurn,
   type WardTurnSignal,
@@ -610,8 +613,36 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
 
   const handleMedRec = async (med: string, decision: MedRecDecision) => {
     if (busy) return;
-    const note = medNotes[med]?.trim();
+    const note = medNotes[med];
     await save(setMedRecDecision(encRef.current, med, decision, note));
+  };
+
+  const handleMedNoteBlur = async (med: string) => {
+    const raw = medNotes[med];
+    if (raw === undefined) return;
+    const updated = updateMedRecNote(encRef.current, med, raw);
+    if (updated !== encRef.current) await save(updated);
+  };
+
+  const hxStyle: WardHxStyle = enc.hxStyle ?? "guided";
+  const noisyPatient = !!enc.noisyPatient;
+
+  const setEncounterHxStyle = async (next: WardHxStyle) => {
+    try {
+      window.localStorage.setItem("fa-qbank:ward-hx-style", next);
+    } catch {
+      /* ignore storage errors */
+    }
+    await save({ ...encRef.current, hxStyle: next });
+  };
+
+  const setEncounterNoisyPatient = async (next: boolean) => {
+    try {
+      window.localStorage.setItem("fa-qbank:ward-noisy-patient", next ? "1" : "0");
+    } catch {
+      /* ignore storage errors */
+    }
+    await save({ ...encRef.current, noisyPatient: next });
   };
 
   const wait = async (min: number) => {
@@ -683,9 +714,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     return [...new Set(raw)].slice(0, 6);
   }, [enc.preTestDdx, likelyText, mnmText]);
 
+  const kardexMeds = useMemo(() => normalizeMedList(truth.meds, truth.history), [truth.meds, truth.history]);
+
   const medRecMap = useMemo(() => {
     const m = new Map<string, { decision: MedRecDecision; note?: string }>();
-    for (const entry of enc.medRec ?? []) m.set(entry.med.toLowerCase(), { decision: entry.decision, note: entry.note });
+    for (const entry of enc.medRec ?? []) {
+      if (/^\[object\s+object\]$/i.test(entry.med)) continue;
+      m.set(entry.med.toLowerCase(), { decision: entry.decision, note: entry.note });
+    }
     return m;
   }, [enc.medRec]);
 
@@ -1349,8 +1385,42 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 <div className="space-y-2">
                   {tab === "ask" && (
                     <div className="rounded-lg border border-app-border/70 bg-app-bg/50 p-2 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold uppercase tracking-wide text-app-muted">
-                        <span>Systems review (focused bedside questions)</span>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-semibold text-app-muted">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="uppercase tracking-wide">
+                            {hxStyle === "free_recall" ? "History interview (Free recall)" : "Systems review (Guided)"}
+                          </span>
+                          <div className="inline-flex overflow-hidden rounded border border-app-border text-[10px] font-medium" role="group" aria-label="History mode">
+                            <button
+                              type="button"
+                              onClick={() => void setEncounterHxStyle("free_recall")}
+                              className={`px-1.5 py-0.5 ${hxStyle === "free_recall" ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+                              title="Hide pre-written ROS and question buttons so you formulate questions yourself"
+                            >
+                              Think for yourself
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void setEncounterHxStyle("guided")}
+                              className={`px-1.5 py-0.5 ${hxStyle === "guided" ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+                              title="Show clickable Systems Review & quick history prompts"
+                            >
+                              Guided ROS
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void setEncounterNoisyPatient(!noisyPatient)}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                              noisyPatient
+                                ? "border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+                            }`}
+                            title="When ON, the patient weaves in realistic irrelevant tangents, vague descriptions, and erroneous lay theories you must filter out"
+                          >
+                            {noisyPatient ? "✓ Noisy patient (tangents ON)" : "Noisy patient: Off"}
+                          </button>
+                        </div>
                         <div className="flex items-center gap-2">
                           {/* Feature #6: Optional Key Hx Domains teaching hint (zero spoilers) */}
                           {(truth.hxFramework?.length ?? 0) > 0 && (
@@ -1362,9 +1432,11 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                               {hxHintOpen ? "Hide Key Hx Domains" : "Key Hx Domains"}
                             </button>
                           )}
-                          <span>
-                            {coveredSystems.size}/{ROS_SYSTEMS.length} systems touched
-                          </span>
+                          {hxStyle === "guided" && (
+                            <span className="uppercase tracking-wide">
+                              {coveredSystems.size}/{ROS_SYSTEMS.length} systems touched
+                            </span>
+                          )}
                         </div>
                       </div>
                       {hxHintOpen && (truth.hxFramework?.length ?? 0) > 0 && (
@@ -1379,69 +1451,78 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                           </div>
                         </div>
                       )}
-                      <div className="flex flex-wrap gap-1">
-                        {ROS_SYSTEMS.map((sys) => {
-                          const selected = activeRosGroup === sys.id;
-                          const touchedCount = sys.questions.filter((q) => askedRosQ.has(q.id)).length;
-                          const allDone = touchedCount === sys.questions.length;
-                          return (
-                            <button
-                              key={sys.id}
-                              type="button"
-                              onClick={() => setActiveRosGroup(sys.id)}
-                              className={`rounded-full border px-2 py-0.5 text-xs font-medium transition ${
-                                selected
-                                  ? "border-app-accent bg-app-accent text-white"
-                                  : allDone
-                                    ? "border-app-good/50 bg-app-good-soft text-app-good"
-                                    : touchedCount > 0
-                                      ? "border-app-accent/40 bg-app-accent-soft/50 text-app-accent"
-                                      : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
-                              }`}
-                            >
-                              {allDone ? "✓ " : ""}
-                              {sys.label}
-                              {touchedCount > 0 && !allDone ? ` (${touchedCount}/${sys.questions.length})` : ""}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {(() => {
-                        const sys = ROS_SYSTEMS.find((s) => s.id === activeRosGroup) ?? ROS_SYSTEMS[0];
-                        return (
-                          <div className="flex flex-wrap items-center gap-1 border-t border-app-border/60 pt-1.5">
-                            {sys.questions.map((q) => {
-                              const asked = askedRosQ.has(q.id);
+                      {hxStyle === "free_recall" ? (
+                        <p className="text-[11px] text-app-muted">
+                          Pre-written ROS &amp; question chips are hidden — recall your own opening question, SOCRATES/tempo, red flags, systems review, PMH, regular meds, allergies &amp; social history.
+                          {noisyPatient ? " Noisy patient is ON: expect irrelevant tangents and wrong home theories mixed in." : ""}
+                        </p>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap gap-1">
+                            {ROS_SYSTEMS.map((sys) => {
+                              const selected = activeRosGroup === sys.id;
+                              const touchedCount = sys.questions.filter((q) => askedRosQ.has(q.id)).length;
+                              const allDone = touchedCount === sys.questions.length;
                               return (
                                 <button
-                                  key={q.id}
+                                  key={sys.id}
                                   type="button"
-                                  disabled={!!busy || (speedQuota.active && speedQuota.askLeft <= 0)}
-                                  onClick={() => void aiTurn("ask", q.prompt)}
-                                  title={q.prompt}
-                                  className={`rounded-md border px-2 py-0.5 text-xs transition disabled:opacity-50 ${
-                                    asked
-                                      ? "border-app-good/50 bg-app-good-soft text-app-good"
-                                      : "border-app-border bg-app-surface text-app-text hover:border-app-accent hover:text-app-accent"
+                                  onClick={() => setActiveRosGroup(sys.id)}
+                                  className={`rounded-full border px-2 py-0.5 text-xs font-medium transition ${
+                                    selected
+                                      ? "border-app-accent bg-app-accent text-white"
+                                      : allDone
+                                        ? "border-app-good/50 bg-app-good-soft text-app-good"
+                                        : touchedCount > 0
+                                          ? "border-app-accent/40 bg-app-accent-soft/50 text-app-accent"
+                                          : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
                                   }`}
                                 >
-                                  {asked ? "✓ " : ""}
-                                  {q.label}
+                                  {allDone ? "✓ " : ""}
+                                  {sys.label}
+                                  {touchedCount > 0 && !allDone ? ` (${touchedCount}/${sys.questions.length})` : ""}
                                 </button>
                               );
                             })}
-                            <button
-                              type="button"
-                              disabled={!!busy || (speedQuota.active && speedQuota.askLeft <= 0)}
-                              onClick={() => void aiTurn("ask", sys.quickPrompt)}
-                              title={sys.quickPrompt}
-                              className="ml-auto text-[11px] font-medium text-app-muted underline hover:text-app-accent disabled:opacity-50"
-                            >
-                              Quick screen
-                            </button>
                           </div>
-                        );
-                      })()}
+                          {(() => {
+                            const sys = ROS_SYSTEMS.find((s) => s.id === activeRosGroup) ?? ROS_SYSTEMS[0];
+                            return (
+                              <div className="flex flex-wrap items-center gap-1 border-t border-app-border/60 pt-1.5">
+                                {sys.questions.map((q) => {
+                                  const asked = askedRosQ.has(q.id);
+                                  return (
+                                    <button
+                                      key={q.id}
+                                      type="button"
+                                      disabled={!!busy || (speedQuota.active && speedQuota.askLeft <= 0)}
+                                      onClick={() => void aiTurn("ask", q.prompt)}
+                                      title={q.prompt}
+                                      className={`rounded-md border px-2 py-0.5 text-xs transition disabled:opacity-50 ${
+                                        asked
+                                          ? "border-app-good/50 bg-app-good-soft text-app-good"
+                                          : "border-app-border bg-app-surface text-app-text hover:border-app-accent hover:text-app-accent"
+                                      }`}
+                                    >
+                                      {asked ? "✓ " : ""}
+                                      {q.label}
+                                    </button>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  disabled={!!busy || (speedQuota.active && speedQuota.askLeft <= 0)}
+                                  onClick={() => void aiTurn("ask", sys.quickPrompt)}
+                                  title={sys.quickPrompt}
+                                  className="ml-auto text-[11px] font-medium text-app-muted underline hover:text-app-accent disabled:opacity-50"
+                                >
+                                  Quick screen
+                                </button>
+                              </div>
+                            );
+                          })()}
+                        </>
+                      )}
                     </div>
                   )}
 
@@ -1450,19 +1531,21 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     <div className="rounded-lg border border-app-border/80 bg-app-bg/40 p-2 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <button type="button" className="font-semibold text-app-text hover:text-app-accent" onClick={() => setKardexOpen((v) => !v)}>
-                          Home Med Reconciliation (Kardex) — {(truth.meds ?? []).length} regular med{(truth.meds ?? []).length === 1 ? "" : "s"} {kardexOpen ? "▴" : "▾"}
+                          Home Med Reconciliation (Kardex) — {kardexMeds.length} regular med{kardexMeds.length === 1 ? "" : "s"}
+                          {kardexMeds.length > 0 ? ` (${kardexMeds.filter((m) => medRecMap.has(m.toLowerCase())).length}/${kardexMeds.length} done)` : ""} {kardexOpen ? "▴" : "▾"}
                         </button>
                         <span className="text-[10px] text-app-muted">Sick-day holds &amp; never-hold traps</span>
                       </div>
                       {kardexOpen && (
                         <div className="mt-1.5 space-y-1.5">
-                          {(truth.meds ?? []).length === 0 ? (
+                          {kardexMeds.length === 0 ? (
                             <p className="text-[11px] text-app-muted">No regular home medications listed on admission.</p>
                           ) : (
-                            (truth.meds ?? []).map((med) => {
-                              const curDec = medRecMap.get(med.toLowerCase())?.decision;
+                            kardexMeds.map((med, idx) => {
+                              const savedRec = medRecMap.get(med.toLowerCase());
+                              const curDec = savedRec?.decision;
                               return (
-                                <div key={med} className="flex flex-wrap items-center gap-1.5 rounded border border-app-border/70 bg-app-surface px-2 py-1">
+                                <div key={`${med}::${idx}`} className="flex flex-wrap items-center gap-1.5 rounded border border-app-border/70 bg-app-surface px-2 py-1">
                                   <span className="min-w-0 flex-1 font-medium">{med}</span>
                                   <div className="inline-flex overflow-hidden rounded border border-app-border text-[11px]" role="group" aria-label={`Reconcile ${med}`}>
                                     {(
@@ -1476,6 +1559,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                                         key={d}
                                         type="button"
                                         disabled={!!busy}
+                                        aria-pressed={curDec === d}
                                         onClick={() => void handleMedRec(med, d)}
                                         className={`px-2 py-0.5 font-medium transition ${curDec === d ? activeCls : "bg-app-surface text-app-muted hover:text-app-text"}`}
                                       >
@@ -1484,10 +1568,17 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                                     ))}
                                   </div>
                                   <input
-                                    className="w-full sm:w-36 rounded border border-app-border bg-app-bg/50 px-1.5 py-0.5 text-[11px]"
+                                    className="w-full sm:w-40 rounded border border-app-border bg-app-bg/50 px-1.5 py-0.5 text-[11px]"
                                     placeholder="Optional note (e.g. AKI / stress dose)"
-                                    value={medNotes[med] ?? medRecMap.get(med.toLowerCase())?.note ?? ""}
+                                    value={medNotes[med] ?? savedRec?.note ?? ""}
                                     onChange={(e) => setMedNotes((prev) => ({ ...prev, [med]: e.target.value }))}
+                                    onBlur={() => void handleMedNoteBlur(med)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        void handleMedNoteBlur(med);
+                                      }
+                                    }}
                                   />
                                 </div>
                               );
@@ -1498,31 +1589,33 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     </div>
                   )}
 
-                  <div className="flex flex-wrap gap-1">
-                    {(tab === "ask" ? ASK_CHIPS : TREAT_CHIPS).map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        className="rounded-full border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50"
-                        disabled={!!busy || (tab === "ask" && speedQuota.active && speedQuota.askLeft <= 0)}
-                        onClick={() => void aiTurn(tab, c)}
-                      >
-                        {c}
-                      </button>
-                    ))}
-                    {tab === "treat" && (
-                      <button
-                        type="button"
-                        disabled={!!busy}
-                        onClick={() => setSbarOpen((v) => !v)}
-                        className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold transition ${
-                          sbarOpen ? "border-red-600 bg-red-600 text-white" : "border-red-500/50 bg-red-500/10 text-red-700 hover:bg-red-500/20"
-                        }`}
-                      >
-                        Escalate (SBAR)
-                      </button>
-                    )}
-                  </div>
+                  {(tab === "treat" || (tab === "ask" && hxStyle === "guided")) && (
+                    <div className="flex flex-wrap gap-1">
+                      {(tab === "ask" ? ASK_CHIPS : TREAT_CHIPS).map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          className="rounded-full border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50"
+                          disabled={!!busy || (tab === "ask" && speedQuota.active && speedQuota.askLeft <= 0)}
+                          onClick={() => void aiTurn(tab, c)}
+                        >
+                          {c}
+                        </button>
+                      ))}
+                      {tab === "treat" && (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => setSbarOpen((v) => !v)}
+                          className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold transition ${
+                            sbarOpen ? "border-red-600 bg-red-600 text-white" : "border-red-500/50 bg-red-500/10 text-red-700 hover:bg-red-500/20"
+                          }`}
+                        >
+                          Escalate (SBAR)
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {tab === "treat" && sbarOpen && (
                     <div className="rounded-lg border border-red-500/40 bg-red-500/[0.04] p-2.5 text-xs space-y-1.5">
@@ -1570,7 +1663,9 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                         tab === "ask"
                           ? speedQuota.active && speedQuota.askLeft <= 0
                             ? "History quota complete (5/5) — examine or commit your DDx"
-                            : "Ask the patient anything…"
+                            : hxStyle === "free_recall"
+                              ? "Type your own history question (SOCRATES, red flags, ROS, PMH, meds, social)…"
+                              : "Ask the patient anything…"
                           : "What do you give or do? (drug, dose, route; procedure)"
                       }
                     />

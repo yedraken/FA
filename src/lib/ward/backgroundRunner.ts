@@ -167,7 +167,9 @@ export async function runWardTurnInBackground(
   });
 
   try {
-    const res = await resolveWardTurn(cur.truth, cur.turns, { kind, input: clean }, cur.clockMin, ctrl.signal);
+    const res = await resolveWardTurn(cur.truth, cur.turns, { kind, input: clean }, cur.clockMin, ctrl.signal, {
+      noisyPatient: !!cur.noisyPatient,
+    });
     const latest = (await getEncounter(encId)) ?? cur;
     const turn: WardTurn = {
       id: uid("t"),

@@ -147,7 +147,7 @@ export const TRUTH_SHEET_SYSTEM = `You compile the hidden "truth sheet" for a re
 CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~3,200 tokens total, 1 crisp sentence per item):
 - handoff: 2–3 sentences (what the nurse/ED says at handover). NEVER leak the true diagnosis in the handoff!
 - history: 10–13 short { topic, answer, highYield, discriminates, category } items (1 sentence each, in the patient's voice) covering HPI (onset, character, triggers, severity, prior episodes), key Systems Review positives & pertinent negatives, and background (PMH, meds/adherence, social, worry). Mark the 4–6 sharpest DDx-splitting questions with highYield: true and a ≤14-word "discriminates" note explaining which diagnoses it separates. category is one of "risk" | "tempo" | "positive" | "negative" | "background".
-- meds: 2–4 regular home medications with doses when PMH is present (include realistic sick-day or never-hold med-rec drugs when relevant).
+- meds: 2–4 regular home medications as PLAIN STRINGS with doses (e.g. ["Ramipril 5 mg PO daily", "Metformin 500 mg PO twice daily"] — NEVER nested objects!). Include realistic sick-day or never-hold med-rec drugs when relevant.
 - exam: 4–6 concise { system, finding, highYield, discriminates } findings by system (omit normal systems; the simulator defaults unmentioned systems to unremarkable). Mark 2–3 key signs highYield: true with a ≤14-word "discriminates" note.
 - results: 6–10 high-yield relevant { order, result, abnormal } items for this presentation using the provided order names where they fit, with clear units/ranges matching the requested unit system (unlisted tests default to normal). Because a "12-lead ECG" is ordered routinely on most admissions, include a realistic "12-lead ECG" result whenever clinically relevant (specifying exact territory/pattern such as anterior/inferior/posterior/high-lateral STEMI, Wellens, de Winter, Brugada, pericarditis, hyperkalaemia, PE S1Q3T3/RV strain, TCA overdose, AF with RVR) — and on non-cardiac or low-risk admissions, occasionally include realistic benign normal variants (e.g. benign early repolarisation with J-point notch, normal male-pattern V2–V3 concave ST elevation, respiratory sinus arrhythmia, athletic bradycardia, incomplete RBBB, isolated PAC/PVC, normal septal q in III, or LA/RA arm lead reversal) with abnormal: false so the student must genuinely read the tracing!
 - ddx: likely (2–3), mustNotMiss (3–5), mimics (2–3).
@@ -159,8 +159,8 @@ CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~3
 - clock: 1–2 nodes for a single encounter, 2–3 nodes for a 48h shift, 0–1 node for a speed_hx drill. Each node has crisp 1-sentence "ifStabilized" and "ifMissed" branches with "event", 1–2 short "findings", and "vitalsDelta".
 - teachingPoints: 3 short one-line pearls.
 ${ACCURACY}
-Output ONLY compact valid JSON (no markdown fences):
-{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "", "category": "positive" } ], "pmh": [], "meds": [], "allergies": [], "social": "", "exam": [ { "system": "", "finding": "", "highYield": true, "discriminates": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "hxFramework": [ { "domain": "", "mustAsk": "", "whyItMatters": "" } ], "mimicMatrix": [ { "diagnosis": "", "historyPivot": "", "bedsideExam": "", "firstTest": "", "wardTrap": "" } ], "whatIfPivots": [ { "twist": "", "newLeading": "", "firstAction": "", "why": "" } ], "topThreeQuestions": ["", "", ""], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "90/60", "rr": 0, "spo2": 0, "temp": 38.0 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
+Output ONLY compact valid JSON (no markdown fences). Note: pmh, meds, allergies, keyActions, dangerousActions, and teachingPoints MUST be arrays of plain strings (never objects):
+{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "", "category": "positive" } ], "pmh": [""], "meds": ["Drug dose route freq"], "allergies": [""], "social": "", "exam": [ { "system": "", "finding": "", "highYield": true, "discriminates": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "hxFramework": [ { "domain": "", "mustAsk": "", "whyItMatters": "" } ], "mimicMatrix": [ { "diagnosis": "", "historyPivot": "", "bedsideExam": "", "firstTest": "", "wardTrap": "" } ], "whatIfPivots": [ { "twist": "", "newLeading": "", "firstAction": "", "why": "" } ], "topThreeQuestions": ["", "", ""], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "90/60", "rr": 0, "spo2": 0, "temp": 38.0 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
 ${JSON_ONLY}`;
 
 export function truthSheetPrompt(p: {
@@ -176,6 +176,7 @@ export function truthSheetPrompt(p: {
   guidelineStyle?: GuidelineStyle;
   blindSpotFocus?: string;
   blindedTopic?: boolean;
+  noisyPatient?: boolean;
 }): string {
   const modeDesc =
     p.mode === "trajectory_48h"
@@ -187,6 +188,9 @@ export function truthSheetPrompt(p: {
     `Encounter type: ${modeDesc}`,
     `Seed topic: ${p.topic}`,
     p.blindedTopic ? "BLINDED LAUNCH: The student only sees the presenting complaint (NOT the diagnosis or seed topic). Make the handover realistic and undifferentiated — NEVER name the true diagnosis in handoff or chiefComplaint." : "",
+    p.noisyPatient
+      ? "REALISTIC NOISY PATIENT MODE: Include 2–3 realistic irrelevant tangents or erroneous lay self-theories in `history` (marked highYield: false, category: 'background' — e.g. blaming a takeaway meal, an unrelated minor old sprain, a neighbour's story, or misattributing a symptom) so the student has to filter signal from noise without contradicting the true medical pathology."
+      : "",
     p.context ? `Seed material (question / fact):\n${p.context.slice(0, 2000)}` : "",
     `Level: ${p.exam === "step2ck" ? "Step 2 CK / sub-intern" : "Step 1 student on their first wards"}`,
     `Lab units: ${unitSystemPromptHint(p.units ?? "us")}`,
@@ -217,12 +221,13 @@ HARD RULES (hallucination lock):
   • Granular / focused ROS questions (e.g. "Any chest pain or tightness?", "Any nausea or vomiting?", "What regular meds do you take?"): answer the specific symptom(s) asked clearly (both positives and negatives) and mention 1 closely associated symptom if the patient would naturally volunteer it.
   • Broad full-system screens: report the key positives & negatives for that system concisely.
   • Withhold subtle clues that genuinely belong to an unasked system or a framing-trap discordant clue until asked about its domain.
+  • When REALISTIC NOISY PATIENT MODE is enabled on an "ask" turn: behave like a real, slightly tangential bedside patient! Still answer the question honestly from the truth sheet (NEVER invent fake abnormal clinical signs, exam findings, or labs), but naturally weave in 1–2 harmless irrelevant details, everyday tangents, or mildly erroneous patient self-theories (e.g. blaming spicy food or new shoes, mentioning a neighbour's unrelated ailment, an old harmless knee twist, or vaguely describing a tablet like "the little white blood pressure one" until pressed). Keep noisy ask replies natural and ≤ 95 words.
 - Examination: answer as an objective clinical finding.
 - Treatments: describe the immediate effect/response consistent with the case (and with the clock), flag "safety" when the action is one of dangerousActions or clearly unsafe (one sentence, in the voice of the nurse/pharmacist querying it), and optionally return "vitalsDelta" ({ hr, bp, rr, spo2, temp, gcs, o2 }) if the intervention immediately shifts vitals!
 - SBAR Escalation (when action kind is "escalate"): answer as the on-call Senior Registrar / ICU Fellow receiving their SBAR phone call!
   • If the student calls WITHOUT basic vitals, key bedside workup (e.g. ECG/VBG/glucose when relevant), or a clear Ask/Recommendation, push back realistically like a busy registrar ("Hold on — what are their current observations/VBG/ECG? Get those right now and call me straight back if they drop their pressure.").
   • If the student frames acuity clearly with SBAR (vitals, key abnormality, clear assessment & specific ask), back them up immediately ("Good catch, I'm on my way down / ICU bed alerted — start X while I scrub in.").
-- Keep focused replies ≤ 65 words, and open/SBAR replies ≤ 110 words.
+- Keep focused crisp replies ≤ 65 words, and open/noisy/SBAR replies ≤ 110 words.
 Output JSON: { "reply": "", "revealed": ["short facts the student now knows"], "safety": "", "vitalsDelta": {} }
 ${JSON_ONLY}`;
 
@@ -232,11 +237,15 @@ export function turnPrompt(
   action: { kind: string; input: string },
   clockMin: number,
   units: LabUnitSystem = "us",
+  opts?: { noisyPatient?: boolean },
 ): string {
   const recent = turns.slice(-8).map((t) => `[${t.kind}] ${t.input} → ${t.reply}`).join("\n");
   return [
     `Truth sheet (hidden from the student):\n${JSON.stringify({ ...truth, teachingPoints: undefined, ddx: undefined, mimicMatrix: undefined, whatIfPivots: undefined, hxFramework: undefined, topThreeQuestions: undefined })}`,
     `Preferred lab/clinical units: ${units === "uk" ? "UK (SI: mmol/L, g/L, µmol/L, kPa, °C)" : "US (Conventional: mg/dL, g/dL, mmHg, °C)"}`,
+    opts?.noisyPatient && action.kind === "ask"
+      ? "Patient style: REALISTIC NOISY PATIENT MODE ON — include 1–2 harmless irrelevant everyday details, tangents, or mildly erroneous patient self-theories alongside the true answer (without inventing fake clinical abnormalities)."
+      : "",
     `Time since admission: ${clockMin} min`,
     recent ? `Recent turns:\n${recent}` : "",
     `Student action [${action.kind}]: ${action.input}`,

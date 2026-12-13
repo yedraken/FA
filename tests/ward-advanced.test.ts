@@ -9,11 +9,15 @@ import {
   getVitalsLog,
   isPatientStabilized,
   minutesToNextEvent,
+  normalizeMedList,
   placeOrder,
   saveOrderStudentRead,
   setMedRecDecision,
   toVitalsEntry,
+  updateMedRecNote,
 } from "../src/lib/ward/engine";
+import { formatClinicalItem } from "../src/lib/ward/service";
+import { truthSheetPrompt, turnPrompt } from "../src/lib/ai/prompts/wardPrompts";
 import { analyzeWardBlindSpots, computeMews, computeNews2, summarizeWardStats } from "../src/lib/ward/scoring";
 import type { WardEncounter, WardTruthSheet } from "../src/lib/ward/types";
 import { xbergImagesAffordable } from "../src/lib/pdf/xbergClient";
@@ -301,6 +305,79 @@ describe("Feature 3: Home Medication Reconciliation (Kardex)", () => {
     enc = setMedRecDecision(enc, "Ramipril 5 mg PO daily", "adjust", "Hold until BP & Cr recover");
     assert.equal(enc.medRec?.length, 2);
     assert.equal(enc.medRec?.find((m) => m.med.includes("Ramipril"))?.decision, "adjust");
+
+    // Updating a note after decision updates medRec without adding duplicate turns
+    const turnsBefore = enc.turns.length;
+    enc = updateMedRecNote(enc, "Ramipril 5 mg PO daily", "AKI stage 1 — recheck U&E tomorrow");
+    assert.equal(enc.turns.length, turnsBefore);
+    assert.equal(enc.medRec?.find((m) => m.med.includes("Ramipril"))?.note, "AKI stage 1 — recheck U&E tomorrow");
+  });
+
+  it("formats AI-returned med objects cleanly and rescues legacy [object Object] Kardex rows without key collisions", () => {
+    // 1. Structured objects from AI must format into readable medication strings, never "[object Object]"
+    assert.equal(
+      formatClinicalItem({ name: "Ramipril", dose: "5 mg", route: "PO", frequency: "OD", indication: "hypertension" }),
+      "Ramipril 5 mg PO OD (hypertension)",
+    );
+    assert.equal(formatClinicalItem({ drug: "Metformin", dosage: "500 mg BD" }), "Metformin 500 mg BD");
+    assert.equal(formatClinicalItem({ medication: "Atorvastatin", strength: "40 mg", schedule: "ON" }), "Atorvastatin 40 mg ON");
+
+    const fromObjects = normalizeMedList([
+      { name: "Ramipril", dose: "5 mg", frequency: "daily" },
+      { name: "Metformin", dose: "500 mg", frequency: "BD" },
+      { name: "Ramipril", dose: "5 mg", frequency: "daily" }, // duplicate collapsed
+    ]);
+    assert.deepEqual(fromObjects, ["Ramipril 5 mg daily", "Metformin 500 mg BD"]);
+
+    // 2. Legacy already-saved encounters with literal "[object Object]" rows get rescued uniquely
+    const rescuedFromHx = normalizeMedList(
+      ["[object Object]", "[object Object]", "[object Object]"],
+      [{ topic: "Regular medications", answer: "I take Ramipril 5 mg, Metformin 500 mg and Amlodipine 5 mg." }],
+    );
+    assert.equal(rescuedFromHx.length, 3);
+    assert.ok(rescuedFromHx.every((m) => !m.includes("[object Object]")));
+    assert.equal(new Set(rescuedFromHx.map((m) => m.toLowerCase())).size, 3);
+
+    const rescuedNumbered = normalizeMedList(["[object Object]", "[object Object]"], []);
+    assert.deepEqual(rescuedNumbered, ["Home medication #1", "Home medication #2"]);
+
+    // 3. Holding one med never marks other meds as held, and raw "[object Object]" is refused
+    let enc = makeDkaEncounter();
+    enc = setMedRecDecision(enc, "[object Object]", "hold");
+    assert.equal(enc.medRec?.length ?? 0, 0);
+    enc = setMedRecDecision(enc, "Home medication #1", "hold");
+    assert.equal(enc.medRec?.length, 1);
+    assert.equal(enc.medRec?.find((m) => m.med === "Home medication #1")?.decision, "hold");
+    assert.equal(enc.medRec?.find((m) => m.med === "Home medication #2"), undefined);
+  });
+
+  it("injects Noisy Patient tangent instructions only when enabled and only on history 'ask' turns", () => {
+    const enc = makeDkaEncounter();
+    const sheetNoisy = truthSheetPrompt({
+      mode: "disclosure",
+      modifier: "clean",
+      topic: "Acute cholecystitis",
+      exam: "step2ck",
+      orderNames: ["12-lead ECG"],
+      noisyPatient: true,
+    });
+    assert.ok(sheetNoisy.includes("REALISTIC NOISY PATIENT MODE"));
+
+    const sheetCrisp = truthSheetPrompt({
+      mode: "disclosure",
+      modifier: "clean",
+      topic: "Acute cholecystitis",
+      exam: "step2ck",
+      orderNames: ["12-lead ECG"],
+      noisyPatient: false,
+    });
+    assert.ok(!sheetCrisp.includes("REALISTIC NOISY PATIENT MODE"));
+
+    const askNoisy = turnPrompt(enc.truth!, [], { kind: "ask", input: "Tell me about the pain" }, 0, "uk", { noisyPatient: true });
+    assert.ok(askNoisy.includes("REALISTIC NOISY PATIENT MODE ON"));
+
+    const examNoisy = turnPrompt(enc.truth!, [], { kind: "examine", input: "Abdominal exam" }, 0, "uk", { noisyPatient: true });
+    assert.ok(!examNoisy.includes("REALISTIC NOISY PATIENT MODE ON"));
   });
 });
 

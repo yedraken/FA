@@ -58,8 +58,40 @@ import type {
   WhatIfPivot,
 } from "./types";
 
-const str = (x: unknown) => (typeof x === "string" ? x.trim() : x == null ? "" : String(x).trim());
-const strs = (x: unknown) => (Array.isArray(x) ? x.map(str).filter(Boolean) : []);
+/** Safely converts any AI JSON value (string, number, or structured object like { name, dose, frequency }) into clean clinical text — never "[object Object]". */
+export function formatClinicalItem(x: unknown): string {
+  if (x == null) return "";
+  if (typeof x === "string") return x.trim();
+  if (typeof x === "number" || typeof x === "boolean") return String(x).trim();
+  if (Array.isArray(x)) return x.map(formatClinicalItem).filter(Boolean).join(", ");
+  if (typeof x === "object") {
+    const o = x as Record<string, unknown>;
+    const pick = (...keys: string[]) => {
+      for (const k of keys) {
+        const v = o[k];
+        if (typeof v === "string" && v.trim()) return v.trim();
+        if (typeof v === "number" && Number.isFinite(v)) return String(v);
+      }
+      return "";
+    };
+    const primary = pick("name", "drug", "medication", "med", "substance", "allergen", "condition", "diagnosis", "action", "title", "label", "item", "text", "description");
+    const dose = pick("dose", "dosage", "strength", "amount");
+    const route = pick("route", "via");
+    const freq = pick("frequency", "freq", "schedule", "timing", "regimen");
+    const extra = pick("indication", "reaction", "reason", "status", "note", "detail", "details");
+    const mainParts = [primary, dose, route, freq].filter(Boolean);
+    if (mainParts.length > 0) {
+      const base = mainParts.join(" ");
+      return extra && !base.toLowerCase().includes(extra.toLowerCase()) ? `${base} (${extra})` : base;
+    }
+    const vals = Object.values(o).map(formatClinicalItem).filter(Boolean);
+    return vals.join(" — ");
+  }
+  return "";
+}
+
+const str = (x: unknown) => formatClinicalItem(x);
+const strs = (x: unknown) => (Array.isArray(x) ? x.map(formatClinicalItem).filter((s) => Boolean(s) && s !== "[object Object]") : typeof x === "string" && x.trim() ? [x.trim()] : []);
 const num = (x: unknown, d = 0) => (Number.isFinite(Number(x)) ? Number(x) : d);
 
 function toLink(raw: unknown, fallbackFrom: string): CausalLink | null {
@@ -248,6 +280,7 @@ export async function compileWardEncounter(p: {
   link?: CausalLink;
   blindSpotFocus?: string;
   blindedTopic?: boolean;
+  noisyPatient?: boolean;
   signal?: AbortSignal;
 }): Promise<WardTruthSheet> {
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
@@ -404,10 +437,11 @@ export async function resolveWardTurn(
   action: { kind: string; input: string },
   clockMin: number,
   signal?: AbortSignal,
+  opts?: { noisyPatient?: boolean },
 ): Promise<{ reply: string; revealed: string[]; safety?: string; vitalsDelta?: Partial<WardVitals> }> {
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
     system: TURN_RESOLVER_SYSTEM,
-    prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits()),
+    prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits(), opts),
     maxTokens: 1200,
     thinkingBudget: 0,
     signal,

@@ -20,7 +20,7 @@ import { computeComplaintMastery, type StartOptions } from "@/lib/ward/engine";
 import { summarizeWardStats } from "@/lib/ward/scoring";
 import { structureDdxWithAi } from "@/lib/ward/service";
 import { WARD_CHANGED_EVENT, allBridges, allEncounters, deleteEncounter, getEncounter, hideSchema, loadCatalog, loadSeedCatalog, resetSchema, saveSchema, saveSchemas } from "@/lib/ward/store";
-import { MODIFIER_LABEL, type SyndromeDdxSchema, type TopicClinicalBridge, type WardEncounter, type WardModifier } from "@/lib/ward/types";
+import { MODIFIER_LABEL, type SyndromeDdxSchema, type TopicClinicalBridge, type WardEncounter, type WardHxStyle, type WardModifier } from "@/lib/ward/types";
 import { BlindSpotPanel } from "./BlindSpotPanel";
 import { CausalChainCard } from "./CausalChainCard";
 import { ClinicalChainPanel } from "./ClinicalChainPanel";
@@ -297,8 +297,41 @@ function EncountersTab({
   const [mode, setMode] = useState<"disclosure" | "trajectory_48h" | "speed_hx">("disclosure");
   const [modifier, setModifier] = useState<WardModifier | "realistic">("realistic");
   const [blindedManual, setBlindedManual] = useState(false);
+  const [hxStyle, setHxStyle] = useState<WardHxStyle>(() => {
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem("fa-qbank:ward-hx-style") : null;
+      return raw === "free_recall" ? "free_recall" : "guided";
+    } catch {
+      return "guided";
+    }
+  });
+  const [noisyPatient, setNoisyPatient] = useState<boolean>(() => {
+    try {
+      return typeof window !== "undefined" && window.localStorage.getItem("fa-qbank:ward-noisy-patient") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [roulette, setRoulette] = useState<string | null>(null);
   const cases = encs.filter((e) => e.mode === "disclosure" || e.mode === "trajectory_48h" || e.mode === "speed_hx");
+
+  const updateHxStyle = (next: WardHxStyle) => {
+    setHxStyle(next);
+    try {
+      window.localStorage.setItem("fa-qbank:ward-hx-style", next);
+    } catch {
+      /* ignore storage errors */
+    }
+  };
+
+  const updateNoisyPatient = (next: boolean) => {
+    setNoisyPatient(next);
+    try {
+      window.localStorage.setItem("fa-qbank:ward-noisy-patient", next ? "1" : "0");
+    } catch {
+      /* ignore storage errors */
+    }
+  };
 
   const spin = async () => {
     const [sessions, questions] = await Promise.all([getAll("sessions"), getAll("questions")]);
@@ -318,6 +351,8 @@ function EncountersTab({
       mode,
       modifier: "realistic",
       blindedTopic: true,
+      hxStyle,
+      noisyPatient,
       displayLabel: "Weakest-topic roulette",
       exam,
     });
@@ -339,6 +374,8 @@ function EncountersTab({
       mode,
       modifier: "realistic",
       blindedTopic: true,
+      hxStyle,
+      noisyPatient,
       displayLabel: label,
       exam,
     });
@@ -352,7 +389,7 @@ function EncountersTab({
           <div>
             <h2 className="font-semibold">Blinded Chief-Complaint Shift (no diagnosis spoilers)</h2>
             <p className="text-xs text-app-muted">
-              Picks an unseen core or ⚑ must-not-miss etiology behind the complaint and hides the diagnosis until debrief. Uses your selected format below ({mode === "speed_hx" ? "2-min Speed Hx" : mode === "trajectory_48h" ? "⏱ 48h shift" : "Single encounter"}).
+              Picks an unseen core or ⚑ must-not-miss etiology behind the complaint and hides the diagnosis until debrief. Uses your selected format &amp; history realism settings below ({mode === "speed_hx" ? "2-min Speed Hx" : mode === "trajectory_48h" ? "⏱ 48h shift" : "Single encounter"} · {hxStyle === "free_recall" ? "Free-recall Hx" : "Guided ROS"}{noisyPatient ? " · Noisy patient" : ""}).
             </p>
           </div>
         </div>
@@ -410,10 +447,38 @@ function EncountersTab({
               </select>
             </label>
           </div>
-          <label className="flex items-center gap-2 text-xs text-app-muted">
-            <input type="checkbox" checked={blindedManual || (!topic.trim() && !!ddx)} onChange={(e) => setBlindedManual(e.target.checked)} />
-            Blind diagnosis header until debrief (recommended when starting from a complaint)
-          </label>
+          <div className="space-y-2 rounded-lg border border-app-border/80 bg-app-bg/50 p-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-app-text">History-taking realism</span>
+              <div className="inline-flex overflow-hidden rounded border border-app-border" role="group" aria-label="History question prompt mode">
+                <button
+                  type="button"
+                  onClick={() => updateHxStyle("guided")}
+                  className={`px-2 py-0.5 font-medium ${hxStyle === "guided" ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+                >
+                  Guided ROS chips
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateHxStyle("free_recall")}
+                  className={`px-2 py-0.5 font-medium ${hxStyle === "free_recall" ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+                  title="Hides pre-written ROS and question buttons so you formulate history questions from memory"
+                >
+                  Think for yourself (Free recall)
+                </button>
+              </div>
+            </div>
+            <label className="flex items-start gap-2 text-app-muted">
+              <input type="checkbox" className="mt-0.5" checked={noisyPatient} onChange={(e) => updateNoisyPatient(e.target.checked)} />
+              <span>
+                <strong className="text-app-text">Noisy patient (tangents &amp; red herrings):</strong> patient adds realistic irrelevant details, vague descriptions, and erroneous lay theories you have to filter out
+              </span>
+            </label>
+            <label className="flex items-center gap-2 text-app-muted">
+              <input type="checkbox" checked={blindedManual || (!topic.trim() && !!ddx)} onChange={(e) => setBlindedManual(e.target.checked)} />
+              Blind diagnosis header until debrief (recommended when starting from a complaint)
+            </label>
+          </div>
           <div className="flex flex-wrap gap-2">
             <button
               className={btn.primary}
@@ -427,6 +492,8 @@ function EncountersTab({
                   mode,
                   modifier,
                   blindedTopic: blind,
+                  hxStyle,
+                  noisyPatient,
                   displayLabel: chosenSchema?.presentingProblem || topic.trim() || "Admission",
                   exam,
                 });
