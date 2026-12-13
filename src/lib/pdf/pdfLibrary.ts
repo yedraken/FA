@@ -1,6 +1,6 @@
 // Whole-PDF library: import once, index every page's text in IndexedDB, search across pages.
 
-import { getAll, getByIndex, getOne, listPdfDocs, putMany, putOne } from "../db/qbankDb";
+import { getAll, getByIndex, getOne, listPdfDocs, putMany, putOne, sortPdfDocs } from "../db/qbankDb";
 import { upsertBackgroundJob } from "../jobs/jobStore";
 import type { PdfDoc, PdfPageText } from "../types";
 import { uid } from "../util/id";
@@ -467,8 +467,71 @@ export async function searchAllPdfs(
     .sort((a, b) => (b.hits[0]?.score ?? 0) - (a.hits[0]?.score ?? 0));
 }
 
+export const PDF_DOCS_CHANGED_EVENT = "fa-qbank:pdf-docs-changed";
+
+function notifyPdfDocsChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(PDF_DOCS_CHANGED_EVENT));
+  }
+}
+
 export async function listDocsFull(): Promise<PdfDoc[]> {
-  return (await getAll("pdfDocs")).sort((a, b) => b.addedAt - a.addedAt);
+  return sortPdfDocs(await getAll("pdfDocs"));
+}
+
+/** Pure helper that moves `docId` one slot up or down within an ordered list of PDF IDs. */
+export function computeReorderedPdfIds(orderedIds: string[], docId: string, direction: "up" | "down"): string[] {
+  const idx = orderedIds.indexOf(docId);
+  if (idx < 0) return [...orderedIds];
+  const target = direction === "up" ? idx - 1 : idx + 1;
+  if (target < 0 || target >= orderedIds.length) return [...orderedIds];
+  const next = [...orderedIds];
+  const [moved] = next.splice(idx, 1);
+  next.splice(target, 0, moved);
+  return next;
+}
+
+/** Marks one PDF as the default startup PDF (or pass null to clear the default pin). */
+export async function setDefaultPdfDoc(docId: string | null): Promise<void> {
+  const docs = await getAll("pdfDocs");
+  if (!docs.length) return;
+  const now = Date.now();
+  const changed: PdfDoc[] = [];
+  for (const d of docs) {
+    const want = docId !== null && d.id === docId;
+    if (!!d.isDefault !== want) {
+      const next: PdfDoc = { ...d, updatedAt: now };
+      if (want) next.isDefault = true;
+      else delete next.isDefault;
+      changed.push(next);
+    }
+  }
+  if (changed.length) {
+    await putMany("pdfDocs", changed);
+    notifyPdfDocsChanged();
+  }
+}
+
+/** Moves a PDF one position up or down in the saved PDF library order. */
+export async function movePdfDocOrder(docId: string, direction: "up" | "down"): Promise<void> {
+  const sorted = sortPdfDocs(await getAll("pdfDocs"));
+  if (sorted.length < 2) return;
+  const idx = sorted.findIndex((d) => d.id === docId);
+  if (idx < 0) return;
+  const target = direction === "up" ? idx - 1 : idx + 1;
+  if (target < 0 || target >= sorted.length) return;
+  // Don't silently swap past a pinned default PDF (unpin first if moving above/below it)
+  if (sorted[idx].isDefault || sorted[target].isDefault) return;
+  const nextIds = computeReorderedPdfIds(sorted.map((d) => d.id), docId, direction);
+  const byId = new Map(sorted.map((d) => [d.id, d]));
+  const now = Date.now();
+  const updated: PdfDoc[] = nextIds.map((id, i) => ({
+    ...byId.get(id)!,
+    sortOrder: i,
+    updatedAt: now,
+  }));
+  await putMany("pdfDocs", updated);
+  notifyPdfDocsChanged();
 }
 
 const QBANK_NAME_RE =
@@ -490,6 +553,7 @@ export async function setPdfCategory(docId: string, category: "reference" | "qba
   const doc = await getOne("pdfDocs", docId);
   if (!doc || doc.category === category) return;
   await putOne("pdfDocs", { ...doc, category });
+  notifyPdfDocsChanged();
 }
 
 /** Returns the set of PDF docIds that have at least one imported QBank question linked to them. */

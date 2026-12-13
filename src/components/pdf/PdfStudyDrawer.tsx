@@ -40,6 +40,9 @@ interface PageChatMsg {
   savedCard?: boolean;
 }
 
+/** Module-level cache so switching tabs mid-request never discards a Socratic tutor reply. */
+const PDF_TUTOR_THREAD_CACHE: Record<string, PageChatMsg[]> = {};
+
 const TUTOR_STARTERS = [
   { label: "Explain simply", prompt: "Explain the core mechanism and big picture on this page simply using the Feynman method (clear analogies, no fluff)." },
   { label: "Quiz me Socratic-style", prompt: "Quiz me Socratic-style on the highest-yield concept on this page — ask me one focused question at a time and wait for my reasoning." },
@@ -370,7 +373,7 @@ export function PdfStudyDrawer({
   };
 
   // ---------- Socratic Page Tutor ----------
-  const [threadsByPage, setThreadsByPage] = useState<Record<string, PageChatMsg[]>>({});
+  const [threadsByPage, setThreadsByPage] = useState<Record<string, PageChatMsg[]>>(() => ({ ...PDF_TUTOR_THREAD_CACHE }));
   const [draft, setDraft] = useState("");
   const [sendVision, setSendVision] = useState(pageQualityPoor);
   const [tutorBusy, setTutorBusy] = useState(false);
@@ -385,8 +388,6 @@ export function PdfStudyDrawer({
     setTutorErr(null);
   }, [pageKey, pageQualityPoor]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
-
   const sendTutorMessage = async (textToSend: string) => {
     const clean = textToSend.trim();
     if (!clean || tutorBusy) return;
@@ -397,9 +398,11 @@ export function PdfStudyDrawer({
     setTutorErr(null);
     setDraft("");
 
+    const targetPageKey = pageKey;
     const userMsg: PageChatMsg = { id: `u_${Date.now()}`, role: "user", content: clean };
     const nextHistory = [...messages, userMsg];
-    setThreadsByPage((prev) => ({ ...prev, [pageKey]: nextHistory }));
+    PDF_TUTOR_THREAD_CACHE[targetPageKey] = nextHistory;
+    setThreadsByPage((prev) => ({ ...prev, [targetPageKey]: nextHistory }));
 
     abortRef.current?.abort();
     const ctrl = new AbortController();
@@ -429,7 +432,9 @@ export function PdfStudyDrawer({
       if (ctrl.signal.aborted) return;
 
       const aiMsg: PageChatMsg = { id: `a_${Date.now()}`, role: "assistant", content: reply };
-      setThreadsByPage((prev) => ({ ...prev, [pageKey]: [...(prev[pageKey] ?? nextHistory), aiMsg] }));
+      const doneHistory = [...(PDF_TUTOR_THREAD_CACHE[targetPageKey] ?? nextHistory), aiMsg];
+      PDF_TUTOR_THREAD_CACHE[targetPageKey] = doneHistory;
+      setThreadsByPage((prev) => ({ ...prev, [targetPageKey]: doneHistory }));
     } catch (e) {
       if (!ctrl.signal.aborted) {
         setTutorErr((e as Error).message);

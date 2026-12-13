@@ -1,0 +1,366 @@
+// Cross-tab persistent background runners for Ward Cases.
+// Keeps compiling cases, patient turns, Registrar Huddle nudges, and debrief grading alive in module scope
+// so navigating to another tab (Create, Media, PDFs, Review, etc.) NEVER aborts or discards the AI response.
+
+import {
+  getWardRuntime,
+  getWardSession,
+  updateWardSession,
+  upsertBackgroundJob,
+} from "../jobs/jobStore";
+import { uid } from "../util/id";
+import { advanceClock, applyTreatmentPhysiology, startEncounter, type StartOptions } from "./engine";
+import { gradeWardEncounter, requestRegistrarHuddle, resolveWardTurn } from "./service";
+import { getEncounter, putEncounter } from "./store";
+import type { WardCommit, WardEncounter, WardTurn } from "./types";
+
+export const WARD_ENCOUNTER_UPDATED_EVENT = "fa-qbank:ward-encounter-updated";
+
+function emitWardUpdate(encounterId: string): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(WARD_ENCOUNTER_UPDATED_EVENT, { detail: { encounterId } }));
+  }
+}
+
+function setEncounterBusy(encId: string, label: string | null): void {
+  updateWardSession((prev) => ({
+    ...prev,
+    busyByEncounter: { ...prev.busyByEncounter, [encId]: label },
+  }));
+}
+
+function setEncounterError(encId: string, err: string | null): void {
+  updateWardSession((prev) => ({
+    ...prev,
+    errorByEncounter: { ...prev.errorByEncounter, [encId]: err },
+  }));
+}
+
+/** Cancels a running Ward turn/huddle/grade request only when the user explicitly clicks Stop. */
+export function abortWardEncounterRequest(encId: string): void {
+  const rt = getWardRuntime();
+  rt.turnAbortByEncounter.get(encId)?.abort();
+  rt.turnAbortByEncounter.delete(encId);
+  setEncounterBusy(encId, null);
+}
+
+/** Cancels a running Ward compilation only when the user explicitly clicks Stop. */
+export function abortWardStart(): void {
+  const rt = getWardRuntime();
+  rt.startAbortCtrl?.abort();
+  rt.startAbortCtrl = null;
+  updateWardSession({ starting: null });
+}
+
+/** Compiles a new Ward case in the background; survives route/tab changes and registers in the AppShell job bar. */
+export async function startEncounterInBackground(
+  o: StartOptions & { displayLabel?: string },
+): Promise<WardEncounter | null> {
+  const rt = getWardRuntime();
+  rt.startAbortCtrl?.abort();
+  const ctrl = new AbortController();
+  rt.startAbortCtrl = ctrl;
+
+  const blinded = !!o.blindedTopic;
+  const safeLabel = blinded ? o.displayLabel || "Blinded admission" : o.displayLabel || o.topic || "Ward case";
+  const jobId = "ward:compile";
+
+  updateWardSession({
+    starting: { label: safeLabel, blinded, startedAt: Date.now() },
+    startError: null,
+  });
+  upsertBackgroundJob({
+    id: jobId,
+    kind: "ward",
+    title: blinded ? "Compiling blinded Ward case" : `Compiling Ward · ${safeLabel.slice(0, 28)}`,
+    detail: "Preparing hidden truth sheet, vitals & clock…",
+    status: "running",
+    href: "/ward/",
+  });
+
+  try {
+    const enc = await startEncounter({ ...o, signal: ctrl.signal });
+    updateWardSession({
+      activeEncounterId: enc.id,
+      starting: null,
+      startError: null,
+    });
+    const readyTitle = enc.blindedTopic
+      ? `Blinded case ready · ${enc.truth?.chiefComplaint || "Ward admission"}`
+      : `Ward ready · ${enc.truth?.title || enc.topic}`;
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "ward",
+      title: readyTitle.slice(0, 48),
+      detail: "Click to open bedside handover",
+      status: "done",
+      href: `/ward/?id=${encodeURIComponent(enc.id)}`,
+    });
+    emitWardUpdate(enc.id);
+    return enc;
+  } catch (e) {
+    if (ctrl.signal.aborted) {
+      upsertBackgroundJob({
+        id: jobId,
+        kind: "ward",
+        title: "Ward compile stopped",
+        detail: "Cancelled by user",
+        status: "done",
+        href: "/ward/",
+      });
+      return null;
+    }
+    const msg = (e as Error).message || "Could not compile case.";
+    updateWardSession({ starting: null, startError: msg });
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "ward",
+      title: "Ward compile failed",
+      detail: msg,
+      status: "error",
+      href: "/ward/",
+    });
+    return null;
+  } finally {
+    if (rt.startAbortCtrl === ctrl) rt.startAbortCtrl = null;
+  }
+}
+
+/** Runs a patient ask / exam / treatment / SBAR escalation turn in the background and persists directly to IndexedDB. */
+export async function runWardTurnInBackground(
+  encId: string,
+  kind: "ask" | "treat" | "examine" | "escalate",
+  inputText: string,
+): Promise<WardEncounter | null> {
+  const clean = inputText.trim();
+  if (!clean) return null;
+  const cur = await getEncounter(encId);
+  if (!cur?.truth || cur.status === "done") return null;
+
+  const rt = getWardRuntime();
+  rt.turnAbortByEncounter.get(encId)?.abort();
+  const ctrl = new AbortController();
+  rt.turnAbortByEncounter.set(encId, ctrl);
+
+  const label =
+    kind === "ask"
+      ? "Patient replying…"
+      : kind === "examine"
+        ? "Checking bedside sign…"
+        : kind === "escalate"
+          ? "Calling on-call Registrar…"
+          : "Resolving treatment…";
+  const jobId = `ward:turn:${encId}`;
+  const jobTitle = cur.blindedTopic
+    ? `Ward · ${cur.truth.chiefComplaint || "Blinded case"}`
+    : `Ward · ${(cur.truth.title || cur.topic).slice(0, 28)}`;
+
+  setEncounterBusy(encId, label);
+  setEncounterError(encId, null);
+  upsertBackgroundJob({
+    id: jobId,
+    kind: "ward",
+    title: jobTitle,
+    detail: label,
+    status: "running",
+    href: `/ward/?id=${encodeURIComponent(encId)}`,
+  });
+
+  try {
+    const res = await resolveWardTurn(cur.truth, cur.turns, { kind, input: clean }, cur.clockMin, ctrl.signal);
+    const latest = (await getEncounter(encId)) ?? cur;
+    const turn: WardTurn = {
+      id: uid("t"),
+      atMin: latest.clockMin,
+      kind,
+      input: clean,
+      reply: res.reply,
+      revealed: res.revealed,
+      ...(res.safety ? { safety: res.safety } : {}),
+    };
+    let updated: WardEncounter = { ...latest, turns: [...latest.turns, turn] };
+    if (kind === "treat") {
+      updated = applyTreatmentPhysiology(updated, clean, { safety: res.safety, vitalsDelta: res.vitalsDelta });
+    }
+    updated = advanceClock(updated, kind === "treat" ? 10 : kind === "escalate" ? 5 : 2, true);
+    const saved = await putEncounter(updated);
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "ward",
+      title: jobTitle,
+      detail: kind === "ask" ? "Patient replied" : kind === "examine" ? "Exam sign ready" : kind === "escalate" ? "Registrar replied" : "Treatment resolved",
+      status: "done",
+      href: `/ward/?id=${encodeURIComponent(encId)}`,
+    });
+    emitWardUpdate(encId);
+    return saved;
+  } catch (e) {
+    if (!ctrl.signal.aborted) {
+      const msg = (e as Error).message || "Turn failed.";
+      setEncounterError(encId, msg);
+      upsertBackgroundJob({
+        id: jobId,
+        kind: "ward",
+        title: jobTitle,
+        detail: msg,
+        status: "error",
+        href: `/ward/?id=${encodeURIComponent(encId)}`,
+      });
+    }
+    return null;
+  } finally {
+    if (rt.turnAbortByEncounter.get(encId) === ctrl) rt.turnAbortByEncounter.delete(encId);
+    setEncounterBusy(encId, null);
+  }
+}
+
+/** Requests a Socratic mid-case Registrar Huddle nudge (Feature #10) in the background and saves it to the encounter. */
+export async function runRegistrarHuddleInBackground(encId: string): Promise<WardEncounter | null> {
+  const cur = await getEncounter(encId);
+  if (!cur?.truth || cur.status === "done") return null;
+
+  const rt = getWardRuntime();
+  rt.turnAbortByEncounter.get(encId)?.abort();
+  const ctrl = new AbortController();
+  rt.turnAbortByEncounter.set(encId, ctrl);
+
+  const jobId = `ward:turn:${encId}`;
+  const jobTitle = cur.blindedTopic
+    ? `Ward · ${cur.truth.chiefComplaint || "Blinded case"}`
+    : `Ward · ${(cur.truth.title || cur.topic).slice(0, 28)}`;
+
+  setEncounterBusy(encId, "Consulting Registrar for a Socratic nudge…");
+  setEncounterError(encId, null);
+  upsertBackgroundJob({
+    id: jobId,
+    kind: "ward",
+    title: jobTitle,
+    detail: "Registrar Huddle in progress…",
+    status: "running",
+    href: `/ward/?id=${encodeURIComponent(encId)}`,
+  });
+
+  try {
+    const nudge = await requestRegistrarHuddle(cur.truth, cur.turns, cur.orders, cur.clockMin, ctrl.signal);
+    const latest = (await getEncounter(encId)) ?? cur;
+    const hint = { atMin: latest.clockMin, nudge };
+    const turn: WardTurn = {
+      id: uid("t"),
+      atMin: latest.clockMin,
+      kind: "note",
+      input: "Registrar Huddle (Socratic nudge)",
+      reply: `Registrar: "${nudge}"`,
+    };
+    const saved = await putEncounter({
+      ...latest,
+      huddleHints: [...(latest.huddleHints ?? []), hint],
+      turns: [...latest.turns, turn],
+    });
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "ward",
+      title: jobTitle,
+      detail: "Registrar nudge ready",
+      status: "done",
+      href: `/ward/?id=${encodeURIComponent(encId)}`,
+    });
+    emitWardUpdate(encId);
+    return saved;
+  } catch (e) {
+    if (!ctrl.signal.aborted) {
+      const msg = (e as Error).message || "Registrar Huddle failed.";
+      setEncounterError(encId, msg);
+      upsertBackgroundJob({
+        id: jobId,
+        kind: "ward",
+        title: jobTitle,
+        detail: msg,
+        status: "error",
+        href: `/ward/?id=${encodeURIComponent(encId)}`,
+      });
+    }
+    return null;
+  } finally {
+    if (rt.turnAbortByEncounter.get(encId) === ctrl) rt.turnAbortByEncounter.delete(encId);
+    setEncounterBusy(encId, null);
+  }
+}
+
+/** Grades the final Ward commitment in the background, saves debrief directly to IndexedDB, and notifies the job bar. */
+export async function gradeEncounterInBackground(
+  encId: string,
+  finalCommit: WardCommit,
+): Promise<WardEncounter | null> {
+  const cur = await getEncounter(encId);
+  if (!cur?.truth) return null;
+
+  const rt = getWardRuntime();
+  rt.turnAbortByEncounter.get(encId)?.abort();
+  const ctrl = new AbortController();
+  rt.turnAbortByEncounter.set(encId, ctrl);
+
+  const jobId = `ward:grade:${encId}`;
+  const jobTitle = cur.blindedTopic
+    ? `Debrief · ${cur.truth.chiefComplaint || "Blinded case"}`
+    : `Debrief · ${(cur.truth.title || cur.topic).slice(0, 28)}`;
+
+  setEncounterBusy(encId, "Attending is grading your reasoning & building debrief…");
+  setEncounterError(encId, null);
+  upsertBackgroundJob({
+    id: jobId,
+    kind: "ward",
+    title: jobTitle,
+    detail: "Grading case & auditing Hx/Exam coverage…",
+    status: "running",
+    href: `/ward/?id=${encodeURIComponent(encId)}`,
+  });
+
+  try {
+    const evaluation = await gradeWardEncounter(cur.truth, cur.turns, cur.orders, finalCommit, {
+      medRec: cur.medRec,
+      preTestDdx: cur.preTestDdx,
+      triageWarmup: cur.triageWarmup,
+      huddleHints: cur.huddleHints,
+      signal: ctrl.signal,
+    });
+    const latest = (await getEncounter(encId)) ?? cur;
+    const saved = await putEncounter({
+      ...latest,
+      commit: finalCommit,
+      evaluation,
+      status: "done",
+    });
+    // Clear saved commit draft for this encounter once completed
+    const drafts = { ...getWardSession().draftByEncounter };
+    delete drafts[encId];
+    updateWardSession({ draftByEncounter: drafts });
+
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "ward",
+      title: `Debrief ready (${evaluation.score}/100)`,
+      detail: `${saved.truth?.diagnosis || saved.topic} — click to review`,
+      status: "done",
+      href: `/ward/?id=${encodeURIComponent(encId)}`,
+    });
+    emitWardUpdate(encId);
+    return saved;
+  } catch (e) {
+    if (!ctrl.signal.aborted) {
+      const msg = (e as Error).message || "Grading failed.";
+      setEncounterError(encId, msg);
+      upsertBackgroundJob({
+        id: jobId,
+        kind: "ward",
+        title: jobTitle,
+        detail: msg,
+        status: "error",
+        href: `/ward/?id=${encodeURIComponent(encId)}`,
+      });
+    }
+    return null;
+  } finally {
+    if (rt.turnAbortByEncounter.get(encId) === ctrl) rt.turnAbortByEncounter.delete(encId);
+    setEncounterBusy(encId, null);
+  }
+}

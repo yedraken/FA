@@ -171,7 +171,7 @@ const avg = (xs: number[]) => (xs.length ? Math.round((xs.reduce((a, b) => a + b
 
 export function summarizeWardStats(list: WardEncounter[]): WardStats {
   const done = list.filter((e) => e.status === "done");
-  const cases = done.filter((e) => (e.mode === "disclosure" || e.mode === "trajectory_48h") && e.evaluation);
+  const cases = done.filter((e) => (e.mode === "disclosure" || e.mode === "trajectory_48h" || e.mode === "speed_hx") && e.evaluation);
   const sct = done.filter((e) => e.drill?.kind === "sct" && typeof (e.drill as { score?: number }).score === "number");
   const bay = done.filter((e) => e.drill?.kind === "bayesian" && typeof (e.drill as { brier?: number }).brier === "number");
   const syn = done.filter((e) => e.drill?.kind === "synthesis" && (e.drill as { grade?: unknown }).grade);
@@ -236,7 +236,7 @@ function countNormalized(items: string[]): { label: string; count: number }[] {
 /** Aggregates recurring diagnostic, safety, cognitive-bias, and calibration blind spots across all finished encounters. */
 export function analyzeWardBlindSpots(list: WardEncounter[]): WardBlindSpotProfile {
   const done = list.filter((e) => e.status === "done");
-  const cases = done.filter((e) => (e.mode === "disclosure" || e.mode === "trajectory_48h") && e.evaluation);
+  const cases = done.filter((e) => (e.mode === "disclosure" || e.mode === "trajectory_48h" || e.mode === "speed_hx") && e.evaluation);
   const bayesDrills = done
     .map((e) => e.drill)
     .filter((d): d is BayesianDrillRecord => !!d && d.kind === "bayesian" && typeof d.studentPretest === "number" && typeof d.brier === "number");

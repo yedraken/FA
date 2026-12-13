@@ -144,23 +144,27 @@ const MODIFIER_RULES: Record<WardModifier, string> = {
 };
 
 export const TRUTH_SHEET_SYSTEM = `You compile the hidden "truth sheet" for a realistic hospital encounter that a medical student will work up turn by turn (history, examination, orders, treatment, medication reconciliation, the clock).
-CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~2,500 tokens total, 1 crisp sentence per item):
-- handoff: 2–3 sentences (what the nurse/ED says at handover).
-- history: 10–13 short { topic, answer } items (1 sentence each, in the patient's voice) covering HPI (onset, character, triggers, severity, prior episodes), key Systems Review positives & pertinent negatives (general, cardioresp, GI, neuro, GU, MSK/skin), and background (PMH, meds/adherence, social, worry).
+CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~3,200 tokens total, 1 crisp sentence per item):
+- handoff: 2–3 sentences (what the nurse/ED says at handover). NEVER leak the true diagnosis in the handoff!
+- history: 10–13 short { topic, answer, highYield, discriminates, category } items (1 sentence each, in the patient's voice) covering HPI (onset, character, triggers, severity, prior episodes), key Systems Review positives & pertinent negatives, and background (PMH, meds/adherence, social, worry). Mark the 4–6 sharpest DDx-splitting questions with highYield: true and a ≤14-word "discriminates" note explaining which diagnoses it separates. category is one of "risk" | "tempo" | "positive" | "negative" | "background".
 - meds: 2–4 regular home medications with doses when PMH is present (include realistic sick-day or never-hold med-rec drugs when relevant).
-- exam: 4–6 concise findings by system (general, CVS, resp, abdomen, neuro/other relevant — omit normal systems; the simulator defaults unmentioned systems to unremarkable).
+- exam: 4–6 concise { system, finding, highYield, discriminates } findings by system (omit normal systems; the simulator defaults unmentioned systems to unremarkable). Mark 2–3 key signs highYield: true with a ≤14-word "discriminates" note.
 - results: 6–10 high-yield relevant { order, result, abnormal } items for this presentation using the provided order names where they fit, with clear units/ranges matching the requested unit system (unlisted tests default to normal).
 - ddx: likely (2–3), mustNotMiss (3–5), mimics (2–3).
 - keyActions: 4–6 concise steps (tests, treatments, med-rec, escalation). dangerousActions: 2–4 tempting wrong moves.
-- clock: 1–2 nodes for a single encounter, 2–3 nodes for a 48h shift. Each node has crisp 1-sentence "ifStabilized" and "ifMissed" branches with "event", 1–2 short "findings", and "vitalsDelta".
+- hxFramework: 4–5 reusable complaint-specific must-ask history domains { domain, mustAsk, whyItMatters } (≤16 words each) that teach the student how to approach ANY patient with this chief complaint.
+- mimicMatrix: 3–4 rows comparing the TRUE diagnosis vs top must-not-miss & closest mimics: { diagnosis, historyPivot, bedsideExam, firstTest, wardTrap } (≤16 words per cell).
+- whatIfPivots: 2–3 instant "What If?" sensitivity twists on THIS patient { twist, newLeading, firstAction, why } (≤18 words per field).
+- topThreeQuestions: array of exactly 3 crisp, highest-yield opening history questions an attending would ask immediately after this handover.
+- clock: 1–2 nodes for a single encounter, 2–3 nodes for a 48h shift, 0–1 node for a speed_hx drill. Each node has crisp 1-sentence "ifStabilized" and "ifMissed" branches with "event", 1–2 short "findings", and "vitalsDelta".
 - teachingPoints: 3 short one-line pearls.
 ${ACCURACY}
 Output ONLY compact valid JSON (no markdown fences):
-{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "" } ], "pmh": [], "meds": [], "allergies": [], "social": "", "exam": [ { "system": "", "finding": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "90/60", "rr": 0, "spo2": 0, "temp": 38.0 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
+{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "", "category": "positive" } ], "pmh": [], "meds": [], "allergies": [], "social": "", "exam": [ { "system": "", "finding": "", "highYield": true, "discriminates": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "hxFramework": [ { "domain": "", "mustAsk": "", "whyItMatters": "" } ], "mimicMatrix": [ { "diagnosis": "", "historyPivot": "", "bedsideExam": "", "firstTest": "", "wardTrap": "" } ], "whatIfPivots": [ { "twist": "", "newLeading": "", "firstAction": "", "why": "" } ], "topThreeQuestions": ["", "", ""], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "90/60", "rr": 0, "spo2": 0, "temp": 38.0 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
 ${JSON_ONLY}`;
 
 export function truthSheetPrompt(p: {
-  mode: "disclosure" | "trajectory_48h";
+  mode: "disclosure" | "trajectory_48h" | "speed_hx";
   modifier: WardModifier;
   topic: string;
   context?: string;
@@ -171,10 +175,18 @@ export function truthSheetPrompt(p: {
   units?: LabUnitSystem;
   guidelineStyle?: GuidelineStyle;
   blindSpotFocus?: string;
+  blindedTopic?: boolean;
 }): string {
+  const modeDesc =
+    p.mode === "trajectory_48h"
+      ? "48-hour call shift (admission → overnight cross-cover → next-day recalibration)"
+      : p.mode === "speed_hx"
+        ? "2-minute History-Only Speed Drill (5 focused history questions + 2 exam maneuvers, NO lab orders allowed — make sure the case is solvable from high-yield history & bedside exam clues!)"
+        : "single progressive-disclosure encounter (admission work-up)";
   return [
-    `Encounter type: ${p.mode === "trajectory_48h" ? "48-hour call shift (admission → overnight cross-cover → next-day recalibration)" : "single progressive-disclosure encounter (admission work-up)"}`,
+    `Encounter type: ${modeDesc}`,
     `Seed topic: ${p.topic}`,
+    p.blindedTopic ? "BLINDED LAUNCH: The student only sees the presenting complaint (NOT the diagnosis or seed topic). Make the handover realistic and undifferentiated — NEVER name the true diagnosis in handoff or chiefComplaint." : "",
     p.context ? `Seed material (question / fact):\n${p.context.slice(0, 2000)}` : "",
     `Level: ${p.exam === "step2ck" ? "Step 2 CK / sub-intern" : "Step 1 student on their first wards"}`,
     `Lab units: ${unitSystemPromptHint(p.units ?? "us")}`,
@@ -223,7 +235,7 @@ export function turnPrompt(
 ): string {
   const recent = turns.slice(-8).map((t) => `[${t.kind}] ${t.input} → ${t.reply}`).join("\n");
   return [
-    `Truth sheet (hidden from the student):\n${JSON.stringify({ ...truth, teachingPoints: undefined, ddx: undefined })}`,
+    `Truth sheet (hidden from the student):\n${JSON.stringify({ ...truth, teachingPoints: undefined, ddx: undefined, mimicMatrix: undefined, whatIfPivots: undefined, hxFramework: undefined, topThreeQuestions: undefined })}`,
     `Preferred lab/clinical units: ${units === "uk" ? "UK (SI: mmol/L, g/L, µmol/L, kPa, °C)" : "US (Conventional: mg/dL, g/dL, mmHg, °C)"}`,
     `Time since admission: ${clockMin} min`,
     recent ? `Recent turns:\n${recent}` : "",
@@ -235,36 +247,94 @@ export function turnPrompt(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Mid-Case Registrar Huddle (Feature #10 — Socratic bedside nudge without spoiling diagnosis)
+
+export const REGISTRAR_HUDDLE_SYSTEM = `You are a supportive senior medical registrar doing a 15-second corridor huddle with a junior student mid-workup.
+HARD RULES:
+- NEVER name the true diagnosis, secondary diagnosis, or give away the exact test answer.
+- Look at what the student HAS asked/examined/ordered so far vs what high-yield history domains, exam checks, or life-threatening risks remain unexplored in the truth sheet.
+- Give ONE crisp Socratic nudge (≤ 48 words) in a collegial registrar voice — e.g., point out ONE overlooked history domain, a discordant vital/clue, or a must-not-miss category they haven't screened yet.
+${ACCURACY}
+Output JSON: { "nudge": "" }
+${JSON_ONLY}`;
+
+export function registrarHuddlePrompt(
+  truth: WardTruthSheet,
+  turns: WardTurn[],
+  orders: { label: string; hypothesis?: string }[],
+  clockMin: number,
+): string {
+  const doneTurns = turns
+    .filter((t) => t.kind !== "system")
+    .slice(-14)
+    .map((t) => `[${t.kind}] ${t.input}`)
+    .join("\n");
+  return [
+    `Chief complaint: ${truth.chiefComplaint} (${truth.age}${truth.sex})`,
+    `Hidden truth (DO NOT NAME DIAGNOSIS): diagnosis=${truth.diagnosis}${truth.secondaryDiagnosis ? `; secondary=${truth.secondaryDiagnosis}` : ""}; modifier=${truth.modifier}${truth.modifierDetail ? ` (${truth.modifierDetail})` : ""}`,
+    `High-yield history topics: ${truth.history.map((h) => `${h.topic}${h.highYield ? " [KEY]" : ""}`).join("; ")}`,
+    `Exam domains with findings: ${truth.exam.map((e) => `${e.system}${e.highYield ? " [KEY]" : ""}`).join("; ")}`,
+    `Must-not-miss DDx: ${truth.ddx.mustNotMiss.join("; ")}`,
+    `Time: ${clockMin} min`,
+    `What the student has done so far:\n${doneTurns || "(nothing yet — just read handover)"}`,
+    orders.length ? `Orders placed: ${orders.map((o) => `${o.label}${o.hypothesis ? ` [for ${o.hypothesis}]` : ""}`).join(", ")}` : "Orders placed: none",
+    "Give one brief Socratic nudge JSON without naming the diagnosis.",
+  ].join("\n\n");
+}
+
+// ---------------------------------------------------------------------------------------------
 // Encounter: grading
 
 export const WARD_GRADER_SYSTEM = `You debrief a medical student's simulated ward encounter like a kind but exacting attending.
-Compare what they did (turns, orders, bedside visual reads, home medication reconciliation, SBAR escalations, timing) and their final commitment (problem representation, 3-tier DDx, plan, patient/family red-flag safety-netting) with the truth sheet.
+Compare what they did (turns, triage warm-up, pre-test DDx before labs, hypothesis-tagged orders, bedside visual reads, home medication reconciliation, SBAR escalations, timing) and their final commitment (problem representation, 3-tier DDx, plan, patient/family red-flag safety-netting) with the truth sheet.
 - diagnosisCorrect: did their leading diagnosis match? caughtSecondary: if the truth sheet has a secondaryDiagnosis, did they recognise it?
 - missedMustNotMiss: must-not-miss diagnoses they never listed or excluded.
 - efficiency: 0–100 — useful vs low-yield orders and how quickly key actions happened.
 - safetyIssues: any dangerous action taken, missed key safety step, or medication-reconciliation error (e.g., failing to hold sick-day drugs like ACEi/ARB/metformin/SGLT2i/NSAIDs in AKI/sepsis, or dangerously holding levodopa / basal insulin / chronic steroids).
-- biasNotes: if the modifier is a framing trap, say whether they anchored and whether they caught the discordant clue; otherwise note any cognitive bias seen (premature closure, availability…). Empty if none.
-- Also briefly comment in strengths/improvements on: bedside exhibit reads (if any), home med reconciliation, SBAR escalation quality, and jargon-free patient/family red-flag safety-netting (if provided).
+- biasNotes: if the modifier is a framing trap, say whether they anchored and whether they caught the discordant clue; also note how their Pre-Test DDx shifted (or anchored) after labs if provided. Empty if none.
+- missedHistory: up to 4 high-yield history items from truth.history that the student NEVER asked about: { topic, answer, why } (why = ≤14 words on how it splits DDx).
+- missedExam: up to 3 high-yield exam systems from truth.exam that the student NEVER checked: { system, finding, why }.
+- turnSignals: for the student's non-system turns (by 0-based index into the turns array shown), tag high-signal or noisy turns: { turnIndex, signal: "pivot" | "rule_out" | "low_yield" | "anchoring", reason }.
+- orderJustificationNote: 1 concise sentence grading whether their hypothesis tags matched their tests (empty if no orders/tags).
+- Also briefly comment in strengths/improvements on: bedside exhibit reads (if any), home med reconciliation, SBAR escalation quality, triage opening questions, and jargon-free patient/family red-flag safety-netting (if provided).
 - score 0–100 overall.
 - debrief: markdown, ≤ 260 words — reveal the modifier, walk through the key pivots, and end with 2–3 teaching points matching the requested clinical guideline style.
 ${ACCURACY}
-Output JSON: { "score": 0, "diagnosisCorrect": true, "caughtSecondary": false, "missedMustNotMiss": [], "efficiency": 0, "safetyIssues": [], "biasNotes": "", "strengths": [], "improvements": [], "debrief": "" }
+Output JSON: { "score": 0, "diagnosisCorrect": true, "caughtSecondary": false, "missedMustNotMiss": [], "efficiency": 0, "safetyIssues": [], "biasNotes": "", "strengths": [], "improvements": [], "missedHistory": [ { "topic": "", "answer": "", "why": "" } ], "missedExam": [ { "system": "", "finding": "", "why": "" } ], "turnSignals": [ { "turnIndex": 0, "signal": "pivot", "reason": "" } ], "orderJustificationNote": "", "debrief": "" }
 ${JSON_ONLY}`;
 
 export function wardGradePrompt(
   truth: WardTruthSheet,
   turns: WardTurn[],
-  orders: { label: string; orderedAtMin: number; studentRead?: string; repeatNumber?: number }[],
+  orders: { label: string; orderedAtMin: number; studentRead?: string; repeatNumber?: number; hypothesis?: string }[],
   commit: { problemRepresentation: string; likely: string[]; mustNotMiss: string[]; mimics: string[]; plan: string; safetyNetting?: string },
-  opts?: { medRec?: MedRecEntry[]; guidelineStyle?: GuidelineStyle },
+  opts?: {
+    medRec?: MedRecEntry[];
+    guidelineStyle?: GuidelineStyle;
+    preTestDdx?: { leading: string; mustNotMiss: string; mimic: string; lockedAtMin: number };
+    triageWarmup?: { questions: string[]; submittedAtMin: number };
+    huddleHints?: { atMin: number; nudge: string }[];
+  },
 ): string {
   return [
     `Truth sheet:\n${JSON.stringify(truth)}`,
     opts?.guidelineStyle ? guidelineStylePromptHint(opts.guidelineStyle) : "",
-    `Turns (${turns.length}):\n${turns.map((t) => `${t.atMin}min [${t.kind}] ${t.input}${t.safety ? ` ⚠ ${t.safety}` : ""}`).join("\n").slice(0, 6000)}`,
+    opts?.triageWarmup?.questions.length
+      ? `30-second Triage Warm-Up ("First 3 Questions"):\n${opts.triageWarmup.questions.map((q, i) => `${i + 1}. ${q}`).join("\n")}`
+      : "",
+    opts?.preTestDdx
+      ? `Pre-Test DDx (committed at T+${opts.preTestDdx.lockedAtMin}m BEFORE unlocking lab orders):\nLeading: ${opts.preTestDdx.leading || "(blank)"} | Must-not-miss: ${opts.preTestDdx.mustNotMiss || "(blank)"} | Mimic: ${opts.preTestDdx.mimic || "(blank)"}`
+      : "",
+    opts?.huddleHints?.length
+      ? `Mid-case Registrar Huddle nudges used (${opts.huddleHints.length}):\n${opts.huddleHints.map((h) => `- T+${h.atMin}m: ${h.nudge}`).join("\n")}`
+      : "",
+    `Turns (${turns.length}):\n${turns.map((t, idx) => `#${idx} ${t.atMin}min [${t.kind}] ${t.input}${t.safety ? ` ⚠ ${t.safety}` : ""}`).join("\n").slice(0, 6000)}`,
     `Orders:\n${
       orders
-        .map((o) => `${o.orderedAtMin}min ${o.label}${o.repeatNumber && o.repeatNumber > 1 ? ` (repeat #${o.repeatNumber})` : ""}${o.studentRead ? ` | Student bedside read: "${o.studentRead}"` : ""}`)
+        .map(
+          (o) =>
+            `${o.orderedAtMin}min ${o.label}${o.repeatNumber && o.repeatNumber > 1 ? ` (repeat #${o.repeatNumber})` : ""}${o.hypothesis ? ` [Hypothesis: ${o.hypothesis}]` : ""}${o.studentRead ? ` | Student bedside read: "${o.studentRead}"` : ""}`,
+        )
         .join("\n") || "(none)"
     }`,
     opts?.medRec && opts.medRec.length

@@ -20,7 +20,7 @@ import type {
   SourceRef,
 } from "@/lib/types";
 
-export type JobKind = "create" | "import" | "pdf";
+export type JobKind = "create" | "import" | "pdf" | "ward" | "media" | "svg" | "review";
 export type JobStatus = "running" | "done" | "error";
 
 export interface BackgroundJob {
@@ -329,3 +329,273 @@ export function useImportSession(): ImportSessionState {
     () => SERVER_IMPORT_STATE,
   );
 }
+
+// ---------- Persistent Ward Session Store ----------
+// Keeps compiling cases, active case ID, in-flight patient turns / Registrar huddles / debrief grading,
+// and unsent scratchpad/commit drafts alive across Next.js route switches.
+
+export interface WardDraftCommit {
+  problemRepresentation: string;
+  likelyText: string;
+  mnmText: string;
+  mimicsText: string;
+  plan: string;
+  safetyNetting: string;
+}
+
+export interface WardSessionState {
+  /** Last open ward encounter ID so clicking "Ward" in the sidebar resumes it seamlessly */
+  activeEncounterId: string | null;
+  /** Non-null while compileWardEncounter() is running in the background */
+  starting: { label: string; blinded: boolean; startedAt: number } | null;
+  startError: string | null;
+  /** Per-encounter in-flight AI operation ("ask" | "treat" | "escalate" | "huddle" | "commit") */
+  busyByEncounter: Record<string, string | null>;
+  /** Per-encounter last error string */
+  errorByEncounter: Record<string, string | null>;
+  /** Unsent text / commit drafts preserved across tab switches */
+  draftByEncounter: Record<string, { text?: string; commit?: WardDraftCommit }>;
+}
+
+function initialWardSessionState(): WardSessionState {
+  return {
+    activeEncounterId: null,
+    starting: null,
+    startError: null,
+    busyByEncounter: {},
+    errorByEncounter: {},
+    draftByEncounter: {},
+  };
+}
+
+let wardState: WardSessionState = initialWardSessionState();
+const wardListeners = new Set<Listener>();
+const wardRuntime = {
+  startAbortCtrl: null as AbortController | null,
+  turnAbortByEncounter: new Map<string, AbortController>(),
+};
+
+export function getWardSession(): WardSessionState {
+  return wardState;
+}
+
+export function getWardRuntime() {
+  return wardRuntime;
+}
+
+export function updateWardSession(
+  updater: Partial<WardSessionState> | ((prev: WardSessionState) => WardSessionState),
+): void {
+  wardState = typeof updater === "function" ? updater(wardState) : { ...wardState, ...updater };
+  wardListeners.forEach((l) => l());
+}
+
+export function resetWardSession(): void {
+  wardRuntime.startAbortCtrl?.abort();
+  wardRuntime.startAbortCtrl = null;
+  wardRuntime.turnAbortByEncounter.forEach((c) => c.abort());
+  wardRuntime.turnAbortByEncounter.clear();
+  wardState = initialWardSessionState();
+  wardListeners.forEach((l) => l());
+}
+
+const SERVER_WARD_STATE = initialWardSessionState();
+
+export function useWardSession(): WardSessionState {
+  return useSyncExternalStore(
+    (cb) => {
+      wardListeners.add(cb);
+      return () => wardListeners.delete(cb);
+    },
+    () => wardState,
+    () => SERVER_WARD_STATE,
+  );
+}
+
+// ---------- Persistent Media PDF Figure-Scan Store ----------
+
+export interface MediaFindSessionState {
+  docId: string;
+  autoPages: string;
+  /** Stored opaque so jobStore avoids runtime coupling to pdfFigures */
+  cands: unknown[];
+  finding: string | null;
+  findMsg: string | null;
+}
+
+function initialMediaFindState(): MediaFindSessionState {
+  return {
+    docId: "",
+    autoPages: "",
+    cands: [],
+    finding: null,
+    findMsg: null,
+  };
+}
+
+let mediaFindState: MediaFindSessionState = initialMediaFindState();
+const mediaFindListeners = new Set<Listener>();
+const mediaFindRuntime = {
+  abortCtrl: null as AbortController | null,
+};
+
+export function getMediaFindSession(): MediaFindSessionState {
+  return mediaFindState;
+}
+
+export function getMediaFindRuntime() {
+  return mediaFindRuntime;
+}
+
+export function updateMediaFindSession(
+  updater: Partial<MediaFindSessionState> | ((prev: MediaFindSessionState) => MediaFindSessionState),
+): void {
+  mediaFindState = typeof updater === "function" ? updater(mediaFindState) : { ...mediaFindState, ...updater };
+  mediaFindListeners.forEach((l) => l());
+}
+
+const SERVER_MEDIA_FIND_STATE = initialMediaFindState();
+
+export function useMediaFindSession(): MediaFindSessionState {
+  return useSyncExternalStore(
+    (cb) => {
+      mediaFindListeners.add(cb);
+      return () => mediaFindListeners.delete(cb);
+    },
+    () => mediaFindState,
+    () => SERVER_MEDIA_FIND_STATE,
+  );
+}
+
+// ---------- Persistent Custom SVG Creator Store ----------
+
+export interface SvgCreatorSessionState {
+  prompt: string;
+  title: string;
+  busy: boolean;
+  status: string | null;
+  err: string | null;
+  svg: string | null;
+  dataUrl: string | null;
+  scene: unknown | null;
+  resultEngine: "structured" | "freeform" | null;
+  issues: string[];
+  checkNote: string | null;
+  warnings: string[];
+  missingWords: string[];
+  auditIssues: unknown[];
+  groundedOn: string | null;
+  usedArchetype: string | null;
+  activeRefUrl: string | null;
+  savedMsg: string | null;
+}
+
+function initialSvgCreatorState(): SvgCreatorSessionState {
+  return {
+    prompt: "",
+    title: "",
+    busy: false,
+    status: null,
+    err: null,
+    svg: null,
+    dataUrl: null,
+    scene: null,
+    resultEngine: null,
+    issues: [],
+    checkNote: null,
+    warnings: [],
+    missingWords: [],
+    auditIssues: [],
+    groundedOn: null,
+    usedArchetype: null,
+    activeRefUrl: null,
+    savedMsg: null,
+  };
+}
+
+let svgCreatorState: SvgCreatorSessionState = initialSvgCreatorState();
+const svgCreatorListeners = new Set<Listener>();
+const svgCreatorRuntime = {
+  abortCtrl: null as AbortController | null,
+  activeRef: null as unknown | null,
+  activeSourceContext: null as unknown | null,
+};
+
+export function getSvgCreatorSession(): SvgCreatorSessionState {
+  return svgCreatorState;
+}
+
+export function getSvgCreatorRuntime() {
+  return svgCreatorRuntime;
+}
+
+export function updateSvgCreatorSession(
+  updater: Partial<SvgCreatorSessionState> | ((prev: SvgCreatorSessionState) => SvgCreatorSessionState),
+): void {
+  svgCreatorState = typeof updater === "function" ? updater(svgCreatorState) : { ...svgCreatorState, ...updater };
+  svgCreatorListeners.forEach((l) => l());
+}
+
+const SERVER_SVG_CREATOR_STATE = initialSvgCreatorState();
+
+export function useSvgCreatorSession(): SvgCreatorSessionState {
+  return useSyncExternalStore(
+    (cb) => {
+      svgCreatorListeners.add(cb);
+      return () => svgCreatorListeners.delete(cb);
+    },
+    () => svgCreatorState,
+    () => SERVER_SVG_CREATOR_STATE,
+  );
+}
+
+// ---------- Persistent Review Batch Flashcard Store ----------
+
+export interface ReviewBatchSessionState {
+  batchState: { done: number; total: number } | null;
+  batchMsg: string | null;
+  batchErr: string | null;
+}
+
+function initialReviewBatchState(): ReviewBatchSessionState {
+  return {
+    batchState: null,
+    batchMsg: null,
+    batchErr: null,
+  };
+}
+
+let reviewBatchState: ReviewBatchSessionState = initialReviewBatchState();
+const reviewBatchListeners = new Set<Listener>();
+const reviewBatchRuntime = {
+  abortCtrl: null as AbortController | null,
+};
+
+export function getReviewBatchSession(): ReviewBatchSessionState {
+  return reviewBatchState;
+}
+
+export function getReviewBatchRuntime() {
+  return reviewBatchRuntime;
+}
+
+export function updateReviewBatchSession(
+  updater: Partial<ReviewBatchSessionState> | ((prev: ReviewBatchSessionState) => ReviewBatchSessionState),
+): void {
+  reviewBatchState = typeof updater === "function" ? updater(reviewBatchState) : { ...reviewBatchState, ...updater };
+  reviewBatchListeners.forEach((l) => l());
+}
+
+const SERVER_REVIEW_BATCH_STATE = initialReviewBatchState();
+
+export function useReviewBatchSession(): ReviewBatchSessionState {
+  return useSyncExternalStore(
+    (cb) => {
+      reviewBatchListeners.add(cb);
+      return () => reviewBatchListeners.delete(cb);
+    },
+    () => reviewBatchState,
+    () => SERVER_REVIEW_BATCH_STATE,
+  );
+}
+

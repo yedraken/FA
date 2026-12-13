@@ -5,6 +5,12 @@ import { openSettings } from "@/components/AppShell";
 import { btn, input } from "@/components/ui/buttons";
 import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
 import {
+  getSvgCreatorRuntime,
+  updateSvgCreatorSession,
+  upsertBackgroundJob,
+  useSvgCreatorSession,
+} from "@/lib/jobs/jobStore";
+import {
   CUSTOM_SVG_PRESETS,
   freeformResult,
   generateCustomMedicalSvg,
@@ -137,8 +143,13 @@ export function CustomSvgCreator({
   onSaved?: (item: MediaItem) => void;
   onAttach?: (item: MediaItem) => void;
 }) {
-  const [prompt, setPrompt] = useState(initialPrompt);
-  const [title, setTitle] = useState(initialTitle);
+  const shared = useSvgCreatorSession();
+  const [localPrompt, setLocalPrompt] = useState(initialPrompt);
+  const [localTitle, setLocalTitle] = useState(initialTitle);
+  const prompt = compact ? localPrompt : (shared.prompt || initialPrompt);
+  const setPrompt = (v: string) => (compact ? setLocalPrompt(v) : updateSvgCreatorSession({ prompt: v }));
+  const title = compact ? localTitle : (shared.title || initialTitle);
+  const setTitle = (v: string) => (compact ? setLocalTitle(v) : updateSvgCreatorSession({ title: v }));
   const [system, setSystem] = useState<OrganSystem>(initialSystem);
   const [tags, setTags] = useState("");
   const [reservoirImgs, setReservoirImgs] = useState<MediaItem[]>([]);
@@ -149,29 +160,91 @@ export function CustomSvgCreator({
   const [archetype, setArchetype] = useState<"" | DiagramArchetype>("");
   const [groundLocalPdf, setGroundLocalPdf] = useState(true);
   const [verify, setVerify] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [svg, setSvg] = useState<string | null>(null);
-  const [dataUrl, setDataUrl] = useState<string | null>(null);
-  const [scene, setScene] = useState<DiagramScene | null>(null);
-  /** which kind of drawing is showing: structured scene, or SVG source (freehand / hand-edited) */
-  const [resultEngine, setResultEngine] = useState<SvgEngine | null>(null);
-  const [issues, setIssues] = useState<string[]>([]);
-  const [checkNote, setCheckNote] = useState<string | null>(null);
-  const [warnings, setWarnings] = useState<string[]>([]);
-  const [missingWords, setMissingWords] = useState<string[]>([]);
-  const [auditIssues, setAuditIssues] = useState<SceneAuditIssue[]>([]);
-  const [groundedOn, setGroundedOn] = useState<string | null>(null);
-  const [usedArchetype, setUsedArchetype] = useState<DiagramArchetype | null>(null);
-  const [activeSourceContext, setActiveSourceContext] = useState<SvgSourceContext | null>(null);
-  const [activeRef, setActiveRef] = useState<SvgReferenceImage | null>(null);
-  const [activeRefUrl, setActiveRefUrl] = useState<string | null>(null);
+
+  const [localBusy, setLocalBusy] = useState(false);
+  const [localStatus, setLocalStatus] = useState<string | null>(null);
+  const [localErr, setLocalErr] = useState<string | null>(null);
+  const [localSvg, setLocalSvg] = useState<string | null>(null);
+  const [localDataUrl, setLocalDataUrl] = useState<string | null>(null);
+  const [localScene, setLocalScene] = useState<DiagramScene | null>(null);
+  const [localResultEngine, setLocalResultEngine] = useState<SvgEngine | null>(null);
+  const [localIssues, setLocalIssues] = useState<string[]>([]);
+  const [localCheckNote, setLocalCheckNote] = useState<string | null>(null);
+  const [localWarnings, setLocalWarnings] = useState<string[]>([]);
+  const [localMissingWords, setLocalMissingWords] = useState<string[]>([]);
+  const [localAuditIssues, setLocalAuditIssues] = useState<SceneAuditIssue[]>([]);
+  const [localGroundedOn, setLocalGroundedOn] = useState<string | null>(null);
+  const [localUsedArchetype, setLocalUsedArchetype] = useState<DiagramArchetype | null>(null);
+  const [localActiveSourceContext, setLocalActiveSourceContext] = useState<SvgSourceContext | null>(null);
+  const [localActiveRef, setLocalActiveRef] = useState<SvgReferenceImage | null>(null);
+  const [localActiveRefUrl, setLocalActiveRefUrl] = useState<string | null>(null);
+  const [localSavedMsg, setLocalSavedMsg] = useState<string | null>(null);
   const [fixText, setFixText] = useState("");
   const [showCode, setShowCode] = useState(false);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const localAbortRef = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const busy = compact ? localBusy : shared.busy;
+  const status = compact ? localStatus : shared.status;
+  const err = compact ? localErr : shared.err;
+  const svg = compact ? localSvg : shared.svg;
+  const dataUrl = compact ? localDataUrl : shared.dataUrl;
+  const scene = compact ? localScene : (shared.scene as DiagramScene | null);
+  const resultEngine = compact ? localResultEngine : shared.resultEngine;
+  const issues = compact ? localIssues : shared.issues;
+  const checkNote = compact ? localCheckNote : shared.checkNote;
+  const warnings = compact ? localWarnings : shared.warnings;
+  const missingWords = compact ? localMissingWords : shared.missingWords;
+  const auditIssues = compact ? localAuditIssues : (shared.auditIssues as SceneAuditIssue[]);
+  const groundedOn = compact ? localGroundedOn : shared.groundedOn;
+  const usedArchetype = compact ? localUsedArchetype : (shared.usedArchetype as DiagramArchetype | null);
+  const activeRefUrl = compact ? localActiveRefUrl : shared.activeRefUrl;
+  const savedMsg = compact ? localSavedMsg : shared.savedMsg;
+  const activeRef = compact ? localActiveRef : (getSvgCreatorRuntime().activeRef as SvgReferenceImage | null);
+  const activeSourceContext = compact ? localActiveSourceContext : (getSvgCreatorRuntime().activeSourceContext as SvgSourceContext | null);
+
+  const setBusy = (v: boolean) => (compact ? setLocalBusy(v) : updateSvgCreatorSession({ busy: v }));
+  const setStatus = (v: string | null) => {
+    if (compact) setLocalStatus(v);
+    else updateSvgCreatorSession({ status: v });
+    if (!compact && v) {
+      upsertBackgroundJob({
+        id: "svg:create",
+        kind: "svg",
+        title: title.trim() ? `SVG · ${title.trim().slice(0, 32)}` : "Custom SVG diagram",
+        detail: v,
+        status: "running",
+        href: "/media/?tab=graphs&studio=custom_svg",
+      });
+    }
+  };
+  const setErr = (v: string | null) => (compact ? setLocalErr(v) : updateSvgCreatorSession({ err: v }));
+  const setSvg = (v: string | null) => (compact ? setLocalSvg(v) : updateSvgCreatorSession({ svg: v }));
+  const setDataUrl = (v: string | null) => (compact ? setLocalDataUrl(v) : updateSvgCreatorSession({ dataUrl: v }));
+  const setScene = (v: DiagramScene | null) => (compact ? setLocalScene(v) : updateSvgCreatorSession({ scene: v }));
+  const setResultEngine = (v: SvgEngine | null) => (compact ? setLocalResultEngine(v) : updateSvgCreatorSession({ resultEngine: v }));
+  const setIssues = (v: string[]) => (compact ? setLocalIssues(v) : updateSvgCreatorSession({ issues: v }));
+  const setCheckNote = (v: string | null) => (compact ? setLocalCheckNote(v) : updateSvgCreatorSession({ checkNote: v }));
+  const setWarnings = (v: string[]) => (compact ? setLocalWarnings(v) : updateSvgCreatorSession({ warnings: v }));
+  const setMissingWords = (v: string[]) => (compact ? setLocalMissingWords(v) : updateSvgCreatorSession({ missingWords: v }));
+  const setAuditIssues = (v: SceneAuditIssue[]) => (compact ? setLocalAuditIssues(v) : updateSvgCreatorSession({ auditIssues: v }));
+  const setGroundedOn = (v: string | null) => (compact ? setLocalGroundedOn(v) : updateSvgCreatorSession({ groundedOn: v }));
+  const setUsedArchetype = (v: DiagramArchetype | null) => (compact ? setLocalUsedArchetype(v) : updateSvgCreatorSession({ usedArchetype: v }));
+  const setActiveRefUrl = (v: string | null) => (compact ? setLocalActiveRefUrl(v) : updateSvgCreatorSession({ activeRefUrl: v }));
+  const setSavedMsg = (v: string | null) => (compact ? setLocalSavedMsg(v) : updateSvgCreatorSession({ savedMsg: v }));
+  const setActiveRef = (v: SvgReferenceImage | null) => {
+    if (compact) setLocalActiveRef(v);
+    else getSvgCreatorRuntime().activeRef = v;
+  };
+  const setActiveSourceContext = (v: SvgSourceContext | null) => {
+    if (compact) setLocalActiveSourceContext(v);
+    else getSvgCreatorRuntime().activeSourceContext = v;
+  };
+  const setAbortCtrl = (ctrl: AbortController | null) => {
+    if (compact) localAbortRef.current = ctrl;
+    else getSvgCreatorRuntime().abortCtrl = ctrl;
+  };
+  const getAbortCtrl = () => (compact ? localAbortRef.current : getSvgCreatorRuntime().abortCtrl);
 
   useEffect(() => {
     void listMedia()
@@ -240,15 +313,16 @@ export function CustomSvgCreator({
       openSettings();
       return;
     }
-    abortRef.current?.abort();
+    getAbortCtrl()?.abort();
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    setAbortCtrl(ctrl);
+    const jobTitle = `SVG · ${(title.trim() || selectedRef?.title || uploadedRef?.title || p).slice(0, 32)}`;
     setBusy(true);
     setErr(null);
     setSavedMsg(null);
     setIssues([]);
     setCheckNote(null);
-    setStatus(null);
+    setStatus("Planning diagram…");
     setGroundedOn(null);
     setUsedArchetype(null);
     try {
@@ -280,10 +354,33 @@ export function CustomSvgCreator({
       if (res.issues.length) setCheckNote(`Checks found and fixed ${res.issues.length} problem(s):`);
       else if (verify && canSee) setCheckNote(reference ? "Compared with the reference — no differences found." : "Checked — no problems found.");
       if (!title.trim()) setTitle((selectedRef?.title ?? uploadedRef?.title ?? p).slice(0, 72));
+      if (!compact) {
+        upsertBackgroundJob({
+          id: "svg:create",
+          kind: "svg",
+          title: jobTitle,
+          detail: "Diagram ready",
+          status: "done",
+          href: "/media/?tab=graphs&studio=custom_svg",
+        });
+      }
     } catch (e) {
-      if (!ctrl.signal.aborted) setErr((e as Error).message);
+      if (!ctrl.signal.aborted) {
+        const msg = (e as Error).message;
+        setErr(msg);
+        if (!compact) {
+          upsertBackgroundJob({
+            id: "svg:create",
+            kind: "svg",
+            title: jobTitle,
+            detail: msg,
+            status: "error",
+            href: "/media/?tab=graphs&studio=custom_svg",
+          });
+        }
+      }
     } finally {
-      if (abortRef.current === ctrl) abortRef.current = null;
+      if (getAbortCtrl() === ctrl) setAbortCtrl(null);
       setBusy(false);
       setStatus(null);
     }
@@ -291,8 +388,9 @@ export function CustomSvgCreator({
 
   const runCheckAgain = async () => {
     if (!scene && !svg) return;
+    getAbortCtrl()?.abort();
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    setAbortCtrl(ctrl);
     setBusy(true);
     setErr(null);
     setStatus(activeRef ? "Comparing the drawing with the reference again…" : "Checking the drawing again…");
@@ -313,10 +411,20 @@ export function CustomSvgCreator({
       showResult(r.result);
       setIssues(r.issues);
       setCheckNote(r.issues.length ? `The check found ${r.issues.length} more problem(s) and fixed them:` : "No further differences found.");
+      if (!compact) {
+        upsertBackgroundJob({
+          id: "svg:create",
+          kind: "svg",
+          title: title.trim() ? `SVG · ${title.trim().slice(0, 32)}` : "Custom SVG diagram",
+          detail: r.issues.length ? `Fixed ${r.issues.length} issue(s)` : "Visual check passed",
+          status: "done",
+          href: "/media/?tab=graphs&studio=custom_svg",
+        });
+      }
     } catch (e) {
       if (!ctrl.signal.aborted) setErr((e as Error).message);
     } finally {
-      if (abortRef.current === ctrl) abortRef.current = null;
+      if (getAbortCtrl() === ctrl) setAbortCtrl(null);
       setBusy(false);
       setStatus(null);
     }
@@ -324,8 +432,9 @@ export function CustomSvgCreator({
 
   const runFix = async () => {
     if ((!scene && !svg) || !fixText.trim()) return;
+    getAbortCtrl()?.abort();
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    setAbortCtrl(ctrl);
     setBusy(true);
     setErr(null);
     setStatus("Applying your correction…");
@@ -338,10 +447,20 @@ export function CustomSvgCreator({
       setIssues(r.issues);
       setCheckNote(r.applied ? `Applied ${r.applied} change(s):` : "Nothing was changed:");
       if (r.applied) setFixText("");
+      if (!compact) {
+        upsertBackgroundJob({
+          id: "svg:create",
+          kind: "svg",
+          title: title.trim() ? `SVG · ${title.trim().slice(0, 32)}` : "Custom SVG diagram",
+          detail: r.applied ? `Applied ${r.applied} change(s)` : "Revision finished",
+          status: "done",
+          href: "/media/?tab=graphs&studio=custom_svg",
+        });
+      }
     } catch (e) {
       if (!ctrl.signal.aborted) setErr((e as Error).message);
     } finally {
-      if (abortRef.current === ctrl) abortRef.current = null;
+      if (getAbortCtrl() === ctrl) setAbortCtrl(null);
       setBusy(false);
       setStatus(null);
     }
@@ -573,7 +692,7 @@ export function CustomSvgCreator({
               {busy ? "Working…" : hasRef ? "Copy reference" : "Generate SVG Diagram"}
             </button>
             {busy && (
-              <button type="button" className={btn.ghost} onClick={() => abortRef.current?.abort()}>
+              <button type="button" className={btn.ghost} onClick={() => getAbortCtrl()?.abort()}>
                 Stop
               </button>
             )}

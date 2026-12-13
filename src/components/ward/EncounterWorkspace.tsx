@@ -11,17 +11,28 @@ import { GuidelineCheckBadge, GuidelineStyleToggle } from "@/components/ui/Guide
 import { Markdown } from "@/components/ui/Markdown";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
+import { updateWardSession, useWardSession } from "@/lib/jobs/jobStore";
 import { renderGraphSvg, svgToDataUrl } from "@/lib/media/graphEngine";
 import { addFlashcards, createNote } from "@/lib/notes";
 import { FLASHCARD_DECKS, type FlashcardDeck } from "@/lib/types";
 import { setLabUnits, useLabUnits } from "@/lib/units";
 import { uid } from "@/lib/util/id";
+import {
+  abortWardEncounterRequest,
+  gradeEncounterInBackground,
+  runRegistrarHuddleInBackground,
+  runWardTurnInBackground,
+} from "@/lib/ward/backgroundRunner";
 import { resolveBedsideImageExhibit } from "@/lib/ward/bedsideExhibits";
 import { matchTopicToDdx } from "@/lib/ward/ddxCatalog";
 import {
   EXAM_SYSTEMS,
   advanceClock,
-  applyTreatmentPhysiology,
+  annotateTurnSignals,
+  auditHistoryAndExamCoverage,
+  buildGapFlashcards,
+  buildIllnessScript,
+  commitPreTestDdx,
   examineLocally,
   fmtClock,
   fmtDuration,
@@ -29,13 +40,14 @@ import {
   isSerializableOrder,
   minutesToNextEvent,
   placeOrder,
-  revealedFacts,
+  preTestGateStatus,
   saveOrderStudentRead,
   setMedRecDecision,
+  speedDrillQuota,
+  submitTriageWarmup,
 } from "@/lib/ward/engine";
 import { ORDER_CATALOG, type OrderCategory } from "@/lib/ward/orderCatalog";
 import { computeMews, computeNews2 } from "@/lib/ward/scoring";
-import { gradeWardEncounter, resolveWardTurn } from "@/lib/ward/service";
 import { loadCatalog, putEncounter } from "@/lib/ward/store";
 import {
   MODIFIER_LABEL,
@@ -45,10 +57,18 @@ import {
   type WardEncounter,
   type WardOrder,
   type WardTurn,
+  type WardTurnSignal,
 } from "@/lib/ward/types";
 import { DdxSchemaView } from "./DdxSchemaView";
 
 type Tab = "ask" | "examine" | "order" | "treat" | "clock" | "commit";
+
+const SIGNAL_BADGE: Record<WardTurnSignal, { label: string; cls: string }> = {
+  pivot: { label: "★ Pivot clue", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" },
+  rule_out: { label: "✓ Useful rule-out", cls: "bg-sky-500/15 text-sky-700 dark:text-sky-300" },
+  low_yield: { label: "· Low yield", cls: "bg-app-bg text-app-muted" },
+  anchoring: { label: "⚠ Anchoring / Risk", cls: "bg-amber-500/20 text-amber-700 dark:text-amber-300" },
+};
 
 const ASK_CHIPS = [
   "Tell me what brought you in today — start from the beginning.",
@@ -238,18 +258,49 @@ function BedsideExhibitVisual({
 
 export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter: WardEncounter; onChange: (e: WardEncounter) => void; onExit: () => void }) {
   const units = useLabUnits();
+  const wardSession = useWardSession();
   const [enc, setEnc] = useState(encounter);
   const encRef = useRef(enc);
   encRef.current = enc;
+  const savedDraft = wardSession.draftByEncounter[encounter.id];
+
   const [tab, setTab] = useState<Tab>("ask");
-  const [text, setText] = useState("");
+  const [text, setText] = useState(savedDraft?.text ?? "");
   const [orderQ, setOrderQ] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [commit, setCommit] = useState<WardCommit>(encounter.commit ?? { problemRepresentation: "", likely: [], mustNotMiss: [], mimics: [], plan: "", safetyNetting: "" });
-  const [likelyText, setLikelyText] = useState(() => (encounter.commit?.likely ?? []).join("\n"));
-  const [mnmText, setMnmText] = useState(() => (encounter.commit?.mustNotMiss ?? []).join("\n"));
-  const [mimicsText, setMimicsText] = useState(() => (encounter.commit?.mimics ?? []).join("\n"));
+  const [orderHypothesis, setOrderHypothesis] = useState("");
+  const [commit, setCommit] = useState<WardCommit>(
+    encounter.commit ??
+      (savedDraft?.commit
+        ? {
+            problemRepresentation: savedDraft.commit.problemRepresentation,
+            likely: savedDraft.commit.likelyText.split(/\n|;/).map((s) => s.trim()).filter(Boolean),
+            mustNotMiss: savedDraft.commit.mnmText.split(/\n|;/).map((s) => s.trim()).filter(Boolean),
+            mimics: savedDraft.commit.mimicsText.split(/\n|;/).map((s) => s.trim()).filter(Boolean),
+            plan: savedDraft.commit.plan,
+            safetyNetting: savedDraft.commit.safetyNetting,
+          }
+        : { problemRepresentation: "", likely: [], mustNotMiss: [], mimics: [], plan: "", safetyNetting: "" }),
+  );
+  const [likelyText, setLikelyText] = useState(() => savedDraft?.commit?.likelyText ?? (encounter.commit?.likely ?? []).join("\n"));
+  const [mnmText, setMnmText] = useState(() => savedDraft?.commit?.mnmText ?? (encounter.commit?.mustNotMiss ?? []).join("\n"));
+  const [mimicsText, setMimicsText] = useState(() => savedDraft?.commit?.mimicsText ?? (encounter.commit?.mimics ?? []).join("\n"));
+
+  // Feature #3: Pre-Test DDx Gate drafts
+  const [preLeading, setPreLeading] = useState(encounter.preTestDdx?.leading ?? "");
+  const [preMnm, setPreMnm] = useState(encounter.preTestDdx?.mustNotMiss ?? "");
+  const [preMimic, setPreMimic] = useState(encounter.preTestDdx?.mimic ?? "");
+
+  // Feature #14: Optional 30s "First 3 Questions" Triage Warm-Up
+  const [warmupQs, setWarmupQs] = useState<[string, string, string]>(["", "", ""]);
+  const [warmupSkipped, setWarmupSkipped] = useState(false);
+  const [warmupSec, setWarmupSec] = useState(30);
+  const [warmupActive, setWarmupActive] = useState(false);
+
+  // Feature #6: Optional mid-case Key Hx Domains hint (no answers revealed)
+  const [hxHintOpen, setHxHintOpen] = useState(false);
+  // Feature #9: Interactive What-If reveal state per pivot card
+  const [revealedPivots, setRevealedPivots] = useState<Record<number, boolean>>({});
+
   const [atlas, setAtlas] = useState<SyndromeDdxSchema | undefined>();
   const [showAtlas, setShowAtlas] = useState(false);
   const [labsOpen, setLabsOpen] = useState(false);
@@ -260,18 +311,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const [insightDeck, setInsightDeck] = useState<FlashcardDeck>("my_insights");
   const [savedTurns, setSavedTurns] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
-  // Feature 2: 1-line bedside read draft per order
   const [readDrafts, setReadDrafts] = useState<Record<string, string>>({});
-  // Feature 3: Med Rec optional note per med
   const [medNotes, setMedNotes] = useState<Record<string, string>>({});
   const [kardexOpen, setKardexOpen] = useState(true);
-  // Feature 6: Structured SBAR escalation composer
   const [sbarOpen, setSbarOpen] = useState(false);
   const [sbarS, setSbarS] = useState("");
   const [sbarB, setSbarB] = useState("");
   const [sbarA, setSbarA] = useState("");
   const [sbarR, setSbarR] = useState("");
-  // Granular bedside ROS system drawer + optional scratchpad toggle
   const [activeRosGroup, setActiveRosGroup] = useState<string>("general");
   const [scratchpadOpen, setScratchpadOpen] = useState<boolean>(false);
   const logRef = useRef<HTMLDivElement>(null);
@@ -279,7 +326,40 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const truth = enc.truth!;
   const done = enc.status === "done";
 
+  const busy = wardSession.busyByEncounter[enc.id] ?? null;
+  const err = wardSession.errorByEncounter[enc.id] ?? null;
+
+  const speedQuota = useMemo(() => speedDrillQuota(enc), [enc]);
+  const gate = useMemo(() => preTestGateStatus(enc), [enc]);
+  const illnessScript = useMemo(() => buildIllnessScript(enc), [enc]);
+  const coverageAudit = useMemo(() => (done ? auditHistoryAndExamCoverage(truth, enc.turns) : null), [done, truth, enc.turns]);
+  const turnSignals = useMemo(() => (done ? annotateTurnSignals(enc) : {}), [done, enc]);
+  const gapCardsPreview = useMemo(() => (done ? buildGapFlashcards(enc, deck) : []), [done, enc, deck]);
+
+  // Persist unsent drafts to module-level jobStore so switching tabs preserves in-progress typing
+  useEffect(() => {
+    if (done) return;
+    updateWardSession((prev) => ({
+      ...prev,
+      draftByEncounter: {
+        ...prev.draftByEncounter,
+        [enc.id]: {
+          text,
+          commit: {
+            problemRepresentation: commit.problemRepresentation,
+            likelyText,
+            mnmText,
+            mimicsText,
+            plan: commit.plan,
+            safetyNetting: commit.safetyNetting ?? "",
+          },
+        },
+      },
+    }));
+  }, [enc.id, done, text, commit.problemRepresentation, likelyText, mnmText, mimicsText, commit.plan, commit.safetyNetting]);
+
   const jumpToTab = (next: Tab) => {
+    if (speedQuota.active && (next === "order" || next === "treat" || next === "clock")) return;
     setTab(next);
     setText("");
     actionBarRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -291,6 +371,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     () => enc.turns.filter((t) => t.kind === "treat" || t.kind === "escalate" || t.kind === "medrec").length + (enc.medRec?.length ?? 0),
     [enc.turns, enc.medRec],
   );
+
+  // Feature #14: 30-second countdown while Triage Warm-Up is active
+  const showWarmup = !done && askCount === 0 && examCount === 0 && !enc.triageWarmup && !warmupSkipped;
+  useEffect(() => {
+    if (!showWarmup || !warmupActive || warmupSec <= 0) return;
+    const t = window.setTimeout(() => setWarmupSec((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [showWarmup, warmupActive, warmupSec]);
 
   const liveVitals = enc.revealedVitals ?? truth.vitals;
   const liveNews2 = useMemo(() => (liveVitals ? computeNews2(liveVitals) : null), [liveVitals]);
@@ -306,18 +394,40 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     setEnc(encounter);
     encRef.current = encounter;
   }, [encounter]);
+
   useEffect(() => {
+    const d = wardSession.draftByEncounter[encounter.id];
     const c = encounter.commit ?? { problemRepresentation: "", likely: [], mustNotMiss: [], mimics: [], plan: "", safetyNetting: "" };
-    setCommit(c);
-    setLikelyText(c.likely.join("\n"));
-    setMnmText(c.mustNotMiss.join("\n"));
-    setMimicsText(c.mimics.join("\n"));
+    setCommit(
+      d?.commit && !encounter.commit
+        ? {
+            problemRepresentation: d.commit.problemRepresentation,
+            likely: d.commit.likelyText.split(/\n|;/).map((s) => s.trim()).filter(Boolean),
+            mustNotMiss: d.commit.mnmText.split(/\n|;/).map((s) => s.trim()).filter(Boolean),
+            mimics: d.commit.mimicsText.split(/\n|;/).map((s) => s.trim()).filter(Boolean),
+            plan: d.commit.plan,
+            safetyNetting: d.commit.safetyNetting,
+          }
+        : c,
+    );
+    setLikelyText(d?.commit?.likelyText ?? c.likely.join("\n"));
+    setMnmText(d?.commit?.mnmText ?? c.mustNotMiss.join("\n"));
+    setMimicsText(d?.commit?.mimicsText ?? c.mimics.join("\n"));
+    setPreLeading(encounter.preTestDdx?.leading ?? "");
+    setPreMnm(encounter.preTestDdx?.mustNotMiss ?? "");
+    setPreMimic(encounter.preTestDdx?.mimic ?? "");
     setTab("ask");
-    setText("");
+    setText(d?.text ?? "");
     setOrderQ("");
-    setErr(null);
+    setOrderHypothesis("");
     setToast(null);
     setShowAtlas(false);
+    setHxHintOpen(false);
+    setRevealedPivots({});
+    setWarmupQs(["", "", ""]);
+    setWarmupSkipped(false);
+    setWarmupSec(30);
+    setWarmupActive(false);
     setInsightOpen(false);
     setInsightFront("");
     setInsightBack("");
@@ -331,9 +441,11 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     setSbarR("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [encounter.id]);
+
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
   }, [enc.turns.length]);
+
   useEffect(() => {
     void loadCatalog().then((cat) => setAtlas(cat.find((s) => s.id === truth.seededDdxId) ?? matchTopicToDdx(truth.chiefComplaint, cat, 3).find((m) => m.kind === "complaint")?.schema));
   }, [truth.seededDdxId, truth.chiefComplaint]);
@@ -349,25 +461,33 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const aiTurn = async (kind: "ask" | "treat" | "examine" | "escalate", inputText: string) => {
     const t = inputText.trim();
     if (!t || busy) return;
+    if (speedQuota.active && kind === "ask" && speedQuota.askLeft <= 0) {
+      flashToast("Speed Drill history quota reached (5/5) — examine or commit your 3-tier DDx.");
+      return;
+    }
+    if (speedQuota.active && kind === "examine" && speedQuota.examLeft <= 0) {
+      flashToast("Speed Drill exam quota reached (2/2) — commit your 3-tier DDx.");
+      return;
+    }
     if (!hasKey()) return openSettings();
-    setBusy(kind);
-    setErr(null);
-    try {
-      const snap = encRef.current;
-      const r = await resolveWardTurn(truth, snap.turns, { kind, input: t }, snap.clockMin);
-      let cur = encRef.current;
-      const turn: WardTurn = { id: uid("t"), atMin: cur.clockMin, kind, input: t, reply: r.reply, revealed: r.revealed, ...(r.safety ? { safety: r.safety } : {}) };
-      cur = { ...cur, turns: [...cur.turns, turn] };
-      if (kind === "treat") {
-        cur = applyTreatmentPhysiology(cur, t, { safety: r.safety, vitalsDelta: r.vitalsDelta });
-      }
-      // each action takes a little time on the ward
-      await save(advanceClock(cur, kind === "treat" ? 10 : kind === "escalate" ? 5 : 2, true));
-      setText("");
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(null);
+    setText("");
+    const saved = await runWardTurnInBackground(encRef.current.id, kind, t);
+    if (saved) {
+      encRef.current = saved;
+      setEnc(saved);
+      onChange(saved);
+    }
+  };
+
+  const requestHuddle = async () => {
+    if (busy || done) return;
+    if (!hasKey()) return openSettings();
+    const saved = await runRegistrarHuddleInBackground(encRef.current.id);
+    if (saved) {
+      encRef.current = saved;
+      setEnc(saved);
+      onChange(saved);
+      flashToast("Registrar Huddle nudge added to transcript");
     }
   };
 
@@ -380,12 +500,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
       sbarR.trim() ? `R (Recommendation/Ask): ${sbarR.trim()}` : "",
     ].filter(Boolean);
     if (!parts.length) return;
-    await aiTurn("escalate", `SBAR Escalation — ${parts.join(" | ")}`);
     setSbarOpen(false);
     setSbarS("");
     setSbarB("");
     setSbarA("");
     setSbarR("");
+    await aiTurn("escalate", `SBAR Escalation — ${parts.join(" | ")}`);
   };
 
   const autofillSbarVitals = () => {
@@ -397,15 +517,56 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
 
   const examine = async (system: string) => {
     if (busy) return;
+    if (speedQuota.active && speedQuota.examLeft <= 0) {
+      flashToast("Speed Drill exam quota reached (2/2) — commit your 3-tier DDx.");
+      return;
+    }
     const cur = encRef.current;
     const finding = examineLocally(truth, system);
     const turn: WardTurn = { id: uid("t"), atMin: cur.clockMin, kind: "examine", input: system, reply: finding, ...(/unremarkable/i.test(finding) ? {} : { revealed: [`${system}: ${finding}`] }) };
     await save(advanceClock({ ...cur, turns: [...cur.turns, turn] }, 2, true));
   };
 
+  const handleLockPreTest = async () => {
+    const next = commitPreTestDdx(encRef.current, { leading: preLeading, mustNotMiss: preMnm, mimic: preMimic });
+    if (next === encRef.current) return;
+    await save(next);
+    // Auto-seed final commit form with pre-test hypotheses if empty
+    if (!likelyText.trim() && preLeading.trim()) {
+      setLikelyText(preLeading.trim());
+      setCommit((c) => ({ ...c, likely: [preLeading.trim()] }));
+    }
+    if (!mnmText.trim() && preMnm.trim()) {
+      setMnmText(preMnm.trim());
+      setCommit((c) => ({ ...c, mustNotMiss: [preMnm.trim()] }));
+    }
+    if (!mimicsText.trim() && preMimic.trim()) {
+      setMimicsText(preMimic.trim());
+      setCommit((c) => ({ ...c, mimics: [preMimic.trim()] }));
+    }
+    flashToast("Pre-Test DDx locked — diagnostic orders unlocked!");
+  };
+
+  const toggleReasoningGate = async () => {
+    const cur = encRef.current;
+    const nextEnabled = cur.reasoningGateEnabled === false;
+    await save({ ...cur, reasoningGateEnabled: nextEnabled });
+    flashToast(nextEnabled ? "Reasoning Mode ON (Pre-Test DDx required before labs)" : "Reasoning Mode OFF (free ordering)");
+  };
+
+  const handleWarmupSubmit = async () => {
+    const next = submitTriageWarmup(encRef.current, warmupQs);
+    if (next !== encRef.current) {
+      await save(next);
+      flashToast("Top 3 opening questions locked — compared with attending at debrief!");
+    } else {
+      setWarmupSkipped(true);
+    }
+  };
+
   const order = async (label: string) => {
-    if (!label.trim() || busy) return;
-    await save(placeOrder(encRef.current, label.trim()));
+    if (!label.trim() || busy || speedQuota.active) return;
+    await save(placeOrder(encRef.current, label.trim(), orderHypothesis.trim() || undefined));
     setOrderQ("");
   };
 
@@ -435,27 +596,21 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
 
   const finish = async () => {
     if (!hasKey()) return openSettings();
-    setBusy("commit");
-    setErr(null);
-    try {
-      const cur = encRef.current;
-      const finalCommit: WardCommit = {
-        ...commit,
-        likely: toList(likelyText),
-        mustNotMiss: toList(mnmText),
-        mimics: toList(mimicsText),
-        ...(commit.safetyNetting?.trim() ? { safetyNetting: commit.safetyNetting.trim() } : {}),
-      };
-      const evaluation = await gradeWardEncounter(truth, cur.turns, cur.orders, finalCommit, cur.medRec);
-      await save({ ...cur, commit: finalCommit, evaluation, status: "done" });
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(null);
+    const finalCommit: WardCommit = {
+      ...commit,
+      likely: toList(likelyText),
+      mustNotMiss: toList(mnmText),
+      mimics: toList(mimicsText),
+      ...(commit.safetyNetting?.trim() ? { safetyNetting: commit.safetyNetting.trim() } : {}),
+    };
+    const saved = await gradeEncounterInBackground(encRef.current.id, finalCommit);
+    if (saved) {
+      encRef.current = saved;
+      setEnc(saved);
+      onChange(saved);
     }
   };
 
-  const facts = useMemo(() => revealedFacts(enc), [enc]);
   const { askedRosQ, coveredSystems } = useMemo(() => {
     const qSet = new Set<string>();
     const sysSet = new Set<string>();
@@ -489,19 +644,35 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
       .map((x) => x.trim())
       .filter(Boolean);
 
+  // Hypothesis chips for Feature #7 (pulled from pre-test DDx + working differential)
+  const hypothesisChips = useMemo(() => {
+    const raw = [
+      enc.preTestDdx?.leading,
+      enc.preTestDdx?.mustNotMiss,
+      enc.preTestDdx?.mimic,
+      ...toList(likelyText),
+      ...toList(mnmText),
+    ]
+      .map((x) => x?.trim() ?? "")
+      .filter(Boolean);
+    return [...new Set(raw)].slice(0, 6);
+  }, [enc.preTestDdx, likelyText, mnmText]);
+
   const medRecMap = useMemo(() => {
     const m = new Map<string, { decision: MedRecDecision; note?: string }>();
     for (const entry of enc.medRec ?? []) m.set(entry.med.toLowerCase(), { decision: entry.decision, note: entry.note });
     return m;
   }, [enc.medRec]);
 
+  const safeCaseLabel = enc.blindedTopic && !done ? truth.chiefComplaint || "Blinded Ward Case" : truth.title;
+
   const saveTurnAsNote = async (t: WardTurn) => {
     await createNote({
-      title: `Ward (${truth.title}): ${t.input.slice(0, 60)}`,
+      title: `Ward (${safeCaseLabel}): ${t.input.slice(0, 60)}`,
       text: `**${t.kind.toUpperCase()} (${fmtClock(t.atMin, enc.mode)}):** ${t.input}\n\n${t.reply}${t.safety ? `\n\n> ⚠ Safety note: ${t.safety}` : ""}`,
       source: "ward",
       system: enc.system,
-      topic: enc.topic,
+      topic: enc.blindedTopic && !done ? truth.chiefComplaint : enc.topic,
       questionId: enc.questionId,
     });
     setSavedTurns((m) => ({ ...m, [t.id]: true }));
@@ -523,18 +694,17 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   };
 
   const makeCards = async () => {
-    const link = truth.seededCausalLink;
-    const cards = [
-      ...(link ? [{ tier: "causal_chain" as const, deck, front: `Why can ${link.fromTopic} lead to ${link.toCondition}, and when do you suspect it at the bedside?`, back: `${link.mechanismHop}. Trigger: ${link.wardActionTrigger}`, context: `Ward case · ${truth.title}` }] : []),
-      ...(truth.teachingPoints ?? []).slice(0, 4).map((t) => ({ tier: "key_fact" as const, deck, front: `Ward pearl (${truth.title}): ${t.split(/[—:–]/)[0].trim()}?`, back: t, context: "Ward case" })),
-    ];
+    const cards = buildGapFlashcards(enc, deck);
     if (!cards.length) {
       flashToast("No teaching pearls to extract — use “+ Add my insight / pearl” below");
       return;
     }
-    const made = await addFlashcards(cards, { topic: enc.topic, system: enc.system, questionId: enc.questionId, deck });
+    const made = await addFlashcards(
+      cards.map(({ gapKind: _g, ...rest }) => rest),
+      { topic: truth.diagnosis || enc.topic, system: enc.system, questionId: enc.questionId, deck },
+    );
     const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deck);
-    flashToast(`Added ${made.length} card(s) to ${deckMeta?.label ?? "Review"}`);
+    flashToast(`Added ${made.length} gap-targeted card(s) to ${deckMeta?.label ?? "Review"}`);
   };
 
   const saveCustomInsight = async (alsoNote: boolean) => {
@@ -568,7 +738,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
       {/* Header */}
       <div className={`${card} flex flex-wrap items-center gap-2.5 px-4 py-3`}>
         <div className="min-w-0">
-          <div className="text-xs text-app-muted">{truth.setting}</div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-app-muted">
+            <span>{truth.setting}</span>
+            {enc.blindedTopic && !done && (
+              <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                Blinded case
+              </span>
+            )}
+          </div>
           <div className="text-lg font-bold">
             {truth.age}
             {truth.sex} · {truth.chiefComplaint || "New admission"}
@@ -593,6 +770,20 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           </div>
         )}
         <span className="flex-1" />
+        {!done && !speedQuota.active && (
+          <button
+            type="button"
+            onClick={() => void toggleReasoningGate()}
+            title="Reasoning Mode pauses before unlocking lab orders until you commit a 3-tier Pre-Test DDx"
+            className={`rounded border px-2 py-1 text-xs font-medium transition ${
+              enc.reasoningGateEnabled !== false
+                ? "border-app-accent/50 bg-app-accent-soft text-app-accent"
+                : "border-app-border bg-app-surface text-app-muted hover:text-app-text"
+            }`}
+          >
+            DDx Gate: {enc.reasoningGateEnabled !== false ? "ON" : "OFF"}
+          </button>
+        )}
         <GuidelineStyleToggle compact />
         <div className="inline-flex overflow-hidden rounded border border-app-border text-xs" role="radiogroup" aria-label="Lab unit system">
           {(["us", "uk"] as const).map((u) => (
@@ -612,25 +803,53 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
         <button type="button" className={btn.secondary} onClick={() => setLabsOpen(true)} title="Reference ranges & US ↔ UK converter">
           Labs
         </button>
-        <span className="rounded bg-app-accent-soft px-2 py-1 text-xs font-semibold text-app-accent">{enc.mode === "trajectory_48h" ? "⏱ 48h call shift" : "Encounter"}</span>
+        <span className="rounded bg-app-accent-soft px-2 py-1 text-xs font-semibold text-app-accent">
+          {enc.mode === "trajectory_48h" ? "⏱ 48h call shift" : enc.mode === "speed_hx" ? "Speed Hx Drill" : "Encounter"}
+        </span>
         <span className="rounded bg-app-bg px-2 py-1 text-xs">{enc.blindModifier && !done ? "Realistic (twist hidden)" : MODIFIER_LABEL[enc.modifier]}</span>
         <button type="button" className={btn.ghost} onClick={onExit}>
           ← All encounters
         </button>
       </div>
 
-      {/* Interactive Clinical Workflow Strip: makes History, Exam, Ordering Tests, Treating, and Commit immediately obvious */}
+      {/* Feature #12: 2-Min History-Only Speed Drill HUD */}
+      {!done && speedQuota.active && (
+        <div className={`${card} flex flex-wrap items-center justify-between gap-2 border-amber-500/40 bg-amber-500/[0.06] px-4 py-2 text-xs`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-amber-800 dark:text-amber-300">2-Min History-Only Speed Drill</span>
+            <span className="rounded bg-app-surface px-2 py-0.5 font-semibold tabular-nums">
+              Hx left: {speedQuota.askLeft}/{speedQuota.askMax}
+            </span>
+            <span className="rounded bg-app-surface px-2 py-0.5 font-semibold tabular-nums">
+              Exam left: {speedQuota.examLeft}/{speedQuota.examMax}
+            </span>
+            <span className="text-app-muted">No labs allowed — split the differential at the bedside!</span>
+          </div>
+          {speedQuota.complete && (
+            <button type="button" className={`${btn.primary} py-1 text-xs`} onClick={() => jumpToTab("commit")}>
+              Quota done → Commit 3-tier DDx
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Interactive Clinical Workflow Strip */}
       {!done && (
         <nav className={`${card} flex flex-wrap items-center gap-1.5 px-3 py-2 text-xs`} aria-label="Encounter workflow steps">
           <span className="mr-1 font-semibold uppercase tracking-wide text-app-muted">Workup:</span>
-          {(
-            [
-              { id: "ask" as Tab, label: "1. History", count: askCount },
-              { id: "examine" as Tab, label: "2. Examine", count: examCount },
-              { id: "order" as Tab, label: "3. Order Tests", count: enc.orders.length, alert: pending.length + unreadExhibits.length },
-              { id: "treat" as Tab, label: "4. Treat & Meds", count: treatCount },
-              { id: "commit" as Tab, label: "5. Commit & Debrief", count: 0 },
-            ]
+          {(speedQuota.active
+            ? [
+                { id: "ask" as Tab, label: `1. History (${speedQuota.askUsed}/${speedQuota.askMax})`, count: askCount, alert: 0 },
+                { id: "examine" as Tab, label: `2. Examine (${speedQuota.examUsed}/${speedQuota.examMax})`, count: examCount, alert: 0 },
+                { id: "commit" as Tab, label: "3. Commit & Debrief", count: 0, alert: speedQuota.complete ? 1 : 0 },
+              ]
+            : [
+                { id: "ask" as Tab, label: "1. History", count: askCount, alert: 0 },
+                { id: "examine" as Tab, label: "2. Examine", count: examCount, alert: 0 },
+                { id: "order" as Tab, label: gate.gated && !gate.unlocked ? "3. Order Tests (Gated)" : "3. Order Tests", count: enc.orders.length, alert: pending.length + unreadExhibits.length },
+                { id: "treat" as Tab, label: "4. Treat & Meds", count: treatCount, alert: 0 },
+                { id: "commit" as Tab, label: "5. Commit & Debrief", count: 0, alert: 0 },
+              ]
           ).map((step) => {
             const activeStep = tab === step.id;
             return (
@@ -647,20 +866,20 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 }`}
               >
                 <span>{step.label}</span>
-                {step.count > 0 && (
+                {step.count > 0 && !speedQuota.active && (
                   <span className={`rounded-full px-1.5 text-[10px] font-bold ${activeStep ? "bg-white/20 text-white" : "bg-app-surface text-app-good"}`}>
                     {step.count}
                   </span>
                 )}
                 {step.alert ? (
-                  <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white" title="Pending tests or unread bedside exhibits">
+                  <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white" title="Attention needed">
                     {step.alert}
                   </span>
                 ) : null}
               </button>
             );
           })}
-          {pending.length > 0 && nextEvent != null && (
+          {!speedQuota.active && pending.length > 0 && nextEvent != null && (
             <button
               type="button"
               disabled={!!busy}
@@ -682,7 +901,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
             <p>{truth.handoff}</p>
           </div>
 
-          {/* Live Vitals + NEWS2 / MEWS Trend Flowsheet (Feature 1) */}
+          {/* Live Vitals + NEWS2 / MEWS Trend Flowsheet */}
           {vitalsLog.length > 0 && (
             <div>
               <div className="mb-1 flex items-center justify-between text-xs font-bold uppercase tracking-wide text-app-muted">
@@ -731,19 +950,58 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
             </div>
           )}
 
-          <div>
-            <div className="mb-1 text-xs font-bold uppercase tracking-wide text-app-muted">What you know ({facts.length})</div>
-            {facts.length ? (
-              <ul className="list-disc space-y-0.5 pl-5">
-                {facts.map((f) => (
-                  <li key={f}>{f}</li>
+          {/* Feature #8: Live Illness Script Builder */}
+          <div className="rounded-lg border border-app-border/80 bg-app-bg/40 p-2.5 space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wide text-app-muted">
+              <span>Live Illness Script</span>
+              <span className="font-normal normal-case">{illnessScript.qualifiers.length} qualifiers</span>
+            </div>
+            {illnessScript.qualifiers.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {illnessScript.qualifiers.map((q) => (
+                  <span key={q} className="rounded-full bg-app-accent-soft px-2 py-0.5 text-[10px] font-semibold text-app-accent">
+                    {q}
+                  </span>
                 ))}
-              </ul>
+              </div>
+            )}
+            {(
+              [
+                ["Tempo & Onset", illnessScript.tempoAndOnset],
+                ["Key Positives", illnessScript.keyPositives],
+                ["Pertinent Negatives", illnessScript.pertinentNegatives],
+                ["Risks & Background", illnessScript.risksAndBackground],
+                ["Exam & Key Results", illnessScript.examAndVitals],
+              ] as [string, string[]][]
+            ).every(([, list]) => list.length === 0) ? (
+              <p className="text-xs text-app-muted">Take a history and examine the patient — facts auto-organize into an illness script here.</p>
             ) : (
-              <p className="text-app-muted">Take a history and examine the patient.</p>
+              <div className="space-y-1.5 text-xs">
+                {(
+                  [
+                    ["Tempo & Onset", illnessScript.tempoAndOnset],
+                    ["Key Positives", illnessScript.keyPositives],
+                    ["Pertinent Negatives", illnessScript.pertinentNegatives],
+                    ["Risks & Background", illnessScript.risksAndBackground],
+                    ["Exam & Key Results", illnessScript.examAndVitals],
+                  ] as [string, string[]][]
+                )
+                  .filter(([, list]) => list.length > 0)
+                  .map(([label, list]) => (
+                    <div key={label}>
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-app-muted">{label}</div>
+                      <ul className="list-disc space-y-0.5 pl-4">
+                        {list.map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+              </div>
             )}
           </div>
 
+          {!speedQuota.active && (
           <div>
             <div className="mb-1 flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wide text-app-muted">
               <span>Results &amp; Bedside Exhibits</span>
@@ -764,13 +1022,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               </div>
             )}
             <ul className="space-y-2">
-              {/* Unread bedside exhibits awaiting formal report (Feature 2) */}
+              {/* Unread bedside exhibits awaiting formal report */}
               {unreadExhibits.map((o) => (
                 <li key={o.id} className="rounded-lg border border-sky-500/40 bg-sky-500/[0.06] p-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="font-bold">{o.label} — Raw Bedside Exhibit</span>
                     <span className="text-[10px] text-app-muted">Formal report due {fmtClock(o.formalReadyAtMin!, enc.mode)}</span>
                   </div>
+                  {o.hypothesis && <div className="mt-0.5 text-[10px] font-medium text-app-accent">Ruling in/out: {o.hypothesis}</div>}
                   {o.exhibitCaption && <p className="mt-0.5 text-[11px] text-app-muted">{o.exhibitCaption}</p>}
                   <BedsideExhibitVisual order={o} truth={truth} onImageLoaded={(oid, url) => void cacheExhibitImage(oid, url)} />
                   {o.studentRead ? (
@@ -799,7 +1058,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 </li>
               ))}
 
-              {/* Ready formal results (with serial Repeat button & exhibit preview) */}
+              {/* Ready formal results */}
               {results.map((o) => (
                 <li key={o.id} className={`rounded px-2 py-1.5 text-xs ${o.abnormal ? "bg-red-500/10" : "bg-app-bg"}`}>
                   <div className="flex items-start justify-between gap-1.5">
@@ -809,6 +1068,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                         {o.repeatNumber && o.repeatNumber > 1 ? ` (#${o.repeatNumber})` : ""}:
                       </span>{" "}
                       {o.result}
+                      {o.hypothesis && <div className="mt-0.5 text-[10px] font-medium text-app-muted">Hypothesis: {o.hypothesis}</div>}
                       {o.trendNote && <div className="mt-0.5 text-[10px] font-semibold text-app-accent">Trend: {o.trendNote}</div>}
                     </div>
                     {!done && isSerializableOrder(o.label) && (
@@ -839,7 +1099,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
 
               {pending.map((o) => (
                 <li key={o.id} className="rounded bg-app-bg px-2 py-1 text-xs text-app-muted">
-                  ⏳ {o.label} — due {fmtClock(o.exhibitReadyAtMin ?? o.readyAtMin, enc.mode)}
+                  ⏳ {o.label}{o.hypothesis ? ` (${o.hypothesis})` : ""} — due {fmtClock(o.exhibitReadyAtMin ?? o.readyAtMin, enc.mode)}
                 </li>
               ))}
             </ul>
@@ -854,16 +1114,81 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               </button>
             )}
           </div>
+          )}
         </section>
 
         {/* Transcript + actions */}
         <section className={`${card} flex min-h-[520px] flex-col`} aria-label="Encounter">
           <div ref={logRef} className="thin-scroll max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-4 text-sm">
+            {/* Feature #14: Optional 30s "First 3 Questions" Triage Warm-Up */}
+            {showWarmup && (
+              <div className="rounded-xl border border-app-accent/40 bg-app-accent-soft/40 p-3 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-app-text">⏱ 30-Second Triage Warm-Up (Optional)</span>
+                    <span className="ml-1.5 text-app-muted">Before clicking anything, what are your top 3 opening history questions?</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {warmupActive ? (
+                      <span className={`rounded px-1.5 py-0.5 font-mono font-bold tabular-nums ${warmupSec <= 10 ? "bg-red-500/20 text-red-700" : "bg-app-surface text-app-accent"}`}>
+                        {warmupSec}s
+                      </span>
+                    ) : (
+                      <button type="button" className={`${btn.secondary} py-0.5 text-[11px]`} onClick={() => setWarmupActive(true)}>
+                        Start 30s timer
+                      </button>
+                    )}
+                    <button type="button" className="text-[11px] text-app-muted hover:underline" onClick={() => setWarmupSkipped(true)}>
+                      Skip
+                    </button>
+                  </div>
+                </div>
+                {warmupActive && (
+                  <div className="space-y-1.5">
+                    {[0, 1, 2].map((i) => (
+                      <input
+                        key={i}
+                        className={`${input} py-1 text-xs`}
+                        value={warmupQs[i]}
+                        onChange={(e) =>
+                          setWarmupQs((prev) => {
+                            const next: [string, string, string] = [...prev] as [string, string, string];
+                            next[i] = e.target.value;
+                            return next;
+                          })
+                        }
+                        placeholder={`Opening question #${i + 1} (e.g. onset/character, red-flag screen, key risk factor)…`}
+                      />
+                    ))}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className={`${btn.primary} py-1 text-xs`}
+                        disabled={!warmupQs.some((q) => q.trim())}
+                        onClick={() => void handleWarmupSubmit()}
+                      >
+                        Lock my top 3 (compare at debrief)
+                      </button>
+                      <button type="button" className={`${btn.ghost} py-1 text-xs`} onClick={() => setWarmupSkipped(true)}>
+                        Skip warm-up
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {enc.turns.length === 0 && !done && (
               <div className="rounded-lg border border-app-accent/30 bg-app-accent-soft/40 p-3 text-xs space-y-2">
                 <div className="font-semibold text-app-text">You&apos;re the on-call doctor — work up this patient step by step</div>
                 <p className="text-app-muted">
-                  Use the tabs below (or the Workup bar above) to <strong>Ask</strong> focused history, <strong>Examine</strong> systems, <strong>Order</strong> labs/ECG/imaging, <strong>Treat &amp; reconcile home meds</strong>, advance the <strong>Clock</strong> for results, and <strong>Commit &amp; debrief</strong> when ready.
+                  Use the tabs below (or the Workup bar above) to <strong>Ask</strong> focused history, <strong>Examine</strong> systems,{" "}
+                  {!speedQuota.active ? (
+                    <>
+                      <strong>Order</strong> labs/ECG/imaging, <strong>Treat &amp; reconcile home meds</strong>, advance the <strong>Clock</strong> for results, and{" "}
+                    </>
+                  ) : null}
+                  <strong>Commit &amp; debrief</strong> when ready.
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void aiTurn("ask", ASK_CHIPS[0])}>
@@ -872,66 +1197,93 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   <button type="button" className={btn.secondary} onClick={() => jumpToTab("examine")}>
                     Examine patient
                   </button>
-                  <button type="button" className={btn.primary} onClick={() => jumpToTab("order")}>
-                    Order labs / ECG / CXR
-                  </button>
+                  {!speedQuota.active && (
+                    <button type="button" className={btn.primary} onClick={() => jumpToTab("order")}>
+                      Order labs / ECG / CXR
+                    </button>
+                  )}
                 </div>
               </div>
             )}
-            {enc.turns.map((t) => (
-              <div key={t.id} className={t.kind === "system" ? "rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2" : "group"}>
-                {t.kind !== "system" && (
-                  <div className="flex items-center gap-2 text-xs text-app-muted">
-                    <span className="min-w-0 flex-1">
-                      {fmtClock(t.atMin, enc.mode)} ·{" "}
-                      {t.kind === "ask"
-                        ? "You ask"
-                        : t.kind === "examine"
-                          ? "You examine"
-                          : t.kind === "order"
-                            ? "You order"
-                            : t.kind === "treat"
-                              ? "You give / do"
-                              : t.kind === "escalate"
-                                ? "SBAR Escalation"
-                                : t.kind === "medrec"
-                                  ? "Kardex Med Rec"
-                                  : t.kind === "advance"
-                                    ? "⏱"
-                                    : t.kind}
-                      : <span className="font-medium text-app-text">{t.input}</span>
-                    </span>
-                    {t.kind !== "advance" && (
-                      <button
-                        type="button"
-                        onClick={() => void saveTurnAsNote(t)}
-                        className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-app-muted opacity-70 hover:bg-app-bg hover:text-app-accent hover:opacity-100"
-                        title="Save this clinical clue to Notes"
-                      >
-                        {savedTurns[t.id] ? "★ Saved" : "☆ Note"}
-                      </button>
-                    )}
-                  </div>
-                )}
-                <div className="whitespace-pre-line">{t.reply}</div>
-                {t.safety && <div className="mt-1 rounded bg-amber-500/15 px-2 py-1 text-xs text-amber-700">⚠ {t.safety}</div>}
+            {enc.turns.map((t) => {
+              const sig = done ? turnSignals[t.id] : undefined;
+              return (
+                <div key={t.id} className={t.kind === "system" ? "rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2" : "group"}>
+                  {t.kind !== "system" && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-app-muted">
+                      <span className="min-w-0 flex-1">
+                        {fmtClock(t.atMin, enc.mode)} ·{" "}
+                        {t.kind === "ask"
+                          ? "You ask"
+                          : t.kind === "examine"
+                            ? "You examine"
+                            : t.kind === "order"
+                              ? "You order"
+                              : t.kind === "treat"
+                                ? "You give / do"
+                                : t.kind === "escalate"
+                                  ? "SBAR Escalation"
+                                  : t.kind === "medrec"
+                                    ? "Kardex Med Rec"
+                                    : t.kind === "advance"
+                                      ? "⏱"
+                                      : t.kind}
+                        : <span className="font-medium text-app-text">{t.input}</span>
+                      </span>
+                      {/* Feature #11: Turn-by-Turn Signal-to-Noise Badge in Debrief */}
+                      {sig && (
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${SIGNAL_BADGE[sig.signal].cls}`}
+                          title={sig.reason || undefined}
+                        >
+                          {SIGNAL_BADGE[sig.signal].label}
+                        </span>
+                      )}
+                      {t.kind !== "advance" && (
+                        <button
+                          type="button"
+                          onClick={() => void saveTurnAsNote(t)}
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-app-muted opacity-70 hover:bg-app-bg hover:text-app-accent hover:opacity-100"
+                          title="Save this clinical clue to Notes"
+                        >
+                          {savedTurns[t.id] ? "★ Saved" : "☆ Note"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div className="whitespace-pre-line">{t.reply}</div>
+                  {sig?.reason && <div className="mt-0.5 text-[11px] italic text-app-muted">↳ {sig.reason}</div>}
+                  {t.safety && <div className="mt-1 rounded bg-amber-500/15 px-2 py-1 text-xs text-amber-700">⚠ {t.safety}</div>}
+                </div>
+              );
+            })}
+            {busy && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-app-accent/30 bg-app-accent-soft/50 px-3 py-2 text-xs text-app-accent">
+                <span className="animate-pulse font-medium">{busy} (keeps running if you switch tabs)</span>
+                <button type="button" className="rounded border border-app-accent/40 px-2 py-0.5 text-[11px] font-semibold hover:bg-app-accent hover:text-white" onClick={() => abortWardEncounterRequest(enc.id)}>
+                  Stop
+                </button>
               </div>
-            ))}
-            {busy && busy !== "commit" && <div className="animate-pulse text-app-muted">…</div>}
+            )}
           </div>
 
           {!done && (
             <div ref={actionBarRef} className="border-t border-app-border p-3">
-              <div className="mb-2 flex flex-wrap gap-1" role="tablist">
-                {(
-                  [
-                    ["ask", "Ask"],
-                    ["examine", "Examine"],
-                    ["order", "Order"],
-                    ["treat", "Treat / do"],
-                    ["clock", "⏱ Clock"],
-                    ["commit", "Commit & debrief"],
-                  ] as [Tab, string][]
+              <div className="mb-2 flex flex-wrap items-center gap-1" role="tablist">
+                {(speedQuota.active
+                  ? ([
+                      ["ask", `Ask (${speedQuota.askLeft} left)`],
+                      ["examine", `Examine (${speedQuota.examLeft} left)`],
+                      ["commit", "Commit & debrief"],
+                    ] as [Tab, string][])
+                  : ([
+                      ["ask", "Ask"],
+                      ["examine", "Examine"],
+                      ["order", gate.gated && !gate.unlocked ? "Order (Gated)" : "Order"],
+                      ["treat", "Treat / do"],
+                      ["clock", "⏱ Clock"],
+                      ["commit", "Commit & debrief"],
+                    ] as [Tab, string][])
                 ).map(([id, l]) => (
                   <button
                     key={id}
@@ -947,6 +1299,16 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     {l}
                   </button>
                 ))}
+                {/* Feature #10: Mid-case Registrar Huddle Socratic nudge */}
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  onClick={() => void requestHuddle()}
+                  title="Ask the senior registrar for one brief Socratic bedside nudge without revealing the diagnosis"
+                  className="ml-auto rounded border border-violet-500/40 bg-violet-500/10 px-2 py-1 text-xs font-semibold text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
+                >
+                  Registrar Huddle{enc.huddleHints?.length ? ` (${enc.huddleHints.length})` : ""}
+                </button>
               </div>
               {(tab === "ask" || tab === "treat") && (
                 <div className="space-y-2">
@@ -954,10 +1316,34 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     <div className="rounded-lg border border-app-border/70 bg-app-bg/50 p-2 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold uppercase tracking-wide text-app-muted">
                         <span>Systems review (focused bedside questions)</span>
-                        <span>
-                          {coveredSystems.size}/{ROS_SYSTEMS.length} systems touched
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {/* Feature #6: Optional Key Hx Domains teaching hint (zero spoilers) */}
+                          {(truth.hxFramework?.length ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setHxHintOpen((v) => !v)}
+                              className="rounded border border-app-accent/40 bg-app-accent-soft/60 px-1.5 py-0.5 text-[10px] font-semibold normal-case text-app-accent hover:bg-app-accent hover:text-white"
+                            >
+                              {hxHintOpen ? "Hide Key Hx Domains" : "Key Hx Domains"}
+                            </button>
+                          )}
+                          <span>
+                            {coveredSystems.size}/{ROS_SYSTEMS.length} systems touched
+                          </span>
+                        </div>
                       </div>
+                      {hxHintOpen && (truth.hxFramework?.length ?? 0) > 0 && (
+                        <div className="rounded border border-app-accent/30 bg-app-surface px-2.5 py-1.5 text-[11px] space-y-1">
+                          <div className="font-semibold text-app-accent">High-yield domains to explore for {truth.chiefComplaint || "this complaint"} (no answers spoiled):</div>
+                          <div className="flex flex-wrap gap-1">
+                            {truth.hxFramework!.map((d) => (
+                              <span key={d.domain} className="rounded-full border border-app-border bg-app-bg px-2 py-0.5 font-medium text-app-text">
+                                {d.domain}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <div className="flex flex-wrap gap-1">
                         {ROS_SYSTEMS.map((sys) => {
                           const selected = activeRosGroup === sys.id;
@@ -995,7 +1381,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                                 <button
                                   key={q.id}
                                   type="button"
-                                  disabled={!!busy}
+                                  disabled={!!busy || (speedQuota.active && speedQuota.askLeft <= 0)}
                                   onClick={() => void aiTurn("ask", q.prompt)}
                                   title={q.prompt}
                                   className={`rounded-md border px-2 py-0.5 text-xs transition disabled:opacity-50 ${
@@ -1011,7 +1397,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                             })}
                             <button
                               type="button"
-                              disabled={!!busy}
+                              disabled={!!busy || (speedQuota.active && speedQuota.askLeft <= 0)}
                               onClick={() => void aiTurn("ask", sys.quickPrompt)}
                               title={sys.quickPrompt}
                               className="ml-auto text-[11px] font-medium text-app-muted underline hover:text-app-accent disabled:opacity-50"
@@ -1024,7 +1410,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     </div>
                   )}
 
-                  {/* Feature 3: Home Medication Reconciliation Kardex inside Treat tab */}
+                  {/* Home Medication Reconciliation Kardex inside Treat tab */}
                   {tab === "treat" && (
                     <div className="rounded-lg border border-app-border/80 bg-app-bg/40 p-2 text-xs">
                       <div className="flex items-center justify-between gap-2">
@@ -1079,11 +1465,16 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
 
                   <div className="flex flex-wrap gap-1">
                     {(tab === "ask" ? ASK_CHIPS : TREAT_CHIPS).map((c) => (
-                      <button key={c} type="button" className="rounded-full border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50" disabled={!!busy} onClick={() => void aiTurn(tab, c)}>
+                      <button
+                        key={c}
+                        type="button"
+                        className="rounded-full border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50"
+                        disabled={!!busy || (tab === "ask" && speedQuota.active && speedQuota.askLeft <= 0)}
+                        onClick={() => void aiTurn(tab, c)}
+                      >
                         {c}
                       </button>
                     ))}
-                    {/* Feature 6: Structured SBAR Escalation trigger */}
                     {tab === "treat" && (
                       <button
                         type="button"
@@ -1098,7 +1489,6 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     )}
                   </div>
 
-                  {/* Feature 6: Structured 4-line SBAR Escalation Composer */}
                   {tab === "treat" && sbarOpen && (
                     <div className="rounded-lg border border-red-500/40 bg-red-500/[0.04] p-2.5 text-xs space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1120,7 +1510,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                           disabled={!!busy || (!sbarS.trim() && !sbarA.trim() && !sbarR.trim())}
                           onClick={() => void submitSbar()}
                         >
-                          {busy === "escalate" ? "Paging registrar…" : "Send SBAR call"}
+                          {busy ? "Working…" : "Send SBAR call"}
                         </button>
                         <button type="button" className={btn.ghost} onClick={() => setSbarOpen(false)}>
                           Cancel
@@ -1136,9 +1526,21 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                       void aiTurn(tab, text);
                     }}
                   >
-                    <input className={input} value={text} onChange={(e) => setText(e.target.value)} placeholder={tab === "ask" ? "Ask the patient anything…" : "What do you give or do? (drug, dose, route; procedure)"} />
-                    <button type="submit" className={btn.primary} disabled={!!busy || !text.trim()}>
-                      {busy === tab ? "…" : tab === "ask" ? "Ask" : "Do it"}
+                    <input
+                      className={input}
+                      value={text}
+                      onChange={(e) => setText(e.target.value)}
+                      disabled={tab === "ask" && speedQuota.active && speedQuota.askLeft <= 0}
+                      placeholder={
+                        tab === "ask"
+                          ? speedQuota.active && speedQuota.askLeft <= 0
+                            ? "History quota complete (5/5) — examine or commit your DDx"
+                            : "Ask the patient anything…"
+                          : "What do you give or do? (drug, dose, route; procedure)"
+                      }
+                    />
+                    <button type="submit" className={btn.primary} disabled={!!busy || !text.trim() || (tab === "ask" && speedQuota.active && speedQuota.askLeft <= 0)}>
+                      {busy ? "…" : tab === "ask" ? "Ask" : "Do it"}
                     </button>
                   </form>
                 </div>
@@ -1147,7 +1549,13 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 <div className="space-y-2">
                   <div className="flex flex-wrap gap-1">
                     {EXAM_SYSTEMS.map((s) => (
-                      <button key={s} type="button" className={btn.secondary} disabled={!!busy} onClick={() => void examine(s)}>
+                      <button
+                        key={s}
+                        type="button"
+                        className={btn.secondary}
+                        disabled={!!busy || (speedQuota.active && speedQuota.examLeft <= 0)}
+                        onClick={() => void examine(s)}
+                      >
                         {s}
                       </button>
                     ))}
@@ -1159,48 +1567,126 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                       void aiTurn("examine", text);
                     }}
                   >
-                    <input className={input} value={text} onChange={(e) => setText(e.target.value)} placeholder="A specific sign (e.g. Murphy's sign, asterixis, fundoscopy)…" />
-                    <button type="submit" className={btn.secondary} disabled={!!busy || !text.trim()}>
+                    <input
+                      className={input}
+                      value={text}
+                      disabled={speedQuota.active && speedQuota.examLeft <= 0}
+                      onChange={(e) => setText(e.target.value)}
+                      placeholder={
+                        speedQuota.active && speedQuota.examLeft <= 0
+                          ? "Exam quota complete (2/2) — commit your 3-tier DDx"
+                          : "A specific sign (e.g. Murphy's sign, asterixis, fundoscopy)…"
+                      }
+                    />
+                    <button type="submit" className={btn.secondary} disabled={!!busy || !text.trim() || (speedQuota.active && speedQuota.examLeft <= 0)}>
                       Check
                     </button>
                   </form>
                 </div>
               )}
-              {tab === "order" && (
+              {tab === "order" && !speedQuota.active && (
                 <div className="space-y-2">
-                  <form
-                    className="flex gap-2"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void order(filteredOrders.length === 1 ? filteredOrders[0].label : orderQ);
-                    }}
-                  >
-                    <input className={input} value={orderQ} onChange={(e) => setOrderQ(e.target.value)} placeholder="Search orders, or type any test and press Enter" />
-                    <button type="submit" className={btn.primary} disabled={!!busy || !orderQ.trim()}>
-                      Order
-                    </button>
-                  </form>
-                  <div className="thin-scroll max-h-48 space-y-1.5 overflow-y-auto">
-                    {cats.map((c) => {
-                      const list = filteredOrders.filter((o) => o.category === c);
-                      if (!list.length) return null;
-                      return (
-                        <div key={c}>
-                          <div className="text-[11px] font-bold uppercase text-app-muted">{c}</div>
-                          <div className="flex flex-wrap gap-1">
-                            {list.map((o) => (
-                              <button key={o.id} type="button" disabled={!!busy} className="rounded border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50" onClick={() => void order(o.label)} title={`~${fmtDuration(o.turnaroundMin)}`}>
-                                {o.label}
-                              </button>
-                            ))}
-                          </div>
+                  {/* Feature #3: Pre-Test DDx Gate before unlocking diagnostic orders */}
+                  {gate.gated && !gate.unlocked ? (
+                    <div className="rounded-xl border border-app-accent/40 bg-app-accent-soft/40 p-3 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold text-app-text">Pre-Test DDx Gate (Reasoning Mode)</div>
+                        <button type="button" className="text-[11px] text-app-muted underline hover:text-app-text" onClick={() => void toggleReasoningGate()}>
+                          Turn off gate for this case
+                        </button>
+                      </div>
+                      <p className="text-app-muted">
+                        Before ordering labs or imaging, commit your pre-test differential from the bedside story so we can measure how your thinking shifts after results.
+                      </p>
+                      <div className="grid gap-1.5 sm:grid-cols-3">
+                        <input className={`${input} text-xs`} placeholder="#1 Leading diagnosis" value={preLeading} onChange={(e) => setPreLeading(e.target.value)} />
+                        <input className={`${input} text-xs`} placeholder="⚑ Top must-not-miss" value={preMnm} onChange={(e) => setPreMnm(e.target.value)} />
+                        <input className={`${input} text-xs`} placeholder="Closest mimic" value={preMimic} onChange={(e) => setPreMimic(e.target.value)} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          className={btn.primary}
+                          disabled={!preLeading.trim() && !preMnm.trim()}
+                          onClick={() => void handleLockPreTest()}
+                        >
+                          Lock Pre-Test DDx &amp; Unlock Orders
+                        </button>
+                        {gate.turnsCompleted < gate.minTurnsBeforePrompt && (
+                          <span className="text-[11px] text-app-muted">Tip: take at least 2 Hx/Exam turns first if you want a sharper pre-test guess.</span>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Feature #7: Hypothesis-Linked Ordering */}
+                      <div className="rounded-lg border border-app-border/70 bg-app-bg/50 p-2 text-xs space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-semibold text-app-muted">Optional — Ruling in / out hypothesis:</span>
+                          {orderHypothesis && (
+                            <button type="button" className="text-[11px] text-app-muted hover:underline" onClick={() => setOrderHypothesis("")}>
+                              Clear tag
+                            </button>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {hypothesisChips.map((h) => (
+                            <button
+                              key={h}
+                              type="button"
+                              onClick={() => setOrderHypothesis((cur) => (cur === h ? "" : h))}
+                              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                                orderHypothesis === h
+                                  ? "border-app-accent bg-app-accent text-white"
+                                  : "border-app-border bg-app-surface text-app-text hover:border-app-accent"
+                              }`}
+                            >
+                              {h}
+                            </button>
+                          ))}
+                          <input
+                            className="min-w-[140px] flex-1 rounded border border-app-border bg-app-surface px-2 py-0.5 text-[11px]"
+                            placeholder="Or type hypothesis (e.g. PE, ACS, sepsis)…"
+                            value={orderHypothesis}
+                            onChange={(e) => setOrderHypothesis(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <form
+                        className="flex gap-2"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void order(filteredOrders.length === 1 ? filteredOrders[0].label : orderQ);
+                        }}
+                      >
+                        <input className={input} value={orderQ} onChange={(e) => setOrderQ(e.target.value)} placeholder="Search orders, or type any test and press Enter" />
+                        <button type="submit" className={btn.primary} disabled={!!busy || !orderQ.trim()}>
+                          Order
+                        </button>
+                      </form>
+                      <div className="thin-scroll max-h-48 space-y-1.5 overflow-y-auto">
+                        {cats.map((c) => {
+                          const list = filteredOrders.filter((o) => o.category === c);
+                          if (!list.length) return null;
+                          return (
+                            <div key={c}>
+                              <div className="text-[11px] font-bold uppercase text-app-muted">{c}</div>
+                              <div className="flex flex-wrap gap-1">
+                                {list.map((o) => (
+                                  <button key={o.id} type="button" disabled={!!busy} className="rounded border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50" onClick={() => void order(o.label)} title={`~${fmtDuration(o.turnaroundMin)}`}>
+                                    {o.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
-              {tab === "clock" && (
+              {tab === "clock" && !speedQuota.active && (
                 <div className="flex flex-wrap items-center gap-2">
                   {[15, 30, 60, 240].map((m) => (
                     <button key={m} type="button" className={btn.secondary} disabled={!!busy} onClick={() => void wait(m)}>
@@ -1248,7 +1734,6 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     />
                   </div>
                   <textarea className={`${input} min-h-16`} placeholder="Assessment & plan" value={commit.plan} onChange={(e) => setCommit({ ...commit, plan: e.target.value })} />
-                  {/* Feature 6: Discharge red-flag safety-netting & bedside communication */}
                   <textarea
                     className={`${input} min-h-14 text-xs`}
                     placeholder="Optional — What jargon-free explanation & red-flag safety-netting do you give the patient/family?"
@@ -1256,7 +1741,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     onChange={(e) => setCommit({ ...commit, safetyNetting: e.target.value })}
                   />
                   <button type="button" className={btn.primary} disabled={!!busy || !toList(likelyText).length} onClick={() => void finish()}>
-                    {busy === "commit" ? "Your attending is reviewing…" : "Commit & get the debrief"}
+                    {busy ? "Your attending is reviewing…" : "Commit & get the debrief"}
                   </button>
                 </div>
               )}
@@ -1279,6 +1764,16 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   <span className={`rounded px-2 py-0.5 ${enc.evaluation.caughtSecondary ? "bg-app-good-soft text-app-good" : "bg-app-bad-soft text-app-bad"}`}>{enc.evaluation.caughtSecondary ? "✓ Caught the domino" : "✗ Missed the domino"}</span>
                 )}
                 <span className="rounded bg-app-bg px-2 py-0.5">Efficiency {enc.evaluation.efficiency}%</span>
+                {coverageAudit && coverageAudit.highYieldTotal > 0 && (
+                  <span className="rounded bg-app-accent-soft px-2 py-0.5 font-semibold text-app-accent">
+                    Key Hx/Exam {coverageAudit.highYieldAsked}/{coverageAudit.highYieldTotal} ({coverageAudit.highYieldHitRate}%)
+                  </span>
+                )}
+                {(enc.huddleHints?.length ?? 0) > 0 && (
+                  <span className="rounded bg-violet-500/15 px-2 py-0.5 text-violet-700 dark:text-violet-300">
+                    {enc.huddleHints!.length} huddle{enc.huddleHints!.length === 1 ? "" : "s"}
+                  </span>
+                )}
               </div>
               <div className="rounded-md border border-app-border bg-app-bg/60 px-3 py-2">
                 <div className="text-xs font-bold uppercase text-app-muted">The case</div>
@@ -1299,9 +1794,240 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               {enc.evaluation.missedMustNotMiss.length > 0 && <p className="text-xs text-app-bad">⚑ Not considered: {enc.evaluation.missedMustNotMiss.join(", ")}</p>}
               {enc.evaluation.safetyIssues.length > 0 && <p className="text-xs text-amber-700">⚠ Safety: {enc.evaluation.safetyIssues.join("; ")}</p>}
               {enc.evaluation.biasNotes && <p className="text-xs">{enc.evaluation.biasNotes}</p>}
+              {enc.evaluation.orderJustificationNote && (
+                <p className="rounded bg-app-bg px-2.5 py-1.5 text-xs">
+                  <strong>Order justification:</strong> {enc.evaluation.orderJustificationNote}
+                </p>
+              )}
+
+              {/* Feature #3: Pre-Test vs Final DDx Shift */}
+              {enc.preTestDdx && enc.commit && (
+                <div className="rounded-lg border border-app-border bg-app-bg/50 p-2.5 text-xs space-y-1">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Reasoning Shift (Pre-Test → Final DDx)</div>
+                  <div>
+                    <span className="text-app-muted">Before labs (T+{enc.preTestDdx.lockedAtMin}m):</span>{" "}
+                    <strong>{enc.preTestDdx.leading || "—"}</strong>
+                    {enc.preTestDdx.mustNotMiss ? ` · ⚑ ${enc.preTestDdx.mustNotMiss}` : ""}
+                  </div>
+                  <div>
+                    <span className="text-app-muted">Final commit:</span>{" "}
+                    <strong>{enc.commit.likely[0] || "—"}</strong>
+                    {enc.commit.mustNotMiss.length ? ` · ⚑ ${enc.commit.mustNotMiss.slice(0, 2).join(", ")}` : ""}
+                  </div>
+                </div>
+              )}
+
+              {/* Feature #14: Triage Top-3 Opening Questions Comparison */}
+              {(enc.triageWarmup?.questions.length || truth.topThreeQuestions?.length) ? (
+                <details className="rounded-lg border border-app-border bg-app-bg/40 p-2.5 text-xs" open={!!enc.triageWarmup?.questions.length}>
+                  <summary className="cursor-pointer font-semibold text-app-text">
+                    ⏱ First 3 Opening Questions {enc.triageWarmup?.questions.length ? "(Yours vs Attending)" : "(Attending's Top 3)"}
+                  </summary>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    {enc.triageWarmup?.questions.length ? (
+                      <div>
+                        <div className="mb-1 text-[10px] font-bold uppercase text-app-muted">Your 30s Triage Top 3</div>
+                        <ol className="list-decimal space-y-0.5 pl-4">
+                          {enc.triageWarmup.questions.map((q, i) => (
+                            <li key={i}>{q}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    ) : null}
+                    {truth.topThreeQuestions?.length ? (
+                      <div>
+                        <div className="mb-1 text-[10px] font-bold uppercase text-app-accent">Attending&apos;s Top 3</div>
+                        <ol className="list-decimal space-y-0.5 pl-4">
+                          {truth.topThreeQuestions.map((q, i) => (
+                            <li key={i}>{q}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    ) : null}
+                  </div>
+                </details>
+              ) : null}
+
+              {/* Feature #1: Post-Case Missed Key History & Exam Audit */}
+              {coverageAudit && (
+                <div className="rounded-lg border border-app-border bg-app-bg/40 p-2.5 text-xs space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Key History &amp; Exam Audit</span>
+                    <span className="font-semibold text-app-accent">
+                      {coverageAudit.highYieldAsked}/{coverageAudit.highYieldTotal} key clues caught
+                    </span>
+                  </div>
+                  {(() => {
+                    const missedHx =
+                      enc.evaluation.missedHistory && enc.evaluation.missedHistory.length > 0
+                        ? enc.evaluation.missedHistory
+                        : coverageAudit.history.missed
+                            .filter((h) => h.highYield)
+                            .slice(0, 4)
+                            .map((h) => ({ topic: h.topic, answer: h.answer, why: h.discriminates || "" }));
+                    const missedEx =
+                      enc.evaluation.missedExam && enc.evaluation.missedExam.length > 0
+                        ? enc.evaluation.missedExam
+                        : coverageAudit.exam.missed
+                            .filter((e) => e.highYield)
+                            .slice(0, 3)
+                            .map((e) => ({ system: e.system, finding: e.finding, why: e.discriminates || "" }));
+                    return (
+                      <div className="space-y-1.5">
+                        {missedHx.length > 0 ? (
+                          <div>
+                            <div className="font-semibold text-app-bad">✗ Key History Missed ({missedHx.length})</div>
+                            <ul className="mt-1 space-y-1">
+                              {missedHx.map((m, i) => (
+                                <li key={`${m.topic}-${i}`} className="rounded border border-red-500/20 bg-red-500/[0.04] px-2 py-1">
+                                  <div className="font-semibold text-app-text">{m.topic}</div>
+                                  <div className="text-app-muted">Patient would have said: &ldquo;{m.answer}&rdquo;</div>
+                                  {m.why && <div className="text-[11px] text-app-accent">Splits DDx: {m.why}</div>}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : (
+                          <div className="text-app-good font-medium">✓ You uncovered every high-yield history pivot!</div>
+                        )}
+                        {missedEx.length > 0 && (
+                          <div>
+                            <div className="font-semibold text-amber-700 dark:text-amber-300">✗ Key Exam Missed ({missedEx.length})</div>
+                            <ul className="mt-1 space-y-1">
+                              {missedEx.map((m, i) => (
+                                <li key={`${m.system}-${i}`} className="rounded border border-amber-500/25 bg-amber-500/[0.05] px-2 py-1">
+                                  <div className="font-semibold text-app-text">{m.system}: {m.finding}</div>
+                                  {m.why && <div className="text-[11px] text-app-accent">Splits DDx: {m.why}</div>}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {(coverageAudit.history.asked.length > 0 || coverageAudit.exam.done.length > 0) && (
+                          <details>
+                            <summary className="cursor-pointer font-medium text-app-good">
+                              ✓ Caught ({coverageAudit.history.asked.length} Hx · {coverageAudit.exam.done.length} Exam)
+                            </summary>
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-app-muted">
+                              {coverageAudit.history.asked.slice(0, 8).map((h) => (
+                                <li key={h.topic}>
+                                  <strong className="text-app-text">{h.topic}:</strong> {h.answer}
+                                </li>
+                              ))}
+                              {coverageAudit.exam.done.map((e) => (
+                                <li key={e.system}>
+                                  <strong className="text-app-text">{e.system}:</strong> {e.finding}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Feature #2: Built-in Debrief Mimic Showdown Discriminator Matrix */}
+              {(truth.mimicMatrix?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-app-border bg-app-bg/40 p-2.5 text-xs space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Mimic Showdown — Discriminator Matrix</div>
+                  <div className="overflow-x-auto rounded border border-app-border bg-app-surface">
+                    <table className="w-full min-w-[420px] border-collapse text-[11px]">
+                      <thead>
+                        <tr className="border-b border-app-border bg-app-bg text-left text-[10px] uppercase text-app-muted">
+                          <th className="px-2 py-1">Diagnosis</th>
+                          <th className="px-2 py-1">Key Hx Pivot</th>
+                          <th className="px-2 py-1">Bedside Exam</th>
+                          <th className="px-2 py-1">First Test</th>
+                          <th className="px-2 py-1">Classic Trap</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-app-border/60">
+                        {truth.mimicMatrix!.map((row, idx) => {
+                          const isTrue = row.diagnosis.toLowerCase().includes(truth.diagnosis.toLowerCase().slice(0, 12)) || truth.diagnosis.toLowerCase().includes(row.diagnosis.toLowerCase().slice(0, 12));
+                          return (
+                            <tr key={`${row.diagnosis}-${idx}`} className={isTrue ? "bg-app-good-soft/40" : ""}>
+                              <td className="px-2 py-1.5 font-semibold align-top">
+                                {isTrue ? "★ " : ""}
+                                {row.diagnosis}
+                              </td>
+                              <td className="px-2 py-1.5 align-top">{row.historyPivot || "—"}</td>
+                              <td className="px-2 py-1.5 align-top">{row.bedsideExam || "—"}</td>
+                              <td className="px-2 py-1.5 align-top">{row.firstTest || "—"}</td>
+                              <td className="px-2 py-1.5 align-top text-amber-800 dark:text-amber-300">{row.wardTrap || "—"}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               <Markdown text={enc.evaluation.debrief} />
 
-              {/* Feature 0: Guideline Fact-Checker for Ward debrief pearls */}
+              {/* Feature #6: Reusable Complaint-Specific Must-Ask History Checklist */}
+              {(truth.hxFramework?.length ?? 0) > 0 && (
+                <details className="rounded-lg border border-app-border bg-app-bg/40 p-2.5 text-xs">
+                  <summary className="cursor-pointer font-semibold">
+                    Reusable Must-Ask History Checklist for {truth.chiefComplaint || "this complaint"} ({truth.hxFramework!.length} domains)
+                  </summary>
+                  <ul className="mt-2 space-y-1.5">
+                    {truth.hxFramework!.map((d) => (
+                      <li key={d.domain} className="rounded border border-app-border/70 bg-app-surface px-2 py-1.5">
+                        <div className="font-semibold text-app-text">{d.domain}</div>
+                        <div>Ask: {d.mustAsk}</div>
+                        {d.whyItMatters && <div className="text-[11px] text-app-muted">Why: {d.whyItMatters}</div>}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {/* Feature #9: Interactive "What If?" Sensitivity Pivot Mini-Drill */}
+              {(truth.whatIfPivots?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-violet-500/30 bg-violet-500/[0.04] p-2.5 text-xs space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300">
+                    &ldquo;What If?&rdquo; Sensitivity Pivot Drill (click to test yourself)
+                  </div>
+                  <div className="space-y-1.5">
+                    {truth.whatIfPivots!.map((p, idx) => {
+                      const open = !!revealedPivots[idx];
+                      return (
+                        <div key={idx} className="rounded-md border border-app-border bg-app-surface p-2">
+                          <div className="font-medium text-app-text">
+                            Twist {idx + 1}: {p.twist}
+                          </div>
+                          {open ? (
+                            <div className="mt-1.5 space-y-0.5 border-t border-app-border/60 pt-1.5">
+                              <div>
+                                <strong className="text-app-good">New #1 Dx:</strong> {p.newLeading}
+                              </div>
+                              {p.firstAction && (
+                                <div>
+                                  <strong>First action:</strong> {p.firstAction}
+                                </div>
+                              )}
+                              {p.why && <div className="text-app-muted">{p.why}</div>}
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setRevealedPivots((prev) => ({ ...prev, [idx]: true }))}
+                              className="mt-1 text-[11px] font-semibold text-app-accent hover:underline"
+                            >
+                              Think first → Reveal new #1 Dx &amp; action
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Guideline Fact-Checker for Ward debrief pearls */}
               <div className="rounded-lg border border-app-border bg-app-bg/40 p-2.5 space-y-1.5">
                 <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Verify debrief pearls against US / UK guidelines</div>
                 <GuidelineCheckBadge
@@ -1328,8 +2054,17 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   </ul>
                 </details>
               )}
+
+              {/* Feature #5: High-Yield Gap-Targeted Flashcards */}
               <div className="space-y-2 rounded-lg border border-app-border bg-app-bg/40 p-2.5">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Save &amp; turn into flashcards</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Gap-Targeted Flashcards ({gapCardsPreview.length} ready)</span>
+                </div>
+                {gapCardsPreview.length > 0 && (
+                  <p className="text-[11px] text-app-muted">
+                    Targets your actual missed Hx/Exam pivots, missed ⚑ killers, mimic contrasts &amp; traps from this case.
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <select aria-label="Flashcard deck" value={deck} onChange={(e) => setDeck(e.target.value as FlashcardDeck)} className={`${inputBase} w-auto py-1 text-xs font-medium`}>
                     {FLASHCARD_DECKS.map((d) => (
@@ -1339,7 +2074,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     ))}
                   </select>
                   <button type="button" className={btn.primary} onClick={() => void makeCards()}>
-                    Make flashcards
+                    Make {gapCardsPreview.length} gap card{gapCardsPreview.length === 1 ? "" : "s"}
                   </button>
                   <button type="button" className={btn.secondary} onClick={() => void saveDebrief()}>
                     ☆ Save debrief
@@ -1387,23 +2122,38 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               <div className="space-y-2">
                 <div className="text-xs font-bold uppercase tracking-wide text-app-muted">Quick clinical actions</div>
                 <p className="text-xs text-app-muted">
-                  Work up the patient in the center panel — order tests, examine systems, and treat before committing your diagnosis.
+                  {speedQuota.active
+                    ? "History-Only Speed Drill: use your 5 questions and 2 exams wisely, then commit your 3-tier DDx."
+                    : "Work up the patient in the center panel — lock a Pre-Test DDx, order hypothesis-linked tests, examine systems, and treat before committing."}
                 </p>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("examine")}>
-                    Examine ({examCount})
+                    Examine ({examCount}{speedQuota.active ? `/${speedQuota.examMax}` : ""})
                   </button>
-                  <button type="button" className={`${btn.primary} justify-center text-xs`} onClick={() => jumpToTab("order")}>
-                    Order Tests ({enc.orders.length})
-                  </button>
-                  <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("treat")}>
-                    Treat / Meds ({treatCount})
-                  </button>
+                  {!speedQuota.active && (
+                    <button type="button" className={`${btn.primary} justify-center text-xs`} onClick={() => jumpToTab("order")}>
+                      Order Tests ({enc.orders.length})
+                    </button>
+                  )}
+                  {!speedQuota.active && (
+                    <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("treat")}>
+                      Treat / Meds ({treatCount})
+                    </button>
+                  )}
                   <button type="button" className={`${btn.secondary} justify-center text-xs`} onClick={() => jumpToTab("commit")}>
                     Commit &amp; Debrief
                   </button>
                 </div>
               </div>
+
+              {enc.preTestDdx && (
+                <div className="rounded-lg border border-app-good/40 bg-app-good-soft/40 p-2.5 text-xs space-y-0.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-app-good">✓ Pre-Test DDx Locked (T+{enc.preTestDdx.lockedAtMin}m)</div>
+                  <div><strong>#1:</strong> {enc.preTestDdx.leading || "—"}</div>
+                  {enc.preTestDdx.mustNotMiss && <div><strong>⚑ Must-not-miss:</strong> {enc.preTestDdx.mustNotMiss}</div>}
+                  {enc.preTestDdx.mimic && <div><strong>Mimic:</strong> {enc.preTestDdx.mimic}</div>}
+                </div>
+              )}
 
               <div className="rounded-lg border border-app-border/80 bg-app-bg/40 p-2.5 space-y-2">
                 <button
@@ -1411,20 +2161,20 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   onClick={() => setScratchpadOpen((v) => !v)}
                   className="flex w-full items-center justify-between gap-2 text-left text-xs font-semibold text-app-text hover:text-app-accent"
                 >
-                  <span>Optional working scratchpad</span>
+                  <span>Working DDx scratchpad</span>
                   <span className="text-[11px] font-normal text-app-muted">{scratchpadOpen ? "Hide ▴" : "Open ▾"}</span>
                 </button>
                 <p className="text-[11px] text-app-muted">
-                  Not required before testing — jot rough ideas anytime and they auto-fill your final <strong>Commit &amp; Debrief</strong>.
+                  Jot rough ideas anytime — they survive tab switches and auto-fill your final <strong>Commit &amp; Debrief</strong>.
                 </p>
                 {scratchpadOpen && (
                   <div className="space-y-2 pt-1">
                     <div>
-                      <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-app-muted">Problem representation (optional)</div>
+                      <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-app-muted">Problem representation</div>
                       <textarea className={`${input} min-h-16 text-xs`} value={commit.problemRepresentation} onChange={(e) => setCommit({ ...commit, problemRepresentation: e.target.value })} placeholder="1-line summary (age/sex + tempo + key syndrome)…" />
                     </div>
                     <div>
-                      <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-app-muted">Working differential (optional)</div>
+                      <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-app-muted">Working differential</div>
                       <textarea
                         className={`${input} min-h-20 text-xs`}
                         value={likelyText}

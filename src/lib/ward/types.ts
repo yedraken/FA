@@ -71,7 +71,7 @@ export interface TopicClinicalBridge {
 // ---------------------------------------------------------------------------------------------
 // Simulation
 
-export type WardMode = "disclosure" | "synthesis" | "trajectory_48h" | "sct" | "bayesian";
+export type WardMode = "disclosure" | "synthesis" | "trajectory_48h" | "speed_hx" | "sct" | "bayesian";
 export type WardModifier = "clean" | "causal_domino" | "multimorbid_collision" | "framing_trap";
 export type WardPersona = "nurse_2am" | "skeptical_consultant" | "rounds_attending";
 
@@ -126,6 +126,52 @@ export interface WardClockNode {
   vitals?: Partial<WardVitals>;
 }
 
+export type HistoryBucketCategory = "risk" | "tempo" | "positive" | "negative" | "background";
+
+export interface WardHistoryItem {
+  topic: string;
+  answer: string;
+  /** Marks a key discriminator history question audited at debrief */
+  highYield?: boolean;
+  /** Why asking this question splits the differential */
+  discriminates?: string;
+  /** Illness-script bucket hint */
+  category?: HistoryBucketCategory;
+}
+
+export interface WardExamItem {
+  system: string;
+  finding: string;
+  /** Marks a key bedside exam maneuver audited at debrief */
+  highYield?: boolean;
+  /** Why checking this exam domain splits the differential */
+  discriminates?: string;
+}
+
+export interface HxFrameworkDomain {
+  /** e.g. "Chest Pain Quality & Radiation" */
+  domain: string;
+  /** Specific must-ask questions for this complaint (revealed at debrief) */
+  mustAsk: string;
+  /** Which killers/mimics this domain separates */
+  whyItMatters: string;
+}
+
+export interface WardMimicRow {
+  diagnosis: string;
+  historyPivot: string;
+  bedsideExam: string;
+  firstTest: string;
+  wardTrap: string;
+}
+
+export interface WhatIfPivot {
+  twist: string;
+  newLeading: string;
+  firstAction: string;
+  why: string;
+}
+
 /** The hidden truth of a case. Fixed once compiled — the turn resolver may only reveal from it. */
 export interface WardTruthSheet {
   title: string;
@@ -136,12 +182,12 @@ export interface WardTruthSheet {
   age: number;
   sex: "M" | "F";
   vitals: WardVitals;
-  history: { topic: string; answer: string }[];
+  history: WardHistoryItem[];
   pmh: string[];
   meds: string[];
   allergies: string[];
   social: string;
-  exam: { system: string; finding: string }[];
+  exam: WardExamItem[];
   /** result text per order id (or free-text test name) */
   results: { order: string; result: string; abnormal?: boolean }[];
   diagnosis: string;
@@ -153,11 +199,20 @@ export interface WardTruthSheet {
   modifier: WardModifier;
   modifierDetail?: string;
   teachingPoints: string[];
+  /** Complaint-specific history domains & must-ask checklist (Feature #6) */
+  hxFramework?: HxFrameworkDomain[];
+  /** Pre-built debrief Discriminator Matrix comparing true dx vs killers/mimics (Feature #2) */
+  mimicMatrix?: WardMimicRow[];
+  /** 2–3 instant sensitivity twists for debrief rapid-fire drill (Feature #9) */
+  whatIfPivots?: WhatIfPivot[];
+  /** Attending's top 3 opening history questions after handover (Feature #14) */
+  topThreeQuestions?: string[];
   seededDdxId?: string;
   seededCausalLink?: CausalLink;
 }
 
 export type WardActionKind = "ask" | "examine" | "order" | "treat" | "escalate" | "medrec" | "advance" | "note" | "commit" | "system";
+export type WardTurnSignal = "pivot" | "rule_out" | "low_yield" | "anchoring";
 
 export interface WardTurn {
   id: string;
@@ -169,6 +224,8 @@ export interface WardTurn {
   reply: string;
   revealed?: string[];
   safety?: string;
+  /** Post-case signal-to-noise annotation (Feature #11) */
+  signal?: WardTurnSignal;
 }
 
 export type BedsideExhibitKind = "ecg" | "cxr" | "ct" | "us" | "abg" | "smear";
@@ -180,6 +237,8 @@ export interface WardOrder {
   readyAtMin: number;
   result?: string;
   abnormal?: boolean;
+  /** Optional hypothesis the student tagged when ordering ("Ruling in/out: PE") (Feature #7) */
+  hypothesis?: string;
   /** For visual bedside orders: unlabelled exhibit unlocks early (T+5m), formal text report unlocks later (T+45-60m) */
   exhibitReadyAtMin?: number;
   formalReadyAtMin?: number;
@@ -203,6 +262,23 @@ export interface MedRecEntry {
   updatedAtMin: number;
 }
 
+export interface PreTestDdx {
+  leading: string;
+  mustNotMiss: string;
+  mimic: string;
+  lockedAtMin: number;
+}
+
+export interface TriageWarmup {
+  questions: string[];
+  submittedAtMin: number;
+}
+
+export interface WardHuddleHint {
+  atMin: number;
+  nudge: string;
+}
+
 export interface WardCommit {
   problemRepresentation: string;
   likely: string[];
@@ -224,6 +300,13 @@ export interface WardEvaluation {
   strengths: string[];
   improvements: string[];
   debrief: string;
+  /** High-yield history/exam questions the student missed (Feature #1) */
+  missedHistory?: { topic: string; answer: string; why: string }[];
+  missedExam?: { system: string; finding: string; why: string }[];
+  /** Per-turn signal-to-noise tags from attending grader (Feature #11) */
+  turnSignals?: { turnIndex: number; signal: WardTurnSignal; reason?: string }[];
+  /** Brief feedback on hypothesis-linked ordering (Feature #7) */
+  orderJustificationNote?: string;
 }
 
 export interface WardEncounter {
@@ -236,6 +319,16 @@ export interface WardEncounter {
   modifier: WardModifier;
   /** modifier chosen by the dice (hidden until debrief) */
   blindModifier?: boolean;
+  /** When true, hide topic/title everywhere until debrief so the diagnosis isn't spoiled (Feature #4) */
+  blindedTopic?: boolean;
+  /** Reasoning Mode: require pre-test 3-tier DDx commit before unlocking lab orders (default true) (Feature #3) */
+  reasoningGateEnabled?: boolean;
+  /** Student's committed pre-test DDx before unlocking labs (Feature #3) */
+  preTestDdx?: PreTestDdx;
+  /** Optional 30s "First 3 Questions" triage warm-up answers (Feature #14) */
+  triageWarmup?: TriageWarmup;
+  /** Logged mid-case Socratic Registrar Huddle nudges (Feature #10) */
+  huddleHints?: WardHuddleHint[];
   status: "active" | "done";
   truth?: WardTruthSheet;
   clockMin: number;

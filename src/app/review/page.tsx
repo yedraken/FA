@@ -29,6 +29,12 @@ import {
   wordCount,
 } from "@/lib/flashcards/medicalPipeline";
 import { useGuidelineStyle } from "@/lib/guidelines";
+import {
+  getReviewBatchRuntime,
+  updateReviewBatchSession,
+  upsertBackgroundJob,
+  useReviewBatchSession,
+} from "@/lib/jobs/jobStore";
 import { addFlashcards, allFlashcards, deleteFlashcard, quickDraftQuestionFlashcards, updateFlashcard } from "@/lib/notes";
 import { loadDeck, recordReview, syncMistakeCards, dueCards } from "@/lib/srs/deck";
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
@@ -124,17 +130,15 @@ export default function ReviewPage() {
 
   const [makerTarget, setMakerTarget] = useState<{ q?: Question; missedChoiceId?: string; blank?: boolean } | null>(null);
   const [editingCard, setEditingCard] = useState<Flashcard | null>(null);
-  const [batchState, setBatchState] = useState<{ done: number; total: number } | null>(null);
-  const [batchMsg, setBatchMsg] = useState<string | null>(null);
-  const [batchErr, setBatchErr] = useState<string | null>(null);
-  const batchAbortRef = useRef<AbortController | null>(null);
+  const { batchState, batchMsg, batchErr } = useReviewBatchSession();
+  const setBatchState = (v: { done: number; total: number } | null) => updateReviewBatchSession({ batchState: v });
+  const setBatchMsg = (v: string | null) => updateReviewBatchSession({ batchMsg: v });
+  const setBatchErr = (v: string | null) => updateReviewBatchSession({ batchErr: v });
   const ratingBusyRef = useRef(false);
 
   useEffect(() => {
     setExamFocus(examFocusForExam(exam));
   }, [exam]);
-
-  useEffect(() => () => batchAbortRef.current?.abort(), []);
 
   const load = useCallback(async () => {
     await syncMistakeCards();
@@ -464,8 +468,19 @@ export default function ReviewPage() {
     setBatchErr(null);
     setBatchMsg(null);
     const ac = new AbortController();
-    batchAbortRef.current = ac;
+    getReviewBatchRuntime().abortCtrl = ac;
     setBatchState({ done: 0, total: targets.length });
+    const jobId = "review:batch-cards";
+    upsertBackgroundJob({
+      id: jobId,
+      kind: "review",
+      title: "AI Flashcard Batch",
+      detail: `0 / ${targets.length} questions…`,
+      status: "running",
+      href: "/review/",
+      done: 0,
+      total: targets.length,
+    });
     let created = 0;
     let enriched = 0;
     let processed = 0;
@@ -502,6 +517,16 @@ export default function ReviewPage() {
           processed += 1;
         }
         setBatchState({ done: i + 1, total: targets.length });
+        upsertBackgroundJob({
+          id: jobId,
+          kind: "review",
+          title: "AI Flashcard Batch",
+          detail: `${i + 1} / ${targets.length} questions (${created + enriched} cards)…`,
+          status: "running",
+          href: "/review/",
+          done: i + 1,
+          total: targets.length,
+        });
       }
       await load();
       const summaryParts = [
@@ -511,24 +536,30 @@ export default function ReviewPage() {
         .filter(Boolean)
         .join(" + ");
       if (ac.signal.aborted) {
-        setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${summaryParts || "0 cards"}.`);
+        const msg = `Stopped after ${processed}/${targets.length} — saved ${summaryParts || "0 cards"}.`;
+        setBatchMsg(msg);
+        upsertBackgroundJob({ id: jobId, kind: "review", title: "AI Flashcard Batch", detail: msg, status: "done", href: "/review/" });
       } else {
-        setBatchMsg(
-          `Saved ${summaryParts || "0"} medical flashcard${created + enriched === 1 ? "" : "s"} (${examFocus} focus) across ${processed} missed question${processed === 1 ? "" : "s"}.`,
-        );
+        const msg = `Saved ${summaryParts || "0"} medical flashcard${created + enriched === 1 ? "" : "s"} (${examFocus} focus) across ${processed} missed question${processed === 1 ? "" : "s"}.`;
+        setBatchMsg(msg);
+        upsertBackgroundJob({ id: jobId, kind: "review", title: "AI Flashcard Batch", detail: msg, status: "done", href: "/review/" });
       }
     } catch (e) {
       await load();
       if (e instanceof DOMException && e.name === "AbortError") {
         if (created + enriched > 0 || processed > 0) {
-          setBatchMsg(`Stopped after ${processed}/${targets.length} — saved ${created} new${enriched ? ` + ${enriched} enriched` : ""}.`);
+          const msg = `Stopped after ${processed}/${targets.length} — saved ${created} new${enriched ? ` + ${enriched} enriched` : ""}.`;
+          setBatchMsg(msg);
+          upsertBackgroundJob({ id: jobId, kind: "review", title: "AI Flashcard Batch", detail: msg, status: "done", href: "/review/" });
         }
       } else {
-        setBatchErr(e instanceof Error ? e.message : "AI flashcard batch failed");
+        const errText = e instanceof Error ? e.message : "AI flashcard batch failed";
+        setBatchErr(errText);
+        upsertBackgroundJob({ id: jobId, kind: "review", title: "AI Flashcard Batch", detail: errText, status: "error", href: "/review/" });
       }
     } finally {
       setBatchState(null);
-      batchAbortRef.current = null;
+      if (getReviewBatchRuntime().abortCtrl === ac) getReviewBatchRuntime().abortCtrl = null;
     }
   };
 
@@ -1178,7 +1209,7 @@ export default function ReviewPage() {
                     Quick-extract ($0 offline)
                   </button>
                   {batchState && (
-                    <button className={btn.danger} onClick={() => batchAbortRef.current?.abort()}>
+                    <button className={btn.danger} onClick={() => getReviewBatchRuntime().abortCtrl?.abort()}>
                       Stop
                     </button>
                   )}

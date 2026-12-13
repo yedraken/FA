@@ -7,6 +7,7 @@ import {
   BAYES_SYSTEM,
   CAUSAL_BRIDGE_SYSTEM,
   MIMIC_COMPARE_SYSTEM,
+  REGISTRAR_HUDDLE_SYSTEM,
   SCT_SYSTEM,
   SYNTHESIS_GRADER_SYSTEM,
   TRUTH_SHEET_SYSTEM,
@@ -15,6 +16,7 @@ import {
   bayesPrompt,
   causalBridgePrompt,
   mimicComparePrompt,
+  registrarHuddlePrompt,
   sctPrompt,
   synthesisPrompt,
   truthSheetPrompt,
@@ -33,17 +35,27 @@ import type {
   BayesianDrill,
   CausalLink,
   ClockBranch,
+  HistoryBucketCategory,
+  HxFrameworkDomain,
   MedRecEntry,
+  PreTestDdx,
   SctItem,
   SyndromeDdxSchema,
   SynthesisRecord,
   TopicClinicalBridge,
+  TriageWarmup,
   WardCommit,
   WardEvaluation,
+  WardExamItem,
+  WardHistoryItem,
+  WardHuddleHint,
+  WardMimicRow,
   WardModifier,
   WardTruthSheet,
   WardTurn,
+  WardTurnSignal,
   WardVitals,
+  WhatIfPivot,
 } from "./types";
 
 const str = (x: unknown) => (typeof x === "string" ? x.trim() : x == null ? "" : String(x).trim());
@@ -223,8 +235,11 @@ function parseClockBranch(raw: unknown): ClockBranch | undefined {
   };
 }
 
+const VALID_HX_CATS = new Set<HistoryBucketCategory>(["risk", "tempo", "positive", "negative", "background"]);
+const VALID_TURN_SIGNALS = new Set<WardTurnSignal>(["pivot", "rule_out", "low_yield", "anchoring"]);
+
 export async function compileWardEncounter(p: {
-  mode: "disclosure" | "trajectory_48h";
+  mode: "disclosure" | "trajectory_48h" | "speed_hx";
   modifier: WardModifier;
   topic: string;
   context?: string;
@@ -232,25 +247,99 @@ export async function compileWardEncounter(p: {
   schema?: SyndromeDdxSchema;
   link?: CausalLink;
   blindSpotFocus?: string;
+  blindedTopic?: boolean;
   signal?: AbortSignal;
 }): Promise<WardTruthSheet> {
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: TRUTH_SHEET_SYSTEM,
     prompt: truthSheetPrompt({ ...p, orderNames: ORDER_NAMES, units: getLabUnits(), guidelineStyle: getGuidelineStyle() }),
-    maxTokens: 6500,
+    maxTokens: 7800,
     thinkingBudget: 0,
     signal: p.signal,
     label: "ward:truth-sheet",
   });
   const v = (r.vitals ?? {}) as Record<string, unknown>;
   const ddx = (r.ddx ?? {}) as Record<string, unknown>;
-  const pairs = <K extends string, L extends string>(x: unknown, a: K, b: L) =>
-    (Array.isArray(x) ? x : [])
-      .map((it) => {
-        const o = (it ?? {}) as Record<string, unknown>;
-        return { [a]: str(o[a]), [b]: str(o[b]) } as Record<K | L, string>;
-      })
-      .filter((o) => o[a] && o[b]);
+
+  const history: WardHistoryItem[] = (Array.isArray(r.history) ? r.history : [])
+    .map((it): WardHistoryItem | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const topic = str(o.topic);
+      const answer = str(o.answer);
+      if (!topic || !answer) return null;
+      const cat = str(o.category) as HistoryBucketCategory;
+      const disc = str(o.discriminates);
+      return {
+        topic,
+        answer,
+        ...(o.highYield === true ? { highYield: true } : {}),
+        ...(disc ? { discriminates: disc } : {}),
+        ...(VALID_HX_CATS.has(cat) ? { category: cat } : {}),
+      };
+    })
+    .filter((x): x is WardHistoryItem => !!x);
+
+  const exam: WardExamItem[] = (Array.isArray(r.exam) ? r.exam : [])
+    .map((it): WardExamItem | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const system = str(o.system);
+      const finding = str(o.finding);
+      if (!system || !finding) return null;
+      const disc = str(o.discriminates);
+      return {
+        system,
+        finding,
+        ...(o.highYield === true ? { highYield: true } : {}),
+        ...(disc ? { discriminates: disc } : {}),
+      };
+    })
+    .filter((x): x is WardExamItem => !!x);
+
+  const hxFramework: HxFrameworkDomain[] = (Array.isArray(r.hxFramework) ? r.hxFramework : [])
+    .map((it): HxFrameworkDomain | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const domain = str(o.domain);
+      const mustAsk = str(o.mustAsk);
+      if (!domain || !mustAsk) return null;
+      return { domain, mustAsk, whyItMatters: str(o.whyItMatters) };
+    })
+    .filter((x): x is HxFrameworkDomain => !!x)
+    .slice(0, 6);
+
+  const mimicMatrix: WardMimicRow[] = (Array.isArray(r.mimicMatrix) ? r.mimicMatrix : [])
+    .map((it): WardMimicRow | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const diagnosis = str(o.diagnosis);
+      if (!diagnosis) return null;
+      return {
+        diagnosis,
+        historyPivot: str(o.historyPivot),
+        bedsideExam: str(o.bedsideExam),
+        firstTest: str(o.firstTest),
+        wardTrap: str(o.wardTrap),
+      };
+    })
+    .filter((x): x is WardMimicRow => !!x)
+    .slice(0, 5);
+
+  const whatIfPivots: WhatIfPivot[] = (Array.isArray(r.whatIfPivots) ? r.whatIfPivots : [])
+    .map((it): WhatIfPivot | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const twist = str(o.twist);
+      const newLeading = str(o.newLeading);
+      if (!twist || !newLeading) return null;
+      return {
+        twist,
+        newLeading,
+        firstAction: str(o.firstAction),
+        why: str(o.why),
+      };
+    })
+    .filter((x): x is WhatIfPivot => !!x)
+    .slice(0, 4);
+
+  const topThreeQuestions = strs(r.topThreeQuestions).slice(0, 3);
+
   const truth: WardTruthSheet = {
     title: str(r.title) || p.topic,
     setting: str(r.setting) || "Medical admissions unit",
@@ -259,12 +348,12 @@ export async function compileWardEncounter(p: {
     age: Math.round(num(r.age, 50)),
     sex: r.sex === "F" ? "F" : "M",
     vitals: { hr: Math.round(num(v.hr, 90)), bp: str(v.bp) || "120/80", rr: Math.round(num(v.rr, 18)), spo2: Math.round(num(v.spo2, 97)), temp: num(v.temp, 37), ...(v.gcs != null ? { gcs: Math.round(num(v.gcs, 15)) } : {}) },
-    history: pairs(r.history, "topic", "answer"),
+    history,
     pmh: strs(r.pmh),
     meds: strs(r.meds),
     allergies: strs(r.allergies),
     social: str(r.social),
-    exam: pairs(r.exam, "system", "finding"),
+    exam,
     results: (Array.isArray(r.results) ? r.results : [])
       .map((x) => {
         const o = (x ?? {}) as Record<string, unknown>;
@@ -298,6 +387,10 @@ export async function compileWardEncounter(p: {
     modifier: p.modifier,
     ...(str(r.modifierDetail) ? { modifierDetail: str(r.modifierDetail) } : {}),
     teachingPoints: strs(r.teachingPoints),
+    ...(hxFramework.length ? { hxFramework } : {}),
+    ...(mimicMatrix.length ? { mimicMatrix } : {}),
+    ...(whatIfPivots.length ? { whatIfPivots } : {}),
+    ...(topThreeQuestions.length ? { topThreeQuestions } : {}),
     ...(p.schema ? { seededDdxId: p.schema.id } : {}),
     ...(p.link ? { seededCausalLink: p.link } : {}),
   };
@@ -329,20 +422,87 @@ export async function resolveWardTurn(
   };
 }
 
+/** Mid-case Socratic Registrar Huddle (Feature #10) — gives one bedside nudge without ever naming the diagnosis. */
+export async function requestRegistrarHuddle(
+  truth: WardTruthSheet,
+  turns: WardTurn[],
+  orders: { label: string; hypothesis?: string }[],
+  clockMin: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
+    system: REGISTRAR_HUDDLE_SYSTEM,
+    prompt: registrarHuddlePrompt(truth, turns, orders, clockMin),
+    maxTokens: 500,
+    thinkingBudget: 0,
+    signal,
+    label: "ward:registrar-huddle",
+  });
+  return str(r.nudge) || "Step back for ten seconds: check your vitals trend and make sure you've actively ruled out the top must-not-miss causes in your history and bedside exam.";
+}
+
 export async function gradeWardEncounter(
   truth: WardTruthSheet,
   turns: WardTurn[],
-  orders: { label: string; orderedAtMin: number; studentRead?: string; repeatNumber?: number }[],
+  orders: { label: string; orderedAtMin: number; studentRead?: string; repeatNumber?: number; hypothesis?: string }[],
   commit: WardCommit,
-  medRec?: MedRecEntry[],
+  medRecOrOpts?:
+    | MedRecEntry[]
+    | {
+        medRec?: MedRecEntry[];
+        preTestDdx?: PreTestDdx;
+        triageWarmup?: TriageWarmup;
+        huddleHints?: WardHuddleHint[];
+        signal?: AbortSignal;
+      },
 ): Promise<WardEvaluation> {
+  const opts = Array.isArray(medRecOrOpts) ? { medRec: medRecOrOpts } : (medRecOrOpts ?? {});
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: WARD_GRADER_SYSTEM,
-    prompt: wardGradePrompt(truth, turns, orders, commit, { medRec, guidelineStyle: getGuidelineStyle() }),
-    maxTokens: 4000,
+    prompt: wardGradePrompt(truth, turns, orders, commit, {
+      medRec: opts.medRec,
+      preTestDdx: opts.preTestDdx,
+      triageWarmup: opts.triageWarmup,
+      huddleHints: opts.huddleHints,
+      guidelineStyle: getGuidelineStyle(),
+    }),
+    maxTokens: 4800,
     thinkingBudget: 0,
+    signal: opts.signal,
     label: "ward:grade",
   });
+
+  const missedHistory = (Array.isArray(r.missedHistory) ? r.missedHistory : [])
+    .map((x) => {
+      const o = (x ?? {}) as Record<string, unknown>;
+      const topic = str(o.topic);
+      const answer = str(o.answer);
+      return topic && answer ? { topic, answer, why: str(o.why) } : null;
+    })
+    .filter((x): x is { topic: string; answer: string; why: string } => !!x)
+    .slice(0, 6);
+
+  const missedExam = (Array.isArray(r.missedExam) ? r.missedExam : [])
+    .map((x) => {
+      const o = (x ?? {}) as Record<string, unknown>;
+      const system = str(o.system);
+      const finding = str(o.finding);
+      return system && finding ? { system, finding, why: str(o.why) } : null;
+    })
+    .filter((x): x is { system: string; finding: string; why: string } => !!x)
+    .slice(0, 5);
+
+  const turnSignals = (Array.isArray(r.turnSignals) ? r.turnSignals : [])
+    .map((x) => {
+      const o = (x ?? {}) as Record<string, unknown>;
+      const turnIndex = Math.round(num(o.turnIndex, -1));
+      const signal = str(o.signal) as WardTurnSignal;
+      if (turnIndex < 0 || !VALID_TURN_SIGNALS.has(signal)) return null;
+      const reason = str(o.reason);
+      return { turnIndex, signal, ...(reason ? { reason } : {}) };
+    })
+    .filter((x): x is { turnIndex: number; signal: WardTurnSignal; reason?: string } => !!x);
+
   return {
     score: Math.max(0, Math.min(100, Math.round(num(r.score)))),
     diagnosisCorrect: !!r.diagnosisCorrect,
@@ -353,6 +513,10 @@ export async function gradeWardEncounter(
     ...(str(r.biasNotes) ? { biasNotes: str(r.biasNotes) } : {}),
     strengths: strs(r.strengths),
     improvements: strs(r.improvements),
+    ...(missedHistory.length ? { missedHistory } : {}),
+    ...(missedExam.length ? { missedExam } : {}),
+    ...(turnSignals.length ? { turnSignals } : {}),
+    ...(str(r.orderJustificationNote) ? { orderJustificationNote: str(r.orderJustificationNote) } : {}),
     debrief: str(r.debrief),
   };
 }

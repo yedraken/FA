@@ -189,10 +189,25 @@ export async function getByIndex<
   return tx(store, "readonly", (os) => promisify(os.index(index).getAll(value) as IDBRequest<StoreMap[S][]>));
 }
 
+/** Deterministic PDF library order: Default PDF first, then custom sortOrder ascending, then newest addedAt first. */
+export function sortPdfDocs<T extends Pick<PdfDoc, "id" | "addedAt" | "sortOrder" | "isDefault">>(docs: T[]): T[] {
+  return [...docs].sort((a, b) => {
+    const defDiff = (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0);
+    if (defDiff !== 0) return defDiff;
+    const aHasOrder = typeof a.sortOrder === "number" && Number.isFinite(a.sortOrder);
+    const bHasOrder = typeof b.sortOrder === "number" && Number.isFinite(b.sortOrder);
+    if (aHasOrder && bHasOrder && a.sortOrder !== b.sortOrder) return (a.sortOrder as number) - (b.sortOrder as number);
+    if (aHasOrder !== bHasOrder) return aHasOrder ? -1 : 1;
+    const addedDiff = b.addedAt - a.addedAt;
+    if (addedDiff !== 0) return addedDiff;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 /** PDF docs without their (large) blob, for listings. */
 export async function listPdfDocs(): Promise<Omit<PdfDoc, "blob">[]> {
   const docs = await getAll("pdfDocs");
-  return docs.map(({ blob: _blob, ...rest }) => rest).sort((a, b) => b.addedAt - a.addedAt);
+  return sortPdfDocs(docs.map(({ blob: _blob, ...rest }) => rest));
 }
 
 export async function deletePdfDoc(docId: string): Promise<void> {

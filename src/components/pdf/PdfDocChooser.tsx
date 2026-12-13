@@ -2,7 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { input } from "@/components/ui/buttons";
-import { inferPdfCategory, loadImportedQbankPdfIds, renamePdfDoc, setPdfCategory } from "@/lib/pdf/pdfLibrary";
+import {
+  inferPdfCategory,
+  loadImportedQbankPdfIds,
+  movePdfDocOrder,
+  renamePdfDoc,
+  setDefaultPdfDoc,
+  setPdfCategory,
+} from "@/lib/pdf/pdfLibrary";
 import type { PdfCategory, PdfDoc } from "@/lib/types";
 
 type DocMeta = Omit<PdfDoc, "blob">;
@@ -10,7 +17,8 @@ type CategoryTab = "all" | PdfCategory;
 
 /**
  * Searchable, categorized PDF chooser that scales cleanly from 2 PDFs to 50+ PDFs
- * and lets users filter directly to Reference Books/Notes vs Imported QBank PDFs.
+ * and lets users filter directly to Reference Books/Notes vs Imported QBank PDFs,
+ * reorder saved PDFs, and choose which PDF loads by default.
  */
 export function PdfDocChooser({
   docs,
@@ -39,6 +47,7 @@ export function PdfDocChooser({
   const [localNameOverrides, setLocalNameOverrides] = useState<Record<string, string>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -101,11 +110,33 @@ export function PdfDocChooser({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docs, tab, query, qbankIds, localCatOverrides, localNameOverrides]);
 
+  const canReorderList = tab === "all" && !query.trim() && docs.length > 1;
+
   const toggleCategory = async (d: DocMeta) => {
     const next: PdfCategory = categoryOf(d) === "qbank" ? "reference" : "qbank";
     setLocalCatOverrides((prev) => ({ ...prev, [d.id]: next }));
     await setPdfCategory(d.id, next);
     onDocsChanged?.();
+  };
+
+  const toggleDefault = async (d: DocMeta) => {
+    setReorderingId(d.id);
+    try {
+      await setDefaultPdfDoc(d.isDefault ? null : d.id);
+      onDocsChanged?.();
+    } finally {
+      setReorderingId(null);
+    }
+  };
+
+  const moveDoc = async (docId: string, dir: "up" | "down") => {
+    setReorderingId(docId);
+    try {
+      await movePdfDocOrder(docId, dir);
+      onDocsChanged?.();
+    } finally {
+      setReorderingId(null);
+    }
   };
 
   const commitRename = async (docId: string) => {
@@ -142,6 +173,11 @@ export function PdfDocChooser({
             >
               {selectedCat === "qbank" ? "QBank" : "Book"}
             </span>
+            {selectedDoc.isDefault && (
+              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300" title="Default PDF loaded at startup">
+                ★ Default
+              </span>
+            )}
             <span className="min-w-0 flex-1 truncate font-medium text-app-text" title={nameOf(selectedDoc)}>
               {nameOf(selectedDoc).replace(/\.pdf$/i, "")}
             </span>
@@ -206,11 +242,16 @@ export function PdfDocChooser({
             </div>
           ) : (
             <ul className="thin-scroll mt-2 max-h-72 space-y-1 overflow-y-auto pr-0.5">
-              {filtered.map((d) => {
+              {filtered.map((d, idx) => {
                 const cat = categoryOf(d);
                 const active = d.id === value;
                 const cleanName = nameOf(d).replace(/\.pdf$/i, "");
                 const isRenaming = renamingId === d.id;
+                const busyRow = reorderingId === d.id;
+                const prevDoc = idx > 0 ? filtered[idx - 1] : null;
+                const nextDoc = idx < filtered.length - 1 ? filtered[idx + 1] : null;
+                const canMoveUp = canReorderList && !d.isDefault && !!prevDoc && !prevDoc.isDefault;
+                const canMoveDown = canReorderList && !d.isDefault && !!nextDoc && !nextDoc.isDefault;
                 return (
                   <li
                     key={d.id}
@@ -268,6 +309,11 @@ export function PdfDocChooser({
                             <span className={`line-clamp-2 break-words leading-snug ${active ? "font-semibold text-app-accent" : "font-medium text-app-text"}`}>
                               {cleanName}
                             </span>
+                            {d.isDefault && (
+                              <span className="mt-0.5 shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                                Default
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 pl-4 text-[10px] text-app-muted">
                             <span>{d.pageCount} pages</span>
@@ -280,30 +326,79 @@ export function PdfDocChooser({
                             {active && <span className="font-semibold text-app-accent">· ✓ open</span>}
                           </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRenamingId(d.id);
-                            setRenameDraft(cleanName);
-                          }}
-                          title="Rename PDF"
-                          aria-label={`Rename ${cleanName}`}
-                          className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
-                        >
-                          Rename
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void toggleCategory(d);
-                          }}
-                          title={cat === "qbank" ? "Move to Books & Notes" : "Tag as Imported QBank PDF"}
-                          className="shrink-0 rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
-                        >
-                          {cat === "qbank" ? "→ Book" : "→ QBank"}
-                        </button>
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            disabled={busyRow}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void toggleDefault(d);
+                            }}
+                            title={d.isDefault ? "Unset default startup PDF" : "Set as default PDF (loads first automatically)"}
+                            aria-label={d.isDefault ? `Unset ${cleanName} as default PDF` : `Set ${cleanName} as default PDF`}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                              d.isDefault
+                                ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                : "border-app-border bg-app-surface text-app-muted opacity-75 hover:border-amber-500/60 hover:text-amber-600 group-hover:opacity-100"
+                            }`}
+                          >
+                            {d.isDefault ? "★" : "☆"}
+                          </button>
+                          {canReorderList && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canMoveUp || busyRow}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void moveDoc(d.id, "up");
+                                }}
+                                title={d.isDefault ? "Default PDF stays first (click ★ to unpin)" : "Move up"}
+                                aria-label={`Move ${cleanName} up`}
+                                className="rounded border border-app-border bg-app-surface px-1 py-0.5 text-[10px] font-medium text-app-muted transition hover:border-app-accent hover:text-app-accent disabled:opacity-30"
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canMoveDown || busyRow}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void moveDoc(d.id, "down");
+                                }}
+                                title={d.isDefault ? "Default PDF stays first (click ★ to unpin)" : "Move down"}
+                                aria-label={`Move ${cleanName} down`}
+                                className="rounded border border-app-border bg-app-surface px-1 py-0.5 text-[10px] font-medium text-app-muted transition hover:border-app-accent hover:text-app-accent disabled:opacity-30"
+                              >
+                                ↓
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRenamingId(d.id);
+                              setRenameDraft(cleanName);
+                            }}
+                            title="Rename PDF"
+                            aria-label={`Rename ${cleanName}`}
+                            className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void toggleCategory(d);
+                            }}
+                            title={cat === "qbank" ? "Move to Books & Notes" : "Tag as Imported QBank PDF"}
+                            className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] font-medium text-app-muted opacity-75 transition hover:border-app-accent hover:text-app-accent group-hover:opacity-100"
+                          >
+                            {cat === "qbank" ? "→ Book" : "→ QBank"}
+                          </button>
+                        </div>
                       </>
                     )}
                   </li>

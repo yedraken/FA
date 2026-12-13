@@ -438,6 +438,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Link href={job.href} prefetch={false} className="min-w-0 flex-1 truncate font-medium text-app-text">
                   {job.title}: <span className="text-app-muted">{job.detail}</span>
                 </Link>
+                {bgJobs.length > 1 && (
+                  <span className="shrink-0 rounded-full bg-app-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-app-accent">
+                    +{bgJobs.length - 1}
+                  </span>
+                )}
                 {job.status !== "running" && (
                   <button type="button" className="px-1 text-app-muted" onClick={() => dismissBackgroundJob(job.id)} aria-label="Dismiss">
                     ×

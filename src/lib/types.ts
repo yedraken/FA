@@ -562,6 +562,10 @@ export interface PdfDoc {
   pageOffset: number;
   /** Reference textbook/notes vs imported QBank/exam PDF (auto-inferred if omitted) */
   category?: PdfCategory;
+  /** User-chosen display order (lower comes first; falls back to addedAt desc when unset) */
+  sortOrder?: number;
+  /** When true, this PDF floats to the top and loads by default across PDF Reader, Create, Import, and Media */
+  isDefault?: boolean;
   /** Extracted chapter / subchapter / topic outline (from PDF bookmarks, inferred headings, or AI cleanup) */
   outline?: PdfOutlineNode[];
   /** Schema/algorithm version of the stored outline so older flat outlines auto-upgrade once */

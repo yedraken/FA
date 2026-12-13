@@ -132,7 +132,6 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
     });
     return () => {
       alive = false;
-      abortRef.current?.abort();
     };
   }, [q.id]);
 
@@ -146,9 +145,9 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
     return () => clearTimeout(t);
   }, [toast]);
 
-  const persist = async (msgs: TutorMessage[], nextMode: TutorMode = mode, nextSimplify: boolean = simplify) => {
+  const persist = async (msgs: TutorMessage[], nextMode: TutorMode = mode, nextSimplify: boolean = simplify, forQid: string = q.id) => {
     const p = personaRef.current;
-    const thread: TutorThread = { questionId: q.id, messages: msgs, updatedAt: Date.now(), mode: nextMode, simplify: nextSimplify, ...(p ? { persona: p } : {}) };
+    const thread: TutorThread = { questionId: forQid, messages: msgs, updatedAt: Date.now(), mode: nextMode, simplify: nextSimplify, ...(p ? { persona: p } : {}) };
     await putOne("tutorThreads", thread);
   };
 
@@ -191,13 +190,13 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
         next.map((m) => ({ role: m.role, content: m.content })),
         ctrl.signal,
       );
-      if (ctrl.signal.aborted || activeQidRef.current !== targetQid) {
+      if (ctrl.signal.aborted) {
         if (activeQidRef.current === targetQid) setMessages(messages);
         return;
       }
       const done = [...next, { id: uid("tm"), role: "assistant" as const, content: reply || "…", createdAt: Date.now(), phase }];
-      setMessages(done);
-      await persist(done, activeMode, activeSimplify);
+      await persist(done, activeMode, activeSimplify, targetQid);
+      if (activeQidRef.current === targetQid) setMessages(done);
     } catch (e) {
       if (activeQidRef.current !== targetQid) return;
       setMessages(messages); // roll back the unanswered user turn

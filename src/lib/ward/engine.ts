@@ -2,24 +2,29 @@
 // two-stage bedside visual exhibits, and home medication reconciliation. Pure functions over WardEncounter so they're testable.
 
 import { getOne } from "../db/qbankDb";
-import { examOf, type Exam, type OrganSystem } from "../types";
+import { examOf, type Exam, type FlashcardDeck, type FlashcardTier, type OrganSystem } from "../types";
 import { uid } from "../util/id";
 import { buildBedsideGraphSpec, defaultBedsideExhibitCaption, detectBedsideExhibitKind } from "./bedsideExhibits";
 import { curatedLinksFor, CURATED_LINKS } from "./ddxCatalog";
 import { ORDER_CATALOG, findResult, orderDef } from "./orderCatalog";
-import { computeMews, computeNews2, parseDiastolicBp, parseSystolicBp, rollModifier } from "./scoring";
+import { computeMews, computeNews2, parseDiastolicBp, parseSystolicBp, rollModifier, sameDiagnosis } from "./scoring";
 import { compileWardEncounter, questionTopic } from "./service";
 import { getBridge, loadCatalog, putEncounter } from "./store";
 import type {
   CausalLink,
   MedRecDecision,
+  PreTestDdx,
+  SyndromeDdxSchema,
   VitalsEntry,
   WardClockNode,
   WardEncounter,
+  WardExamItem,
+  WardHistoryItem,
   WardModifier,
   WardOrder,
   WardTruthSheet,
   WardTurn,
+  WardTurnSignal,
   WardVitals,
 } from "./types";
 
@@ -29,10 +34,14 @@ export interface StartOptions {
   ddxId?: string;
   linkId?: string;
   chainId?: string;
-  mode: "disclosure" | "trajectory_48h";
+  mode: "disclosure" | "trajectory_48h" | "speed_hx";
   modifier: WardModifier | "realistic";
   exam?: Exam;
   blindSpotFocus?: string;
+  /** Hide topic/diagnosis everywhere until debrief (Feature #4) */
+  blindedTopic?: boolean;
+  /** Require Pre-Test 3-tier DDx commit before unlocking lab orders (default true unless speed_hx) (Feature #3) */
+  reasoningGateEnabled?: boolean;
   signal?: AbortSignal;
 }
 
@@ -122,6 +131,7 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
     schema,
     link: domino,
     blindSpotFocus: o.blindSpotFocus,
+    blindedTopic: o.blindedTopic,
     signal: o.signal,
   });
   const now = Date.now();
@@ -134,6 +144,8 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
     exam,
     modifier,
     blindModifier: blind,
+    ...(o.blindedTopic ? { blindedTopic: true } : {}),
+    reasoningGateEnabled: o.reasoningGateEnabled ?? o.mode !== "speed_hx",
     ...(o.blindSpotFocus ? { blindSpotFocus: o.blindSpotFocus } : {}),
     status: "active",
     truth,
@@ -483,10 +495,11 @@ export function examineLocally(truth: WardTruthSheet, system: string): string {
  *   and unlock the formal cardiology/radiology text report at T+45–60m.
  * - Repeat serializable labs (VBG/ABG, BMP/K⁺, CBG, Lactate, Troponin, Obs) dynamically trend based on treatments given.
  */
-export function placeOrder(enc: WardEncounter, label: string): WardEncounter {
+export function placeOrder(enc: WardEncounter, label: string, hypothesis?: string): WardEncounter {
   const truth = enc.truth!;
   const def = orderDef(label) ?? ORDER_CATALOG.find((o) => o.label === label);
   const canonicalLabel = def?.label ?? label;
+  const cleanHyp = hypothesis?.trim() || undefined;
   const turnaround = def?.turnaroundMin ?? 60;
   const r = findResult(truth.results, canonicalLabel, def?.aka ?? []);
   const baseResult = r?.result ?? (def?.category === "Imaging" ? "No acute abnormality reported." : "Within normal limits.");
@@ -521,6 +534,7 @@ export function placeOrder(enc: WardEncounter, label: string): WardEncounter {
     readyAtMin,
     result,
     abnormal,
+    ...(cleanHyp ? { hypothesis: cleanHyp } : {}),
     ...(repeatNumber > 1 ? { repeatNumber } : {}),
     ...(trendNote ? { trendNote } : {}),
     ...(exhibitKind ? { exhibitKind } : {}),
@@ -538,7 +552,8 @@ export function placeOrder(enc: WardEncounter, label: string): WardEncounter {
     reply = `Ordered${repeatNumber > 1 ? ` (repeat #${repeatNumber})` : ""} — expected in about ${fmtDuration(turnaround)}.`;
   }
 
-  const turn: WardTurn = { id: uid("t"), atMin: enc.clockMin, kind: "order", input: repeatNumber > 1 ? `${order.label} (repeat #${repeatNumber})` : order.label, reply };
+  const turnInput = `${repeatNumber > 1 ? `${order.label} (repeat #${repeatNumber})` : order.label}${cleanHyp ? ` · ruling in/out: ${cleanHyp}` : ""}`;
+  const turn: WardTurn = { id: uid("t"), atMin: enc.clockMin, kind: "order", input: turnInput, reply };
   let next: WardEncounter = { ...enc, orders: [...(enc.orders ?? []), order], turns: [...(enc.turns ?? []), turn] };
 
   if (repeatNumber > 1 && /observations|vitals/i.test(canonicalLabel)) {
@@ -720,3 +735,649 @@ export function revealedFacts(enc: WardEncounter): string[] {
   for (const t of enc.turns ?? []) for (const r of t.revealed ?? []) if (!out.includes(r)) out.push(r);
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Feature #12: 2-Minute History-Only Speed Drill quota (5 Hx + 2 Exam, no labs)
+
+export const SPEED_DRILL_MAX_ASK = 5;
+export const SPEED_DRILL_MAX_EXAM = 2;
+
+export interface SpeedDrillQuota {
+  active: boolean;
+  askUsed: number;
+  askMax: number;
+  askLeft: number;
+  examUsed: number;
+  examMax: number;
+  examLeft: number;
+  ordersAllowed: boolean;
+  complete: boolean;
+}
+
+export function speedDrillQuota(enc: WardEncounter): SpeedDrillQuota {
+  const active = enc.mode === "speed_hx";
+  const turns = enc.turns ?? [];
+  const askUsed = turns.filter((t) => t.kind === "ask").length;
+  const examUsed = turns.filter((t) => t.kind === "examine").length;
+  const askLeft = Math.max(0, SPEED_DRILL_MAX_ASK - askUsed);
+  const examLeft = Math.max(0, SPEED_DRILL_MAX_EXAM - examUsed);
+  return {
+    active,
+    askUsed,
+    askMax: SPEED_DRILL_MAX_ASK,
+    askLeft,
+    examUsed,
+    examMax: SPEED_DRILL_MAX_EXAM,
+    examLeft,
+    ordersAllowed: !active,
+    complete: active && askLeft === 0 && examLeft === 0,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #3: Forced Pre-Test DDx Gate (Reasoning Mode)
+
+export interface PreTestGateStatus {
+  gated: boolean;
+  unlocked: boolean;
+  turnsCompleted: number;
+  minTurnsBeforePrompt: number;
+}
+
+export function preTestGateStatus(enc: WardEncounter): PreTestGateStatus {
+  const turnsCompleted = (enc.turns ?? []).filter((t) => t.kind === "ask" || t.kind === "examine").length;
+  const enabled = enc.reasoningGateEnabled !== false && enc.mode !== "speed_hx" && enc.status !== "done";
+  if (!enabled) {
+    return { gated: false, unlocked: true, turnsCompleted, minTurnsBeforePrompt: 2 };
+  }
+  const hasPreTest = !!(enc.preTestDdx && (enc.preTestDdx.leading.trim() || enc.preTestDdx.mustNotMiss.trim()));
+  return {
+    gated: true,
+    unlocked: hasPreTest,
+    turnsCompleted,
+    minTurnsBeforePrompt: 2,
+  };
+}
+
+export function commitPreTestDdx(
+  enc: WardEncounter,
+  ddx: { leading: string; mustNotMiss: string; mimic: string },
+): WardEncounter {
+  const leading = ddx.leading.trim();
+  const mustNotMiss = ddx.mustNotMiss.trim();
+  const mimic = ddx.mimic.trim();
+  if (!leading && !mustNotMiss) return enc;
+  const preTestDdx: PreTestDdx = { leading, mustNotMiss, mimic, lockedAtMin: enc.clockMin ?? 0 };
+  const summary = [
+    leading ? `#1 ${leading}` : "",
+    mustNotMiss ? `⚑ ${mustNotMiss}` : "",
+    mimic ? `Mimic: ${mimic}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const turn: WardTurn = {
+    id: uid("t"),
+    atMin: enc.clockMin ?? 0,
+    kind: "note",
+    input: "Pre-Test DDx committed (Orders unlocked)",
+    reply: `Locked pre-test hypothesis before labs: ${summary}`,
+  };
+  return {
+    ...enc,
+    preTestDdx,
+    turns: [...(enc.turns ?? []), turn],
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #14: 30-Second "First 3 Questions" Triage Warm-Up
+
+export function submitTriageWarmup(enc: WardEncounter, questions: string[]): WardEncounter {
+  const clean = questions
+    .map((q) => q.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  if (!clean.length) return enc;
+  return {
+    ...enc,
+    triageWarmup: { questions: clean, submittedAtMin: enc.clockMin ?? 0 },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #1: Post-Case "Missed Key History & Exam" Audit
+
+const HX_STOP = new Set([
+  "the", "and", "for", "with", "from", "have", "has", "had", "any", "been", "this", "that", "your",
+  "you", "are", "was", "were", "about", "what", "when", "does", "did", "not", "history", "pain", "symptom",
+]);
+
+function keyTokens(s: string): string[] {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !HX_STOP.has(w));
+}
+
+function historyItemAsked(item: WardHistoryItem, askBlob: string): boolean {
+  const topicLower = item.topic.toLowerCase().trim();
+  if (topicLower.length >= 4 && askBlob.includes(topicLower)) return true;
+  const topicToks = keyTokens(item.topic);
+  const ansToks = keyTokens(item.answer).slice(0, 6);
+  if (topicToks.length > 0) {
+    const topicHits = topicToks.filter((t) => askBlob.includes(t)).length;
+    if (topicHits >= Math.min(2, topicToks.length) || topicHits / topicToks.length >= 0.5) return true;
+  }
+  if (ansToks.length >= 2) {
+    const ansHits = ansToks.filter((t) => askBlob.includes(t)).length;
+    if (ansHits >= 2 || ansHits / ansToks.length >= 0.45) return true;
+  }
+  return false;
+}
+
+function examItemDone(item: WardExamItem, examInputs: string[]): boolean {
+  const sysNorm = n(item.system);
+  if (!sysNorm) return false;
+  return examInputs.some((inp) => {
+    const inpNorm = n(inp);
+    if (!inpNorm) return false;
+    if (inpNorm.includes(sysNorm) || sysNorm.includes(inpNorm)) return true;
+    for (const [canonical, aliases] of Object.entries(SYSTEM_ALIASES)) {
+      const group = [n(canonical), ...aliases];
+      const itemInGroup = group.some((g) => sysNorm.includes(g) || g.includes(sysNorm));
+      const inpInGroup = group.some((g) => inpNorm.includes(g) || g.includes(inpNorm));
+      if (itemInGroup && inpInGroup) return true;
+    }
+    return false;
+  });
+}
+
+export interface CoverageAudit {
+  history: { asked: WardHistoryItem[]; missed: WardHistoryItem[] };
+  exam: { done: WardExamItem[]; missed: WardExamItem[] };
+  highYieldAsked: number;
+  highYieldTotal: number;
+  highYieldHitRate: number;
+}
+
+export function auditHistoryAndExamCoverage(truth: WardTruthSheet, turns: WardTurn[]): CoverageAudit {
+  const askTurns = (turns ?? []).filter((t) => t.kind === "ask");
+  const askBlob = askTurns
+    .map((t) => `${t.input} ${t.reply} ${(t.revealed ?? []).join(" ")}`)
+    .join(" ")
+    .toLowerCase();
+  const examInputs = (turns ?? []).filter((t) => t.kind === "examine").map((t) => t.input);
+
+  const hasExplicitHxHy = (truth.history ?? []).some((h) => h.highYield);
+  const hxList = truth.history ?? [];
+  const askedHx: WardHistoryItem[] = [];
+  const missedHx: WardHistoryItem[] = [];
+  hxList.forEach((item, idx) => {
+    const effectiveHy = hasExplicitHxHy ? !!item.highYield : idx < 5;
+    const enriched = effectiveHy && !item.highYield ? { ...item, highYield: true } : item;
+    if (historyItemAsked(enriched, askBlob)) askedHx.push(enriched);
+    else missedHx.push(enriched);
+  });
+
+  const hasExplicitExamHy = (truth.exam ?? []).some((e) => e.highYield);
+  const examList = truth.exam ?? [];
+  const doneEx: WardExamItem[] = [];
+  const missedEx: WardExamItem[] = [];
+  for (const item of examList) {
+    const isUnremarkable = /^(?:unremarkable|normal|clear|no abnormality)/i.test(item.finding.trim());
+    const effectiveHy = hasExplicitExamHy ? !!item.highYield : !isUnremarkable;
+    const enriched = effectiveHy && !item.highYield ? { ...item, highYield: true } : item;
+    if (examItemDone(enriched, examInputs)) doneEx.push(enriched);
+    else missedEx.push(enriched);
+  }
+
+  // Sort high-yield items to the top of both lists
+  const byHy = <T extends { highYield?: boolean }>(a: T, b: T) => (b.highYield ? 1 : 0) - (a.highYield ? 1 : 0);
+  askedHx.sort(byHy);
+  missedHx.sort(byHy);
+  doneEx.sort(byHy);
+  missedEx.sort(byHy);
+
+  const hyHxTotal = hxList.filter((_, i) => (hasExplicitHxHy ? !!hxList[i].highYield : i < 5)).length;
+  const hyExTotal = examList.filter((e) => (hasExplicitExamHy ? !!e.highYield : !/^(?:unremarkable|normal|clear|no abnormality)/i.test(e.finding.trim()))).length;
+  const hyHxAsked = askedHx.filter((h) => h.highYield).length;
+  const hyExDone = doneEx.filter((e) => e.highYield).length;
+  const highYieldTotal = hyHxTotal + hyExTotal;
+  const highYieldAsked = hyHxAsked + hyExDone;
+  const highYieldHitRate = highYieldTotal > 0 ? Math.round((highYieldAsked / highYieldTotal) * 100) : 100;
+
+  return {
+    history: { asked: askedHx, missed: missedHx },
+    exam: { done: doneEx, missed: missedEx },
+    highYieldAsked,
+    highYieldTotal,
+    highYieldHitRate,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #8: Live "Illness Script Builder" Card
+
+export interface IllnessScriptSummary {
+  risksAndBackground: string[];
+  tempoAndOnset: string[];
+  keyPositives: string[];
+  pertinentNegatives: string[];
+  examAndVitals: string[];
+  qualifiers: string[];
+}
+
+const QUALIFIER_PATTERNS: [RegExp, string][] = [
+  [/\b(?:sudden|abrupt|thunderclap|acute|hours? ago|this morning|tonight|today)\b/i, "Acute"],
+  [/\b(?:subacute|days? to weeks?|over (?:several|\d+) days?|past week)\b/i, "Subacute"],
+  [/\b(?:chronic|months?|years?|long[- ]standing)\b/i, "Chronic"],
+  [/\b(?:progressive|worsening|getting worse|crescendo)\b/i, "Progressive"],
+  [/\b(?:recurrent|episodes?|intermittent|comes and goes)\b/i, "Episodic"],
+  [/\b(?:pleuritic|worse on (?:deep )?inspiration|worse breathing in)\b/i, "Pleuritic"],
+  [/\b(?:exertion|exertional|walking|stairs|activity)\b/i, "Exertional"],
+  [/\b(?:tearing|ripping|interscapular|to the back)\b/i, "Tearing / Radiating"],
+  [/\b(?:unilateral|one[- ]sided|left[- ]sided|right[- ]sided|asymmetric)\b/i, "Unilateral"],
+  [/\b(?:bilateral|both legs|both lungs|bibasal|diffuse)\b/i, "Bilateral"],
+  [/\b(?:post[- ]?op|recent surgery|immobili|long[- ]haul|flight|cancer|malignancy)\b/i, "Prothrombotic risk"],
+  [/\b(?:warfarin|apixaban|rivaroxaban|dabigatran|anticoag|enoxaparin|heparin)\b/i, "Anticoagulated"],
+  [/\b(?:immunocompromis|chemo|steroid|hiv|transplant|neutropen)\b/i, "Immunocompromised"],
+  [/\b(?:alcohol|heavy drink|binge|cirrhosis|ivdu|intravenous drug)\b/i, "Substance / Liver risk"],
+  [/\b(?:pregnant|pregnancy|postpartum|missed period)\b/i, "Pregnancy-related"],
+];
+
+function dedupePush(list: string[], item: string): void {
+  const clean = item.trim();
+  if (!clean) return;
+  const low = clean.toLowerCase();
+  if (!list.some((x) => x.toLowerCase() === low)) list.push(clean);
+}
+
+export function buildIllnessScript(enc: WardEncounter): IllnessScriptSummary {
+  const risksAndBackground: string[] = [];
+  const tempoAndOnset: string[] = [];
+  const keyPositives: string[] = [];
+  const pertinentNegatives: string[] = [];
+  const examAndVitals: string[] = [];
+  const qualifiers: string[] = [];
+
+  const v = enc.revealedVitals ?? enc.truth?.vitals;
+  if (v) {
+    const sbp = parseSystolicBp(v.bp);
+    if (v.temp >= 38.0) dedupePush(qualifiers, "Febrile");
+    else if (v.temp <= 35.5) dedupePush(qualifiers, "Hypothermic");
+    if (v.hr >= 105) dedupePush(qualifiers, "Tachycardic");
+    else if (v.hr <= 50) dedupePush(qualifiers, "Bradycardic");
+    if (sbp <= 95) dedupePush(qualifiers, "Hypotensive");
+    else if (sbp >= 180) dedupePush(qualifiers, "Severely hypertensive");
+    if (v.spo2 <= 93) dedupePush(qualifiers, "Hypoxic");
+    if (v.rr >= 22) dedupePush(qualifiers, "Tachypneic");
+    if (v.gcs != null && v.gcs < 15) dedupePush(qualifiers, "Altered mental status");
+    const n2 = computeNews2(v);
+    if (n2.score >= 5 || n2.singleRed) {
+      dedupePush(examAndVitals, `NEWS2 ${n2.score} (${n2.risk}) — HR ${v.hr}, BP ${v.bp}, RR ${v.rr}, SpO₂ ${v.spo2}%, T ${v.temp}°C`);
+    }
+  }
+
+  for (const t of enc.turns ?? []) {
+    if (t.kind === "examine") {
+      if (!/^unremarkable\.?$/i.test(t.reply.trim())) {
+        dedupePush(examAndVitals, `${t.input}: ${t.reply}`);
+      } else {
+        dedupePush(pertinentNegatives, `${t.input} exam unremarkable`);
+      }
+      continue;
+    }
+    for (const fact of t.revealed ?? []) {
+      const f = fact.trim();
+      if (!f) continue;
+      if (/^(?:no |denies |negative |without |absent |normal |none )/i.test(f) || /\b(?:denies|no history of|no fever|no chest pain|no sob)\b/i.test(f)) {
+        dedupePush(pertinentNegatives, f);
+      } else if (/\b(?:onset|started|ago|hours?|days?|weeks?|months?|sudden|gradual|progressive|intermittent|worsen)\b/i.test(f)) {
+        dedupePush(tempoAndOnset, f);
+      } else if (/\b(?:pmh|history of|meds?|takes?|allergy|allergies|smok|alcohol|surgery|travel|family|diabetes|hypertension|ckd|cancer|pregnant)\b/i.test(f)) {
+        dedupePush(risksAndBackground, f);
+      } else if (t.kind === "system" && t.input.startsWith("result:")) {
+        dedupePush(examAndVitals, f);
+      } else {
+        dedupePush(keyPositives, f);
+      }
+    }
+  }
+
+  const allText = [
+    enc.truth?.handoff ?? "",
+    ...risksAndBackground,
+    ...tempoAndOnset,
+    ...keyPositives,
+    ...examAndVitals,
+  ].join(" ");
+
+  for (const [re, label] of QUALIFIER_PATTERNS) {
+    if (re.test(allText)) dedupePush(qualifiers, label);
+  }
+
+  return {
+    risksAndBackground: risksAndBackground.slice(0, 6),
+    tempoAndOnset: tempoAndOnset.slice(0, 5),
+    keyPositives: keyPositives.slice(0, 8),
+    pertinentNegatives: pertinentNegatives.slice(0, 6),
+    examAndVitals: examAndVitals.slice(0, 6),
+    qualifiers: qualifiers.slice(0, 8),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #11: Turn-by-Turn Signal-to-Noise Replay Annotations
+
+export interface TurnSignalInfo {
+  signal: WardTurnSignal;
+  reason?: string;
+}
+
+export function annotateTurnSignals(enc: WardEncounter): Record<string, TurnSignalInfo> {
+  const out: Record<string, TurnSignalInfo> = {};
+  const turns = enc.turns ?? [];
+  const truth = enc.truth;
+
+  // 1. Apply explicit attending grader turnSignals first
+  for (const ts of enc.evaluation?.turnSignals ?? []) {
+    const target = turns[ts.turnIndex];
+    if (target && target.kind !== "system") {
+      out[target.id] = { signal: ts.signal, ...(ts.reason ? { reason: ts.reason } : {}) };
+    }
+  }
+
+  // 2. Deterministic fallback for student turns not explicitly tagged by the grader
+  const hyTopics = (truth?.history ?? []).filter((h) => h.highYield);
+  const hyExams = (truth?.exam ?? []).filter((e) => e.highYield);
+  const seenInputs = new Set<string>();
+
+  for (const t of turns) {
+    if (t.kind === "system" || t.kind === "advance" || t.kind === "note") continue;
+    const normInp = t.input.toLowerCase().trim();
+    const repeated = seenInputs.has(`${t.kind}:${normInp}`);
+    seenInputs.add(`${t.kind}:${normInp}`);
+    if (out[t.id]) continue;
+
+    if (t.safety) {
+      out[t.id] = { signal: "anchoring", reason: t.safety };
+      continue;
+    }
+    if (repeated) {
+      out[t.id] = { signal: "low_yield", reason: "Repeated action" };
+      continue;
+    }
+    if (t.kind === "ask") {
+      const blob = `${t.input} ${t.reply} ${(t.revealed ?? []).join(" ")}`.toLowerCase();
+      const matchedHy = hyTopics.find((h) => historyItemAsked(h, blob));
+      if (matchedHy) {
+        out[t.id] = { signal: "pivot", reason: matchedHy.discriminates || `High-yield clue: ${matchedHy.topic}` };
+      } else if ((t.revealed ?? []).length > 0) {
+        const allNeg = (t.revealed ?? []).every((r) => /^(?:no |denies |negative |normal )/i.test(r.trim()));
+        out[t.id] = { signal: allNeg ? "rule_out" : "pivot", reason: allNeg ? "Useful pertinent negative" : "Uncovered clinical detail" };
+      } else {
+        out[t.id] = { signal: "rule_out", reason: "Screened history domain" };
+      }
+    } else if (t.kind === "examine") {
+      const matchedHy = hyExams.find((e) => examItemDone(e, [t.input]));
+      if (matchedHy) {
+        out[t.id] = { signal: "pivot", reason: matchedHy.discriminates || `Key bedside finding (${matchedHy.system})` };
+      } else if (/^unremarkable\.?$/i.test(t.reply.trim())) {
+        out[t.id] = { signal: "rule_out", reason: "Normal exam rule-out" };
+      } else {
+        out[t.id] = { signal: "pivot", reason: "Positive exam sign" };
+      }
+    } else if (t.kind === "order") {
+      const ord = (enc.orders ?? []).find((o) => t.input.toLowerCase().startsWith(o.label.toLowerCase()));
+      const isKey = truth?.keyActions.some((k) => sameDiagnosis(k, ord?.label ?? t.input));
+      if (ord?.abnormal || isKey) {
+        out[t.id] = { signal: "pivot", reason: ord?.abnormal ? "Abnormal diagnostic test" : "Core key work-up" };
+      } else {
+        out[t.id] = { signal: "low_yield", reason: "Normal / non-discriminating order" };
+      }
+    }
+  }
+
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #5: High-Yield Gap-Targeted Flashcard Generator
+
+export interface GapFlashcardDraft {
+  tier: FlashcardTier;
+  deck: FlashcardDeck;
+  front: string;
+  back: string;
+  context: string;
+  gapKind: "missed_hx" | "missed_exam" | "missed_mnm" | "mimic_contrast" | "safety_trap" | "causal_chain" | "pearl";
+}
+
+export function buildGapFlashcards(enc: WardEncounter, deck: FlashcardDeck = "clinical_pearls"): GapFlashcardDraft[] {
+  const truth = enc.truth;
+  if (!truth) return [];
+  const ev = enc.evaluation;
+  const audit = auditHistoryAndExamCoverage(truth, enc.turns ?? []);
+  const complaint = truth.chiefComplaint || truth.title;
+  const out: GapFlashcardDraft[] = [];
+  const seenFronts = new Set<string>();
+
+  const pushUnique = (card: GapFlashcardDraft) => {
+    const key = card.front.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (!key || seenFronts.has(key)) return;
+    seenFronts.add(key);
+    out.push(card);
+  };
+
+  // 1. Missed high-yield history questions (prioritize AI-identified, then deterministic audit)
+  const missedHxSource =
+    ev?.missedHistory && ev.missedHistory.length > 0
+      ? ev.missedHistory
+      : audit.history.missed
+          .filter((h) => h.highYield)
+          .slice(0, 3)
+          .map((h) => ({ topic: h.topic, answer: h.answer, why: h.discriminates || `Helps differentiate ${truth.diagnosis} from mimics.` }));
+
+  for (const mh of missedHxSource.slice(0, 2)) {
+    pushUnique({
+      tier: "discriminator",
+      deck,
+      front: `In ${complaint}, why must you ask about "${mh.topic}"?`,
+      back: `${mh.why || `Key pivot for ${truth.diagnosis}.`}\n\nCase example: "${mh.answer}"`,
+      context: `Missed Hx pivot · ${truth.diagnosis}`,
+      gapKind: "missed_hx",
+    });
+  }
+
+  // 2. Missed high-yield exam finding
+  const missedExSource =
+    ev?.missedExam && ev.missedExam.length > 0
+      ? ev.missedExam
+      : audit.exam.missed
+          .filter((e) => e.highYield)
+          .slice(0, 2)
+          .map((e) => ({ system: e.system, finding: e.finding, why: e.discriminates || `Key bedside sign in ${truth.diagnosis}.` }));
+
+  if (missedExSource[0]) {
+    const me = missedExSource[0];
+    pushUnique({
+      tier: "discriminator",
+      deck,
+      front: `Bedside exam check in ${complaint} (${me.system}): what key sign separates ${truth.diagnosis}?`,
+      back: `${me.finding}${me.why ? ` — ${me.why}` : ""}`,
+      context: `Missed exam sign · ${truth.diagnosis}`,
+      gapKind: "missed_exam",
+    });
+  }
+
+  // 3. Missed must-not-miss diagnoses
+  for (const mnm of (ev?.missedMustNotMiss ?? []).slice(0, 2)) {
+    const row = truth.mimicMatrix?.find((r) => sameDiagnosis(r.diagnosis, mnm));
+    pushUnique({
+      tier: "discriminator",
+      deck,
+      front: `Must-not-miss in ${complaint}: how do you spot ${mnm} at the bedside?`,
+      back: row
+        ? `Hx: ${row.historyPivot} · Exam: ${row.bedsideExam} · First test: ${row.firstTest}${row.wardTrap ? ` · Trap: ${row.wardTrap}` : ""}`
+        : `Always screen for ${mnm} in ${complaint} before closing on ${truth.diagnosis}.`,
+      context: `Missed ⚑ killer · ${complaint}`,
+      gapKind: "missed_mnm",
+    });
+  }
+
+  // 4. Mimic Showdown contrast card (True Dx vs closest mimic)
+  if (truth.mimicMatrix && truth.mimicMatrix.length >= 2) {
+    const trueRow = truth.mimicMatrix.find((r) => sameDiagnosis(r.diagnosis, truth.diagnosis)) ?? truth.mimicMatrix[0];
+    const mimicRow = truth.mimicMatrix.find((r) => r !== trueRow) ?? truth.mimicMatrix[1];
+    pushUnique({
+      tier: "discriminator",
+      deck,
+      front: `${complaint}: how do you split ${trueRow.diagnosis} vs ${mimicRow.diagnosis}?`,
+      back: `${trueRow.diagnosis}: ${trueRow.historyPivot || trueRow.bedsideExam} (Test: ${trueRow.firstTest}).\n${mimicRow.diagnosis}: ${mimicRow.historyPivot || mimicRow.bedsideExam} (Test: ${mimicRow.firstTest}).`,
+      context: `Mimic showdown · ${complaint}`,
+      gapKind: "mimic_contrast",
+    });
+  }
+
+  // 5. Framing trap or safety pitfall card
+  if (ev?.safetyIssues?.length) {
+    pushUnique({
+      tier: "detail",
+      deck,
+      front: `Ward safety trap in ${truth.diagnosis}: what must you avoid?`,
+      back: ev.safetyIssues[0],
+      context: `Safety pitfall · ${truth.diagnosis}`,
+      gapKind: "safety_trap",
+    });
+  } else if (truth.modifier === "framing_trap" && truth.modifierDetail) {
+    pushUnique({
+      tier: "discriminator",
+      deck,
+      front: `Cognitive bias trap in ${complaint}: what discordant clue breaks the false anchor for ${truth.diagnosis}?`,
+      back: truth.modifierDetail,
+      context: `Framing trap · ${truth.diagnosis}`,
+      gapKind: "safety_trap",
+    });
+  }
+
+  // 6. Causal domino card
+  if (truth.seededCausalLink) {
+    const link = truth.seededCausalLink;
+    pushUnique({
+      tier: "causal_chain",
+      deck,
+      front: `Why can ${link.fromTopic} lead to ${link.toCondition}, and when do you suspect it at the bedside?`,
+      back: `${link.mechanismHop}. Trigger: ${link.wardActionTrigger}`,
+      context: `Causal domino · ${truth.diagnosis}`,
+      gapKind: "causal_chain",
+    });
+  }
+
+  // 7. Fallback to concise teaching pearls if student had < 2 gap cards
+  if (out.length < 2) {
+    for (const t of (truth.teachingPoints ?? []).slice(0, 3)) {
+      pushUnique({
+        tier: "key_fact",
+        deck,
+        front: `Ward pearl (${truth.diagnosis}): ${t.split(/[—:–]/)[0].trim()}?`,
+        back: t,
+        context: `Ward case · ${truth.diagnosis}`,
+        gapKind: "pearl",
+      });
+    }
+  }
+
+  return out.slice(0, 6);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #13: Longitudinal "Chief-Complaint Mastery Tracker"
+
+export interface ComplaintMasteryRow {
+  schemaId: string;
+  presentingProblem: string;
+  system: OrganSystem;
+  totalCore: number;
+  seenCount: number;
+  nailedCount: number;
+  mustNotMissTotal: number;
+  mustNotMissNailed: number;
+  pct: number;
+  nailedDiagnoses: string[];
+  unseenMustNotMiss: string[];
+  /** Next recommended etiology to drill (blinded!) — prioritizes unseen must-not-miss first */
+  nextUnseenEtiology: string | null;
+}
+
+export function computeComplaintMastery(
+  encs: WardEncounter[],
+  catalog: SyndromeDdxSchema[],
+): ComplaintMasteryRow[] {
+  const finished = (encs ?? []).filter(
+    (e) =>
+      e.status === "done" &&
+      e.evaluation &&
+      e.truth &&
+      (e.mode === "disclosure" || e.mode === "trajectory_48h" || e.mode === "speed_hx"),
+  );
+
+  const rows: ComplaintMasteryRow[] = [];
+
+  for (const schema of catalog) {
+    const mnm = schema.buckets.mustNotMiss ?? [];
+    const common = schema.buckets.common ?? [];
+    // Deduplicate core etiologies (must-not-miss + top common)
+    const coreEntries: { diagnosis: string; mustNotMiss: boolean }[] = [];
+    const pushCore = (diagnosis: string, mustNotMiss: boolean) => {
+      if (!diagnosis.trim()) return;
+      if (coreEntries.some((c) => sameDiagnosis(c.diagnosis, diagnosis))) return;
+      coreEntries.push({ diagnosis, mustNotMiss });
+    };
+    mnm.slice(0, 6).forEach((e) => pushCore(e.diagnosis, true));
+    common.slice(0, 6).forEach((e) => pushCore(e.diagnosis, false));
+    if (!coreEntries.length) continue;
+
+    const seenSet = new Set<string>();
+    const nailedSet = new Set<string>();
+
+    for (const enc of finished) {
+      const diag = enc.truth!.diagnosis;
+      const complaintMatches =
+        enc.truth!.seededDdxId === schema.id ||
+        sameDiagnosis(enc.truth!.chiefComplaint || "", schema.presentingProblem) ||
+        schema.aliases.some((a) => sameDiagnosis(enc.truth!.chiefComplaint || "", a));
+
+      for (const entry of coreEntries) {
+        if (sameDiagnosis(diag, entry.diagnosis) || (complaintMatches && sameDiagnosis(enc.topic, entry.diagnosis))) {
+          seenSet.add(entry.diagnosis);
+          if (enc.evaluation!.diagnosisCorrect) nailedSet.add(entry.diagnosis);
+        }
+      }
+    }
+
+    const mustNotMissTotal = coreEntries.filter((c) => c.mustNotMiss).length;
+    const mustNotMissNailed = coreEntries.filter((c) => c.mustNotMiss && nailedSet.has(c.diagnosis)).length;
+    const unseenMustNotMiss = coreEntries.filter((c) => c.mustNotMiss && !nailedSet.has(c.diagnosis)).map((c) => c.diagnosis);
+    const unseenCommon = coreEntries.filter((c) => !c.mustNotMiss && !nailedSet.has(c.diagnosis)).map((c) => c.diagnosis);
+    const nextUnseenEtiology = unseenMustNotMiss[0] ?? unseenCommon[0] ?? null;
+
+    rows.push({
+      schemaId: schema.id,
+      presentingProblem: schema.presentingProblem,
+      system: schema.system,
+      totalCore: coreEntries.length,
+      seenCount: seenSet.size,
+      nailedCount: nailedSet.size,
+      mustNotMissTotal,
+      mustNotMissNailed,
+      pct: Math.round((nailedSet.size / coreEntries.length) * 100),
+      nailedDiagnoses: [...nailedSet],
+      unseenMustNotMiss,
+      nextUnseenEtiology,
+    });
+  }
+
+  return rows.sort((a, b) => b.seenCount - a.seenCount || b.nailedCount - a.nailedCount || a.presentingProblem.localeCompare(b.presentingProblem));
+}
+

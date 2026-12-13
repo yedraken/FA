@@ -11,10 +11,12 @@ import { Modal } from "@/components/ui/Modal";
 import { hasKey } from "@/lib/ai/client";
 import { getAll } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
+import { updateWardSession, useWardSession } from "@/lib/jobs/jobStore";
 import { setLabUnits, useLabUnits } from "@/lib/units";
 import { buildAttempts, summarize } from "@/lib/stats";
+import { abortWardStart, startEncounterInBackground, WARD_ENCOUNTER_UPDATED_EVENT } from "@/lib/ward/backgroundRunner";
 import { CURATED_LINKS, markdownToSchema, normTerm, parseCustomDdxList, schemaToMarkdown } from "@/lib/ward/ddxCatalog";
-import { startEncounter, type StartOptions } from "@/lib/ward/engine";
+import { computeComplaintMastery, type StartOptions } from "@/lib/ward/engine";
 import { summarizeWardStats } from "@/lib/ward/scoring";
 import { structureDdxWithAi } from "@/lib/ward/service";
 import { WARD_CHANGED_EVENT, allBridges, allEncounters, deleteEncounter, getEncounter, hideSchema, loadCatalog, loadSeedCatalog, resetSchema, saveSchema, saveSchemas } from "@/lib/ward/store";
@@ -26,24 +28,35 @@ import { DdxSchemaView } from "./DdxSchemaView";
 import { BayesDrill, SctDrill } from "./Drills";
 import { EncounterWorkspace } from "./EncounterWorkspace";
 
-type HubTab = "encounters" | "explorer" | "drills";
+type HubTab = "encounters" | "mastery" | "explorer" | "drills";
+
+const BLINDED_SHIFTS = [
+  { label: "Acute Chest Pain", query: "chest pain" },
+  { label: "Acute Dyspnoea", query: "dyspnoea" },
+  { label: "Abdominal Pain", query: "abdominal pain" },
+  { label: "Altered Mental Status", query: "confusion" },
+  { label: "Headache", query: "headache" },
+  { label: "Syncope", query: "syncope" },
+  { label: "Fever & Rash", query: "fever" },
+  { label: "GI Bleed", query: "gastrointestinal bleeding" },
+];
 
 export function WardHub() {
   const router = useRouter();
   const search = useSearchParams();
   const exam = useExam();
   const units = useLabUnits();
+  const wardSession = useWardSession();
   const [tab, setTab] = useState<HubTab>("encounters");
   const [encs, setEncs] = useState<WardEncounter[]>([]);
   const [active, setActive] = useState<WardEncounter | null>(null);
-  const [starting, setStarting] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<SyndromeDdxSchema[]>([]);
 
   const reload = useCallback(async () => {
     setEncs(await allEncounters());
     setCatalog(await loadCatalog());
   }, []);
+
   useEffect(() => {
     void reload();
     window.addEventListener(WARD_CHANGED_EVENT, reload);
@@ -51,39 +64,73 @@ export function WardHub() {
   }, [reload]);
 
   const begin = useCallback(
-    async (o: StartOptions) => {
+    async (o: StartOptions & { displayLabel?: string }) => {
       if (!hasKey()) {
         openSettings();
         return;
       }
-      setErr(null);
-      setStarting(o.topic || "the case");
-      try {
-        const e = await startEncounter(o);
+      const e = await startEncounterInBackground(o);
+      if (e) {
         setActive(e);
         router.replace(`/ward/?id=${encodeURIComponent(e.id)}`);
-      } catch (e) {
-        setErr((e as Error).message);
-      } finally {
-        setStarting(null);
       }
     },
     [router],
   );
 
-  // deep links: ?id=<encounter> or ?start=1&topic=…&q=…&ddx=…&link=…&chain=…&mode=…&modifier=…
+  // Deep links: ?id=<encounter> or ?start=1&topic=…&q=…&ddx=…&link=…&chain=…&mode=…&modifier=…
+  // Also seamlessly auto-resumes wardSession.activeEncounterId if returning from another tab!
   const id = search.get("id");
   const start = search.get("start");
   const startKey = start ? search.toString() : null;
   const startedRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (id) void getEncounter(id).then((e) => setActive(e ?? null));
-    else setActive(null);
-  }, [id]);
+    let alive = true;
+    const targetId = id ?? (!start ? wardSession.activeEncounterId : null);
+    if (targetId) {
+      void getEncounter(targetId).then((e) => {
+        if (!alive) return;
+        if (e?.truth) {
+          setActive(e);
+          if (wardSession.activeEncounterId !== e.id) updateWardSession({ activeEncounterId: e.id });
+          if (!id) router.replace(`/ward/?id=${encodeURIComponent(e.id)}`);
+        } else {
+          setActive(null);
+          if (wardSession.activeEncounterId === targetId) updateWardSession({ activeEncounterId: null });
+        }
+      });
+    } else {
+      setActive(null);
+    }
+    return () => {
+      alive = false;
+    };
+  }, [id, start, wardSession.activeEncounterId, router]);
+
+  // Reload active encounter live whenever a background turn, huddle, compile, or grade finishes
+  useEffect(() => {
+    const onUpdated = (ev: Event) => {
+      const encId = (ev as CustomEvent<{ encounterId?: string }>).detail?.encounterId;
+      void reload();
+      if (encId && (!active || active.id === encId || wardSession.activeEncounterId === encId)) {
+        void getEncounter(encId).then((fresh) => {
+          if (fresh?.truth) {
+            setActive(fresh);
+            if (!id) router.replace(`/ward/?id=${encodeURIComponent(fresh.id)}`);
+          }
+        });
+      }
+    };
+    window.addEventListener(WARD_ENCOUNTER_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(WARD_ENCOUNTER_UPDATED_EVENT, onUpdated);
+  }, [active, id, reload, router, wardSession.activeEncounterId]);
+
   useEffect(() => {
     if (!startKey || startedRef.current === startKey) return;
     startedRef.current = startKey;
-    const mode = search.get("mode") === "trajectory_48h" ? "trajectory_48h" : "disclosure";
+    const rawMode = search.get("mode");
+    const mode = rawMode === "trajectory_48h" ? "trajectory_48h" : rawMode === "speed_hx" ? "speed_hx" : "disclosure";
     void begin({
       topic: search.get("topic") ?? undefined,
       questionId: search.get("q") ?? undefined,
@@ -93,18 +140,31 @@ export function WardHub() {
       mode,
       modifier: (search.get("modifier") as WardModifier | "realistic" | null) ?? "realistic",
       blindSpotFocus: search.get("blindspot") ?? undefined,
+      blindedTopic: search.get("blinded") === "1",
       exam,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startKey]);
 
   const stats = useMemo(() => summarizeWardStats(encs), [encs]);
+  const masteryRows = useMemo(() => computeComplaintMastery(encs, catalog), [encs, catalog]);
 
-  if (starting)
+  if (wardSession.starting)
     return (
-      <div className={`${card} mx-auto max-w-xl p-8 text-center`} role="status">
-        <div className="font-semibold">Setting up the ward…</div>
-        <p className="mt-1 text-sm text-app-muted">Compiling the patient, their notes, results and how the shift will unfold ({starting}). This takes a few seconds.</p>
+      <div className={`${card} mx-auto max-w-xl space-y-3 p-8 text-center`} role="status">
+        <div className="font-semibold">
+          {wardSession.starting.blinded ? "Setting up blinded ward admission…" : "Setting up the ward…"}
+        </div>
+        <p className="text-sm text-app-muted">
+          {wardSession.starting.blinded
+            ? `Compiling an undifferentiated patient (${wardSession.starting.label}) — diagnosis & twist stay hidden until debrief. You can switch tabs safely; this keeps running in the background.`
+            : `Compiling the patient, their notes, results and how the shift will unfold (${wardSession.starting.label}). You can switch tabs safely; this keeps running in the background.`}
+        </p>
+        <div className="pt-1">
+          <button type="button" className={btn.ghost} onClick={() => abortWardStart()}>
+            Stop compiling
+          </button>
+        </div>
       </div>
     );
   if (active?.truth)
@@ -113,6 +173,7 @@ export function WardHub() {
         encounter={active}
         onChange={(e) => setActive(e)}
         onExit={() => {
+          updateWardSession({ activeEncounterId: null });
           setActive(null);
           router.replace("/ward/");
         }}
@@ -125,7 +186,7 @@ export function WardHub() {
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-bold">Ward</h1>
           <p className="text-sm text-app-muted">
-            Clinical reasoning beyond the five options: realistic encounters that unfold over the clock, causal “dominoes” from Step 1 mechanisms to ward complications, and
+            Clinical reasoning beyond the five options: blinded chief-complaint admissions, Pre-Test DDx gating, 2-minute History-Only speed drills, and
             your own DDx atlas ({catalog.length} presenting complaints) behind every case.
           </p>
         </div>
@@ -151,7 +212,7 @@ export function WardHub() {
           </div>
         </div>
       </header>
-      {err && <p className="rounded-lg bg-app-bad-soft px-3 py-2 text-sm text-app-bad">{err}</p>}
+      {wardSession.startError && <p className="rounded-lg bg-app-bad-soft px-3 py-2 text-sm text-app-bad">{wardSession.startError}</p>}
 
       <div className="grid gap-2 sm:grid-cols-5">
         {(
@@ -176,14 +237,15 @@ export function WardHub() {
       <BlindSpotPanel
         encounters={encs}
         onDrill={({ topic, modifier, blindSpotFocus }) =>
-          void begin({ topic, modifier, mode: "disclosure", blindSpotFocus, exam })
+          void begin({ topic, modifier, mode: "disclosure", blindSpotFocus, blindedTopic: true, displayLabel: "Blind-spot drill", exam })
         }
       />
 
-      <div className="flex gap-1" role="tablist">
+      <div className="flex flex-wrap gap-1" role="tablist">
         {(
           [
             ["encounters", "Encounters"],
+            ["mastery", `Mastery tracker (${masteryRows.filter((r) => r.nailedCount > 0).length})`],
             ["explorer", "DDx & causal explorer"],
             ["drills", "Quick drills"],
           ] as [HubTab, string][]
@@ -194,7 +256,19 @@ export function WardHub() {
         ))}
       </div>
 
-      {tab === "encounters" && <EncountersTab encs={encs} catalog={catalog} onStart={begin} onOpen={(e) => router.push(`/ward/?id=${encodeURIComponent(e.id)}`)} />}
+      {tab === "encounters" && (
+        <EncountersTab
+          encs={encs}
+          catalog={catalog}
+          masteryRows={masteryRows}
+          onStart={begin}
+          onOpen={(e) => {
+            updateWardSession({ activeEncounterId: e.id });
+            router.push(`/ward/?id=${encodeURIComponent(e.id)}`);
+          }}
+        />
+      )}
+      {tab === "mastery" && <MasteryTab rows={masteryRows} onStart={begin} />}
       {tab === "explorer" && <ExplorerTab catalog={catalog} onStart={begin} />}
       {tab === "drills" && <DrillsTab />}
     </div>
@@ -203,14 +277,27 @@ export function WardHub() {
 
 // ---------------------------------------------------------------------------------------------
 
-function EncountersTab({ encs, catalog, onStart, onOpen }: { encs: WardEncounter[]; catalog: SyndromeDdxSchema[]; onStart: (o: StartOptions) => void; onOpen: (e: WardEncounter) => void }) {
+function EncountersTab({
+  encs,
+  catalog,
+  masteryRows,
+  onStart,
+  onOpen,
+}: {
+  encs: WardEncounter[];
+  catalog: SyndromeDdxSchema[];
+  masteryRows: ReturnType<typeof computeComplaintMastery>;
+  onStart: (o: StartOptions & { displayLabel?: string }) => void;
+  onOpen: (e: WardEncounter) => void;
+}) {
   const exam = useExam();
   const [topic, setTopic] = useState("");
   const [ddx, setDdx] = useState("");
-  const [mode, setMode] = useState<"disclosure" | "trajectory_48h">("disclosure");
+  const [mode, setMode] = useState<"disclosure" | "trajectory_48h" | "speed_hx">("disclosure");
   const [modifier, setModifier] = useState<WardModifier | "realistic">("realistic");
+  const [blindedManual, setBlindedManual] = useState(false);
   const [roulette, setRoulette] = useState<string | null>(null);
-  const cases = encs.filter((e) => e.mode === "disclosure" || e.mode === "trajectory_48h");
+  const cases = encs.filter((e) => e.mode === "disclosure" || e.mode === "trajectory_48h" || e.mode === "speed_hx");
 
   const spin = async () => {
     const [sessions, questions] = await Promise.all([getAll("sessions"), getAll("questions")]);
@@ -223,91 +310,303 @@ function EncountersTab({ encs, catalog, onStart, onOpen }: { encs: WardEncounter
     }
     const pick = weak[Math.floor(Math.random() * weak.length)];
     const missed = attempts.filter((a) => a.q.sourceFact.title === pick.key && !a.correct).sort((a, b) => b.at - a.at)[0];
-    setRoulette(`${pick.key} (${pick.pct}% correct)`);
-    onStart({ topic: pick.key, questionId: missed?.questionId, mode, modifier: "realistic", exam });
+    setRoulette("Blinded case launched from one of your weakest topics (diagnosis hidden until debrief).");
+    onStart({
+      topic: pick.key,
+      questionId: missed?.questionId,
+      mode,
+      modifier: "realistic",
+      blindedTopic: true,
+      displayLabel: "Weakest-topic roulette",
+      exam,
+    });
+  };
+
+  const launchBlindedComplaint = (label: string, query: string) => {
+    const qNorm = normTerm(query);
+    const matchedRow = masteryRows.find((r) => normTerm(r.presentingProblem).includes(qNorm));
+    const matchedSchema =
+      catalog.find((s) => s.id === matchedRow?.schemaId) ??
+      catalog.find((s) => normTerm(s.presentingProblem).includes(qNorm) || s.aliases.some((a) => normTerm(a).includes(qNorm)));
+    const targetEtiology =
+      matchedRow?.nextUnseenEtiology ??
+      matchedSchema?.buckets.mustNotMiss[Math.floor(Math.random() * Math.max(1, matchedSchema.buckets.mustNotMiss.length))]?.diagnosis ??
+      undefined;
+    onStart({
+      topic: targetEtiology,
+      ddxId: matchedSchema?.id,
+      mode,
+      modifier: "realistic",
+      blindedTopic: true,
+      displayLabel: label,
+      exam,
+    });
   };
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
-      <section className={`${card} space-y-3 p-4`}>
-        <h2 className="font-semibold">Start a case</h2>
-        <label className="block text-sm">
-          <span className="mb-1 block font-medium">Topic or diagnosis (optional)</span>
-          <input className={input} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. DKA, sickle cell crisis, post-op fever" />
-        </label>
-        <label className="block text-sm">
-          <span className="mb-1 block font-medium">…or a presenting complaint from your DDx atlas</span>
-          <select className={input} value={ddx} onChange={(e) => setDdx(e.target.value)}>
-            <option value="">— any —</option>
-            {catalog.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.section ? `${s.section} · ` : ""}
-                {s.presentingProblem}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="grid gap-2 sm:grid-cols-2">
+    <div className="space-y-4">
+      {/* Feature #4: Blinded Chief-Complaint Shift quick-launch strip */}
+      <section className={`${card} space-y-2 p-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-semibold">Blinded Chief-Complaint Shift (no diagnosis spoilers)</h2>
+            <p className="text-xs text-app-muted">
+              Picks an unseen core or ⚑ must-not-miss etiology behind the complaint and hides the diagnosis until debrief. Uses your selected format below ({mode === "speed_hx" ? "2-min Speed Hx" : mode === "trajectory_48h" ? "⏱ 48h shift" : "Single encounter"}).
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {BLINDED_SHIFTS.map((s) => (
+            <button
+              key={s.label}
+              type="button"
+              onClick={() => launchBlindedComplaint(s.label, s.query)}
+              className="rounded-full border border-app-border bg-app-bg px-3 py-1 text-xs font-medium text-app-text transition hover:border-app-accent hover:bg-app-accent-soft hover:text-app-accent"
+            >
+              + {s.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
+        <section className={`${card} space-y-3 p-4`}>
+          <h2 className="font-semibold">Start a custom case</h2>
           <label className="block text-sm">
-            <span className="mb-1 block font-medium">Format</span>
-            <select className={input} value={mode} onChange={(e) => setMode(e.target.value as "disclosure" | "trajectory_48h")}>
-              <option value="disclosure">Single encounter (progressive disclosure)</option>
-              <option value="trajectory_48h">⏱ 48-hour call shift</option>
-            </select>
+            <span className="mb-1 block font-medium">Topic or diagnosis (optional)</span>
+            <input className={input} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. DKA, sickle cell crisis, post-op fever" />
           </label>
           <label className="block text-sm">
-            <span className="mb-1 block font-medium">Twist</span>
-            <select className={input} value={modifier} onChange={(e) => setModifier(e.target.value as WardModifier | "realistic")}>
-              <option value="realistic">Realistic (random, revealed at debrief)</option>
-              {(Object.keys(MODIFIER_LABEL) as WardModifier[]).map((m) => (
-                <option key={m} value={m}>
-                  {MODIFIER_LABEL[m]}
+            <span className="mb-1 block font-medium">…or a presenting complaint from your DDx atlas</span>
+            <select className={input} value={ddx} onChange={(e) => setDdx(e.target.value)}>
+              <option value="">— any —</option>
+              {catalog.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.section ? `${s.section} · ` : ""}
+                  {s.presentingProblem}
                 </option>
               ))}
             </select>
           </label>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button className={btn.primary} disabled={!topic.trim() && !ddx} onClick={() => onStart({ topic: topic.trim() || undefined, ddxId: ddx || undefined, mode, modifier, exam })}>
-            Start case
-          </button>
-          <button className={btn.secondary} onClick={() => void spin()} title="Picks one of your weakest topics">
-            Weakest-topic ward roulette
-          </button>
-        </div>
-        {roulette && <p className="text-sm text-app-muted">{roulette}</p>}
-        <p className="text-xs text-app-muted">
-          Tip: after answering any question, use <strong>Take to the ward</strong> under the explanation to turn it into a case.
-        </p>
-      </section>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Format</span>
+              <select className={input} value={mode} onChange={(e) => setMode(e.target.value as "disclosure" | "trajectory_48h" | "speed_hx")}>
+                <option value="disclosure">Single encounter (progressive disclosure)</option>
+                <option value="speed_hx">2-min History-Only Speed Drill (5 Hx + 2 Exam)</option>
+                <option value="trajectory_48h">⏱ 48-hour call shift</option>
+              </select>
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Twist</span>
+              <select className={input} value={modifier} onChange={(e) => setModifier(e.target.value as WardModifier | "realistic")}>
+                <option value="realistic">Realistic (random, revealed at debrief)</option>
+                {(Object.keys(MODIFIER_LABEL) as WardModifier[]).map((m) => (
+                  <option key={m} value={m}>
+                    {MODIFIER_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-app-muted">
+            <input type="checkbox" checked={blindedManual || (!topic.trim() && !!ddx)} onChange={(e) => setBlindedManual(e.target.checked)} />
+            Blind diagnosis header until debrief (recommended when starting from a complaint)
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className={btn.primary}
+              disabled={!topic.trim() && !ddx}
+              onClick={() => {
+                const chosenSchema = catalog.find((s) => s.id === ddx);
+                const blind = blindedManual || (!topic.trim() && !!ddx);
+                onStart({
+                  topic: topic.trim() || undefined,
+                  ddxId: ddx || undefined,
+                  mode,
+                  modifier,
+                  blindedTopic: blind,
+                  displayLabel: chosenSchema?.presentingProblem || topic.trim() || "Admission",
+                  exam,
+                });
+              }}
+            >
+              Start case
+            </button>
+            <button className={btn.secondary} onClick={() => void spin()} title="Spins a blinded case from your weakest topics">
+              Weakest-topic roulette (blinded)
+            </button>
+          </div>
+          {roulette && <p className="text-xs text-app-muted">{roulette}</p>}
+          <p className="text-xs text-app-muted">
+            Tip: after answering any question, use <strong>Take to the ward</strong> under the explanation to turn it into a case.
+          </p>
+        </section>
 
-      <section className={`${card} p-4`}>
-        <h2 className="mb-2 font-semibold">Your encounters ({cases.length})</h2>
-        {cases.length === 0 ? (
-          <p className="text-sm text-app-muted">No cases yet.</p>
-        ) : (
-          <ul className="divide-y divide-app-border text-sm">
-            {cases.map((e) => (
-              <li key={e.id} className="flex flex-wrap items-center gap-2 py-2">
-                <button className="min-w-0 flex-1 truncate text-left font-medium hover:underline" onClick={() => onOpen(e)}>
-                  {e.truth?.title || e.topic}
-                </button>
-                <span className="text-xs text-app-muted">{e.mode === "trajectory_48h" ? "48h" : "Encounter"}</span>
-                {e.status === "done" ? (
-                  <span className="rounded bg-app-bg px-2 py-0.5 text-xs font-semibold">{e.evaluation?.score ?? "—"}/100</span>
-                ) : (
-                  <span className="rounded bg-app-accent-soft px-2 py-0.5 text-xs font-semibold text-app-accent">In progress</span>
-                )}
-                <span className="text-xs text-app-muted">{e.status === "done" || !e.blindModifier ? MODIFIER_LABEL[e.modifier].split(" (")[0] : ""}</span>
-                <button className={btn.ghost} onClick={() => void deleteEncounter(e.id)} aria-label="Delete encounter">
-                  ✕
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        <section className={`${card} p-4`}>
+          <h2 className="mb-2 font-semibold">Your encounters ({cases.length})</h2>
+          {cases.length === 0 ? (
+            <p className="text-sm text-app-muted">No cases yet.</p>
+          ) : (
+            <ul className="divide-y divide-app-border text-sm">
+              {cases.map((e) => {
+                const displayTitle =
+                  e.blindedTopic && e.status !== "done"
+                    ? `Blinded Case · ${e.truth?.chiefComplaint || "Acute admission"}`
+                    : e.truth?.title || e.topic;
+                return (
+                  <li key={e.id} className="flex flex-wrap items-center gap-2 py-2">
+                    <button className="min-w-0 flex-1 truncate text-left font-medium hover:underline" onClick={() => onOpen(e)}>
+                      {displayTitle}
+                    </button>
+                    <span className="text-xs text-app-muted">
+                      {e.mode === "trajectory_48h" ? "48h" : e.mode === "speed_hx" ? "Speed Hx" : "Encounter"}
+                    </span>
+                    {e.status === "done" ? (
+                      <span className="rounded bg-app-bg px-2 py-0.5 text-xs font-semibold">{e.evaluation?.score ?? "—"}/100</span>
+                    ) : (
+                      <span className="rounded bg-app-accent-soft px-2 py-0.5 text-xs font-semibold text-app-accent">In progress</span>
+                    )}
+                    <span className="text-xs text-app-muted">{e.status === "done" || !e.blindModifier ? MODIFIER_LABEL[e.modifier].split(" (")[0] : ""}</span>
+                    <button className={btn.ghost} onClick={() => void deleteEncounter(e.id)} aria-label="Delete encounter">
+                      ✕
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Feature #13: Longitudinal Chief-Complaint Mastery Tracker
+
+function MasteryTab({
+  rows,
+  onStart,
+}: {
+  rows: ReturnType<typeof computeComplaintMastery>;
+  onStart: (o: StartOptions & { displayLabel?: string }) => void;
+}) {
+  const exam = useExam();
+  const [q, setQ] = useState("");
+  const [onlyStarted, setOnlyStarted] = useState(false);
+
+  const filtered = useMemo(() => {
+    const needle = normTerm(q);
+    return rows.filter((r) => {
+      if (onlyStarted && r.seenCount === 0) return false;
+      if (!needle) return true;
+      return normTerm(r.presentingProblem).includes(needle) || normTerm(r.system).includes(needle);
+    });
+  }, [rows, q, onlyStarted]);
+
+  const totalNailed = rows.reduce((s, r) => s + r.nailedCount, 0);
+  const totalMnmNailed = rows.reduce((s, r) => s + r.mustNotMissNailed, 0);
+
+  return (
+    <section className={`${card} space-y-3 p-4`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-semibold">Chief-Complaint Mastery Tracker</h2>
+          <p className="text-xs text-app-muted">
+            Tracks which core &amp; ⚑ must-not-miss diagnoses you&apos;ve nailed across your {rows.length}-complaint DDx atlas ({totalNailed} diagnoses nailed · {totalMnmNailed} ⚑ must-not-miss caught). Launch the next unseen etiology blinded so you practice real diagnostic uncertainty.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input className={`${input} w-52 text-xs`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter complaint or system…" />
+          <label className="flex items-center gap-1.5 text-xs text-app-muted">
+            <input type="checkbox" checked={onlyStarted} onChange={(e) => setOnlyStarted(e.target.checked)} />
+            Started only
+          </label>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <p className="text-sm text-app-muted">No complaints matched your filter.</p>
+      ) : (
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {filtered.slice(0, 36).map((r) => (
+            <article key={r.schemaId} className="flex flex-col justify-between gap-2 rounded-xl border border-app-border bg-app-bg/40 p-3 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-app-text">{r.presentingProblem}</div>
+                    <div className="text-[11px] text-app-muted">{r.system}</div>
+                  </div>
+                  <span className="shrink-0 rounded bg-app-surface px-1.5 py-0.5 font-semibold tabular-nums">
+                    {r.nailedCount}/{r.totalCore}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-app-border/60">
+                  <div className="h-full rounded-full bg-app-good transition-all" style={{ width: `${r.pct}%` }} />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-app-muted">
+                  <span>
+                    ⚑ Killers: <strong>{r.mustNotMissNailed}/{r.mustNotMissTotal}</strong>
+                  </span>
+                  <span>{r.seenCount} seen</span>
+                </div>
+                {r.nailedDiagnoses.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {r.nailedDiagnoses.slice(0, 3).map((d) => (
+                      <span key={d} className="rounded bg-app-good-soft px-1.5 py-0.5 text-[10px] font-medium text-app-good">
+                        ✓ {d}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  disabled={!r.nextUnseenEtiology}
+                  onClick={() =>
+                    onStart({
+                      topic: r.nextUnseenEtiology ?? undefined,
+                      ddxId: r.schemaId,
+                      mode: "disclosure",
+                      modifier: "realistic",
+                      blindedTopic: true,
+                      displayLabel: r.presentingProblem,
+                      exam,
+                    })
+                  }
+                  className={`${btn.primary} flex-1 justify-center py-1 text-[11px]`}
+                  title="Launches an unseen diagnosis from this complaint with the diagnosis hidden until debrief"
+                >
+                  {r.nextUnseenEtiology ? "Launch next unseen (blinded)" : "✓ Core mastered"}
+                </button>
+                {r.nextUnseenEtiology && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onStart({
+                        topic: r.nextUnseenEtiology ?? undefined,
+                        ddxId: r.schemaId,
+                        mode: "speed_hx",
+                        modifier: "clean",
+                        blindedTopic: true,
+                        displayLabel: `${r.presentingProblem} (Speed Hx)`,
+                        exam,
+                      })
+                    }
+                    className={`${btn.secondary} py-1 text-[11px]`}
+                    title="2-min History-Only Speed Drill (5 Hx + 2 Exam, no labs)"
+                  >
+                    Speed Hx
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 

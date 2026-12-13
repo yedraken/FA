@@ -20,6 +20,7 @@ import {
   listHighlightsForDoc,
 } from "@/lib/pdf/pdfHighlights";
 import {
+  PDF_DOCS_CHANGED_EVENT,
   ensurePdfFingerprint,
   getPdfDoc,
   indexPdf,
@@ -205,6 +206,12 @@ export default function PdfLibraryPage() {
     void refreshXberg(false);
     void refreshFolderPdfs(false);
   }, [refreshXberg, refreshFolderPdfs]);
+
+  useEffect(() => {
+    const onChanged = () => void refresh();
+    window.addEventListener(PDF_DOCS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PDF_DOCS_CHANGED_EVENT, onChanged);
+  }, [refresh]);
 
   useEffect(() => {
     void (async () => {

@@ -11,6 +11,12 @@ import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { listPdfDocs } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
+import {
+  getMediaFindRuntime,
+  updateMediaFindSession,
+  upsertBackgroundJob,
+  useMediaFindSession,
+} from "@/lib/jobs/jobStore";
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import { atlasEntryToMediaItem, BUILTIN_ATLAS, ensureAtlasInReservoir } from "@/lib/media/atlasDiagrams";
 import {
@@ -41,7 +47,7 @@ import {
   normalizeTags,
   saveMedia,
 } from "@/lib/media/reservoir";
-import { getPdfDoc, printedPage } from "@/lib/pdf/pdfLibrary";
+import { getPdfDoc, PDF_DOCS_CHANGED_EVENT, printedPage } from "@/lib/pdf/pdfLibrary";
 import { openPdf, parsePageRange, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { ORGAN_SYSTEMS, type MediaItem, type MediaKind, type OrganSystem, type PdfDoc } from "@/lib/types";
 
@@ -90,17 +96,42 @@ export default function MediaStudioPage() {
   const [cropBusy, setCropBusy] = useState(false);
   const [cropMsg, setCropMsg] = useState<string | null>(null);
 
-  // Auto-find figures in a PDF
-  const [autoPages, setAutoPages] = useState("");
+  // Auto-find figures in a PDF (persisted in jobStore so switching tabs keeps the scan running)
+  const mediaFind = useMediaFindSession();
+  const autoPages = mediaFind.autoPages;
+  const setAutoPages = useCallback((v: string) => updateMediaFindSession({ autoPages: v }), []);
   const [autoLabel, setAutoLabel] = useState(true);
   const [includeVectors, setIncludeVectors] = useState(true);
   const [useAiLocator, setUseAiLocator] = useState(true);
-  const [cands, setCands] = useState<FigureCandidate[]>([]);
-  const [finding, setFinding] = useState<string | null>(null);
+  const cands = mediaFind.cands as FigureCandidate[];
+  const setCands = useCallback(
+    (updater: FigureCandidate[] | ((prev: FigureCandidate[]) => FigureCandidate[])) => {
+      updateMediaFindSession((prev) => ({
+        ...prev,
+        cands: typeof updater === "function" ? updater(prev.cands as FigureCandidate[]) : updater,
+      }));
+    },
+    [],
+  );
+  const finding = mediaFind.finding;
+  const setFinding = useCallback((v: string | null) => {
+    updateMediaFindSession({ finding: v });
+    if (v) {
+      const currentDocId = mediaFind.docId;
+      upsertBackgroundJob({
+        id: "media:find-figures",
+        kind: "media",
+        title: "Scanning PDF figures",
+        detail: v,
+        status: "running",
+        href: currentDocId ? `/media/?tab=crop&doc=${encodeURIComponent(currentDocId)}` : "/media/?tab=crop",
+      });
+    }
+  }, [mediaFind.docId]);
   const [savingCands, setSavingCands] = useState(false);
-  const [findMsg, setFindMsg] = useState<string | null>(null);
+  const findMsg = mediaFind.findMsg;
+  const setFindMsg = useCallback((v: string | null) => updateMediaFindSession({ findMsg: v }), []);
   const [confirmAiPages, setConfirmAiPages] = useState<number | null>(null);
-  const findAbort = useRef<AbortController | null>(null);
   const renderSeqRef = useRef(0);
   // "Adjust crop" on a found figure: open its page in the crop editor with the box preselected
   const pendingCropBox = useRef<BBox | null>(null);
@@ -123,12 +154,19 @@ export default function MediaStudioPage() {
     const [m, pdfs] = await Promise.all([listMedia(), listPdfDocs()]);
     setItems(m);
     setDocs(pdfs);
-    setDocId((prev) => prev || pdfs[0]?.id || "");
+    setDocId((prev) => {
+      if (prev && pdfs.some((d) => d.id === prev)) return prev;
+      if (mediaFind.docId && pdfs.some((d) => d.id === mediaFind.docId)) return mediaFind.docId;
+      return pdfs[0]?.id || "";
+    });
     setLoaded(true);
-  }, []);
+  }, [mediaFind.docId]);
 
   useEffect(() => {
     void refresh();
+    const onChanged = () => void refresh();
+    window.addEventListener(PDF_DOCS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PDF_DOCS_CHANGED_EVENT, onChanged);
   }, [refresh]);
 
   useEffect(() => {
@@ -136,7 +174,10 @@ export default function MediaStudioPage() {
     const t = params.get("tab");
     const d = params.get("doc");
     const p = Number(params.get("page"));
+    const studio = params.get("studio");
     if (t === "atlas" || t === "crop" || t === "online" || t === "graphs") setTab(t);
+    if (studio === "custom_svg") setStudioMode("custom_svg");
+    else if (studio === "parametric") setStudioMode("parametric");
     if (d) setDocId(d);
     if (p > 0) setPageNum(p);
   }, []);
@@ -195,13 +236,12 @@ export default function MediaStudioPage() {
   }, [tab, docId, pageNum, loadPdfPage]);
 
   const switchDoc = (nextId: string) => {
-    findAbort.current?.abort();
+    getMediaFindRuntime().abortCtrl?.abort();
     pendingCropBox.current = null;
     setDocId(nextId);
     setPageNum(1);
-    setCands([]);
+    updateMediaFindSession({ docId: nextId, cands: [], findMsg: null });
     setConfirmAiPages(null);
-    setFindMsg(null);
     setAdjustingKey(null);
     setCropBox(undefined);
   };
@@ -241,11 +281,20 @@ export default function MediaStudioPage() {
       return;
     }
     setConfirmAiPages(null);
-    findAbort.current?.abort();
+    const runtime = getMediaFindRuntime();
+    runtime.abortCtrl?.abort();
     const ctrl = new AbortController();
-    findAbort.current = ctrl;
-    setFindMsg(null);
-    setCands([]);
+    runtime.abortCtrl = ctrl;
+    const jobHref = `/media/?tab=crop&doc=${encodeURIComponent(selectedDoc.id)}`;
+    updateMediaFindSession({ docId: selectedDoc.id, findMsg: null, cands: [], finding: `Scanning ${pages.length} page(s)…` });
+    upsertBackgroundJob({
+      id: "media:find-figures",
+      kind: "media",
+      title: `PDF figures · ${selectedDoc.name}`,
+      detail: `Scanning ${pages.length} page(s)…`,
+      status: "running",
+      href: jobHref,
+    });
     let report: FindFiguresReport | null = null;
     try {
       const found = await findPdfFigures(selectedDoc.id, pages, items, setFinding, ctrl.signal, {
@@ -277,6 +326,14 @@ export default function MediaStudioPage() {
         .join(" · ");
       if (!found.length) {
         setFindMsg(`${summary}. No embedded images, vector pathways, or diagrams detected on these pages. You can still draw a manual box around any region below.`);
+        upsertBackgroundJob({
+          id: "media:find-figures",
+          kind: "media",
+          title: `PDF figures · ${selectedDoc.name}`,
+          detail: "No figures detected on selected pages",
+          status: "done",
+          href: jobHref,
+        });
         return;
       }
       setFindMsg(summary + ".");
@@ -288,11 +345,28 @@ export default function MediaStudioPage() {
           onProgress: (done, total, atOnce) => setFinding(`Labelling figures with AI — ${done}/${total}${atOnce > 1 ? ` (${atOnce} at a time)` : ""}…`),
         });
       }
+      upsertBackgroundJob({
+        id: "media:find-figures",
+        kind: "media",
+        title: `PDF figures · ${selectedDoc.name}`,
+        detail: `${found.length} figure(s) ready to review`,
+        status: "done",
+        href: jobHref,
+      });
     } catch (e) {
-      setFindMsg((e as Error).message);
+      const msg = (e as Error).message;
+      setFindMsg(msg);
+      upsertBackgroundJob({
+        id: "media:find-figures",
+        kind: "media",
+        title: `PDF figures · ${selectedDoc.name}`,
+        detail: msg,
+        status: "error",
+        href: jobHref,
+      });
     } finally {
-      if (findAbort.current === ctrl) findAbort.current = null;
-      setFinding(null);
+      if (runtime.abortCtrl === ctrl) runtime.abortCtrl = null;
+      updateMediaFindSession({ finding: null });
     }
   };
 
@@ -876,7 +950,7 @@ export default function MediaStudioPage() {
               {finding ?? "Find figures"}
             </button>
             {finding && (
-              <button type="button" className={btn.ghost} onClick={() => findAbort.current?.abort()}>
+              <button type="button" className={btn.ghost} onClick={() => getMediaFindRuntime().abortCtrl?.abort()}>
                 Stop
               </button>
             )}

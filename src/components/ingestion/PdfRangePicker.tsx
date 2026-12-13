@@ -8,7 +8,7 @@ import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
 import { PdfDropzone } from "@/components/pdf/PdfDropzone";
 import { input } from "@/components/ui/buttons";
 import { listPdfDocs } from "@/lib/db/qbankDb";
-import { getPdfDoc, loadPageTexts, printedPage } from "@/lib/pdf/pdfLibrary";
+import { getPdfDoc, loadPageTexts, PDF_DOCS_CHANGED_EVENT, printedPage } from "@/lib/pdf/pdfLibrary";
 import {
   ensurePdfOutline,
   groupOutlineByChapter,
@@ -56,6 +56,9 @@ export function PdfRangePicker({
   const refreshDocs = useCallback(() => listPdfDocs().then(setDocs).catch(() => setDocs([])), []);
   useEffect(() => {
     void refreshDocs();
+    const onChanged = () => void refreshDocs();
+    window.addEventListener(PDF_DOCS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PDF_DOCS_CHANGED_EVENT, onChanged);
   }, [refreshDocs]);
 
   // Nothing chosen yet (or the chosen PDF was deleted) → pick the most recently added PDF so there's no
