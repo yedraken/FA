@@ -135,6 +135,12 @@ export type EcgPresetId =
 export interface EcgSpec extends GraphBase {
   kind: "ecg";
   preset: EcgPresetId;
+  /** Optional Cascade 3-D 12-lead / rhythm catalog ID (supersedes legacy `preset` when set). */
+  cascadeId?: import("./cascadeEcg").CascadeEcgId;
+  /** Display layout: standard hospital 12-lead (3×4 + rhythm strip) or rhythm strip. */
+  layout?: "12_lead" | "rhythm_strip";
+  /** Leads to show in rhythm_strip mode (default derived from leadLabel or ["II"]). */
+  leads?: import("./cascadeEcg").LeadName[];
   leadLabel?: string; // e.g. "Lead II", "V2–V4"
   heartRate?: number;
   prMs?: number;
@@ -143,6 +149,12 @@ export interface EcgSpec extends GraphBase {
   tHeightMm?: number;
   seconds?: number; // default 5s
   showPaperGrid?: boolean;
+  speedMmPerSec?: 25 | 50;
+  gainMmPerMv?: 5 | 10 | 20;
+  /** Swap V4–V5 for right-sided V4R and posterior V8 in 12-lead mode. */
+  rightAndPosterior?: boolean;
+  /** Reveal hidden QRS complex vertical markers (for artefact teaching). */
+  revealQrsMarkers?: boolean;
 }
 
 export interface KaplanMeierGroup {

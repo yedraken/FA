@@ -13,7 +13,9 @@ import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
 import { updateWardSession, useWardSession } from "@/lib/jobs/jobStore";
 import { renderGraphSvg, svgToDataUrl } from "@/lib/media/graphEngine";
+import type { EcgSpec } from "@/lib/media/graphTypes";
 import { addFlashcards, createNote } from "@/lib/notes";
+import { EcgViewerModal } from "./EcgViewerModal";
 import { FLASHCARD_DECKS, type FlashcardDeck } from "@/lib/types";
 import { setLabUnits, useLabUnits } from "@/lib/units";
 import { uid } from "@/lib/util/id";
@@ -189,10 +191,12 @@ function BedsideExhibitVisual({
   order,
   truth,
   onImageLoaded,
+  onOpenEcg,
 }: {
   order: WardOrder;
   truth: NonNullable<WardEncounter["truth"]>;
   onImageLoaded?: (orderId: string, dataUrl: string) => void;
+  onOpenEcg?: (orderId: string) => void;
 }) {
   const [imgUrl, setImgUrl] = useState<string | null>(order.exhibitDataUrl ?? null);
   const [attr, setAttr] = useState<string | null>(null);
@@ -230,6 +234,26 @@ function BedsideExhibitVisual({
   }, [order.id, order.exhibitKind, svgUrl]);
 
   if (svgUrl) {
+    const isEcg = order.exhibitGraphSpec?.kind === "ecg";
+    if (isEcg && onOpenEcg) {
+      return (
+        <div className="mt-1.5 space-y-1">
+          <button
+            type="button"
+            onClick={() => onOpenEcg(order.id)}
+            className="group block w-full overflow-hidden rounded border border-rose-300/80 bg-white p-1 text-left transition hover:border-app-accent focus:outline-none focus:ring-2 focus:ring-app-accent"
+            title="Click to inspect full-screen 12-lead ECG with speed, gain, V4R/V8 and lead measurements"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={svgUrl} alt={`${order.label} unlabelled bedside trace`} className="w-full h-auto" />
+            <div className="mt-1 flex items-center justify-between px-1 text-[10px] font-semibold text-app-accent group-hover:underline">
+              <span>Inspect full-screen 12-lead ECG (calipers, speed/gain, V4R/V8) →</span>
+              <span className="text-app-muted">25 mm/s</span>
+            </div>
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="mt-1.5 overflow-hidden rounded border border-app-border bg-white p-1">
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -304,6 +328,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const [atlas, setAtlas] = useState<SyndromeDdxSchema | undefined>();
   const [showAtlas, setShowAtlas] = useState(false);
   const [labsOpen, setLabsOpen] = useState(false);
+  const [inspectEcgOrderId, setInspectEcgOrderId] = useState<string | null>(null);
   const [deck, setDeck] = useState<FlashcardDeck>("clinical_pearls");
   const [insightOpen, setInsightOpen] = useState(false);
   const [insightFront, setInsightFront] = useState("");
@@ -1031,7 +1056,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   </div>
                   {o.hypothesis && <div className="mt-0.5 text-[10px] font-medium text-app-accent">Ruling in/out: {o.hypothesis}</div>}
                   {o.exhibitCaption && <p className="mt-0.5 text-[11px] text-app-muted">{o.exhibitCaption}</p>}
-                  <BedsideExhibitVisual order={o} truth={truth} onImageLoaded={(oid, url) => void cacheExhibitImage(oid, url)} />
+                  <BedsideExhibitVisual
+                    order={o}
+                    truth={truth}
+                    onImageLoaded={(oid, url) => void cacheExhibitImage(oid, url)}
+                    onOpenEcg={setInspectEcgOrderId}
+                  />
                   {o.studentRead ? (
                     <div className="mt-1.5 rounded bg-app-surface px-2 py-1 text-[11px]">
                       <strong>Your bedside read:</strong> {o.studentRead}
@@ -1091,7 +1121,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   {(o.exhibitGraphSpec || o.exhibitDataUrl) && (
                     <details className="mt-1">
                       <summary className="cursor-pointer text-[10px] font-semibold text-app-accent">View bedside exhibit</summary>
-                      <BedsideExhibitVisual order={o} truth={truth} onImageLoaded={(oid, url) => void cacheExhibitImage(oid, url)} />
+                      <BedsideExhibitVisual
+                        order={o}
+                        truth={truth}
+                        onImageLoaded={(oid, url) => void cacheExhibitImage(oid, url)}
+                        onOpenEcg={setInspectEcgOrderId}
+                      />
                     </details>
                   )}
                 </li>
@@ -2214,6 +2249,35 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           </div>
         </div>
       )}
+
+      {(() => {
+        const inspectOrder = inspectEcgOrderId
+          ? (enc.orders ?? []).find((o) => o.id === inspectEcgOrderId)
+          : undefined;
+        const ecgSpec = inspectOrder?.exhibitGraphSpec?.kind === "ecg" ? (inspectOrder.exhibitGraphSpec as EcgSpec) : null;
+        if (!inspectOrder || !ecgSpec) return null;
+        const formalReady = done || enc.clockMin >= inspectOrder.readyAtMin;
+        return (
+          <EcgViewerModal
+            open
+            onClose={() => setInspectEcgOrderId(null)}
+            spec={ecgSpec}
+            orderLabel={inspectOrder.label}
+            formalReady={formalReady}
+            formalResult={inspectOrder.result}
+            studentRead={inspectOrder.studentRead}
+            onSubmitRead={
+              !formalReady && !inspectOrder.studentRead
+                ? (read) => {
+                    void save(saveOrderStudentRead(encRef.current, inspectOrder.id, read)).then(() => {
+                      flashToast("Bedside read recorded (formal report will grade against it)");
+                    });
+                  }
+                : undefined
+            }
+          />
+        );
+      })()}
     </div>
   );
 }

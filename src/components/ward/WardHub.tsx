@@ -26,6 +26,7 @@ import { CausalChainCard } from "./CausalChainCard";
 import { ClinicalChainPanel } from "./ClinicalChainPanel";
 import { DdxSchemaView } from "./DdxSchemaView";
 import { BayesDrill, SctDrill } from "./Drills";
+import { EcgPretendersDrill } from "./EcgPretendersDrill";
 import { EncounterWorkspace } from "./EncounterWorkspace";
 
 type HubTab = "encounters" | "mastery" | "explorer" | "drills";
@@ -871,7 +872,8 @@ function DrillsTab() {
   const [go, setGo] = useState<string | null>(null);
   const subject = useMemo(() => (go ? { topic: go, system: "Multisystem" as const, exam } : null), [go, exam]);
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
+      <EcgPretendersDrill />
       <form
         className={`${card} flex gap-2 p-3`}
         onSubmit={(e) => {
@@ -879,7 +881,7 @@ function DrillsTab() {
           if (topic.trim()) setGo(topic.trim());
         }}
       >
-        <input className={input} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Topic for the drills, e.g. pulmonary embolism, appendicitis, temporal arteritis" />
+        <input className={input} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Topic for AI clinical reasoning drills (SCT & Bayes), e.g. pulmonary embolism, temporal arteritis" />
         <button className={`${btn.primary} shrink-0 whitespace-nowrap`} disabled={!topic.trim()}>
           Set topic
         </button>

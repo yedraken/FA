@@ -525,7 +525,17 @@ export function placeOrder(enc: WardEncounter, label: string, hypothesis?: strin
   const formalReadyAtMin = twoStageVisual ? enc.clockMin + Math.max(45, turnaround) : undefined;
   const readyAtMin = formalReadyAtMin ?? enc.clockMin + turnaround;
 
-  const builtGraph = exhibitKind ? buildBedsideGraphSpec(exhibitKind, { vitals: enc.revealedVitals ?? truth.vitals, diagnosis: truth.diagnosis }, result) : null;
+  const builtGraph = exhibitKind
+    ? buildBedsideGraphSpec(
+        exhibitKind,
+        { vitals: enc.revealedVitals ?? truth.vitals, diagnosis: truth.diagnosis, age: truth.age, sex: truth.sex },
+        result,
+        canonicalLabel,
+      )
+    : null;
+  if (!r && builtGraph?.formalReportFallback) {
+    result = builtGraph.formalReportFallback;
+  }
 
   const order: WardOrder = {
     id: uid("o"),

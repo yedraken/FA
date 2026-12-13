@@ -26,6 +26,15 @@ import type {
 } from "./graphTypes";
 
 import { normalizeExtraGraphSpec, renderExtraGraphSvg } from "./graphEngineExtra";
+import {
+  buildNamedCascadeModel,
+  CASCADE_ECG_MAP,
+  LEADS,
+  renderCascade12LeadSvg,
+  renderCascadeRhythmStripSvg,
+  type CascadeEcgId,
+  type LeadName,
+} from "./cascadeEcg";
 
 const PALETTE = ["#135d8a", "#c0392b", "#1e7e4f", "#b45309", "#0f766e", "#374151"];
 
@@ -461,184 +470,87 @@ function gauss(t: number, center: number, sigma: number, amp: number): number {
   return amp * Math.exp(-0.5 * z * z);
 }
 
-function synthesizeEcg(spec: EcgSpec, durationSec: number): [number, number][] {
-  const preset = spec.preset;
-  const defaultHr: Record<EcgPresetId, number> = {
-    normal_sinus: 72,
-    afib: 118,
-    aflutter: 150,
-    svt: 176,
-    vtach: 168,
-    torsades: 210,
-    av_block_1: 68,
-    av_block_2_mobitz1: 72,
-    av_block_2_mobitz2: 64,
-    av_block_3: 38,
-    stemi: 86,
-    hyperkalemia: 62,
-    wpw: 84,
-    long_qt: 64,
-  };
-  const hr = clamp(fin(spec.heartRate, defaultHr[preset] ?? 75), 25, 250);
-  const prSec = clamp(fin(spec.prMs, preset === "av_block_1" ? 280 : preset === "wpw" ? 100 : 160), 70, 420) / 1000;
-  const qrsScale = clamp(fin(spec.qrsMs, preset === "vtach" || preset === "hyperkalemia" ? 160 : 85), 60, 240) / 85;
-  const stShift = clamp(fin(spec.stShiftMm, preset === "stemi" ? 4.0 : 0), -5, 7) * 0.1; // mV
-  const tAmp = clamp(fin(spec.tHeightMm, preset === "hyperkalemia" ? 8.5 : 3.0), -6, 12) * 0.1;
+const LEGACY_PRESET_TO_CASCADE: Record<EcgPresetId, CascadeEcgId> = {
+  normal_sinus: "normal_sinus",
+  afib: "afib_rvr",
+  aflutter: "aflutter_2_1",
+  svt: "svt_avnrt",
+  vtach: "vtach",
+  torsades: "torsades",
+  av_block_1: "av_block_1",
+  av_block_2_mobitz1: "mobitz_1",
+  av_block_2_mobitz2: "mobitz_2",
+  av_block_3: "complete_heart_block",
+  stemi: "anterior_prox",
+  hyperkalemia: "hyperkalemia_severe",
+  wpw: "wpw",
+  long_qt: "drug_long_qt",
+};
 
-  // Build beat timestamps
-  const beats: { t: number; pr: number; dropped?: boolean }[] = [];
-  if (preset === "afib") {
-    const factors = [0.68, 1.15, 0.78, 1.32, 0.85, 0.72, 1.24, 0.91, 0.76, 1.18];
-    let cur = 0.25;
-    let i = 0;
-    const baseRr = 60 / hr;
-    while (cur < durationSec - 0.1) {
-      beats.push({ t: cur, pr: prSec });
-      cur += baseRr * factors[i % factors.length];
-      i++;
-    }
-  } else if (preset === "av_block_2_mobitz1") {
-    const cyclePr = [0.16, 0.23, 0.31];
-    let cur = 0.3;
-    let i = 0;
-    while (cur < durationSec - 0.1) {
-      const step = i % 4;
-      beats.push({ t: cur, pr: step === 3 ? 0.2 : cyclePr[step], dropped: step === 3 });
-      cur += 0.78;
-      i++;
-    }
-  } else if (preset === "av_block_2_mobitz2") {
-    let cur = 0.3;
-    let i = 0;
-    while (cur < durationSec - 0.1) {
-      const dropped = i % 3 === 2;
-      beats.push({ t: cur, pr: prSec, dropped });
-      cur += 0.78;
-      i++;
-    }
-  } else if (preset === "av_block_3") {
-    const vRr = 60 / hr;
-    for (let t = 0.35; t < durationSec - 0.1; t += vRr) beats.push({ t, pr: 0.16 });
-  } else {
-    const rr = 60 / hr;
-    for (let t = 0.25; t < durationSec - 0.08; t += rr) beats.push({ t, pr: prSec });
-  }
-
-  const dt = 0.004;
-  const pts: [number, number][] = [];
-  for (let t = 0; t <= durationSec; t += dt) {
-    let mv = 0;
-
-    if (preset === "vtach") {
-      const period = 60 / hr;
-      const ph = ((t % period) / period) * 2 * Math.PI;
-      mv = 0.9 * Math.sin(ph) + 0.35 * Math.sin(2 * ph - 0.4);
-      pts.push([t, mv]);
-      continue;
-    }
-    if (preset === "torsades") {
-      const env = 0.55 + 0.55 * Math.sin(2 * Math.PI * 0.35 * t);
-      mv = env * Math.sin(2 * Math.PI * (hr / 60) * t);
-      pts.push([t, mv]);
-      continue;
-    }
-
-    // Baseline atrial waves
-    if (preset === "afib") {
-      mv += 0.04 * Math.sin(2 * Math.PI * 6.3 * t) + 0.03 * Math.cos(2 * Math.PI * 8.7 * t);
-    } else if (preset === "aflutter") {
-      const sawPeriod = 0.2; // 300 bpm flutter
-      const saw = ((t % sawPeriod) / sawPeriod);
-      mv += -0.18 + 0.26 * saw - 0.06 * Math.sin(2 * Math.PI * saw);
-    } else if (preset === "av_block_3") {
-      for (let tp = 0.15; tp < durationSec; tp += 0.68) {
-        mv += gauss(t, tp, 0.025, 0.16);
-      }
-    }
-
-    for (const b of beats) {
-      const qrsT = b.t;
-      if (preset !== "afib" && preset !== "aflutter" && preset !== "av_block_3" && preset !== "svt" && preset !== "hyperkalemia") {
-        mv += gauss(t, qrsT - b.pr, 0.024, 0.16);
-      }
-      if (b.dropped) continue;
-      if (preset === "wpw") {
-        // Delta wave slurring into R
-        mv += gauss(t, qrsT - 0.03, 0.018, 0.35);
-      }
-      const w = qrsScale;
-      mv += gauss(t, qrsT - 0.02 * w, 0.007 * w, -0.14);
-      mv += gauss(t, qrsT, 0.011 * w, 1.05);
-      mv += gauss(t, qrsT + 0.022 * w, 0.008 * w, -0.24);
-
-      if (Math.abs(stShift) > 0.01) {
-        const stStart = qrsT + 0.03 * w;
-        const stEnd = qrsT + 0.18;
-        if (t > stStart && t < stEnd) {
-          const u = (t - stStart) / (stEnd - stStart);
-          mv += stShift * Math.sin(Math.PI * Math.pow(u, 0.65));
-        }
-      }
-
-      const tCenter = qrsT + (preset === "long_qt" ? 0.34 : 0.24);
-      const tWidth = preset === "hyperkalemia" ? 0.028 : preset === "long_qt" ? 0.07 : 0.048;
-      mv += gauss(t, tCenter, tWidth, tAmp);
-    }
-    pts.push([t, clamp(mv, -1.6, 2.0)]);
-  }
-  return pts;
+function parseLeadFromLabel(label?: string): LeadName {
+  if (!label) return "II";
+  const m = label.match(/\b(V4R|V8|V[1-6]|aVR|aVL|aVF|III|II|I)\b/i);
+  if (!m) return "II";
+  const key = Object.keys(LEADS).find((k) => k.toLowerCase() === m[1].toLowerCase()) as LeadName | undefined;
+  return key ?? "II";
 }
 
 function renderEcg(spec: EcgSpec): string {
-  const w = 720;
-  const h = 280;
-  const durationSec = clamp(fin(spec.seconds, 5), 3, 10);
-  const pad = { l: 18, r: 18, t: spec.title ? 44 : 18, b: 26 };
-  const gw = w - pad.l - pad.r;
-  const gh = h - pad.t - pad.b;
+  const cascadeId: CascadeEcgId =
+    spec.cascadeId && spec.cascadeId in CASCADE_ECG_MAP
+      ? spec.cascadeId
+      : LEGACY_PRESET_TO_CASCADE[spec.preset] ?? "normal_sinus";
 
-  const totalSmallBoxesX = durationSec / 0.04; // 25 mm/s -> 25 small boxes per sec
-  const pxPerMm = gw / totalSmallBoxesX;
-  const midY = pad.t + gh * 0.56;
+  const model = buildNamedCascadeModel(cascadeId, spec.heartRate);
 
-  const parts: string[] = [];
-  parts.push(`<rect x="${pad.l}" y="${pad.t}" width="${gw}" height="${gh}" fill="#fff8f8" stroke="#e11d48" stroke-opacity="0.45"/>`);
-
-  if (spec.showPaperGrid !== false) {
-    for (let i = 0; i <= totalSmallBoxesX; i++) {
-      const x = pad.l + i * pxPerMm;
-      const major = i % 5 === 0;
-      parts.push(`<line x1="${x.toFixed(1)}" y1="${pad.t}" x2="${x.toFixed(1)}" y2="${pad.t + gh}" stroke="${major ? "#f43f5e" : "#fecdd3"}" stroke-opacity="${major ? 0.55 : 0.65}" stroke-width="${major ? 1 : 0.6}"/>`);
-    }
-    const minYBoxes = Math.floor((pad.t - midY) / pxPerMm);
-    const maxYBoxes = Math.ceil((pad.t + gh - midY) / pxPerMm);
-    for (let j = minYBoxes; j <= maxYBoxes; j++) {
-      const y = midY + j * pxPerMm;
-      if (y < pad.t || y > pad.t + gh) continue;
-      const major = j % 5 === 0;
-      parts.push(`<line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${pad.l + gw}" y2="${y.toFixed(1)}" stroke="${major ? "#f43f5e" : "#fecdd3"}" stroke-opacity="${major ? 0.55 : 0.65}" stroke-width="${major ? 1 : 0.6}"/>`);
-    }
+  if (spec.prMs != null && Number.isFinite(spec.prMs)) {
+    model.pr = clamp(spec.prMs, 80, 380);
+  }
+  if (spec.qrsMs != null && Number.isFinite(spec.qrsMs) && Math.abs(spec.qrsMs - model.qrsd) >= 10) {
+    const ratio = clamp(spec.qrsMs / Math.max(60, model.qrsd), 0.75, 2.2);
+    model.qrsd = clamp(spec.qrsMs, 65, 220);
+    model.qrs.forEach((c) => {
+      c.s *= ratio;
+      c.t *= ratio;
+    });
+  }
+  if (spec.stShiftMm != null && Number.isFinite(spec.stShiftMm) && Math.abs(spec.stShiftMm) >= 0.25) {
+    const mv = clamp(spec.stShiftMm / 10, -0.5, 0.7);
+    model.st = [model.st[0] + mv * 0.35, model.st[1] + mv * 0.35, model.st[2] + mv * 0.65];
+    if (mv > 0 && model.stShape === "flat") model.stShape = "convex";
+  }
+  if (spec.tHeightMm != null && Number.isFinite(spec.tHeightMm) && Math.abs(spec.tHeightMm - 3) >= 0.5) {
+    const scaleT = clamp(spec.tHeightMm / 3, -2.5, 3.2);
+    model.t.v = [model.t.v[0] * scaleT, model.t.v[1] * scaleT, model.t.v[2] * scaleT];
   }
 
-  // Calibration pulse (10 mm = 1 mV, 0.2 s wide) on left
-  const calW = 5 * pxPerMm;
-  const calH = 10 * pxPerMm;
-  const calX0 = pad.l + 4;
-  const calPath = `M${calX0},${midY.toFixed(1)} L${(calX0 + 4).toFixed(1)},${midY.toFixed(1)} L${(calX0 + 4).toFixed(1)},${(midY - calH).toFixed(1)} L${(calX0 + 4 + calW).toFixed(1)},${(midY - calH).toFixed(1)} L${(calX0 + 4 + calW).toFixed(1)},${midY.toFixed(1)} L${(calX0 + 8 + calW).toFixed(1)},${midY.toFixed(1)}`;
-  parts.push(`<path d="${calPath}" fill="none" stroke="#111827" stroke-width="1.6"/>`);
+  const layout = spec.layout ?? (spec.cascadeId ? CASCADE_ECG_MAP[cascadeId].defaultLayout : "rhythm_strip");
 
-  const traceStart = calX0 + 10 + calW;
-  const traceW = pad.l + gw - traceStart - 4;
-  const samples = synthesizeEcg(spec, durationSec).map(([t, mv]): [number, number] => [
-    traceStart + (t / durationSec) * traceW,
-    clamp(midY - mv * 10 * pxPerMm, pad.t + 4, pad.t + gh - 4),
-  ]);
-  parts.push(`<path d="${polylinePath(samples)}" fill="none" stroke="#0f172a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`);
+  if (layout === "12_lead") {
+    return renderCascade12LeadSvg(model, {
+      title: spec.title,
+      speedMmPerSec: spec.speedMmPerSec ?? 25,
+      gainMmPerMv: spec.gainMmPerMv ?? 10,
+      rightAndPosterior: spec.rightAndPosterior,
+      showPaperGrid: spec.showPaperGrid !== false,
+    });
+  }
 
-  const lead = spec.leadLabel || "Lead II";
-  parts.push(`<text x="${pad.l + 8}" y="${pad.t + 18}" font-size="12" font-weight="700" fill="#0f172a">${escXml(lead)}</text>`);
-  parts.push(`<text x="${pad.l + gw}" y="${h - 7}" text-anchor="end" font-size="11" fill="#475569">25 mm/s · 10 mm/mV</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  const leads: LeadName[] =
+    spec.leads && spec.leads.length > 0
+      ? spec.leads
+      : [parseLeadFromLabel(spec.leadLabel)];
+
+  return renderCascadeRhythmStripSvg(model, {
+    title: spec.title,
+    leads,
+    leadLabel: leads.length === 1 ? spec.leadLabel || `Lead ${leads[0]}` : undefined,
+    seconds: clamp(fin(spec.seconds, 5), 2, 10),
+    speedMmPerSec: spec.speedMmPerSec ?? 25,
+    gainMmPerMv: spec.gainMmPerMv ?? 10,
+    showPaperGrid: spec.showPaperGrid !== false,
+    revealQrsMarkers: spec.revealQrsMarkers,
+  });
 }
 
 // ---------- 5. Kaplan-Meier Survival ----------
@@ -1427,12 +1339,25 @@ export function normalizeGraphSpec(raw: unknown): GraphSpec | null {
     if (kind === "ecg") {
       const valid: EcgPresetId[] = ["normal_sinus", "afib", "aflutter", "svt", "vtach", "torsades", "av_block_1", "av_block_2_mobitz1", "av_block_2_mobitz2", "av_block_3", "stemi", "hyperkalemia", "wpw", "long_qt"];
       const preset = valid.includes(o.preset as EcgPresetId) ? (o.preset as EcgPresetId) : "normal_sinus";
+      const cascadeId =
+        typeof o.cascadeId === "string" && o.cascadeId in CASCADE_ECG_MAP
+          ? (o.cascadeId as CascadeEcgId)
+          : undefined;
+      const layout = o.layout === "12_lead" || o.layout === "rhythm_strip" ? o.layout : undefined;
+      const leads = Array.isArray(o.leads)
+        ? (o.leads as unknown[]).filter((l): l is LeadName => typeof l === "string" && l in LEADS).slice(0, 4)
+        : undefined;
+      const speedMmPerSec = o.speedMmPerSec === 50 ? 50 : o.speedMmPerSec === 25 ? 25 : undefined;
+      const gainMmPerMv = o.gainMmPerMv === 5 || o.gainMmPerMv === 10 || o.gainMmPerMv === 20 ? o.gainMmPerMv : undefined;
       return {
         kind,
         title,
         caption,
         preset,
-        leadLabel: typeof o.leadLabel === "string" ? o.leadLabel.slice(0, 20) : "Lead II",
+        ...(cascadeId ? { cascadeId } : {}),
+        ...(layout ? { layout } : {}),
+        ...(leads && leads.length ? { leads } : {}),
+        ...(typeof o.leadLabel === "string" ? { leadLabel: o.leadLabel.slice(0, 20) } : !layout || layout === "rhythm_strip" ? { leadLabel: "Lead II" } : {}),
         heartRate: o.heartRate != null ? fin(o.heartRate, 75) : undefined,
         prMs: o.prMs != null ? fin(o.prMs, 160) : undefined,
         qrsMs: o.qrsMs != null ? fin(o.qrsMs, 85) : undefined,
@@ -1440,6 +1365,10 @@ export function normalizeGraphSpec(raw: unknown): GraphSpec | null {
         tHeightMm: o.tHeightMm != null ? fin(o.tHeightMm, 3) : undefined,
         seconds: o.seconds != null ? fin(o.seconds, 5) : 5,
         showPaperGrid: o.showPaperGrid !== false,
+        ...(speedMmPerSec ? { speedMmPerSec } : {}),
+        ...(gainMmPerMv ? { gainMmPerMv } : {}),
+        ...(o.rightAndPosterior === true ? { rightAndPosterior: true } : {}),
+        ...(o.revealQrsMarkers === true ? { revealQrsMarkers: true } : {}),
       };
     }
 

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { btn, input, inputBase } from "@/components/ui/buttons";
+import { CASCADE_ECG_CATALOG, CASCADE_ECG_MAP, type CascadeEcgCategory, type CascadeEcgId } from "@/lib/media/cascadeEcg";
 import { normalizeGraphSpec, renderGraphSvg, svgToDataUrl, svgToPngDataUrl } from "@/lib/media/graphEngine";
 import { GRAPH_PRESETS } from "@/lib/media/graphPresets";
 import type {
@@ -10,7 +11,6 @@ import type {
   ActionPotentialSpec,
   AutonomicDrugPresetId,
   AutonomicTracingSpec,
-  EcgPresetId,
   EcgSpec,
   FlowVolumePresetId,
   FlowVolumeSpec,
@@ -30,23 +30,6 @@ import type {
 } from "@/lib/media/graphTypes";
 import { newMediaId, normalizeTags, saveMedia } from "@/lib/media/reservoir";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
-
-const ECG_PRESETS: { id: EcgPresetId; label: string }[] = [
-  { id: "normal_sinus", label: "Normal Sinus" },
-  { id: "afib", label: "Atrial Fibrillation" },
-  { id: "aflutter", label: "Atrial Flutter" },
-  { id: "svt", label: "SVT" },
-  { id: "vtach", label: "Ventricular Tachycardia" },
-  { id: "torsades", label: "Torsades de Pointes" },
-  { id: "av_block_1", label: "1° AV Block" },
-  { id: "av_block_2_mobitz1", label: "2° AV Block (Mobitz I)" },
-  { id: "av_block_2_mobitz2", label: "2° AV Block (Mobitz II)" },
-  { id: "av_block_3", label: "3° Complete Heart Block" },
-  { id: "stemi", label: "STEMI (ST Elevation)" },
-  { id: "hyperkalemia", label: "Hyperkalemia (Peaked T)" },
-  { id: "wpw", label: "WPW (Delta Wave)" },
-  { id: "long_qt", label: "Long QT" },
-];
 
 const PV_OPTIONS: { id: PvPresetId; label: string }[] = [
   { id: "normal", label: "Normal" },
@@ -245,91 +228,174 @@ export function GraphStudio({
         </label>
 
         {/* Contextual Controls by Kind */}
-        {spec.kind === "ecg" && (
-          <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label>
-                <span className="mb-1 block text-xs font-medium text-app-muted">Rhythm / Pattern</span>
-                <select
-                  className={input}
-                  value={(spec as EcgSpec).preset}
-                  onChange={(e) => applySpec({ ...(spec as EcgSpec), preset: e.target.value as EcgPresetId })}
-                >
-                  {ECG_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="mb-1 block text-xs font-medium text-app-muted">Lead Label</span>
-                <input
-                  className={input}
-                  value={(spec as EcgSpec).leadLabel ?? "Lead II"}
-                  onChange={(e) => applySpec({ ...(spec as EcgSpec), leadLabel: e.target.value })}
-                />
-              </label>
+        {spec.kind === "ecg" && (() => {
+          const ecg = spec as EcgSpec;
+          const activeCascadeId: CascadeEcgId =
+            ecg.cascadeId && ecg.cascadeId in CASCADE_ECG_MAP
+              ? ecg.cascadeId
+              : ecg.preset === "stemi"
+                ? "anterior_prox"
+                : ecg.preset === "afib"
+                  ? "afib_rvr"
+                  : ecg.preset === "aflutter"
+                    ? "aflutter_2_1"
+                    : ecg.preset === "svt"
+                      ? "svt_avnrt"
+                      : ecg.preset === "vtach"
+                        ? "vtach"
+                        : ecg.preset === "torsades"
+                          ? "torsades"
+                          : ecg.preset === "av_block_1"
+                            ? "av_block_1"
+                            : ecg.preset === "av_block_2_mobitz1"
+                              ? "mobitz_1"
+                              : ecg.preset === "av_block_2_mobitz2"
+                                ? "mobitz_2"
+                                : ecg.preset === "av_block_3"
+                                  ? "complete_heart_block"
+                                  : ecg.preset === "hyperkalemia"
+                                    ? "hyperkalemia_severe"
+                                    : ecg.preset === "wpw"
+                                      ? "wpw"
+                                      : ecg.preset === "long_qt"
+                                        ? "drug_long_qt"
+                                        : "normal_sinus";
+          const entry = CASCADE_ECG_MAP[activeCascadeId];
+          const layout = ecg.layout ?? entry.defaultLayout;
+          const catLabels: [CascadeEcgCategory, string][] = [
+            ["normal_variant", "Benign Normal Variants (Actually Fine)"],
+            ["technical_trap", "Technical Traps (Repeat ECG)"],
+            ["ischemia_omi", "Acute Ischaemia & OMI / STEMI"],
+            ["emergency_mimic", "Emergency Mimics & Channelopathies"],
+            ["electrolyte_tox", "Electrolytes & Toxicology"],
+            ["conduction_chamber", "Conduction & Chamber Enlargement"],
+            ["rhythm", "Arrhythmias & AV Blocks"],
+          ];
+          return (
+            <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="sm:col-span-2">
+                  <span className="mb-1 block text-xs font-medium text-app-muted">Cascade ECG Pattern (12-Lead Vector Engine)</span>
+                  <select
+                    className={input}
+                    value={activeCascadeId}
+                    onChange={(e) => {
+                      const nextId = e.target.value as CascadeEcgId;
+                      const nextMeta = CASCADE_ECG_MAP[nextId];
+                      applySpec({
+                        ...ecg,
+                        cascadeId: nextId,
+                        layout: ecg.layout ?? nextMeta.defaultLayout,
+                        heartRate: undefined,
+                        prMs: undefined,
+                        qrsMs: undefined,
+                        stShiftMm: undefined,
+                        tHeightMm: undefined,
+                      });
+                    }}
+                  >
+                    {catLabels.map(([cat, label]) => (
+                      <optgroup key={cat} label={label}>
+                        {CASCADE_ECG_CATALOG.filter((c) => c.category === cat).map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span className="mb-1 block text-xs font-medium text-app-muted">Layout</span>
+                  <select
+                    className={input}
+                    value={layout}
+                    onChange={(e) =>
+                      applySpec({
+                        ...ecg,
+                        cascadeId: activeCascadeId,
+                        layout: e.target.value as "12_lead" | "rhythm_strip",
+                      })
+                    }
+                  >
+                    <option value="12_lead">Standard 12-Lead (3×4 + II Strip)</option>
+                    <option value="rhythm_strip">Rhythm Strip</option>
+                  </select>
+                </label>
+
+                {layout === "rhythm_strip" ? (
+                  <label>
+                    <span className="mb-1 block text-xs font-medium text-app-muted">Lead Label</span>
+                    <input
+                      className={input}
+                      value={ecg.leadLabel ?? "Lead II"}
+                      onChange={(e) => applySpec({ ...ecg, cascadeId: activeCascadeId, leadLabel: e.target.value })}
+                    />
+                  </label>
+                ) : (
+                  <label className="flex items-end gap-2 pb-1.5 text-xs font-medium">
+                    <input
+                      type="checkbox"
+                      checked={!!ecg.rightAndPosterior}
+                      onChange={(e) => applySpec({ ...ecg, cascadeId: activeCascadeId, rightAndPosterior: e.target.checked })}
+                    />
+                    <span>Swap V4–V5 → V4R &amp; V8 (RV/Posterior)</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="text-xs">
+                  <span className="flex justify-between font-medium">
+                    Rate (bpm) <span>{ecg.heartRate ?? entry.defaultHr}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={30}
+                    max={220}
+                    value={ecg.heartRate ?? (entry.defaultHr || 72)}
+                    onChange={(e) => applySpec({ ...ecg, cascadeId: activeCascadeId, heartRate: Number(e.target.value) })}
+                    className="w-full"
+                  />
+                </label>
+                <label className="text-xs">
+                  <span className="mb-1 block font-medium">Paper Speed</span>
+                  <select
+                    className={input}
+                    value={ecg.speedMmPerSec ?? 25}
+                    onChange={(e) => applySpec({ ...ecg, cascadeId: activeCascadeId, speedMmPerSec: Number(e.target.value) as 25 | 50 })}
+                  >
+                    <option value={25}>25 mm/s (Standard)</option>
+                    <option value={50}>50 mm/s (Wide)</option>
+                  </select>
+                </label>
+                <label className="text-xs">
+                  <span className="mb-1 block font-medium">Gain</span>
+                  <select
+                    className={input}
+                    value={ecg.gainMmPerMv ?? 10}
+                    onChange={(e) => applySpec({ ...ecg, cascadeId: activeCascadeId, gainMmPerMv: Number(e.target.value) as 5 | 10 | 20 })}
+                  >
+                    <option value={5}>5 mm/mV (Half)</option>
+                    <option value={10}>10 mm/mV (Standard)</option>
+                    <option value={20}>20 mm/mV (Double)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="rounded-lg border border-app-border/70 bg-app-surface px-2.5 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${entry.benign ? "bg-emerald-500/15 text-emerald-700" : "bg-red-500/15 text-red-700"}`}>
+                    {entry.triageTier === "technical_trap" ? "Technical Trap" : entry.benign ? "Benign Variant" : "Pathology"}
+                  </span>
+                  {entry.mimics && <span className="text-[11px] text-app-muted">Mimics: {entry.mimics}</span>}
+                </div>
+                <p className="mt-1 text-app-muted">{entry.teachingSummary}</p>
+              </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-xs">
-                <span className="flex justify-between font-medium">
-                  Rate (bpm) <span>{(spec as EcgSpec).heartRate ?? "Auto"}</span>
-                </span>
-                <input
-                  type="range"
-                  min={30}
-                  max={220}
-                  value={(spec as EcgSpec).heartRate ?? 75}
-                  onChange={(e) => applySpec({ ...(spec as EcgSpec), heartRate: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </label>
-              <label className="text-xs">
-                <span className="flex justify-between font-medium">
-                  ST Shift (mm) <span>{(spec as EcgSpec).stShiftMm ?? 0}</span>
-                </span>
-                <input
-                  type="range"
-                  min={-4}
-                  max={6}
-                  step={0.5}
-                  value={(spec as EcgSpec).stShiftMm ?? 0}
-                  onChange={(e) => applySpec({ ...(spec as EcgSpec), stShiftMm: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </label>
-              <label className="text-xs">
-                <span className="flex justify-between font-medium">
-                  QRS Width (ms) <span>{(spec as EcgSpec).qrsMs ?? 85}</span>
-                </span>
-                <input
-                  type="range"
-                  min={70}
-                  max={200}
-                  step={5}
-                  value={(spec as EcgSpec).qrsMs ?? 85}
-                  onChange={(e) => applySpec({ ...(spec as EcgSpec), qrsMs: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </label>
-              <label className="text-xs">
-                <span className="flex justify-between font-medium">
-                  T-Wave Height (mm) <span>{(spec as EcgSpec).tHeightMm ?? 3}</span>
-                </span>
-                <input
-                  type="range"
-                  min={-5}
-                  max={11}
-                  step={0.5}
-                  value={(spec as EcgSpec).tHeightMm ?? 3}
-                  onChange={(e) => applySpec({ ...(spec as EcgSpec), tHeightMm: Number(e.target.value) })}
-                  className="w-full"
-                />
-              </label>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {spec.kind === "pv_loop" && (
           <div className="space-y-2 rounded-xl border border-app-border bg-app-bg/50 p-3 text-sm">

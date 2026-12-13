@@ -15,6 +15,7 @@ export const ORDER_CATALOG: OrderDef[] = [
   { id: "obs", label: "Repeat observations", category: "Bedside", turnaroundMin: 5, aka: ["vitals", "obs"] },
   { id: "cbg", label: "Capillary blood glucose", category: "Bedside", turnaroundMin: 2, aka: ["fingerstick glucose", "bm", "cbg"] },
   { id: "ecg", label: "12-lead ECG", category: "Cardiac", turnaroundMin: 10, aka: ["ecg", "ekg"] },
+  { id: "telemetry", label: "Telemetry / Rhythm strip", category: "Cardiac", turnaroundMin: 5, aka: ["rhythm strip", "telemetry", "cardiac monitor"] },
   { id: "abg", label: "Arterial blood gas", category: "Bedside", turnaroundMin: 10, aka: ["abg", "blood gas", "vbg", "venous blood gas"] },
   { id: "urinalysis", label: "Urinalysis (dipstick + microscopy)", category: "Bedside", turnaroundMin: 15, aka: ["urine dip", "ua"] },
   { id: "bhcg", label: "Pregnancy test (β-hCG)", category: "Bedside", turnaroundMin: 15, aka: ["hcg", "pregnancy test"] },
