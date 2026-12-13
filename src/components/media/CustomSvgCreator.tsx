@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { btn, input } from "@/components/ui/buttons";
-import { activeVision, hasKey } from "@/lib/ai/client";
+import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
 import {
   CUSTOM_SVG_PRESETS,
   freeformResult,
@@ -21,10 +21,12 @@ import {
   type CustomSvgResult,
   type SvgEngine,
   type SvgReferenceImage,
+  type SvgSourceContext,
 } from "@/lib/media/customSvgAi";
 import { listMedia } from "@/lib/media/reservoir";
-import { applySceneOps, EDGE_TYPES, type DiagramScene, type EdgeType, type SceneOp } from "@/lib/media/svgScene";
-import { referenceFromDataUrl, referenceFromMedia } from "@/lib/media/svgReference";
+import { type DiagramArchetype } from "@/lib/media/svgAutoLayout";
+import { applySceneOps, EDGE_TYPES, type DiagramScene, type EdgeType, type SceneAuditIssue, type SceneOp } from "@/lib/media/svgScene";
+import { findLocalFirstAidContext, referenceFromDataUrl, referenceFromMedia } from "@/lib/media/svgReference";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
 
@@ -104,6 +106,15 @@ const EDGE_TYPE_LABELS: Record<EdgeType, string> = {
   dotted: "⋯ dotted",
 };
 
+const ARCHETYPE_LABELS: Record<DiagramArchetype, string> = {
+  pathway: "Pathway / Cascade",
+  cycle: "Metabolic Cycle",
+  epithelial_cell: "Epithelial Cell Transport",
+  comparison_panels: "Comparison Panels",
+  synapse: "Synapse / Immune Junction",
+  composite: "Graph + Schematic",
+};
+
 /**
  * AI Custom SVG Diagram studio. Default "Faithful" engine: the AI reads / plans the diagram as structured parts and
  * the app draws them (text always fits, arrows land on their boxes), then a checker compares the drawing with the
@@ -135,6 +146,8 @@ export function CustomSvgCreator({
   const [refFilter, setRefFilter] = useState("");
   const [uploadedRef, setUploadedRef] = useState<{ dataUrl: string; title: string } | null>(null);
   const [engine, setEngine] = useState<SvgEngine>("structured");
+  const [archetype, setArchetype] = useState<"" | DiagramArchetype>("");
+  const [groundLocalPdf, setGroundLocalPdf] = useState(true);
   const [verify, setVerify] = useState(true);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -148,6 +161,10 @@ export function CustomSvgCreator({
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [missingWords, setMissingWords] = useState<string[]>([]);
+  const [auditIssues, setAuditIssues] = useState<SceneAuditIssue[]>([]);
+  const [groundedOn, setGroundedOn] = useState<string | null>(null);
+  const [usedArchetype, setUsedArchetype] = useState<DiagramArchetype | null>(null);
+  const [activeSourceContext, setActiveSourceContext] = useState<SvgSourceContext | null>(null);
   const [activeRef, setActiveRef] = useState<SvgReferenceImage | null>(null);
   const [activeRefUrl, setActiveRefUrl] = useState<string | null>(null);
   const [fixText, setFixText] = useState("");
@@ -176,6 +193,7 @@ export function CustomSvgCreator({
       (m) => m.id === refMediaId || m.title.toLowerCase().includes(needle) || m.tags.some((t) => t.toLowerCase().includes(needle)) || (m.pdfDocName ?? "").toLowerCase().includes(needle),
     );
   }, [reservoirImgs, refFilter, refMediaId]);
+  useAiSettings();
   const hasRef = !!uploadedRef || !!selectedRef;
   const canSee = activeVision();
 
@@ -195,6 +213,9 @@ export function CustomSvgCreator({
     setResultEngine(res.engine);
     setWarnings(res.warnings);
     setMissingWords(res.missingWords ?? []);
+    setAuditIssues((res.audit?.issues ?? []).filter((x) => x.kind !== "missing_words"));
+    if (res.groundedOn !== undefined) setGroundedOn(res.groundedOn ?? null);
+    if (res.archetype !== undefined) setUsedArchetype(res.archetype ?? null);
   };
 
   const loadImageFile = async (file: File) => {
@@ -228,17 +249,27 @@ export function CustomSvgCreator({
     setIssues([]);
     setCheckNote(null);
     setStatus(null);
+    setGroundedOn(null);
+    setUsedArchetype(null);
     try {
       let reference: SvgReferenceImage | null = null;
+      let sourceContext: SvgSourceContext | null = null;
       if (canSee && (uploadedRef || selectedRef)) {
-        setStatus("Preparing a sharp copy of the reference…");
+        setStatus("Preparing sharp reference (with coordinate ruler & PDF vectors)…");
         reference = uploadedRef ? await referenceFromDataUrl(uploadedRef.dataUrl, uploadedRef.title) : await referenceFromMedia(selectedRef!);
+      } else if (!hasRef && groundLocalPdf) {
+        setStatus("Searching your local First Aid PDFs for reference facts…");
+        const found = await findLocalFirstAidContext(p, system).catch(() => null);
+        if (found) sourceContext = { label: found.label, excerpt: found.excerpt };
       }
       setActiveRef(reference);
       setActiveRefUrl(reference ? `data:${reference.mimeType};base64,${reference.base64}` : null);
+      setActiveSourceContext(sourceContext);
       const res = await generateCustomMedicalSvg(p, {
         system,
         referenceImage: reference ?? undefined,
+        archetype: !reference && archetype ? archetype : undefined,
+        sourceContext: sourceContext ?? undefined,
         engine,
         verify,
         signal: ctrl.signal,
@@ -267,8 +298,12 @@ export function CustomSvgCreator({
     setStatus(activeRef ? "Comparing the drawing with the reference again…" : "Checking the drawing again…");
     try {
       const reference = activeRef ?? undefined;
+      const sourceContext = activeSourceContext ?? undefined;
       const r = scene
-        ? await reviewScene(scene, { reference, topic: prompt, signal: ctrl.signal }).then((x) => ({ ...x, result: sceneResult(x.scene, { reference }) }))
+        ? await reviewScene(scene, { reference, topic: prompt, sourceContext, signal: ctrl.signal }).then((x) => ({
+            ...x,
+            result: sceneResult(x.scene, { reference, archetype: usedArchetype ?? undefined, groundedOn: groundedOn ?? undefined }),
+          }))
         : await reviewFreeformSvg(cleanSvg(svg!), { reference, topic: prompt, signal: ctrl.signal }).then((x) => ({ ...x, result: freeformResult(x.svg, { reference }) }));
       if (!r.checked) {
         setIssues(r.issues);
@@ -392,6 +427,9 @@ export function CustomSvgCreator({
                 key={p.label}
                 type="button"
                 onClick={() => {
+                  setUploadedRef(null);
+                  setRefMediaId("");
+                  setArchetype("");
                   setPrompt(p.prompt);
                   setTitle(p.label);
                   setSystem(p.system);
@@ -457,7 +495,7 @@ export function CustomSvgCreator({
             <img src={uploadedRef?.dataUrl ?? selectedRef!.dataUrl} alt="Reference" className="h-12 w-16 rounded border border-app-border bg-white object-contain" />
             {canSee ? (
               <span className="text-[11px] text-app-good">
-                Grounded on reference{selectedRef?.pdfDocId ? " · re-read sharply from the PDF, with its printed words as a spelling guide" : ""}
+                Grounded on reference{selectedRef?.pdfDocId ? " · sharp PDF crop + vector geometry, exact label positions & coordinate ruler" : " · framed with 0–1000 coordinate ruler"}
               </span>
             ) : (
               <span className="text-[11px] text-app-amber">Add a vision-capable model (or an Image reader) in Settings to copy references.</span>
@@ -502,6 +540,30 @@ export function CustomSvgCreator({
               <option value="freeform">Freehand (AI writes the SVG)</option>
             </select>
           </label>
+          {!hasRef && (
+            <label className="block">
+              <span className="mb-1 block font-medium">Layout archetype</span>
+              <select
+                className={input}
+                value={archetype}
+                onChange={(e) => setArchetype(e.target.value as "" | DiagramArchetype)}
+                aria-label="Layout archetype"
+              >
+                <option value="">Auto (match topic)</option>
+                {(Object.entries(ARCHETYPE_LABELS) as [DiagramArchetype, string][]).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {!hasRef && (
+            <label className="flex items-center gap-1.5" title="Search your indexed First Aid / textbook PDFs for the topic and anchor enzymes, cofactors, and pearls to your book">
+              <input type="checkbox" checked={groundLocalPdf} onChange={(e) => setGroundLocalPdf(e.target.checked)} />
+              Ground on local First Aid PDFs
+            </label>
+          )}
           <label className="flex items-center gap-1.5" title="Renders the drawing, shows it to your vision model next to the reference, and fixes the differences (one extra AI call)">
             <input type="checkbox" checked={verify && canSee} disabled={!canSee} onChange={(e) => setVerify(e.target.checked)} />
             {hasRef ? "Check against reference & fix" : "Check the drawing & fix"}
@@ -525,6 +587,20 @@ export function CustomSvgCreator({
 
       {dataUrl && svg && (
         <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-3">
+          {(groundedOn || usedArchetype) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {groundedOn && (
+                <span className="rounded-full border border-app-good/30 bg-app-good-soft px-2.5 py-0.5 font-medium text-app-good">
+                  Grounded on {groundedOn}
+                </span>
+              )}
+              {usedArchetype && (
+                <span className="rounded-full border border-app-border bg-app-surface px-2.5 py-0.5 text-app-muted">
+                  Layout: {ARCHETYPE_LABELS[usedArchetype]}
+                </span>
+              )}
+            </div>
+          )}
           <div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
             {activeRefUrl && !compact && (
               <figure className="min-w-0 space-y-1">
@@ -561,6 +637,16 @@ export function CustomSvgCreator({
             <p className="rounded-lg bg-app-amber-soft px-3 py-2 text-xs text-app-amber">
               Printed in the PDF figure but not in the drawing: <b>{missingWords.join(", ")}</b>. Check the reference — use “Fix with AI” or edit the labels below if any are missing.
             </p>
+          )}
+          {auditIssues.length > 0 && (
+            <div className="rounded-lg border border-app-border bg-app-bg/70 px-3 py-2 text-[11px] text-app-muted">
+              <span className="font-medium text-app-text">Layout check ({auditIssues.length}):</span>{" "}
+              {auditIssues
+                .slice(0, 4)
+                .map((x) => x.message)
+                .join(" · ")}
+              {auditIssues.length > 4 ? ` · +${auditIssues.length - 4} more` : ""}
+            </div>
           )}
           {warnings.length > 0 && <p className="text-[11px] text-app-muted">{warnings.slice(0, 3).join(" ")}</p>}
 
@@ -639,6 +725,13 @@ export function CustomSvgCreator({
                       onCommit={(v) => editScene([{ op: "update", id: n.id, data: { text: v } }])}
                       label={`Label ${n.id}`}
                     />
+                    <DraftField
+                      className={`${input} w-20 flex-none py-1 text-[11px]`}
+                      value={n.badge ?? ""}
+                      onCommit={(v) => editScene([{ op: "update", id: n.id, data: { badge: v.trim() || undefined } }])}
+                      placeholder="badge"
+                      label={`Badge ${n.id}`}
+                    />
                     <button type="button" className={`${btn.ghost} px-1.5 py-1 text-[11px]`} title="Delete this box and its arrows" onClick={() => editScene([{ op: "remove", id: n.id }])}>
                       ✕
                     </button>
@@ -663,12 +756,31 @@ export function CustomSvgCreator({
                       ))}
                     </select>
                     <DraftField
-                      className={`${input} w-40 flex-none py-1 text-[11px]`}
+                      className={`${input} w-36 flex-none py-1 text-[11px]`}
                       value={e.label ?? ""}
                       onCommit={(v) => editScene([{ op: "update", id: e.id, data: { label: v } }])}
                       placeholder="label"
                       label={`Arrow label ${e.id}`}
                     />
+                    <select
+                      className={`${input} w-14 flex-none py-1 text-[11px]`}
+                      value={e.sign ?? ""}
+                      onChange={(ev) => editScene([{ op: "update", id: e.id, data: { sign: ev.target.value || undefined } }])}
+                      aria-label={`Arrow sign ${e.id}`}
+                      title="Allosteric / regulatory sign (⊕ / ⊖)"
+                    >
+                      <option value="">±</option>
+                      <option value="+">⊕</option>
+                      <option value="-">⊖</option>
+                    </select>
+                    <button
+                      type="button"
+                      className={`${btn.ghost} px-1.5 py-1 text-[11px] ${e.dashed ? "border-app-accent text-app-accent" : ""}`}
+                      title="Toggle dashed stroke (e.g. feedback inhibition)"
+                      onClick={() => editScene([{ op: "update", id: e.id, data: { dashed: !e.dashed } }])}
+                    >
+                      ┄
+                    </button>
                     <button
                       type="button"
                       className={`${btn.ghost} px-1.5 py-1 text-[11px]`}

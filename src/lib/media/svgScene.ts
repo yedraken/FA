@@ -12,19 +12,30 @@
 //  - every string is XML-escaped, colours and path data are whitelisted: no model-written markup reaches the page
 // Pure TypeScript (no DOM), so it is unit-tested in Node.
 
-import { escXml } from "./graphEngine";
+import { escXml, normalizeGraphSpec, renderGraphSvg } from "./graphEngine";
+import type { GraphSpec } from "./graphTypes";
+import {
+  ANATOMY_STAMP_ALIASES,
+  ANATOMY_STAMP_COLORS,
+  ANATOMY_STAMP_NAMES,
+  ANATOMY_STAMP_SET,
+  renderAnatomyStamp,
+  type AnatomyStampName,
+} from "./svgAnatomyStamps";
 
 export type Box = [number, number, number, number];
 export type Pt = [number, number];
 
-export const BASIC_SHAPES = ["rect", "rounded", "ellipse", "circle", "diamond", "hexagon", "pill", "text"] as const;
+export const BASIC_SHAPES = ["rect", "rounded", "ellipse", "circle", "diamond", "hexagon", "pill", "text", "brace", "cross", "star", "graph"] as const;
 export const BIO_SHAPES = [
   "cell",
   "nucleus",
   "mitochondrion",
   "vesicle",
+  "lysosome",
   "golgi",
   "er",
+  "ribosome",
   "receptor",
   "gpcr",
   "channel",
@@ -32,11 +43,29 @@ export const BIO_SHAPES = [
   "pump",
   "dna",
   "rna",
+  "chromosome",
+  "plasmid",
   "antibody",
+  "mhc",
+  "tcr",
   "bacterium",
   "virus",
   "rbc",
+  "neutrophil",
+  "macrophage",
+  "lymphocyte",
+  "platelet",
+  "synapse",
   "membrane",
+  "heart",
+  "kidney",
+  "lung",
+  "liver",
+  "brain",
+  "vessel",
+  "alveolus",
+  "nephron",
+  ...ANATOMY_STAMP_NAMES,
 ] as const;
 export type NodeShape = (typeof BASIC_SHAPES)[number] | (typeof BIO_SHAPES)[number];
 export const NODE_SHAPES: readonly NodeShape[] = [...BASIC_SHAPES, ...BIO_SHAPES];
@@ -45,6 +74,9 @@ export const EDGE_TYPES = ["arrow", "inhibit", "both", "reversible", "line", "da
 export type EdgeType = (typeof EDGE_TYPES)[number];
 export type LabelPos = "center" | "below" | "above" | "left" | "right";
 export type Side = "top" | "bottom" | "left" | "right";
+export type TextAlign = "left" | "center" | "right";
+export type NodeBorder = "solid" | "dashed" | "double";
+export type NodeOrient = "horizontal" | "vertical";
 export type CompartmentStyle = "region" | "solid" | "membrane" | "double" | "none";
 export type CompartmentLabelPos = "top-left" | "top" | "top-right" | "bottom-left" | "bottom" | "bottom-right";
 
@@ -64,6 +96,18 @@ export interface SceneNode {
   /** preferred font size in canvas px */
   size?: number;
   pos?: LabelPos;
+  /** text alignment inside the node (defaults to left for bullet lists, center otherwise) */
+  align?: TextAlign;
+  /** border style: "double" for rate-limiting enzymes/checkpoints, "dashed" for absent/deficient steps */
+  border?: NodeBorder;
+  /** short corner badge pill (e.g. "RLS", "★", "B6", "①") */
+  badge?: string;
+  /** icon rotation in degrees (rotates icon body only; text stays upright) */
+  rotate?: number;
+  /** explicit orientation for membranes, channels, transporters, DNA/RNA, vessels, braces */
+  orient?: NodeOrient;
+  /** optional embedded quantitative medical graph rendered via graphEngine.ts (when shape === "graph") */
+  graph?: GraphSpec;
 }
 
 export interface SceneEdge {
@@ -83,6 +127,10 @@ export interface SceneEdge {
   sign?: "+" | "-";
   italic?: boolean;
   width?: number;
+  /** render any edge type (including "inhibit" feedback T-bars) with a dashed stroke */
+  dashed?: boolean;
+  /** fractional position (0.15–0.85) along a target edge when pointing at another arrow */
+  at?: number;
 }
 
 export interface SceneCompartment {
@@ -109,6 +157,8 @@ export interface SceneShape {
   dash?: boolean;
   opacity?: number;
   head?: "arrow" | "inhibit";
+  /** "back" (default, behind arrows/nodes) or "front" (above nodes for X marks / highlights) */
+  layer?: "back" | "front";
 }
 
 export interface DiagramScene {
@@ -132,7 +182,7 @@ export interface SceneOp {
   data?: Record<string, unknown>;
 }
 
-const LIMITS = { nodes: 160, edges: 220, compartments: 30, shapes: 120, via: 12, points: 80, pathLen: 4000, text: 160 };
+const LIMITS = { nodes: 160, edges: 220, compartments: 30, shapes: 120, via: 12, points: 80, pathLen: 4000, text: 320 };
 
 // ---------------------------------------------------------------- parsing helpers
 
@@ -151,7 +201,7 @@ function obj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
-const compact = (s: string) => s.toLowerCase().replace(/[\s_\-/]+/g, "");
+const compact = (s: string) => s.toLowerCase().replace(/[\s_\-/'’]+/g, "");
 
 const NAMED_COLORS = new Set(
   (
@@ -204,20 +254,34 @@ const SHAPE_ALIASES: Record<string, NodeShape> = {
   plain: "text",
   note: "text",
   title: "text",
+  brace: "brace",
+  curlybrace: "brace",
+  bracket: "brace",
+  cross: "cross",
+  blockx: "cross",
+  redx: "cross",
+  x: "cross",
+  star: "star",
+  starburst: "star",
+  ratelimiting: "star",
   cell: "cell",
   nucleus: "nucleus",
   mitochondrion: "mitochondrion",
   mitochondria: "mitochondrion",
   vesicle: "vesicle",
   granule: "vesicle",
-  lysosome: "vesicle",
   endosome: "vesicle",
+  lysosome: "lysosome",
+  peroxisome: "lysosome",
   golgi: "golgi",
   golgiapparatus: "golgi",
   er: "er",
   roughenoplasmicreticulum: "er",
   endoplasmicreticulum: "er",
   rougher: "er",
+  ribosome: "ribosome",
+  "30s": "ribosome",
+  "50s": "ribosome",
   receptor: "receptor",
   rtk: "receptor",
   gpcr: "gpcr",
@@ -236,20 +300,81 @@ const SHAPE_ALIASES: Record<string, NodeShape> = {
   helix: "dna",
   rna: "rna",
   mrna: "rna",
+  trna: "rna",
+  chromosome: "chromosome",
+  chromatid: "chromosome",
+  plasmid: "plasmid",
   antibody: "antibody",
   immunoglobulin: "antibody",
   ig: "antibody",
+  igg: "antibody",
+  igm: "antibody",
+  iga: "antibody",
+  ige: "antibody",
+  mhc: "mhc",
+  mhci: "mhc",
+  mhcii: "mhc",
+  hla: "mhc",
+  tcr: "tcr",
+  tcellreceptor: "tcr",
   bacterium: "bacterium",
   bacteria: "bacterium",
   rod: "bacterium",
+  bacillus: "bacterium",
   virus: "virus",
   virion: "virus",
   rbc: "rbc",
   erythrocyte: "rbc",
   redbloodcell: "rbc",
+  neutrophil: "neutrophil",
+  pmn: "neutrophil",
+  granulocyte: "neutrophil",
+  macrophage: "macrophage",
+  apc: "macrophage",
+  dendriticcell: "macrophage",
+  phagocyte: "macrophage",
+  lymphocyte: "lymphocyte",
+  tcell: "lymphocyte",
+  bcell: "lymphocyte",
+  nkcell: "lymphocyte",
+  platelet: "platelet",
+  thrombocyte: "platelet",
+  synapse: "synapse",
+  neuron: "synapse",
+  axon: "synapse",
+  axonterminal: "synapse",
+  presynaptic: "synapse",
+  nmj: "synapse",
   membrane: "membrane",
   bilayer: "membrane",
   lipidbilayer: "membrane",
+  heart: "heart",
+  cardiac: "heart",
+  kidney: "kidney",
+  renal: "kidney",
+  lung: "lung",
+  lungs: "lung",
+  pulmonary: "lung",
+  liver: "liver",
+  hepatic: "liver",
+  brain: "brain",
+  cns: "brain",
+  vessel: "vessel",
+  bloodvessel: "vessel",
+  capillary: "vessel",
+  artery: "vessel",
+  vein: "vessel",
+  alveolus: "alveolus",
+  alveoli: "alveolus",
+  nephron: "nephron",
+  tubule: "nephron",
+  renaltubule: "nephron",
+  graph: "graph",
+  plot: "graph",
+  chart: "graph",
+  waveform: "graph",
+  curveplot: "graph",
+  ...ANATOMY_STAMP_ALIASES,
 };
 
 export function toNodeShape(v: unknown): NodeShape {
@@ -260,20 +385,27 @@ export function toNodeShape(v: unknown): NodeShape {
 export function toEdgeType(v: unknown): EdgeType {
   const raw = str(v).trim().toLowerCase();
   if (!raw) return "arrow";
-  if (/^(-\||⊣|--\||t-?bar)$/.test(raw)) return "inhibit";
+  if (/^(-\||⊣|--\||-\.-\||t-?bar)$/.test(raw)) return "inhibit";
   if (/^(<->|↔|<-->)$/.test(raw)) return "both";
   if (/^(<=>|⇌|⇄|<-\/->)$/.test(raw)) return "reversible";
   if (/^(-->|\.\.>|\.->|-\.->|⇢)$/.test(raw)) return "dashed";
   if (/^(->|→|=>)$/.test(raw)) return "arrow";
   if (raw === "-" || raw === "--" || raw === "—") return "line";
   const k = compact(raw);
-  if (/^(inhibit|inhibits|inhibition|inhibitory|block|blocks|blocked|blockade|antagonist|antagonism|negative|repress|represses|repression|tbar)/.test(k)) return "inhibit";
+  if (/^(dashedinhibit|feedbackinhibit|negativefeedback|inhibit|inhibits|inhibition|inhibitory|block|blocks|blocked|blockade|antagonist|antagonism|negative|repress|represses|repression|tbar)/.test(k)) return "inhibit";
   if (/^(both|bidirectional|twoway|doubleheaded|double)$/.test(k)) return "both";
   if (/^(reversible|equilibrium|equilibria|interconversion)$/.test(k)) return "reversible";
   if (/^(dashed|dash|indirect|feedback|weak)$/.test(k)) return "dashed";
   if (/^(dotted|dots)$/.test(k)) return "dotted";
   if (/^(line|none|plain|connector|link|association)$/.test(k)) return "line";
   return "arrow";
+}
+
+function edgeImpliesDashed(v: unknown): boolean {
+  const raw = str(v).trim().toLowerCase();
+  if (/^(--\||-\.-\|)$/.test(raw)) return true;
+  const k = compact(raw);
+  return /^(dashedinhibit|feedbackinhibit|negativefeedback|dashedboth|dashedline)/.test(k);
 }
 
 function toSide(v: unknown): Side | undefined {
@@ -292,6 +424,29 @@ function toLabelPos(v: unknown): LabelPos | undefined {
   if (/^(above|top|over|up)$/.test(k)) return "above";
   if (k === "left") return "left";
   if (k === "right") return "right";
+  return undefined;
+}
+
+function toAlign(v: unknown): TextAlign | undefined {
+  const k = compact(str(v));
+  if (k === "left" || k === "start") return "left";
+  if (k === "right" || k === "end") return "right";
+  if (k === "center" || k === "centre" || k === "middle") return "center";
+  return undefined;
+}
+
+function toBorder(v: unknown): NodeBorder | undefined {
+  const k = compact(str(v));
+  if (k === "dashed" || k === "dash" || k === "dotted") return "dashed";
+  if (k === "double" || k === "ratelimiting" || k === "bold") return "double";
+  if (k === "solid") return "solid";
+  return undefined;
+}
+
+function toOrient(v: unknown): NodeOrient | undefined {
+  const k = compact(str(v));
+  if (k === "vertical" || k === "v" || k === "vert") return "vertical";
+  if (k === "horizontal" || k === "h" || k === "horiz") return "horizontal";
   return undefined;
 }
 
@@ -520,6 +675,7 @@ export function normalizeScene(raw: unknown, opts: NormalizeOptions = {}): { sce
       dash: o.dash === true || /dash|dot/.test(str(o.dash ?? o.style)),
       opacity: o.opacity != null ? Math.min(1, Math.max(0.05, num(o.opacity, 1))) : undefined,
       head: /inhib|bar|block/.test(compact(str(o.head))) ? "inhibit" : /arrow|head|yes|true/.test(compact(str(o.head))) ? "arrow" : undefined,
+      layer: compact(str(o.layer)) === "front" || compact(str(o.layer)) === "top" || compact(str(o.layer)) === "above" ? "front" : undefined,
     };
     if (kind === "path") {
       const d = safePathD(o.d);
@@ -551,7 +707,11 @@ export function normalizeScene(raw: unknown, opts: NormalizeOptions = {}): { sce
       warnings.push(`"${text || str(o.id)}" had no position — skipped.`);
       continue;
     }
-    const shape = o.shape == null && o.role != null ? toNodeShape(o.role) : toNodeShape(o.shape ?? "rounded");
+    const graph = o.graph != null ? normalizeGraphSpec(o.graph) : null;
+    const shape = graph ? "graph" : o.shape == null && o.role != null ? toNodeShape(o.role) : toNodeShape(o.shape ?? "rounded");
+    const rotRaw = o.rotate ?? o.rotation ?? o.angle;
+    const rot = rotRaw != null && Number.isFinite(num(rotRaw, NaN)) ? ((num(rotRaw, 0) % 360) + 360) % 360 : undefined;
+    const badge = cleanText(o.badge ?? o.tag, 18) || undefined;
     nodes.push({
       id: uniqueId(str(o.id), "n", nodes.length + 1),
       text,
@@ -565,6 +725,12 @@ export function normalizeScene(raw: unknown, opts: NormalizeOptions = {}): { sce
       italic: o.italic === true || o.italic === "true" || undefined,
       size: o.size != null && Number.isFinite(num(o.size, NaN)) ? Math.min(40, Math.max(7, num(o.size, 14))) : undefined,
       pos: toLabelPos(o.pos ?? o.labelPos),
+      align: toAlign(o.align ?? o.textAlign),
+      border: toBorder(o.border ?? o.borderStyle),
+      ...(badge ? { badge } : {}),
+      ...(rot ? { rotate: rot } : {}),
+      orient: toOrient(o.orient ?? o.orientation),
+      ...(graph ? { graph } : {}),
     });
   }
 
@@ -596,11 +762,16 @@ export function normalizeScene(raw: unknown, opts: NormalizeOptions = {}): { sce
     }
     if (from === edgeIds[i] || to === edgeIds[i]) return;
     const sign = str(o.sign).trim();
+    const rawType = o.type ?? o.kind ?? o.style;
+    const type = toEdgeType(rawType);
+    const dashed = o.dashed === true || o.dash === true || edgeImpliesDashed(rawType) || undefined;
+    const atRaw = o.at != null ? num(o.at, NaN) : NaN;
+    const at = Number.isFinite(atRaw) ? Math.min(0.85, Math.max(0.15, atRaw)) : undefined;
     edges.push({
       id: edgeIds[i],
       from,
       to,
-      type: toEdgeType(o.type ?? o.kind ?? o.style),
+      type,
       label: cleanText(o.label ?? o.text, 120) || undefined,
       color: safeColor(o.color ?? o.stroke),
       via: (() => {
@@ -613,6 +784,8 @@ export function normalizeScene(raw: unknown, opts: NormalizeOptions = {}): { sce
       sign: sign === "+" || sign === "⊕" || /^(plus|positive|stim)/i.test(sign) ? "+" : sign === "-" || sign === "−" || sign === "⊖" || /^(minus|negative)/i.test(sign) ? "-" : undefined,
       italic: o.italic === true || undefined,
       width: o.width != null ? Math.min(8, Math.max(0.8, num(o.width, 2))) : undefined,
+      ...(dashed ? { dashed } : {}),
+      ...(at != null ? { at } : {}),
     });
   });
   // drop arrows that point at arrows that were themselves dropped, or form arrow→arrow chains deeper than one
@@ -824,11 +997,14 @@ const PUNCT_EM: Record<string, number> = {
   ":": 0.278,
   ";": 0.278,
   "'": 0.191,
+  "′": 0.24,
+  "″": 0.42,
   "`": 0.333,
   '"': 0.355,
   "!": 0.278,
   "|": 0.26,
   "-": 0.333,
+  "−": 0.584,
   "–": 0.556,
   "—": 1,
   "(": 0.333,
@@ -843,6 +1019,10 @@ const PUNCT_EM: Record<string, number> = {
   "=": 0.584,
   "<": 0.584,
   ">": 0.584,
+  "≤": 0.584,
+  "≥": 0.584,
+  "≠": 0.584,
+  "≈": 0.584,
   "%": 0.889,
   "&": 0.667,
   "@": 1.015,
@@ -855,6 +1035,12 @@ const PUNCT_EM: Record<string, number> = {
   "°": 0.4,
   "±": 0.584,
   "×": 0.584,
+  "÷": 0.584,
+  "•": 0.36,
+  "·": 0.28,
+  "⊕": 0.8,
+  "⊖": 0.8,
+  "★": 0.78,
 };
 
 function charEm(ch: string): number {
@@ -876,6 +1062,24 @@ export function measureText(s: string, fs: number, bold = false): number {
   return em * fs * (bold ? 1.07 : 1);
 }
 
+/** Splits an overlong compound medical word after hyphens or slashes (e.g. "Glucose-6-phosphate", "Na⁺/K⁺/2Cl⁻"). */
+function splitCompoundWord(word: string, maxW: number, fs: number, bold: boolean): string[] {
+  if (measureText(word, fs, bold) <= maxW || !/[-/]/.test(word)) return [word];
+  const parts = word.split(/(?<=[-/])/).filter(Boolean);
+  if (parts.length <= 1) return [word];
+  const lines: string[] = [];
+  let cur = "";
+  for (const p of parts) {
+    if (!cur || measureText(cur + p, fs, bold) <= maxW) cur += p;
+    else {
+      lines.push(cur);
+      cur = p;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
 export function wrapText(text: string, maxW: number, fs: number, bold = false): string[] {
   const out: string[] = [];
   for (const para of text.split("\n")) {
@@ -884,10 +1088,25 @@ export function wrapText(text: string, maxW: number, fs: number, bold = false): 
     let line = "";
     for (const w of ws) {
       const cand = line ? `${line} ${w}` : w;
-      if (!line || measureText(cand, fs, bold) <= maxW) line = cand;
-      else {
+      if (!line) {
+        if (measureText(w, fs, bold) > maxW && /[-/]/.test(w)) {
+          const split = splitCompoundWord(w, maxW, fs, bold);
+          out.push(...split.slice(0, -1));
+          line = split[split.length - 1];
+        } else {
+          line = w;
+        }
+      } else if (measureText(cand, fs, bold) <= maxW) {
+        line = cand;
+      } else {
         out.push(line);
-        line = w;
+        if (measureText(w, fs, bold) > maxW && /[-/]/.test(w)) {
+          const split = splitCompoundWord(w, maxW, fs, bold);
+          out.push(...split.slice(0, -1));
+          line = split[split.length - 1];
+        } else {
+          line = w;
+        }
       }
     }
     if (line) out.push(line);
@@ -926,9 +1145,14 @@ export function fitText(text: string, maxW: number, maxH: number, prefFs: number
 const f = (n: number) => (Number.isFinite(n) ? String(Math.round(n * 10) / 10) : "0");
 
 const OUTSIDE_LABEL = new Set<NodeShape>([
+  "brace",
+  "cross",
+  "star",
   "mitochondrion",
+  "lysosome",
   "golgi",
   "er",
+  "ribosome",
   "receptor",
   "gpcr",
   "channel",
@@ -936,13 +1160,46 @@ const OUTSIDE_LABEL = new Set<NodeShape>([
   "pump",
   "dna",
   "rna",
+  "chromosome",
+  "plasmid",
   "antibody",
+  "mhc",
+  "tcr",
   "virus",
   "rbc",
+  "neutrophil",
+  "macrophage",
+  "lymphocyte",
+  "platelet",
+  "synapse",
   "membrane",
   "bacterium",
+  "heart",
+  "kidney",
+  "lung",
+  "liver",
+  "brain",
+  "vessel",
+  "alveolus",
+  "nephron",
+  "graph",
+  ...ANATOMY_STAMP_NAMES,
 ]);
-const ELLIPTIC = new Set<NodeShape>(["ellipse", "circle", "nucleus", "vesicle", "rbc", "transporter", "pump", "mitochondrion"]);
+const ELLIPTIC = new Set<NodeShape>([
+  "ellipse",
+  "circle",
+  "nucleus",
+  "vesicle",
+  "lysosome",
+  "rbc",
+  "neutrophil",
+  "lymphocyte",
+  "transporter",
+  "pump",
+  "mitochondrion",
+  "plasmid",
+]);
+const MEMBRANE_PROTEINS = new Set<NodeShape>(["receptor", "gpcr", "channel", "transporter", "pump", "mhc", "tcr", "antibody"]);
 
 const ROLE_COLORS: Record<string, [string, string, string]> = {
   metabolite: ["#dbeafe", "#2563eb", "#1e3a8a"],
@@ -950,6 +1207,7 @@ const ROLE_COLORS: Record<string, [string, string, string]> = {
   product: ["#dbeafe", "#2563eb", "#1e3a8a"],
   intermediate: ["#dbeafe", "#2563eb", "#1e3a8a"],
   enzyme: ["#dcfce7", "#16a34a", "#14532d"],
+  ratelimiting: ["#fef3c7", "#d97706", "#78350f"],
   cofactor: ["#ede9fe", "#7c3aed", "#4c1d95"],
   vitamin: ["#ede9fe", "#7c3aed", "#4c1d95"],
   coenzyme: ["#ede9fe", "#7c3aed", "#4c1d95"],
@@ -968,15 +1226,22 @@ const ROLE_COLORS: Record<string, [string, string, string]> = {
   gene: ["#e0e7ff", "#4f46e5", "#312e81"],
   process: ["#f1f5f9", "#475569", "#0f172a"],
   outcome: ["#f1f5f9", "#475569", "#0f172a"],
+  pearl: ["#fffbeb", "#d97706", "#78350f"],
 };
 
 const BIO_COLORS: Partial<Record<NodeShape, [string, string]>> = {
+  brace: ["none", "#475569"],
+  cross: ["#fee2e2", "#dc2626"],
+  star: ["#fef3c7", "#d97706"],
+  graph: ["#ffffff", "#94a3b8"],
   cell: ["#fdf2f8", "#db2777"],
   nucleus: ["#ede9fe", "#7c3aed"],
   mitochondrion: ["#ffedd5", "#ea580c"],
   vesicle: ["#fef9c3", "#ca8a04"],
+  lysosome: ["#ffedd5", "#c2410c"],
   golgi: ["#fce7f3", "#be185d"],
   er: ["#e0f2fe", "#0284c7"],
+  ribosome: ["#e0e7ff", "#4f46e5"],
   receptor: ["#ccfbf1", "#0f766e"],
   gpcr: ["#ccfbf1", "#0f766e"],
   channel: ["#ccfbf1", "#0f766e"],
@@ -984,11 +1249,29 @@ const BIO_COLORS: Partial<Record<NodeShape, [string, string]>> = {
   pump: ["#ccfbf1", "#0f766e"],
   dna: ["#dbeafe", "#2563eb"],
   rna: ["#fae8ff", "#a21caf"],
+  chromosome: ["#e0e7ff", "#4338ca"],
+  plasmid: ["#dcfce7", "#15803d"],
   antibody: ["#e0e7ff", "#4338ca"],
+  mhc: ["#dbeafe", "#1d4ed8"],
+  tcr: ["#dcfce7", "#15803d"],
   bacterium: ["#dcfce7", "#15803d"],
   virus: ["#fee2e2", "#b91c1c"],
   rbc: ["#fecaca", "#dc2626"],
+  neutrophil: ["#f3e8ff", "#7e22ce"],
+  macrophage: ["#e0f2fe", "#0369a1"],
+  lymphocyte: ["#ede9fe", "#4f46e5"],
+  platelet: ["#fef3c7", "#b45309"],
+  synapse: ["#fef3c7", "#d97706"],
   membrane: ["#fef3c7", "#d97706"],
+  heart: ["#fee2e2", "#dc2626"],
+  kidney: ["#ffedd5", "#9a3412"],
+  lung: ["#fce7f3", "#be185d"],
+  liver: ["#fef3c7", "#92400e"],
+  brain: ["#f3e8ff", "#7e22ce"],
+  vessel: ["#fee2e2", "#dc2626"],
+  alveolus: ["#fdf2f8", "#db2777"],
+  nephron: ["#fef9c3", "#b45309"],
+  ...ANATOMY_STAMP_COLORS,
 };
 
 function nodeColors(n: SceneNode): { fill: string; stroke: string; text: string } {
@@ -1013,7 +1296,7 @@ interface NodeLayout {
   node: SceneNode;
   /** shape rectangle (px) */
   r: Rect;
-  label?: { lines: string[]; fs: number; w: number; h: number; dx: number; dy: number };
+  label?: { lines: string[]; fs: number; w: number; h: number; dx: number; dy: number; align: TextAlign };
   /** rectangle arrows attach to */
   anchorRect: Rect;
 }
@@ -1026,9 +1309,9 @@ function innerSize(shape: NodeShape, w: number, h: number): [number, number] {
     case "circle":
     case "nucleus":
     case "vesicle":
-      return [w * 0.76 - 4, h * 0.74 - 2];
+      return [w * 0.72 - 4, h * 0.7 - 2];
     case "diamond":
-      return [w * 0.56, h * 0.56];
+      return [w * 0.5, h * 0.5];
     case "hexagon":
       return [w - h * 0.5 - 8, h - 6];
     case "pill":
@@ -1040,10 +1323,23 @@ function innerSize(shape: NodeShape, w: number, h: number): [number, number] {
   }
 }
 
-function contains(a: Rect, b: Rect): boolean {
+function contains(a: Rect, b: Rect, minRatio = 2.2): boolean {
   const cx = b.x + b.w / 2;
   const cy = b.y + b.h / 2;
-  return cx > a.x && cx < a.x + a.w && cy > a.y && cy < a.y + a.h && a.w * a.h >= 2.2 * b.w * b.h;
+  return cx > a.x && cx < a.x + a.w && cy > a.y && cy < a.y + a.h && a.w * a.h >= minRatio * b.w * b.h;
+}
+
+function shouldSkipOverlap(a: NodeLayout, b: NodeLayout, fpA: Rect, fpB: Rect): boolean {
+  if (contains(fpA, fpB) || contains(fpB, fpA)) return true;
+  // membrane-embedded proteins (channels, transporters, pumps, GPCRs, receptors) belong ON the membrane strip
+  if (a.node.shape === "membrane" && MEMBRANE_PROTEINS.has(b.node.shape)) return true;
+  if (b.node.shape === "membrane" && MEMBRANE_PROTEINS.has(a.node.shape)) return true;
+  // red X markers intentionally sit over blocked steps or boxes
+  if (a.node.shape === "cross" || b.node.shape === "cross") return true;
+  // text labels intentionally placed inside a bio icon or organ outline
+  if (a.node.shape === "text" && b.node.shape !== "text" && contains(b.r, fpA, 1.35)) return true;
+  if (b.node.shape === "text" && a.node.shape !== "text" && contains(a.r, fpB, 1.35)) return true;
+  return false;
 }
 
 function footprint(l: NodeLayout): Rect {
@@ -1075,7 +1371,7 @@ function resolveOverlaps(items: NodeLayout[], gap = 6, maxIter = 80): number {
       for (let j = i + 1; j < items.length; j++) {
         const a = fps[i];
         const b = fps[j];
-        if (contains(a, b) || contains(b, a)) continue;
+        if (shouldSkipOverlap(items[i], items[j], a, b)) continue;
         const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) + gap;
         const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) + gap;
         if (ox <= gap * 0.5 || oy <= gap * 0.5) continue;
@@ -1113,7 +1409,22 @@ function fontFromBox(n: SceneNode, r: Rect): number {
   return (Math.max(10, ih) / explicitLines / LH) * 0.78;
 }
 
-function layoutNodes(scene: DiagramScene): NodeLayout[] {
+function inferAlign(n: SceneNode, lines: string[]): TextAlign {
+  if (n.align) return n.align;
+  const bullets = lines.filter((l) => /^(?:•|▪|‣|-\s|\*\s|\d+[.)]\s)/.test(l)).length;
+  return bullets >= 2 ? "left" : "center";
+}
+
+function defaultOutsidePos(n: SceneNode, r: Rect): LabelPos {
+  if (n.shape === "brace") {
+    const horiz = n.orient ? n.orient === "horizontal" : r.w > r.h * 1.35;
+    if (horiz) return n.rotate === 180 ? "above" : "below";
+    return n.rotate === 180 ? "left" : "right";
+  }
+  return "below";
+}
+
+function layoutNodes(scene: DiagramScene): { layouts: NodeLayout[]; median: number } {
   const sx = scene.canvas.w / scene.grid.w;
   const sy = scene.canvas.h / scene.grid.h;
   const base = scene.fontSize;
@@ -1125,9 +1436,9 @@ function layoutNodes(scene: DiagramScene): NodeLayout[] {
     .map((n) => fontFromBox(n, toRect(n)))
     .sort((a, b) => a - b);
   const median = Math.min(19, Math.max(11, estimates.length ? estimates[Math.floor(estimates.length / 2)] : 14));
-  return scene.nodes.map((n) => {
+  const layouts = scene.nodes.map((n) => {
     let r: Rect = toRect(n);
-    const pos: LabelPos = n.pos ?? (OUTSIDE_LABEL.has(n.shape) ? "below" : "center");
+    const pos: LabelPos = n.pos ?? (OUTSIDE_LABEL.has(n.shape) ? defaultOutsidePos(n, r) : "center");
     const bold = !!n.bold;
     let label: NodeLayout["label"];
     let anchorRect: Rect = r;
@@ -1158,21 +1469,23 @@ function layoutNodes(scene: DiagramScene): NodeLayout[] {
           const [iw0, ih0] = innerSize(n.shape, r.w, r.h);
           const gw = Math.max(0, want.w - iw0 + 2);
           const gh = Math.max(0, want.h - ih0 + 2);
-          const kx = n.shape === "diamond" ? 1.8 : ELLIPTIC.has(n.shape) ? 1.32 : 1;
-          const ky = n.shape === "diamond" ? 1.8 : ELLIPTIC.has(n.shape) ? 1.36 : 1;
+          const kx = n.shape === "diamond" ? 2.0 : ELLIPTIC.has(n.shape) ? 1.4 : 1;
+          const ky = n.shape === "diamond" ? 2.0 : ELLIPTIC.has(n.shape) ? 1.44 : 1;
           r = { x: r.x - (gw * kx) / 2, y: r.y - (gh * ky) / 2, w: r.w + gw * kx, h: r.h + gh * ky };
           fit = want;
         }
-        label = { lines: fit.lines, fs: fit.fs, w: fit.w, h: fit.h, dx: 0, dy: 0 };
+        const align = inferAlign(n, fit.lines);
+        label = { lines: fit.lines, fs: fit.fs, w: fit.w, h: fit.h, dx: 0, dy: 0, align };
         if (n.shape === "text") {
           anchorRect = { x: r.x + r.w / 2 - fit.w / 2 - 3, y: r.y + r.h / 2 - fit.h / 2 - 2, w: fit.w + 6, h: fit.h + 4 };
         }
       } else {
         const fit = fitText(n.text, Math.max(110, r.w * 1.8), 80, n.size ?? Math.min(base ?? 13, 14), 9, bold);
-        const g = 5;
+        const g = 6;
         const dx = pos === "left" ? -(r.w / 2 + g + fit.w / 2) : pos === "right" ? r.w / 2 + g + fit.w / 2 : 0;
         const dy = pos === "below" ? r.h / 2 + g + fit.h / 2 : pos === "above" ? -(r.h / 2 + g + fit.h / 2) : 0;
-        label = { lines: fit.lines, fs: fit.fs, w: fit.w, h: fit.h, dx, dy };
+        const align = n.align ?? (pos === "right" ? "left" : pos === "left" ? "right" : inferAlign(n, fit.lines));
+        label = { lines: fit.lines, fs: fit.fs, w: fit.w, h: fit.h, dx, dy, align };
       }
     }
     if (n.shape !== "text") anchorRect = r;
@@ -1181,6 +1494,7 @@ function layoutNodes(scene: DiagramScene): NodeLayout[] {
     if (label && n.shape !== "text" && (label.dx !== 0 || label.dy !== 0)) out.anchorRect = footprint(out);
     return out;
   });
+  return { layouts, median };
 }
 
 // ---- geometry helpers
@@ -1240,24 +1554,123 @@ function pointAlong(pts: Pt[], t: number): { p: Pt; dir: Pt } {
   return { p: pts[0] ?? [0, 0], dir: [1, 0] };
 }
 
-function bezierSamples(pts: Pt[], curve: boolean): { d: string; samples: Pt[] } {
+/** Liang-Barsky segment-vs-AABB intersection test (used for obstacle avoidance and scene auditing). */
+function segmentHitsRect(a: Pt, b: Pt, r: Rect, pad = 2): boolean {
+  const x0 = r.x - pad;
+  const y0 = r.y - pad;
+  const x1 = r.x + r.w + pad;
+  const y1 = r.y + r.h + pad;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) < 1e-9) return q >= 0;
+    const t = q / p;
+    if (p < 0) {
+      if (t > t1) return false;
+      if (t > t0) t0 = t;
+    } else {
+      if (t < t0) return false;
+      if (t < t1) t1 = t;
+    }
+    return true;
+  };
+  return (
+    clip(-dx, a[0] - x0) &&
+    clip(dx, x1 - a[0]) &&
+    clip(-dy, a[1] - y0) &&
+    clip(dy, y1 - a[1]) &&
+    t1 >= t0
+  );
+}
+
+function polylineHitsRect(samples: Pt[], r: Rect, pad = 1): boolean {
+  for (let i = 1; i < samples.length; i++) {
+    if (segmentHitsRect(samples[i - 1], samples[i], r, pad)) return true;
+  }
+  return false;
+}
+
+function quadCurve(a: Pt, b: Pt, bulge: number): { d: string; samples: Pt[] } {
+  const mx = (a[0] + b[0]) / 2;
+  const my = (a[1] + b[1]) / 2;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const c: Pt = [mx - dy * bulge, my + dx * bulge];
+  const samples: Pt[] = [];
+  for (let i = 0; i <= 16; i++) {
+    const t = i / 16;
+    samples.push([(1 - t) ** 2 * a[0] + 2 * (1 - t) * t * c[0] + t * t * b[0], (1 - t) ** 2 * a[1] + 2 * (1 - t) * t * c[1] + t * t * b[1]]);
+  }
+  return { d: `M${f(a[0])},${f(a[1])} Q${f(c[0])},${f(c[1])} ${f(b[0])},${f(b[1])}`, samples };
+}
+
+function bezierSamples(pts: Pt[], curve: boolean, obstacles: Rect[] = []): { d: string; samples: Pt[] } {
   if (pts.length < 2) return { d: "", samples: pts };
+  const clearanceBulges = (a: Pt, b: Pt, hitObs: Rect[], defaults: number[]): number[] => {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const mx = (a[0] + b[0]) / 2;
+    const my = (a[1] + b[1]) / 2;
+    const nx = -dy / len;
+    const ny = dx / len;
+    let maxPos = 0;
+    let maxNeg = 0;
+    for (const o of hitObs) {
+      const corners: Pt[] = [
+        [o.x, o.y],
+        [o.x + o.w, o.y],
+        [o.x, o.y + o.h],
+        [o.x + o.w, o.y + o.h],
+      ];
+      for (const [cx, cy] of corners) {
+        const proj = (cx - mx) * nx + (cy - my) * ny;
+        if (proj > maxPos) maxPos = proj;
+        if (-proj > maxNeg) maxNeg = -proj;
+      }
+    }
+    const extra: number[] = [];
+    if (maxPos > 0) extra.push(Math.min(1.15, (2 * (maxPos + 16)) / len));
+    if (maxNeg > 0) extra.push(-Math.min(1.15, (2 * (maxNeg + 16)) / len));
+    // Prefer whichever clearance side is tighter (shorter detour around the obstacle)
+    extra.sort((u, v) => Math.abs(u) - Math.abs(v));
+    return [...defaults, ...extra, 0.6, -0.6];
+  };
   if (!curve) {
+    if (pts.length === 2 && obstacles.length) {
+      const [a, b] = pts;
+      const hitObs = obstacles.filter((o) => segmentHitsRect(a, b, o, 1));
+      if (hitObs.length > 0) {
+        let best = { hits: hitObs.length, geom: null as { d: string; samples: Pt[] } | null };
+        for (const bulge of clearanceBulges(a, b, hitObs, [0.22, -0.22])) {
+          const cand = quadCurve(a, b, bulge);
+          const hits = obstacles.filter((o) => polylineHitsRect(cand.samples, o, 1)).length;
+          if (hits < best.hits) {
+            best = { hits, geom: cand };
+            if (hits === 0) break;
+          }
+        }
+        if (best.geom) return best.geom;
+      }
+    }
     return { d: `M${f(pts[0][0])},${f(pts[0][1])}` + pts.slice(1).map((p) => ` L${f(p[0])},${f(p[1])}`).join(""), samples: pts };
   }
   if (pts.length === 2) {
     const [a, b] = pts;
-    const mx = (a[0] + b[0]) / 2;
-    const my = (a[1] + b[1]) / 2;
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    const c: Pt = [mx - dy * 0.18, my + dx * 0.18];
-    const samples: Pt[] = [];
-    for (let i = 0; i <= 16; i++) {
-      const t = i / 16;
-      samples.push([(1 - t) ** 2 * a[0] + 2 * (1 - t) * t * c[0] + t * t * b[0], (1 - t) ** 2 * a[1] + 2 * (1 - t) * t * c[1] + t * t * b[1]]);
+    if (!obstacles.length) return quadCurve(a, b, 0.18);
+    const hitObs = obstacles.filter((o) => segmentHitsRect(a, b, o, 1));
+    let best = { hits: Infinity, geom: quadCurve(a, b, 0.18) };
+    for (const bulge of clearanceBulges(a, b, hitObs.length ? hitObs : obstacles, [0.18, -0.18, 0.32, -0.32])) {
+      const cand = quadCurve(a, b, bulge);
+      const hits = obstacles.filter((o) => polylineHitsRect(cand.samples, o, 1)).length;
+      if (hits < best.hits) {
+        best = { hits, geom: cand };
+        if (hits === 0) break;
+      }
     }
-    return { d: `M${f(a[0])},${f(a[1])} Q${f(c[0])},${f(c[1])} ${f(b[0])},${f(b[1])}`, samples };
+    return best.geom;
   }
   let d = `M${f(pts[0][0])},${f(pts[0][1])}`;
   const samples: Pt[] = [pts[0]];
@@ -1285,48 +1698,125 @@ function rectsOverlap(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
-function textSvg(lines: string[], cx: number, cy: number, fs: number, color: string, opts: { bold?: boolean; italic?: boolean; halo?: boolean } = {}): string {
+function textSvg(
+  lines: string[],
+  cx: number,
+  cy: number,
+  fs: number,
+  color: string,
+  opts: { bold?: boolean; italic?: boolean; halo?: boolean; align?: TextAlign; blockW?: number } = {},
+): string {
   if (!lines.length) return "";
   const lh = fs * LH;
   const top = cy - (lines.length * lh) / 2 + lh / 2;
+  const align = opts.align ?? "center";
+  const anchor = align === "left" ? "start" : align === "right" ? "end" : "middle";
+  const tx = align === "left" ? cx - (opts.blockW ?? 0) / 2 : align === "right" ? cx + (opts.blockW ?? 0) / 2 : cx;
   const attrs = [
     `font-size="${f(fs)}"`,
     `fill="${color}"`,
-    `text-anchor="middle"`,
+    `text-anchor="${anchor}"`,
     opts.bold ? `font-weight="700"` : "",
     opts.italic ? `font-style="italic"` : "",
     opts.halo ? `stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke"` : "",
   ]
     .filter(Boolean)
     .join(" ");
-  return `<text ${attrs}>${lines.map((l, i) => `<tspan x="${f(cx)}" y="${f(top + i * lh + fs * 0.36)}">${escXml(l)}</tspan>`).join("")}</text>`;
+  return `<text ${attrs}>${lines.map((l, i) => `<tspan x="${f(tx)}" y="${f(top + i * lh + fs * 0.36)}">${escXml(l)}</tspan>`).join("")}</text>`;
 }
 
 // ---- shape library
 
-function basicShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string, sw = 1.8): string {
+function basicShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string, sw = 1.8, opts: { border?: NodeBorder; orient?: NodeOrient; rotate?: number } = {}): string {
   const { x, y, w, h } = r;
   const cx = x + w / 2;
   const cy = y + h / 2;
-  const st = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}"`;
+  const dashAttr = opts.border === "dashed" ? ` stroke-dasharray="6 4"` : "";
+  const st = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dashAttr}`;
+  const doubleInset = opts.border === "double";
   switch (shape) {
-    case "rect":
-      return `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" ${st}/>`;
-    case "rounded":
-      return `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="${f(Math.min(12, h * 0.3, w * 0.2))}" ${st}/>`;
-    case "pill":
-      return `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="${f(h / 2)}" ${st}/>`;
-    case "ellipse":
-      return `<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w / 2)}" ry="${f(h / 2)}" ${st}/>`;
+    case "rect": {
+      const base = `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" ${st}/>`;
+      return doubleInset && w > 12 && h > 12
+        ? base + `<rect x="${f(x + 3.5)}" y="${f(y + 3.5)}" width="${f(w - 7)}" height="${f(h - 7)}" fill="none" stroke="${stroke}" stroke-width="1.2"/>`
+        : base;
+    }
+    case "rounded": {
+      const rx = Math.min(12, h * 0.3, w * 0.2);
+      const base = `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="${f(rx)}" ${st}/>`;
+      return doubleInset && w > 14 && h > 14
+        ? base + `<rect x="${f(x + 3.5)}" y="${f(y + 3.5)}" width="${f(w - 7)}" height="${f(h - 7)}" rx="${f(Math.max(0, rx - 3))}" fill="none" stroke="${stroke}" stroke-width="1.2"/>`
+        : base;
+    }
+    case "pill": {
+      const base = `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="${f(h / 2)}" ${st}/>`;
+      return doubleInset && w > 14 && h > 14
+        ? base + `<rect x="${f(x + 3.5)}" y="${f(y + 3.5)}" width="${f(w - 7)}" height="${f(h - 7)}" rx="${f(Math.max(0, (h - 7) / 2))}" fill="none" stroke="${stroke}" stroke-width="1.2"/>`
+        : base;
+    }
+    case "ellipse": {
+      const base = `<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w / 2)}" ry="${f(h / 2)}" ${st}/>`;
+      return doubleInset && w > 14 && h > 14
+        ? base + `<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w / 2 - 3.5)}" ry="${f(h / 2 - 3.5)}" fill="none" stroke="${stroke}" stroke-width="1.2"/>`
+        : base;
+    }
     case "circle": {
       const rr = Math.min(w, h) / 2;
-      return `<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(Math.max(rr, w / 2 > rr * 1.15 ? w / 2 : rr))}" ry="${f(Math.max(rr, h / 2 > rr * 1.15 ? h / 2 : rr))}" ${st}/>`;
+      const rx = Math.max(rr, w / 2 > rr * 1.15 ? w / 2 : rr);
+      const ry = Math.max(rr, h / 2 > rr * 1.15 ? h / 2 : rr);
+      const base = `<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(rx)}" ry="${f(ry)}" ${st}/>`;
+      return doubleInset && rx > 6 && ry > 6
+        ? base + `<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(rx - 3.5)}" ry="${f(ry - 3.5)}" fill="none" stroke="${stroke}" stroke-width="1.2"/>`
+        : base;
     }
-    case "diamond":
-      return `<polygon points="${f(cx)},${f(y)} ${f(x + w)},${f(cy)} ${f(cx)},${f(y + h)} ${f(x)},${f(cy)}" ${st}/>`;
+    case "diamond": {
+      const base = `<polygon points="${f(cx)},${f(y)} ${f(x + w)},${f(cy)} ${f(cx)},${f(y + h)} ${f(x)},${f(cy)}" ${st}/>`;
+      if (!doubleInset || w < 20 || h < 20) return base;
+      const ix = 4.5;
+      const iy = 4.5;
+      return base + `<polygon points="${f(cx)},${f(y + iy)} ${f(x + w - ix)},${f(cy)} ${f(cx)},${f(y + h - iy)} ${f(x + ix)},${f(cy)}" fill="none" stroke="${stroke}" stroke-width="1.1"/>`;
+    }
     case "hexagon": {
       const k = Math.min(h * 0.28, w * 0.2);
       return `<polygon points="${f(x + k)},${f(y)} ${f(x + w - k)},${f(y)} ${f(x + w)},${f(cy)} ${f(x + w - k)},${f(y + h)} ${f(x + k)},${f(y + h)} ${f(x)},${f(cy)}" ${st}/>`;
+    }
+    case "brace": {
+      const horiz = opts.orient ? opts.orient === "horizontal" : w > h * 1.35;
+      let d: string;
+      if (horiz) {
+        const yTop = y + h * 0.15;
+        const yMid = y + h * 0.55;
+        const yTip = y + h * 0.9;
+        const c1 = Math.min(18, w * 0.12);
+        d = `M${f(x)},${f(yTop)} Q${f(x)},${f(yMid)} ${f(x + c1)},${f(yMid)} L${f(cx - c1)},${f(yMid)} Q${f(cx)},${f(yMid)} ${f(cx)},${f(yTip)} Q${f(cx)},${f(yMid)} ${f(cx + c1)},${f(yMid)} L${f(x + w - c1)},${f(yMid)} Q${f(x + w)},${f(yMid)} ${f(x + w)},${f(yTop)}`;
+      } else {
+        const xLeft = x + w * 0.15;
+        const xMid = x + w * 0.55;
+        const xTip = x + w * 0.9;
+        const c1 = Math.min(18, h * 0.12);
+        d = `M${f(xLeft)},${f(y)} Q${f(xMid)},${f(y)} ${f(xMid)},${f(y + c1)} L${f(xMid)},${f(cy - c1)} Q${f(xMid)},${f(cy)} ${f(xTip)},${f(cy)} Q${f(xMid)},${f(cy)} ${f(xMid)},${f(cy + c1)} L${f(xMid)},${f(y + h - c1)} Q${f(xMid)},${f(y + h)} ${f(xLeft)},${f(y + h)}`;
+      }
+      const path = `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+      return opts.rotate ? `<g transform="rotate(${f(opts.rotate)} ${f(cx)} ${f(cy)})">${path}</g>` : path;
+    }
+    case "cross": {
+      const pad = Math.min(w, h) * 0.16;
+      const cw = Math.max(2.6, Math.min(w, h) * 0.14);
+      return (
+        `<line x1="${f(x + pad)}" y1="${f(y + pad)}" x2="${f(x + w - pad)}" y2="${f(y + h - pad)}" stroke="${stroke}" stroke-width="${f(cw)}" stroke-linecap="round"/>` +
+        `<line x1="${f(x + w - pad)}" y1="${f(y + pad)}" x2="${f(x + pad)}" y2="${f(y + h - pad)}" stroke="${stroke}" stroke-width="${f(cw)}" stroke-linecap="round"/>`
+      );
+    }
+    case "star": {
+      const ro = Math.min(w, h) / 2;
+      const ri = ro * 0.48;
+      const pts: string[] = [];
+      for (let i = 0; i < 10; i++) {
+        const a = (Math.PI / 5) * i - Math.PI / 2;
+        const rad = i % 2 === 0 ? ro : ri;
+        pts.push(`${f(cx + rad * Math.cos(a))},${f(cy + rad * Math.sin(a))}`);
+      }
+      return `<polygon points="${pts.join(" ")}" ${st}/>`;
     }
     default:
       return "";
@@ -1337,11 +1827,25 @@ function beadLine(x1: number, y1: number, x2: number, y2: number, color: string,
   return `<line x1="${f(x1)}" y1="${f(y1)}" x2="${f(x2)}" y2="${f(y2)}" stroke="${color}" stroke-width="${f(d)}" stroke-linecap="round" stroke-dasharray="0.01 ${f(gap)}"/>`;
 }
 
-function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string): string {
+function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string, opts: { orient?: NodeOrient; rotate?: number } = {}): string {
+  // Handle explicit 90°/270° rotation by drawing into a swapped rect centered on (cx, cy) so the icon fills its exact box
+  const rot = opts.rotate ?? 0;
+  if (rot) {
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const isQuarter = Math.abs((rot % 180) - 90) < 1;
+    const innerR: Rect = isQuarter ? { x: cx - r.h / 2, y: cy - r.w / 2, w: r.h, h: r.w } : r;
+    const inner = bioShapeSvg(shape, innerR, fill, stroke, { orient: opts.orient });
+    return `<g transform="rotate(${f(rot)} ${f(cx)} ${f(cy)})">${inner}</g>`;
+  }
+
   const { x, y, w, h } = r;
   const cx = x + w / 2;
   const cy = y + h / 2;
+  const vertical = opts.orient ? opts.orient === "vertical" : h > w * 1.35;
+  const horizontal = opts.orient ? opts.orient === "horizontal" : w > h * 1.35;
   const parts: string[] = [];
+
   switch (shape) {
     case "cell": {
       const rr = Math.min(w, h) * 0.3;
@@ -1377,6 +1881,19 @@ function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string): s
       parts.push(`<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(Math.max(1, w / 2 - 3))}" ry="${f(Math.max(1, h / 2 - 3))}" fill="none" stroke="${stroke}" stroke-width="0.9" opacity="0.6"/>`);
       break;
     }
+    case "lysosome": {
+      parts.push(`<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w / 2)}" ry="${f(h / 2)}" fill="${fill}" stroke="${stroke}" stroke-width="2.1"/>`);
+      const dr = Math.max(1.8, Math.min(w, h) * 0.06);
+      const dots: Pt[] = [
+        [cx - w * 0.18, cy - h * 0.14],
+        [cx + w * 0.16, cy - h * 0.16],
+        [cx - w * 0.12, cy + h * 0.18],
+        [cx + w * 0.2, cy + h * 0.12],
+        [cx, cy],
+      ];
+      for (const [dx, dy] of dots) parts.push(`<circle cx="${f(dx)}" cy="${f(dy)}" r="${f(dr)}" fill="${stroke}" opacity="0.55"/>`);
+      break;
+    }
     case "golgi": {
       const t = Math.max(3, h * 0.1);
       for (let i = 0; i < 4; i++) {
@@ -1409,6 +1926,13 @@ function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string): s
       }
       break;
     }
+    case "ribosome": {
+      // Large subunit (50S/60S dome on top) + small subunit (30S/40S on bottom) with mRNA groove
+      parts.push(`<ellipse cx="${f(cx)}" cy="${f(y + h * 0.36)}" rx="${f(w * 0.46)}" ry="${f(h * 0.34)}" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`);
+      parts.push(`<ellipse cx="${f(cx)}" cy="${f(y + h * 0.77)}" rx="${f(w * 0.34)}" ry="${f(h * 0.2)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      parts.push(`<line x1="${f(x + w * 0.05)}" y1="${f(y + h * 0.61)}" x2="${f(x + w * 0.95)}" y2="${f(y + h * 0.61)}" stroke="${stroke}" stroke-width="1.4" stroke-dasharray="4 3" opacity="0.65"/>`);
+      break;
+    }
     case "receptor": {
       const bw = w * 0.2;
       parts.push(`<rect x="${f(cx - bw - 2)}" y="${f(y + h * 0.3)}" width="${f(bw)}" height="${f(h * 0.7)}" rx="${f(bw / 2)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
@@ -1436,14 +1960,25 @@ function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string): s
       break;
     }
     case "channel": {
-      const sw = w * 0.32;
-      parts.push(`<rect x="${f(x + w * 0.1)}" y="${f(y)}" width="${f(sw)}" height="${f(h)}" rx="${f(Math.min(sw, h) * 0.35)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
-      parts.push(`<rect x="${f(x + w * 0.9 - sw)}" y="${f(y)}" width="${f(sw)}" height="${f(h)}" rx="${f(Math.min(sw, h) * 0.35)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      if (horizontal) {
+        // Horizontal pore for vertical apical/basolateral membranes (e.g. nephron, parietal, thyroid cells)
+        const sh = h * 0.32;
+        parts.push(`<rect x="${f(x)}" y="${f(y + h * 0.08)}" width="${f(w)}" height="${f(sh)}" rx="${f(Math.min(w, sh) * 0.35)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+        parts.push(`<rect x="${f(x)}" y="${f(y + h * 0.92 - sh)}" width="${f(w)}" height="${f(sh)}" rx="${f(Math.min(w, sh) * 0.35)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      } else {
+        const sw = w * 0.32;
+        parts.push(`<rect x="${f(x + w * 0.1)}" y="${f(y)}" width="${f(sw)}" height="${f(h)}" rx="${f(Math.min(sw, h) * 0.35)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+        parts.push(`<rect x="${f(x + w * 0.9 - sw)}" y="${f(y)}" width="${f(sw)}" height="${f(h)}" rx="${f(Math.min(sw, h) * 0.35)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      }
       break;
     }
     case "transporter": {
       parts.push(`<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w / 2)}" ry="${f(h / 2)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
-      parts.push(`<rect x="${f(cx - w * 0.06)}" y="${f(y + h * 0.18)}" width="${f(w * 0.12)}" height="${f(h * 0.64)}" rx="${f(w * 0.06)}" fill="#ffffff" stroke="${stroke}" stroke-width="1.2"/>`);
+      if (horizontal) {
+        parts.push(`<rect x="${f(x + w * 0.18)}" y="${f(cy - h * 0.08)}" width="${f(w * 0.64)}" height="${f(h * 0.16)}" rx="${f(h * 0.08)}" fill="#ffffff" stroke="${stroke}" stroke-width="1.2"/>`);
+      } else {
+        parts.push(`<rect x="${f(cx - w * 0.06)}" y="${f(y + h * 0.18)}" width="${f(w * 0.12)}" height="${f(h * 0.64)}" rx="${f(w * 0.06)}" fill="#ffffff" stroke="${stroke}" stroke-width="1.2"/>`);
+      }
       break;
     }
     case "pump": {
@@ -1456,26 +1991,57 @@ function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string): s
     }
     case "dna":
     case "rna": {
-      const amp = h * 0.36;
-      const periods = Math.max(1.5, Math.min(6, (w / Math.max(1, h)) * 0.9));
       const N = 48;
       const s1: string[] = [];
       const s2: string[] = [];
       const rungs: string[] = [];
-      for (let i = 0; i <= N; i++) {
-        const t = i / N;
-        const xx = x + w * t;
-        const ph = 2 * Math.PI * periods * t;
-        s1.push(`${f(xx)},${f(cy + amp * Math.sin(ph))}`);
-        s2.push(`${f(xx)},${f(cy - amp * Math.sin(ph))}`);
-        if (i % 3 === 1) {
-          if (shape === "dna") rungs.push(`<line x1="${f(xx)}" y1="${f(cy + amp * Math.sin(ph))}" x2="${f(xx)}" y2="${f(cy - amp * Math.sin(ph))}" stroke="#94a3b8" stroke-width="1.4"/>`);
-          else rungs.push(`<line x1="${f(xx)}" y1="${f(cy + amp * Math.sin(ph))}" x2="${f(xx)}" y2="${f(cy + amp * Math.sin(ph) + h * 0.16)}" stroke="#94a3b8" stroke-width="1.4"/>`);
+      if (vertical) {
+        const amp = w * 0.36;
+        const periods = Math.max(1.5, Math.min(6, (h / Math.max(1, w)) * 0.9));
+        for (let i = 0; i <= N; i++) {
+          const t = i / N;
+          const yy = y + h * t;
+          const ph = 2 * Math.PI * periods * t;
+          s1.push(`${f(cx + amp * Math.sin(ph))},${f(yy)}`);
+          s2.push(`${f(cx - amp * Math.sin(ph))},${f(yy)}`);
+          if (i % 3 === 1) {
+            if (shape === "dna") rungs.push(`<line x1="${f(cx + amp * Math.sin(ph))}" y1="${f(yy)}" x2="${f(cx - amp * Math.sin(ph))}" y2="${f(yy)}" stroke="#94a3b8" stroke-width="1.4"/>`);
+            else rungs.push(`<line x1="${f(cx + amp * Math.sin(ph))}" y1="${f(yy)}" x2="${f(cx + amp * Math.sin(ph) + w * 0.16)}" y2="${f(yy)}" stroke="#94a3b8" stroke-width="1.4"/>`);
+          }
+        }
+      } else {
+        const amp = h * 0.36;
+        const periods = Math.max(1.5, Math.min(6, (w / Math.max(1, h)) * 0.9));
+        for (let i = 0; i <= N; i++) {
+          const t = i / N;
+          const xx = x + w * t;
+          const ph = 2 * Math.PI * periods * t;
+          s1.push(`${f(xx)},${f(cy + amp * Math.sin(ph))}`);
+          s2.push(`${f(xx)},${f(cy - amp * Math.sin(ph))}`);
+          if (i % 3 === 1) {
+            if (shape === "dna") rungs.push(`<line x1="${f(xx)}" y1="${f(cy + amp * Math.sin(ph))}" x2="${f(xx)}" y2="${f(cy - amp * Math.sin(ph))}" stroke="#94a3b8" stroke-width="1.4"/>`);
+            else rungs.push(`<line x1="${f(xx)}" y1="${f(cy + amp * Math.sin(ph))}" x2="${f(xx)}" y2="${f(cy + amp * Math.sin(ph) + h * 0.16)}" stroke="#94a3b8" stroke-width="1.4"/>`);
+          }
         }
       }
       parts.push(rungs.join(""));
       parts.push(`<polyline points="${s1.join(" ")}" fill="none" stroke="${stroke}" stroke-width="2.6" stroke-linecap="round"/>`);
       if (shape === "dna") parts.push(`<polyline points="${s2.join(" ")}" fill="none" stroke="#db2777" stroke-width="2.6" stroke-linecap="round"/>`);
+      break;
+    }
+    case "chromosome": {
+      const sw = Math.max(4, Math.min(w, h) * 0.17);
+      parts.push(`<path d="M${f(x + w * 0.25)},${f(y + h * 0.1)} Q${f(cx - w * 0.04)},${f(cy)} ${f(x + w * 0.22)},${f(y + h * 0.9)}" fill="none" stroke="${stroke}" stroke-width="${f(sw)}" stroke-linecap="round"/>`);
+      parts.push(`<path d="M${f(x + w * 0.75)},${f(y + h * 0.1)} Q${f(cx + w * 0.04)},${f(cy)} ${f(x + w * 0.78)},${f(y + h * 0.9)}" fill="none" stroke="${stroke}" stroke-width="${f(sw)}" stroke-linecap="round"/>`);
+      parts.push(`<path d="M${f(x + w * 0.25)},${f(y + h * 0.1)} Q${f(cx - w * 0.04)},${f(cy)} ${f(x + w * 0.22)},${f(y + h * 0.9)}" fill="none" stroke="${fill}" stroke-width="${f(sw * 0.45)}" stroke-linecap="round"/>`);
+      parts.push(`<path d="M${f(x + w * 0.75)},${f(y + h * 0.1)} Q${f(cx + w * 0.04)},${f(cy)} ${f(x + w * 0.78)},${f(y + h * 0.9)}" fill="none" stroke="${fill}" stroke-width="${f(sw * 0.45)}" stroke-linecap="round"/>`);
+      parts.push(`<circle cx="${f(cx)}" cy="${f(cy)}" r="${f(Math.max(3, sw * 0.45))}" fill="${stroke}"/>`);
+      break;
+    }
+    case "plasmid": {
+      const rr = Math.min(w, h) * 0.44;
+      parts.push(`<circle cx="${f(cx)}" cy="${f(cy)}" r="${f(rr)}" fill="none" stroke="${stroke}" stroke-width="2.4"/>`);
+      parts.push(`<circle cx="${f(cx)}" cy="${f(cy)}" r="${f(Math.max(2, rr - 5))}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-dasharray="6 3"/>`);
       break;
     }
     case "antibody": {
@@ -1496,6 +2062,21 @@ function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string): s
         return `<line x1="${f(p0[0])}" y1="${f(p0[1])}" x2="${f(p1[0])}" y2="${f(p1[1])}" stroke="${fill === "#ffffff" ? "#818cf8" : fill}" stroke-width="${f(t * 0.8)}" stroke-linecap="round"/>`;
       };
       parts.push(ln(mid, la, 1), ln(mid, ra, -1));
+      break;
+    }
+    case "mhc": {
+      // MHC peptide-presenting cup + transmembrane stalks
+      parts.push(`<rect x="${f(cx - w * 0.14)}" y="${f(y + h * 0.45)}" width="${f(w * 0.28)}" height="${f(h * 0.55)}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      parts.push(`<path d="M${f(x + w * 0.12)},${f(y + h * 0.12)} L${f(x + w * 0.12)},${f(y + h * 0.42)} Q${f(cx)},${f(y + h * 0.54)} ${f(x + w * 0.88)},${f(y + h * 0.42)} L${f(x + w * 0.88)},${f(y + h * 0.12)} L${f(x + w * 0.72)},${f(y + h * 0.12)} L${f(x + w * 0.72)},${f(y + h * 0.34)} Q${f(cx)},${f(y + h * 0.4)} ${f(x + w * 0.28)},${f(y + h * 0.34)} L${f(x + w * 0.28)},${f(y + h * 0.12)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      parts.push(`<ellipse cx="${f(cx)}" cy="${f(y + h * 0.22)}" rx="${f(w * 0.16)}" ry="${f(h * 0.08)}" fill="#dc2626" opacity="0.85"/>`);
+      break;
+    }
+    case "tcr": {
+      // Paired α/β chains of T-cell receptor
+      const bw = w * 0.24;
+      parts.push(`<rect x="${f(cx - bw - 3)}" y="${f(y + h * 0.08)}" width="${f(bw)}" height="${f(h * 0.84)}" rx="${f(bw * 0.4)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      parts.push(`<rect x="${f(cx + 3)}" y="${f(y + h * 0.08)}" width="${f(bw)}" height="${f(h * 0.84)}" rx="${f(bw * 0.4)}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      parts.push(`<line x1="${f(cx - 3)}" y1="${f(y + h * 0.65)}" x2="${f(cx + 3)}" y2="${f(y + h * 0.65)}" stroke="${stroke}" stroke-width="2"/>`);
       break;
     }
     case "bacterium": {
@@ -1527,39 +2108,228 @@ function bioShapeSvg(shape: NodeShape, r: Rect, fill: string, stroke: string): s
       parts.push(`<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w * 0.24)}" ry="${f(h * 0.22)}" fill="#fff1f2" opacity="0.85"/>`);
       break;
     }
-    case "membrane": {
-      const t1 = y + h * 0.2;
-      const t2 = y + h * 0.8;
-      parts.push(`<rect x="${f(x)}" y="${f(t1)}" width="${f(w)}" height="${f(t2 - t1)}" fill="${fill}" opacity="0.6"/>`);
-      const tails: string[] = [];
-      for (let xx = x + 3; xx <= x + w - 2; xx += 6.4) {
-        tails.push(`M${f(xx)},${f(t1)} L${f(xx)},${f(t1 + (t2 - t1) * 0.42)} M${f(xx)},${f(t2)} L${f(xx)},${f(t2 - (t2 - t1) * 0.42)}`);
+    case "neutrophil": {
+      parts.push(`<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w / 2)}" ry="${f(h / 2)}" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`);
+      // Multilobed PMN nucleus (3 connected lobes)
+      const lr = Math.min(w, h) * 0.14;
+      const l1: Pt = [cx - w * 0.18, cy - h * 0.08];
+      const l2: Pt = [cx + w * 0.02, cy + h * 0.14];
+      const l3: Pt = [cx + w * 0.18, cy - h * 0.08];
+      parts.push(`<path d="M${f(l1[0])},${f(l1[1])} Q${f(cx - w * 0.08)},${f(cy + h * 0.1)} ${f(l2[0])},${f(l2[1])} Q${f(cx + w * 0.12)},${f(cy + h * 0.1)} ${f(l3[0])},${f(l3[1])}" fill="none" stroke="${stroke}" stroke-width="2.2"/>`);
+      for (const [lx, ly] of [l1, l2, l3]) parts.push(`<circle cx="${f(lx)}" cy="${f(ly)}" r="${f(lr)}" fill="${stroke}" opacity="0.72"/>`);
+      break;
+    }
+    case "macrophage": {
+      // Irregular phagocyte silhouette with kidney-bean nucleus
+      const d = `M${f(cx)},${f(y + h * 0.05)} C${f(x + w * 0.85)},${f(y)} ${f(x + w * 1.02)},${f(y + h * 0.35)} ${f(x + w * 0.88)},${f(y + h * 0.56)} C${f(x + w)},${f(y + h * 0.85)} ${f(x + w * 0.72)},${f(y + h * 0.98)} ${f(cx)},${f(y + h * 0.9)} C${f(x + w * 0.22)},${f(y + h)} ${f(x)},${f(y + h * 0.76)} ${f(x + w * 0.1)},${f(cy)} C${f(x)},${f(y + h * 0.22)} ${f(x + w * 0.25)},${f(y + h * 0.06)} ${f(cx)},${f(y + h * 0.05)} Z`;
+      parts.push(`<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`);
+      parts.push(`<path d="M${f(cx - w * 0.18)},${f(cy - h * 0.16)} C${f(cx - w * 0.02)},${f(cy - h * 0.26)} ${f(cx + w * 0.22)},${f(cy - h * 0.12)} ${f(cx + w * 0.16)},${f(cy + h * 0.14)} C${f(cx + w * 0.1)},${f(cy + h * 0.26)} ${f(cx - w * 0.08)},${f(cy + h * 0.2)} ${f(cx - w * 0.06)},${f(cy + h * 0.04)} C${f(cx - w * 0.16)},${f(cy + h * 0.02)} ${f(cx - w * 0.24)},${f(cy - h * 0.06)} ${f(cx - w * 0.18)},${f(cy - h * 0.16)} Z" fill="${stroke}" opacity="0.55"/>`);
+      break;
+    }
+    case "lymphocyte": {
+      parts.push(`<ellipse cx="${f(cx)}" cy="${f(cy)}" rx="${f(w / 2)}" ry="${f(h / 2)}" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`);
+      parts.push(`<ellipse cx="${f(cx - w * 0.04)}" cy="${f(cy)}" rx="${f(w * 0.36)}" ry="${f(h * 0.36)}" fill="${stroke}" opacity="0.65"/>`);
+      break;
+    }
+    case "platelet": {
+      const ro = Math.min(w, h) * 0.48;
+      const ri = ro * 0.56;
+      const pts: string[] = [];
+      for (let i = 0; i < 14; i++) {
+        const a = (Math.PI / 7) * i;
+        const rad = i % 2 === 0 ? ro : ri;
+        pts.push(`${f(cx + rad * Math.cos(a))},${f(cy + rad * Math.sin(a))}`);
       }
-      parts.push(`<path d="${tails.join(" ")}" stroke="${stroke}" stroke-width="0.9" opacity="0.55"/>`);
-      parts.push(beadLine(x + 3, t1, x + w - 2, t1, stroke), beadLine(x + 3, t2, x + w - 2, t2, stroke));
+      parts.push(`<polygon points="${pts.join(" ")}" fill="${fill}" stroke="${stroke}" stroke-width="1.8" stroke-linejoin="round"/>`);
+      parts.push(`<circle cx="${f(cx - ro * 0.16)}" cy="${f(cy)}" r="${f(Math.max(1.5, ro * 0.12))}" fill="${stroke}" opacity="0.6"/>`);
+      parts.push(`<circle cx="${f(cx + ro * 0.18)}" cy="${f(cy + ro * 0.12)}" r="${f(Math.max(1.5, ro * 0.1))}" fill="${stroke}" opacity="0.6"/>`);
+      break;
+    }
+    case "synapse": {
+      // Presynaptic axon terminal bulb with synaptic vesicles inside
+      const d = `M${f(cx - w * 0.18)},${f(y)} L${f(cx - w * 0.18)},${f(y + h * 0.34)} C${f(x)},${f(y + h * 0.48)} ${f(x)},${f(y + h * 0.96)} ${f(cx)},${f(y + h * 0.96)} C${f(x + w)},${f(y + h * 0.96)} ${f(x + w)},${f(y + h * 0.48)} ${f(cx + w * 0.18)},${f(y + h * 0.34)} L${f(cx + w * 0.18)},${f(y)}`;
+      parts.push(`<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>`);
+      const vr = Math.max(3, Math.min(w, h) * 0.085);
+      for (const [vx, vy] of [
+        [cx - w * 0.18, y + h * 0.62],
+        [cx + w * 0.18, y + h * 0.62],
+        [cx, y + h * 0.76],
+      ] as Pt[]) {
+        parts.push(`<circle cx="${f(vx)}" cy="${f(vy)}" r="${f(vr)}" fill="#ffffff" stroke="${stroke}" stroke-width="1.4"/>`);
+      }
+      break;
+    }
+    case "membrane": {
+      if (vertical) {
+        // Vertical phospholipid bilayer (e.g. apical / basolateral cell membranes)
+        const t1 = x + w * 0.2;
+        const t2 = x + w * 0.8;
+        parts.push(`<rect x="${f(t1)}" y="${f(y)}" width="${f(t2 - t1)}" height="${f(h)}" fill="${fill}" opacity="0.6"/>`);
+        const tails: string[] = [];
+        for (let yy = y + 3; yy <= y + h - 2; yy += 6.4) {
+          tails.push(`M${f(t1)},${f(yy)} L${f(t1 + (t2 - t1) * 0.42)},${f(yy)} M${f(t2)},${f(yy)} L${f(t2 - (t2 - t1) * 0.42)},${f(yy)}`);
+        }
+        parts.push(`<path d="${tails.join(" ")}" stroke="${stroke}" stroke-width="0.9" opacity="0.55"/>`);
+        parts.push(beadLine(t1, y + 3, t1, y + h - 2, stroke), beadLine(t2, y + 3, t2, y + h - 2, stroke));
+      } else {
+        const t1 = y + h * 0.2;
+        const t2 = y + h * 0.8;
+        parts.push(`<rect x="${f(x)}" y="${f(t1)}" width="${f(w)}" height="${f(t2 - t1)}" fill="${fill}" opacity="0.6"/>`);
+        const tails: string[] = [];
+        for (let xx = x + 3; xx <= x + w - 2; xx += 6.4) {
+          tails.push(`M${f(xx)},${f(t1)} L${f(xx)},${f(t1 + (t2 - t1) * 0.42)} M${f(xx)},${f(t2)} L${f(xx)},${f(t2 - (t2 - t1) * 0.42)}`);
+        }
+        parts.push(`<path d="${tails.join(" ")}" stroke="${stroke}" stroke-width="0.9" opacity="0.55"/>`);
+        parts.push(beadLine(x + 3, t1, x + w - 2, t1, stroke), beadLine(x + 3, t2, x + w - 2, t2, stroke));
+      }
+      break;
+    }
+    case "heart": {
+      const d = `M${f(cx)},${f(y + h * 0.26)} C${f(cx - w * 0.14)},${f(y + h * 0.04)} ${f(x + w * 0.06)},${f(y + h * 0.08)} ${f(x + w * 0.08)},${f(y + h * 0.36)} C${f(x + w * 0.1)},${f(y + h * 0.62)} ${f(cx - w * 0.08)},${f(y + h * 0.82)} ${f(cx)},${f(y + h * 0.95)} C${f(cx + w * 0.14)},${f(y + h * 0.82)} ${f(x + w * 0.9)},${f(y + h * 0.62)} ${f(x + w * 0.92)},${f(y + h * 0.36)} C${f(x + w * 0.94)},${f(y + h * 0.08)} ${f(cx + w * 0.14)},${f(y + h * 0.04)} ${f(cx)},${f(y + h * 0.26)} Z`;
+      parts.push(`<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>`);
+      parts.push(`<line x1="${f(cx)}" y1="${f(y + h * 0.28)}" x2="${f(cx)}" y2="${f(y + h * 0.86)}" stroke="${stroke}" stroke-width="1.2" opacity="0.45"/>`);
+      parts.push(`<line x1="${f(x + w * 0.16)}" y1="${f(y + h * 0.48)}" x2="${f(x + w * 0.84)}" y2="${f(y + h * 0.48)}" stroke="${stroke}" stroke-width="1.2" opacity="0.45"/>`);
+      break;
+    }
+    case "kidney": {
+      const d = `M${f(cx + w * 0.12)},${f(y + h * 0.06)} C${f(x + w * 0.92)},${f(y + h * 0.04)} ${f(x + w * 0.96)},${f(y + h * 0.96)} ${f(cx + w * 0.12)},${f(y + h * 0.94)} C${f(x + w * 0.18)},${f(y + h * 0.92)} ${f(x + w * 0.1)},${f(y + h * 0.72)} ${f(x + w * 0.28)},${f(y + h * 0.6)} C${f(x + w * 0.38)},${f(cy)} ${f(x + w * 0.38)},${f(cy)} ${f(x + w * 0.28)},${f(y + h * 0.4)} C${f(x + w * 0.1)},${f(y + h * 0.28)} ${f(x + w * 0.18)},${f(y + h * 0.08)} ${f(cx + w * 0.12)},${f(y + h * 0.06)} Z`;
+      parts.push(`<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>`);
+      parts.push(`<path d="M${f(x + w * 0.28)},${f(cy)} Q${f(x + w * 0.12)},${f(cy + h * 0.08)} ${f(x + w * 0.1)},${f(y + h * 0.92)}" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round"/>`);
+      break;
+    }
+    case "lung": {
+      // Trachea + bronchi + left/right lung lobes
+      parts.push(`<path d="M${f(cx)},${f(y + h * 0.04)} L${f(cx)},${f(y + h * 0.34)} M${f(cx)},${f(y + h * 0.32)} L${f(cx - w * 0.16)},${f(y + h * 0.44)} M${f(cx)},${f(y + h * 0.32)} L${f(cx + w * 0.16)},${f(y + h * 0.44)}" fill="none" stroke="${stroke}" stroke-width="2.4" stroke-linecap="round"/>`);
+      parts.push(`<path d="M${f(cx - w * 0.07)},${f(y + h * 0.22)} C${f(x + w * 0.08)},${f(y + h * 0.22)} ${f(x + w * 0.04)},${f(y + h * 0.88)} ${f(x + w * 0.16)},${f(y + h * 0.92)} C${f(cx - w * 0.06)},${f(y + h * 0.94)} ${f(cx - w * 0.07)},${f(y + h * 0.72)} ${f(cx - w * 0.07)},${f(y + h * 0.22)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      parts.push(`<path d="M${f(cx + w * 0.07)},${f(y + h * 0.22)} C${f(x + w * 0.92)},${f(y + h * 0.22)} ${f(x + w * 0.96)},${f(y + h * 0.88)} ${f(x + w * 0.84)},${f(y + h * 0.92)} C${f(cx + w * 0.06)},${f(y + h * 0.94)} ${f(cx + w * 0.07)},${f(y + h * 0.72)} ${f(cx + w * 0.07)},${f(y + h * 0.22)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`);
+      break;
+    }
+    case "liver": {
+      const d = `M${f(x + w * 0.08)},${f(y + h * 0.78)} C${f(x + w * 0.04)},${f(y + h * 0.22)} ${f(x + w * 0.34)},${f(y + h * 0.1)} ${f(x + w * 0.92)},${f(y + h * 0.22)} C${f(x + w * 0.96)},${f(y + h * 0.36)} ${f(x + w * 0.72)},${f(y + h * 0.56)} ${f(x + w * 0.48)},${f(y + h * 0.62)} C${f(x + w * 0.3)},${f(y + h * 0.74)} ${f(x + w * 0.16)},${f(y + h * 0.9)} ${f(x + w * 0.08)},${f(y + h * 0.78)} Z`;
+      parts.push(`<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>`);
+      parts.push(`<line x1="${f(x + w * 0.44)}" y1="${f(y + h * 0.18)}" x2="${f(x + w * 0.48)}" y2="${f(y + h * 0.62)}" stroke="${stroke}" stroke-width="1.3" opacity="0.5"/>`);
+      break;
+    }
+    case "brain": {
+      const d = `M${f(x + w * 0.16)},${f(y + h * 0.62)} C${f(x + w * 0.04)},${f(y + h * 0.46)} ${f(x + w * 0.12)},${f(y + h * 0.12)} ${f(cx)},${f(y + h * 0.1)} C${f(x + w * 0.88)},${f(y + h * 0.12)} ${f(x + w * 0.96)},${f(y + h * 0.44)} ${f(x + w * 0.84)},${f(y + h * 0.64)} C${f(x + w * 0.74)},${f(y + h * 0.74)} ${f(cx + w * 0.12)},${f(y + h * 0.72)} ${f(cx + w * 0.06)},${f(y + h * 0.92)} L${f(cx - w * 0.08)},${f(y + h * 0.92)} C${f(cx - w * 0.08)},${f(y + h * 0.74)} ${f(x + w * 0.24)},${f(y + h * 0.72)} ${f(x + w * 0.16)},${f(y + h * 0.62)} Z`;
+      parts.push(`<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>`);
+      parts.push(`<path d="M${f(x + w * 0.26)},${f(y + h * 0.34)} Q${f(cx)},${f(y + h * 0.24)} ${f(x + w * 0.72)},${f(y + h * 0.36)} M${f(x + w * 0.32)},${f(y + h * 0.52)} Q${f(cx)},${f(y + h * 0.42)} ${f(x + w * 0.68)},${f(y + h * 0.52)}" fill="none" stroke="${stroke}" stroke-width="1.3" opacity="0.55"/>`);
+      break;
+    }
+    case "vessel": {
+      if (vertical) {
+        parts.push(`<rect x="${f(x + w * 0.14)}" y="${f(y)}" width="${f(w * 0.72)}" height="${f(h)}" fill="${fill}" stroke="none"/>`);
+        parts.push(`<line x1="${f(x + w * 0.14)}" y1="${f(y)}" x2="${f(x + w * 0.14)}" y2="${f(y + h)}" stroke="${stroke}" stroke-width="2.4"/>`);
+        parts.push(`<line x1="${f(x + w * 0.86)}" y1="${f(y)}" x2="${f(x + w * 0.86)}" y2="${f(y + h)}" stroke="${stroke}" stroke-width="2.4"/>`);
+      } else {
+        parts.push(`<rect x="${f(x)}" y="${f(y + h * 0.14)}" width="${f(w)}" height="${f(h * 0.72)}" fill="${fill}" stroke="none"/>`);
+        parts.push(`<line x1="${f(x)}" y1="${f(y + h * 0.14)}" x2="${f(x + w)}" y2="${f(y + h * 0.14)}" stroke="${stroke}" stroke-width="2.4"/>`);
+        parts.push(`<line x1="${f(x)}" y1="${f(y + h * 0.86)}" x2="${f(x + w)}" y2="${f(y + h * 0.86)}" stroke="${stroke}" stroke-width="2.4"/>`);
+      }
+      break;
+    }
+    case "alveolus": {
+      const rr = Math.min(w, h) * 0.22;
+      parts.push(`<line x1="${f(cx)}" y1="${f(y + h * 0.04)}" x2="${f(cx)}" y2="${f(y + h * 0.34)}" stroke="${stroke}" stroke-width="2.6" stroke-linecap="round"/>`);
+      for (const [ax, ay] of [
+        [cx - rr * 0.9, cy + h * 0.04],
+        [cx + rr * 0.9, cy + h * 0.04],
+        [cx - rr * 0.55, cy + h * 0.24],
+        [cx + rr * 0.55, cy + h * 0.24],
+        [cx, cy + h * 0.12],
+      ] as Pt[]) {
+        parts.push(`<circle cx="${f(ax)}" cy="${f(ay)}" r="${f(rr)}" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`);
+      }
+      break;
+    }
+    case "nephron": {
+      // Stylized glomerulus + PCT + Loop of Henle + DCT + Collecting duct
+      const gr = Math.min(w, h) * 0.14;
+      const gx = x + w * 0.18;
+      const gy = y + h * 0.22;
+      parts.push(`<circle cx="${f(gx)}" cy="${f(gy)}" r="${f(gr)}" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6"/>`);
+      const d = `M${f(gx + gr)},${f(gy)} Q${f(x + w * 0.36)},${f(y + h * 0.1)} ${f(x + w * 0.42)},${f(y + h * 0.26)} L${f(x + w * 0.42)},${f(y + h * 0.84)} Q${f(x + w * 0.5)},${f(y + h * 0.96)} ${f(x + w * 0.58)},${f(y + h * 0.84)} L${f(x + w * 0.58)},${f(y + h * 0.24)} Q${f(x + w * 0.72)},${f(y + h * 0.14)} ${f(x + w * 0.84)},${f(y + h * 0.26)} L${f(x + w * 0.84)},${f(y + h * 0.92)}`;
+      parts.push(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${f(Math.max(4, Math.min(w, h) * 0.08))}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      parts.push(`<path d="${d}" fill="none" stroke="${fill}" stroke-width="${f(Math.max(2, Math.min(w, h) * 0.04))}" stroke-linecap="round" stroke-linejoin="round"/>`);
       break;
     }
     default:
+      if (ANATOMY_STAMP_SET.has(shape)) return renderAnatomyStamp(shape as AnatomyStampName, r, fill, stroke);
       return basicShapeSvg("rounded", r, fill, stroke);
   }
   return parts.join("");
+}
+
+/** Embeds a deterministic graphEngine.ts SVG plot cleanly inside a scene node box without nesting <svg> tags. */
+function embedGraphSvg(spec: GraphSpec, r: Rect, nodeId: string, stroke: string): string {
+  const frame = `<rect x="${f(r.x)}" y="${f(r.y)}" width="${f(r.w)}" height="${f(r.h)}" rx="10" fill="#ffffff" stroke="${stroke}" stroke-width="1.6"/>`;
+  try {
+    const raw = renderGraphSvg(spec);
+    const open = raw.match(/<svg\b[^>]*>/i)?.[0] ?? "";
+    const vb = open.match(/viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/i);
+    const gw = vb ? Number(vb[1]) : 640;
+    const gh = vb ? Number(vb[2]) : 420;
+    let inner = raw.replace(/^[\s\S]*?<svg\b[^>]*>/i, "").replace(/<\/svg>\s*$/i, "");
+    // Scope internal defs IDs per embedded graph so multiple plots never collide
+    const prefix = `eg_${nodeId.replace(/[^A-Za-z0-9_]/g, "_")}_`;
+    const ids = new Set<string>();
+    for (const m of inner.matchAll(/\bid="([^"]+)"/g)) ids.add(m[1]);
+    for (const id of ids) {
+      const esc = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      inner = inner.replace(new RegExp(`\\bid="${esc}"`, "g"), `id="${prefix}${id}"`).replace(new RegExp(`url\\(#${esc}\\)`, "g"), `url(#${prefix}${id})`);
+    }
+    const pad = 6;
+    const availW = Math.max(20, r.w - pad * 2);
+    const availH = Math.max(20, r.h - pad * 2);
+    const s = Math.min(availW / Math.max(1, gw), availH / Math.max(1, gh));
+    const ox = r.x + (r.w - gw * s) / 2;
+    const oy = r.y + (r.h - gh * s) / 2;
+    return `${frame}<g data-embedded-graph="${escXml(spec.kind)}" transform="translate(${f(ox)} ${f(oy)}) scale(${f(s)})">${inner}</g>`;
+  } catch {
+    return frame;
+  }
 }
 
 function nodeSvg(l: NodeLayout): string {
   const n = l.node;
   const c = nodeColors(n);
   const shape = n.shape;
-  const body = shape === "text" ? "" : (BIO_SHAPES as readonly string[]).includes(shape) ? bioShapeSvg(shape, l.r, c.fill, c.stroke) : basicShapeSvg(shape, l.r, c.fill, c.stroke);
+  const body =
+    shape === "text"
+      ? ""
+      : shape === "graph" && n.graph
+        ? embedGraphSvg(n.graph, l.r, n.id, c.stroke)
+        : (BIO_SHAPES as readonly string[]).includes(shape)
+          ? bioShapeSvg(shape, l.r, c.fill, c.stroke, { orient: n.orient, rotate: n.rotate })
+          : basicShapeSvg(shape, l.r, c.fill, c.stroke, 1.8, { border: n.border, orient: n.orient, rotate: n.rotate });
   let label = "";
   if (l.label) {
     const [cx, cy] = center(l.r);
     const outside = l.label.dx !== 0 || l.label.dy !== 0;
-    label = textSvg(l.label.lines, cx + l.label.dx, cy + l.label.dy, l.label.fs, c.text, { bold: n.bold, italic: n.italic, halo: outside });
+    const blockW = outside ? l.label.w : Math.max(l.label.w, innerSize(n.shape, l.r.w, l.r.h)[0] - 8);
+    label = textSvg(l.label.lines, cx + l.label.dx, cy + l.label.dy, l.label.fs, c.text, {
+      bold: n.bold,
+      italic: n.italic,
+      halo: outside,
+      align: l.label.align,
+      blockW,
+    });
   }
-  return `<g data-id="${escXml(n.id)}">${body}${label}</g>`;
+  let badge = "";
+  if (n.badge) {
+    const bfs = 9.5;
+    const bw = Math.max(20, measureText(n.badge, bfs, true) + 10);
+    const bh = 15;
+    const bx = l.r.x + l.r.w - bw * 0.72;
+    const by = l.r.y - bh * 0.55;
+    badge =
+      `<rect x="${f(bx)}" y="${f(by)}" width="${f(bw)}" height="${f(bh)}" rx="7.5" fill="${c.stroke === "none" ? "#d97706" : c.stroke}" stroke="#ffffff" stroke-width="1.2"/>` +
+      `<text x="${f(bx + bw / 2)}" y="${f(by + bh * 0.74)}" font-size="${bfs}" font-weight="700" text-anchor="middle" fill="#ffffff">${escXml(n.badge)}</text>`;
+  }
+  return `<g data-id="${escXml(n.id)}">${body}${label}${badge}</g>`;
 }
 
-function compartmentSvg(c: SceneCompartment, r: Rect, obstacles: Rect[] = []): string {
+function compartmentSvg(c: SceneCompartment, r: Rect, obstacles: Rect[] = []): { bg: string; label: string; labelRect?: Rect } {
   const { x, y, w, h } = r;
   const stroke = c.stroke ?? (c.style === "membrane" ? "#d97706" : "#64748b");
   const fill = c.fill ?? (c.style === "membrane" ? "#fffbeb" : c.style === "none" ? "none" : "#f8fafc");
@@ -1579,19 +2349,21 @@ function compartmentSvg(c: SceneCompartment, r: Rect, obstacles: Rect[] = []): s
     parts.push(shapeAt(-4.5, `fill="none" stroke="${stroke}" stroke-width="5" stroke-linecap="round" stroke-dasharray="0.01 6.4"`));
     parts.push(shapeAt(4.5, `fill="none" stroke="${stroke}" stroke-width="5" stroke-linecap="round" stroke-dasharray="0.01 6.4"`));
   } else if (fill !== "none") parts.push(shapeAt(0, `fill="${fill}" stroke="none"`));
+
+  let labelSvg = "";
+  let labelRect: Rect | undefined;
   if (c.label) {
-    const fs = 14;
-    const lines = wrapText(c.label, Math.max(80, w - 24), fs, true);
+    const fs = 13.5;
+    const lines = wrapText(c.label, Math.max(80, w - 28), fs, true);
     const bh = lines.length * fs * LH;
     const bw = lines.reduce((m, l) => Math.max(m, measureText(l, fs, true)), 0);
     const pad = c.style === "membrane" ? 14 : 10;
     const place = (pos: CompartmentLabelPos) => {
       const top = pos.startsWith("top") ? y + pad + (c.shape === "ellipse" ? h * 0.06 : 0) : y + h - pad - bh - (c.shape === "ellipse" ? h * 0.06 : 0);
       const cx = pos.endsWith("left") ? x + pad + bw / 2 + (c.shape === "ellipse" ? w * 0.12 : 0) : pos.endsWith("right") ? x + w - pad - bw / 2 - (c.shape === "ellipse" ? w * 0.12 : 0) : x + w / 2;
-      return { cx, cy: top + bh / 2, rect: { x: cx - bw / 2 - 2, y: top - 2, w: bw + 4, h: bh + 4 } };
+      return { cx, cy: top + bh / 2, rect: { x: cx - bw / 2 - 5, y: top - 2, w: bw + 10, h: bh + 4 } };
     };
     const preferred: CompartmentLabelPos = c.labelPos ?? (c.shape === "ellipse" ? "top" : "top-left");
-    // the model's choice first; if a box sits on top of it, try the other corners so the label stays readable
     const order = [preferred, ...(["top-left", "top-right", "top", "bottom-left", "bottom-right", "bottom"] as CompartmentLabelPos[]).filter((p) => p !== preferred)];
     let spot = place(preferred);
     if (!c.labelPos) {
@@ -1603,19 +2375,20 @@ function compartmentSvg(c: SceneCompartment, r: Rect, obstacles: Rect[] = []): s
         }
       }
     }
-    parts.push(textSvg(lines, spot.cx, spot.cy, fs, c.color ?? stroke, { bold: true, halo: true }));
+    labelRect = spot.rect;
+    const pillBg = fill === "none" ? "#ffffff" : fill;
+    labelSvg =
+      `<g data-id="${escXml(c.id)}-label">` +
+      `<rect x="${f(spot.rect.x)}" y="${f(spot.rect.y)}" width="${f(spot.rect.w)}" height="${f(spot.rect.h)}" rx="5" fill="${pillBg}" fill-opacity="0.9"/>` +
+      textSvg(lines, spot.cx, spot.cy, fs, c.color ?? stroke, { bold: true, halo: true }) +
+      `</g>`;
   }
-  return `<g data-id="${escXml(c.id)}">${parts.join("")}</g>`;
+  return { bg: `<g data-id="${escXml(c.id)}">${parts.join("")}</g>`, label: labelSvg, labelRect };
 }
 
-/** Scales the numbers of an SVG path written in grid units to canvas px. Returns null if the path can't be read. */
+/** Scales the numbers of an SVG path written in grid units to canvas px (handles compact arc flags like A5,6 0 0170,80). */
 export function scalePathD(d: string, sx: number, sy: number): string | null {
-  const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
-  if (!tokens) return null;
-  const out: string[] = [];
-  let cmd = "";
-  let idx = 0;
-  const pattern: Record<string, ("x" | "y" | "n")[]> = {
+  const pattern: Record<string, ("x" | "y" | "n" | "flag")[]> = {
     m: ["x", "y"],
     l: ["x", "y"],
     t: ["x", "y"],
@@ -1624,25 +2397,131 @@ export function scalePathD(d: string, sx: number, sy: number): string | null {
     c: ["x", "y", "x", "y", "x", "y"],
     s: ["x", "y", "x", "y"],
     q: ["x", "y", "x", "y"],
-    a: ["x", "y", "n", "n", "n", "x", "y"],
+    a: ["x", "y", "n", "flag", "flag", "x", "y"],
     z: [],
   };
-  for (const t of tokens) {
-    if (/^[A-Za-z]$/.test(t)) {
-      cmd = t;
+  const out: string[] = [];
+  let i = 0;
+  let cmd = "";
+  let idx = 0;
+  const n = d.length;
+  const skipSep = () => {
+    while (i < n && /[\s,]/.test(d[i])) i++;
+  };
+  while (i < n) {
+    skipSep();
+    if (i >= n) break;
+    const ch = d[i];
+    if (/[A-Za-z]/.test(ch)) {
+      cmd = ch;
       idx = 0;
-      out.push(t);
+      out.push(ch);
+      i++;
       continue;
     }
     const p = pattern[cmd.toLowerCase()];
     if (!p || !p.length) return null;
     const role = p[idx % p.length];
-    const v = parseFloat(t);
+    if (role === "flag") {
+      if (ch !== "0" && ch !== "1") return null;
+      out.push(ch);
+      i++;
+      idx++;
+      continue;
+    }
+    const m = d.slice(i).match(/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/);
+    if (!m) return null;
+    const v = parseFloat(m[0]);
     if (!Number.isFinite(v)) return null;
     out.push(f(role === "x" ? v * sx : role === "y" ? v * sy : v));
+    i += m[0].length;
     idx++;
   }
-  return out.join(" ");
+  return out.length ? out.join(" ") : null;
+}
+
+/** Approximate bounding box of a scaled SVG path (so custom shapes aren't clipped by the viewBox). */
+function pathBounds(d: string): Rect | null {
+  const tokens = d.split(/\s+/);
+  let cmd = "";
+  let idx = 0;
+  let cx = 0;
+  let cy = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const add = (x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  };
+  const nums: number[] = [];
+  const flush = () => {
+    if (!cmd || !nums.length) {
+      nums.length = 0;
+      return;
+    }
+    const rel = cmd === cmd.toLowerCase();
+    const lc = cmd.toLowerCase();
+    if (lc === "h") {
+      for (const v of nums) {
+        cx = rel ? cx + v : v;
+        add(cx, cy);
+      }
+    } else if (lc === "v") {
+      for (const v of nums) {
+        cy = rel ? cy + v : v;
+        add(cx, cy);
+      }
+    } else if (lc === "a") {
+      for (let k = 0; k + 6 < nums.length; k += 7) {
+        const ex = rel ? cx + nums[k + 5] : nums[k + 5];
+        const ey = rel ? cy + nums[k + 6] : nums[k + 6];
+        cx = ex;
+        cy = ey;
+        add(cx, cy);
+      }
+    } else if (lc === "m" || lc === "l" || lc === "t") {
+      for (let k = 0; k + 1 < nums.length; k += 2) {
+        cx = rel ? cx + nums[k] : nums[k];
+        cy = rel ? cy + nums[k + 1] : nums[k + 1];
+        add(cx, cy);
+      }
+    } else if (lc === "q" || lc === "s") {
+      for (let k = 0; k + 3 < nums.length; k += 4) {
+        add(rel ? cx + nums[k] : nums[k], rel ? cy + nums[k + 1] : nums[k + 1]);
+        cx = rel ? cx + nums[k + 2] : nums[k + 2];
+        cy = rel ? cy + nums[k + 3] : nums[k + 3];
+        add(cx, cy);
+      }
+    } else if (lc === "c") {
+      for (let k = 0; k + 5 < nums.length; k += 6) {
+        add(rel ? cx + nums[k] : nums[k], rel ? cy + nums[k + 1] : nums[k + 1]);
+        add(rel ? cx + nums[k + 2] : nums[k + 2], rel ? cy + nums[k + 3] : nums[k + 3]);
+        cx = rel ? cx + nums[k + 4] : nums[k + 4];
+        cy = rel ? cy + nums[k + 5] : nums[k + 5];
+        add(cx, cy);
+      }
+    }
+    nums.length = 0;
+  };
+  for (const t of tokens) {
+    if (/^[A-Za-z]$/.test(t)) {
+      flush();
+      cmd = t;
+      idx = 0;
+    } else {
+      const v = parseFloat(t);
+      if (Number.isFinite(v)) nums.push(v);
+      idx++;
+    }
+  }
+  void idx;
+  flush();
+  return Number.isFinite(minX) ? { x: minX, y: minY, w: maxX - minX, h: maxY - minY } : null;
 }
 
 class Markers {
@@ -1671,16 +2550,31 @@ interface EdgeGeom {
   samples: Pt[];
 }
 
+export interface SceneAuditIssue {
+  kind: "node_overlap" | "cramped_text" | "edge_crosses_node" | "edge_label_overlap" | "degenerate_edge" | "missing_words";
+  severity: "high" | "medium";
+  ids: string[];
+  message: string;
+}
+
+export interface SceneAudit {
+  issues: SceneAuditIssue[];
+  /** True when zero high-severity layout or missing-word problems were detected. */
+  ok: boolean;
+}
+
 export interface RenderResult {
   svg: string;
   width: number;
   height: number;
   warnings: string[];
+  audit: SceneAudit;
 }
 
-/** Draws a validated scene as a standalone SVG. */
+/** Draws a validated scene as a standalone SVG, with deterministic obstacle-aware routing and layout audit. */
 export function renderSceneSvg(scene: DiagramScene): RenderResult {
   const warnings: string[] = [];
+  const auditIssues: SceneAuditIssue[] = [];
   const W = scene.canvas.w;
   const H = scene.canvas.h;
   const sx = W / scene.grid.w;
@@ -1688,12 +2582,40 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
   const toPx = (p: Pt): Pt => [p[0] * sx, p[1] * sy];
   const rectOf = (b: Box): Rect => ({ x: b[0] * sx, y: b[1] * sy, w: (b[2] - b[0]) * sx, h: (b[3] - b[1]) * sy });
 
-  const layouts = layoutNodes(scene);
+  const { layouts, median } = layoutNodes(scene);
   const iters = resolveOverlaps(layouts);
   if (iters >= 80) warnings.push("Some boxes were too crowded to separate completely.");
   const byId = new Map(layouts.map((l) => [l.node.id, l]));
   const markers = new Markers();
   const footprints = layouts.map(footprint);
+
+  // Audit remaining node overlaps & cramped text
+  for (let i = 0; i < layouts.length; i++) {
+    const li = layouts[i];
+    if (li.label && li.node.shape !== "text" && li.label.fs <= 9.2 && li.node.text.length > 6) {
+      auditIssues.push({
+        kind: "cramped_text",
+        severity: "medium",
+        ids: [li.node.id],
+        message: `Node ${li.node.id} ("${li.node.text.slice(0, 32)}") is cramped at ${f(li.label.fs)}px — widen its box.`,
+      });
+    }
+    for (let j = i + 1; j < layouts.length; j++) {
+      const a = footprints[i];
+      const b = footprints[j];
+      if (shouldSkipOverlap(li, layouts[j], a, b)) continue;
+      const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      if (ox > 2 && oy > 2) {
+        auditIssues.push({
+          kind: "node_overlap",
+          severity: "high",
+          ids: [li.node.id, layouts[j].node.id],
+          message: `Nodes ${li.node.id} and ${layouts[j].node.id} still overlap after separation — give them more space.`,
+        });
+      }
+    }
+  }
 
   // parallel arrows between the same pair: spread them out
   const pairCount = new Map<string, string[]>();
@@ -1703,15 +2625,40 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
     pairCount.set(k, [...(pairCount.get(k) ?? []), e.id]);
   }
 
+  // node-to-node arrows first, then arrows that point at (or depart from) other arrows
+  const ordered = [...scene.edges].sort((a, b) => Number(!byId.has(a.from) || !byId.has(a.to)) - Number(!byId.has(b.from) || !byId.has(b.to)));
+
+  // Pre-compute spread attachment fractions (t along target edge) when multiple arrows target the same reaction arrow
+  const edgeAttachmentT = new Map<string, number>();
+
   const geoms = new Map<string, EdgeGeom>();
+  const obstaclesFor = (fromId: string, toId: string): { id: string; rect: Rect }[] => {
+    const fL = byId.get(fromId);
+    const tL = byId.get(toId);
+    const out: { id: string; rect: Rect }[] = [];
+    for (let i = 0; i < layouts.length; i++) {
+      const l = layouts[i];
+      const id = l.node.id;
+      if (id === fromId || id === toId) continue;
+      if (l.node.shape === "membrane" || l.node.shape === "cross" || l.node.shape === "brace") continue;
+      const fp = footprints[i];
+      if (fL && contains(fp, fL.r, 1.2)) continue;
+      if (tL && contains(fp, tL.r, 1.2)) continue;
+      out.push({ id, rect: fp });
+    }
+    return out;
+  };
+
   const buildGeom = (e: SceneEdge): EdgeGeom | null => {
     const fromL = byId.get(e.from);
     const toL = byId.get(e.to);
     const via = (e.via ?? []).map(toPx);
     const gapEnd = e.type === "inhibit" ? 2 : 3;
-    const edgeTarget = (id: string): Pt | null => {
+    const edgeTarget = (id: string, key: string): Pt | null => {
       const g = geoms.get(id);
-      return g ? pointAlong(g.samples, 0.5).p : null;
+      if (!g) return null;
+      const frac = e.at ?? edgeAttachmentT.get(key) ?? 0.5;
+      return pointAlong(g.samples, frac).p;
     };
     if (fromL && toL && fromL === toL) {
       const r = fromL.anchorRect;
@@ -1722,19 +2669,21 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
       const samples: Pt[] = [a, [cx, r.y - 40], b];
       return { edge: e, pts: samples, d, samples };
     }
-    const fromC: Pt | null = fromL ? center(fromL.anchorRect) : edgeTarget(e.from);
-    const toC: Pt | null = toL ? center(toL.anchorRect) : edgeTarget(e.to);
+    const fromC: Pt | null = fromL ? center(fromL.anchorRect) : edgeTarget(e.from, `${e.id}:from`);
+    const toC: Pt | null = toL ? center(toL.anchorRect) : edgeTarget(e.to, `${e.id}:to`);
     if (!fromC || !toC) return null;
     const firstAim = via[0] ?? toC;
     const lastAim = via[via.length - 1] ?? fromC;
     let start: Pt = fromL ? boundaryPoint(fromL, firstAim, 3, e.fromSide) : fromC;
-    let end: Pt = toL ? boundaryPoint(toL, lastAim, gapEnd, e.toSide) : (() => {
-      // stop just short of the arrow being pointed at
-      const dx = toC[0] - lastAim[0];
-      const dy = toC[1] - lastAim[1];
-      const l = Math.hypot(dx, dy) || 1;
-      return [toC[0] - (dx / l) * 3, toC[1] - (dy / l) * 3] as Pt;
-    })();
+    let end: Pt = toL
+      ? boundaryPoint(toL, lastAim, gapEnd, e.toSide)
+      : (() => {
+          // stop just short of the arrow being pointed at
+          const dx = toC[0] - lastAim[0];
+          const dy = toC[1] - lastAim[1];
+          const l = Math.hypot(dx, dy) || 1;
+          return [toC[0] - (dx / l) * 3, toC[1] - (dy / l) * 3] as Pt;
+        })();
     if (!via.length && fromL && toL) {
       const k = [e.from, e.to].sort().join("|");
       const group = pairCount.get(k) ?? [];
@@ -1752,27 +2701,108 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
       }
     }
     const pts = [start, ...via, end];
-    const { d, samples } = bezierSamples(pts, !!e.curve);
+    const obs = via.length ? [] : obstaclesFor(e.from, e.to).map((o) => o.rect);
+    const { d, samples } = bezierSamples(pts, !!e.curve, obs);
     return { edge: e, pts, d, samples };
   };
 
-  // node-to-node arrows first, then arrows that point at arrows
-  const ordered = [...scene.edges].sort((a, b) => Number(!byId.has(a.from) || !byId.has(a.to)) - Number(!byId.has(b.from) || !byId.has(b.to)));
-  for (const e of ordered) {
+  // Phase 1: node-to-node edges
+  const nodeEdges = ordered.filter((e) => byId.has(e.from) && byId.has(e.to));
+  const edgeToEdge = ordered.filter((e) => !byId.has(e.from) || !byId.has(e.to));
+  for (const e of nodeEdges) {
     const g = buildGeom(e);
     if (g) geoms.set(e.id, g);
     else warnings.push(`Arrow ${e.id} could not be drawn.`);
   }
 
+  // Spread multiple edge-to-edge attachments along their target edge (sorted by projection along target edge to prevent crossings)
+  const attachGroups = new Map<string, { key: string; otherPt: Pt }[]>();
+  for (const e of edgeToEdge) {
+    if (!byId.has(e.to) && geoms.has(e.to) && e.at == null) {
+      const fromL = byId.get(e.from);
+      const pt = fromL ? center(fromL.anchorRect) : [0, 0] as Pt;
+      attachGroups.set(e.to, [...(attachGroups.get(e.to) ?? []), { key: `${e.id}:to`, otherPt: pt }]);
+    }
+    if (!byId.has(e.from) && geoms.has(e.from) && e.at == null) {
+      const toL = byId.get(e.to);
+      const pt = toL ? center(toL.anchorRect) : [0, 0] as Pt;
+      attachGroups.set(e.from, [...(attachGroups.get(e.from) ?? []), { key: `${e.id}:from`, otherPt: pt }]);
+    }
+  }
+  for (const [targetId, group] of attachGroups) {
+    if (group.length <= 1) continue;
+    const tg = geoms.get(targetId)!;
+    const p0 = tg.pts[0];
+    const p1 = tg.pts[tg.pts.length - 1];
+    const dx = p1[0] - p0[0];
+    const dy = p1[1] - p0[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    group.sort((a, b) => (a.otherPt[0] - p0[0]) * ux + (a.otherPt[1] - p0[1]) * uy - ((b.otherPt[0] - p0[0]) * ux + (b.otherPt[1] - p0[1]) * uy));
+    group.forEach((item, idx) => {
+      const frac = 0.28 + (0.44 * idx) / (group.length - 1);
+      edgeAttachmentT.set(item.key, frac);
+    });
+  }
+
+  // Phase 2: edge-to-edge arrows (drugs, cofactors, feedback pointing at reaction arrows)
+  for (const e of edgeToEdge) {
+    const g = buildGeom(e);
+    if (g) geoms.set(e.id, g);
+    else warnings.push(`Arrow ${e.id} could not be drawn.`);
+  }
+
+  // Audit edge crossings and degenerate edges
+  for (const e of ordered) {
+    const g = geoms.get(e.id);
+    if (!g) continue;
+    if (polyLength(g.samples) < 6) {
+      auditIssues.push({
+        kind: "degenerate_edge",
+        severity: "medium",
+        ids: [e.id],
+        message: `Edge ${e.id} (${e.from} → ${e.to}) is almost zero-length — separate its endpoints.`,
+      });
+    }
+    const obs = obstaclesFor(e.from, e.to);
+    for (const o of obs) {
+      // ignore tiny interior nodes with margin; require crossing genuine interior
+      const shrunk: Rect = { x: o.rect.x + 3, y: o.rect.y + 3, w: Math.max(0, o.rect.w - 6), h: Math.max(0, o.rect.h - 6) };
+      if (shrunk.w > 2 && shrunk.h > 2 && polylineHitsRect(g.samples, shrunk, 0)) {
+        auditIssues.push({
+          kind: "edge_crosses_node",
+          severity: "high",
+          ids: [e.id, o.id],
+          message: `Edge ${e.id} (${e.from} → ${e.to}) crosses node ${o.id} — add via waypoints or curve around it.`,
+        });
+        break;
+      }
+    }
+  }
+
+  // Compartments (bg behind everything; labels above edges/shapes so arrows never slash through headers)
+  const compRendered = scene.compartments.map((c) => compartmentSvg(c, rectOf(c.box), footprints));
+  const compBgParts = compRendered.map((x) => x.bg);
+  const compLabelParts = compRendered.map((x) => x.label).filter(Boolean);
+  const compLabelRects = compRendered.map((x) => x.labelRect).filter((r): r is Rect => !!r);
+
   const edgeParts: string[] = [];
   const labelParts: string[] = [];
-  const placedLabels: Rect[] = [];
+  const placedLabels: Rect[] = [...compLabelRects];
+  const edgeFs = Math.min(13, Math.max(9.5, median * 0.88));
+
   for (const e of ordered) {
     const g = geoms.get(e.id);
     if (!g) continue;
     const color = e.color ?? (e.type === "inhibit" ? "#dc2626" : "#334155");
     const sw = e.width ?? (e.type === "inhibit" ? 2.4 : 2);
-    const dash = e.type === "dashed" ? ` stroke-dasharray="7 5"` : e.type === "dotted" ? ` stroke-dasharray="1.5 4.5" stroke-linecap="round"` : "";
+    const dash =
+      e.type === "dotted"
+        ? ` stroke-dasharray="1.5 4.5" stroke-linecap="round"`
+        : e.type === "dashed" || e.dashed
+          ? ` stroke-dasharray="7 5"`
+          : "";
     if (e.type === "reversible" && g.pts.length === 2 && !e.curve) {
       const [a, b] = g.pts;
       const dx = b[0] - a[0];
@@ -1782,8 +2812,8 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
       const ny = (dx / l) * 3.6;
       const h = markers.id("h", color);
       edgeParts.push(
-        `<g data-id="${escXml(e.id)}"><line x1="${f(a[0] - nx)}" y1="${f(a[1] - ny)}" x2="${f(b[0] - nx)}" y2="${f(b[1] - ny)}" stroke="${color}" stroke-width="${f(sw)}" marker-end="url(#${h})"/>` +
-          `<line x1="${f(b[0] + nx)}" y1="${f(b[1] + ny)}" x2="${f(a[0] + nx)}" y2="${f(a[1] + ny)}" stroke="${color}" stroke-width="${f(sw)}" marker-end="url(#${h})"/></g>`,
+        `<g data-id="${escXml(e.id)}"><line x1="${f(a[0] - nx)}" y1="${f(a[1] - ny)}" x2="${f(b[0] - nx)}" y2="${f(b[1] - ny)}" stroke="${color}" stroke-width="${f(sw)}"${dash} marker-end="url(#${h})"/>` +
+          `<line x1="${f(b[0] + nx)}" y1="${f(b[1] + ny)}" x2="${f(a[0] + nx)}" y2="${f(a[1] + ny)}" stroke="${color}" stroke-width="${f(sw)}"${dash} marker-end="url(#${h})"/></g>`,
       );
     } else {
       const head =
@@ -1797,58 +2827,108 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
       edgeParts.push(`<path data-id="${escXml(e.id)}" d="${g.d}" fill="none" stroke="${color}" stroke-width="${f(sw)}" stroke-linejoin="round"${dash}${head}/>`);
     }
     if (e.sign) {
-      const { p, dir } = pointAlong(g.samples, 0.7);
-      const cx = p[0] - dir[1] * 13;
-      const cy = p[1] + dir[0] * 13;
+      const signColor = e.color ? color : e.sign === "+" && e.type !== "inhibit" ? "#16a34a" : e.sign === "-" ? "#dc2626" : color;
+      let bestSpot: { cx: number; cy: number; rect: Rect } | null = null;
+      for (const t of [0.7, 0.3, 0.55]) {
+        const { p, dir } = pointAlong(g.samples, t);
+        for (const side of [1, -1]) {
+          const cx = p[0] - dir[1] * 13 * side;
+          const cy = p[1] + dir[0] * 13 * side;
+          const rect: Rect = { x: cx - 9, y: cy - 9, w: 18, h: 18 };
+          const hit = footprints.some((fp) => rectsOverlap(rect, fp)) || placedLabels.some((pl) => rectsOverlap(rect, pl));
+          if (!hit) {
+            bestSpot = { cx, cy, rect };
+            break;
+          }
+          bestSpot ??= { cx, cy, rect };
+        }
+        if (bestSpot && !footprints.some((fp) => rectsOverlap(bestSpot!.rect, fp)) && !placedLabels.some((pl) => rectsOverlap(bestSpot!.rect, pl))) break;
+      }
+      const sp = bestSpot!;
+      placedLabels.push(sp.rect);
       labelParts.push(
-        `<circle cx="${f(cx)}" cy="${f(cy)}" r="8" fill="#ffffff" stroke="${color}" stroke-width="1.4"/>` +
-          `<text x="${f(cx)}" y="${f(cy + 4.6)}" font-size="14" font-weight="700" text-anchor="middle" fill="${color}">${e.sign === "+" ? "+" : "−"}</text>`,
+        `<circle cx="${f(sp.cx)}" cy="${f(sp.cy)}" r="8" fill="#ffffff" stroke="${signColor}" stroke-width="1.5"/>` +
+          `<text x="${f(sp.cx)}" y="${f(sp.cy + 4.6)}" font-size="14" font-weight="700" text-anchor="middle" fill="${signColor}">${e.sign === "+" ? "+" : "−"}</text>`,
       );
     }
     if (e.label) {
-      const fs = 12.5;
-      const lines = wrapText(e.label, 170, fs);
-      const bw = lines.reduce((m, l) => Math.max(m, measureText(l, fs)), 0) + 10;
-      const bh = lines.length * fs * LH + 5;
-      const { p, dir } = pointAlong(g.samples, 0.5);
-      const nrm: Pt = [-dir[1], dir[0]];
-      const step = Math.abs(nrm[0]) * (bw / 2 + 6) + Math.abs(nrm[1]) * (bh / 2 + 4);
-      // Textbook placement: beside the arrow (above a horizontal one, right of a vertical one), never on the
-      // spot where a drug's T-bar or another arrow lands on this arrow.
-      let s = nrm[1] < -0.3 ? 1 : nrm[1] > 0.3 ? -1 : nrm[0] >= 0 ? 1 : -1;
+      const lines = wrapText(e.label, 175, edgeFs);
+      const bw = lines.reduce((m, l) => Math.max(m, measureText(l, edgeFs)), 0) + 10;
+      const bh = lines.length * edgeFs * LH + 5;
       const incoming = ordered.filter((x) => x.to === e.id || x.from === e.id).map((x) => geoms.get(x.id)).filter((x): x is EdgeGeom => !!x);
+      const incomingTips: Rect[] = incoming.map((ig) => {
+        const tip = ig.edge.to === e.id ? ig.pts[ig.pts.length - 1] : ig.pts[0];
+        return { x: tip[0] - 8, y: tip[1] - 8, w: 16, h: 16 };
+      });
+      const candidateAt = (t: number, k: number): { rect: Rect; hit: boolean } => {
+        const { p, dir } = pointAlong(g.samples, t);
+        const nrm: Pt = [-dir[1], dir[0]];
+        const step = Math.abs(nrm[0]) * (bw / 2 + 6) + Math.abs(nrm[1]) * (bh / 2 + 4);
+        const cx = p[0] + nrm[0] * step * k;
+        const cy = p[1] + nrm[1] * step * k;
+        const rect: Rect = { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+        const hit =
+          footprints.some((fp) => rectsOverlap(rect, fp)) ||
+          placedLabels.some((pl) => rectsOverlap(rect, pl)) ||
+          incomingTips.some((tip) => rectsOverlap(rect, tip));
+        return { rect, hit };
+      };
+      const mid = pointAlong(g.samples, 0.5);
+      const midNrm: Pt = [-mid.dir[1], mid.dir[0]];
+      // Textbook placement: beside the arrow (above a horizontal one, right of a vertical one), away from incoming T-bars
+      let s = midNrm[1] < -0.3 ? 1 : midNrm[1] > 0.3 ? -1 : midNrm[0] >= 0 ? 1 : -1;
       if (incoming.length) {
         let side = 0;
         for (const ig of incoming) {
           const src = ig.edge.to === e.id ? ig.pts[0] : ig.pts[ig.pts.length - 1];
-          side += (src[0] - p[0]) * nrm[0] + (src[1] - p[1]) * nrm[1];
+          side += (src[0] - mid.p[0]) * midNrm[0] + (src[1] - mid.p[1]) * midNrm[1];
         }
         if (side !== 0) s = side > 0 ? -1 : 1;
       }
-      let best: Rect | null = null;
-      for (const k of [s, -s, 2 * s, -2 * s, 0]) {
-        const cx = p[0] + nrm[0] * step * k;
-        const cy = p[1] + nrm[1] * step * k;
-        const rect: Rect = { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
-        const hit = footprints.some((fp) => rectsOverlap(rect, fp)) || placedLabels.some((pl) => rectsOverlap(rect, pl));
-        if (!hit) {
-          best = rect;
+      const attempts: [number, number][] = [
+        [0.5, s],
+        [0.5, -s],
+        [0.36, s],
+        [0.64, s],
+        [0.36, -s],
+        [0.64, -s],
+        [0.26, s],
+        [0.74, s],
+        [0.5, 2 * s],
+        [0.5, -2 * s],
+        [0.5, 0],
+      ];
+      let best: { rect: Rect; hit: boolean } | null = null;
+      for (const [t, k] of attempts) {
+        const cand = candidateAt(t, k);
+        if (!cand.hit) {
+          best = cand;
           break;
         }
-        best ??= rect;
+        best ??= cand;
       }
-      const rect = best!;
-      placedLabels.push(rect);
+      const chosen = best!;
+      if (chosen.hit) {
+        auditIssues.push({
+          kind: "edge_label_overlap",
+          severity: "medium",
+          ids: [e.id],
+          message: `Label "${e.label.slice(0, 32)}" on edge ${e.id} overlaps another element — add more spacing around ${e.from} → ${e.to}.`,
+        });
+      }
+      placedLabels.push(chosen.rect);
       labelParts.push(
-        `<rect x="${f(rect.x)}" y="${f(rect.y)}" width="${f(rect.w)}" height="${f(rect.h)}" rx="4" fill="#ffffff" fill-opacity="0.92"/>` +
-          textSvg(lines, rect.x + rect.w / 2, rect.y + rect.h / 2, fs, e.color && e.type !== "inhibit" ? e.color : e.type === "inhibit" ? "#b91c1c" : "#1f2937", { italic: e.italic }),
+        `<rect x="${f(chosen.rect.x)}" y="${f(chosen.rect.y)}" width="${f(chosen.rect.w)}" height="${f(chosen.rect.h)}" rx="4" fill="#ffffff" fill-opacity="0.92"/>` +
+          textSvg(lines, chosen.rect.x + chosen.rect.w / 2, chosen.rect.y + chosen.rect.h / 2, edgeFs, e.color && e.type !== "inhibit" ? e.color : e.type === "inhibit" ? "#b91c1c" : "#1f2937", {
+            italic: e.italic,
+          }),
       );
     }
   }
 
-  const compParts = scene.compartments.map((c) => compartmentSvg(c, rectOf(c.box), footprints));
-
-  const shapeParts: string[] = [];
+  const shapeBackParts: string[] = [];
+  const shapeFrontParts: string[] = [];
+  const shapeBounds: Rect[] = [];
   for (const s of scene.shapes) {
     const stroke = s.stroke ?? (s.fill ? "none" : "#334155");
     const fill = s.fill ?? "none";
@@ -1864,28 +2944,38 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
     ]
       .filter(Boolean)
       .join(" ");
+    const target = s.layer === "front" ? shapeFrontParts : shapeBackParts;
     if (s.kind === "path" && s.d) {
       const d = scalePathD(s.d, sx, sy);
-      if (d) shapeParts.push(`<path data-id="${escXml(s.id)}" d="${d}" ${attrs}/>`);
+      if (d) {
+        target.push(`<path data-id="${escXml(s.id)}" d="${d}" ${attrs}/>`);
+        const pb = pathBounds(d);
+        if (pb) shapeBounds.push(pb);
+      }
     } else if ((s.kind === "rect" || s.kind === "ellipse") && s.box) {
       const r = rectOf(s.box);
-      shapeParts.push(
+      shapeBounds.push(r);
+      target.push(
         s.kind === "rect"
           ? `<rect data-id="${escXml(s.id)}" x="${f(r.x)}" y="${f(r.y)}" width="${f(r.w)}" height="${f(r.h)}" ${attrs}/>`
           : `<ellipse data-id="${escXml(s.id)}" cx="${f(r.x + r.w / 2)}" cy="${f(r.y + r.h / 2)}" rx="${f(r.w / 2)}" ry="${f(r.h / 2)}" ${attrs}/>`,
       );
     } else if (s.points?.length) {
-      const pts = s.points.map(toPx).map((p) => `${f(p[0])},${f(p[1])}`).join(" ");
+      const pxPts = s.points.map(toPx);
+      const xs = pxPts.map((p) => p[0]);
+      const ys = pxPts.map((p) => p[1]);
+      shapeBounds.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+      const pts = pxPts.map((p) => `${f(p[0])},${f(p[1])}`).join(" ");
       if (s.kind === "line") {
-        const [a, b] = s.points.map(toPx);
-        shapeParts.push(`<line data-id="${escXml(s.id)}" x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" ${attrs}/>`);
-      } else shapeParts.push(`<${s.kind} data-id="${escXml(s.id)}" points="${pts}" ${attrs}/>`);
+        const [a, b] = pxPts;
+        target.push(`<line data-id="${escXml(s.id)}" x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(b[0])}" y2="${f(b[1])}" ${attrs}/>`);
+      } else target.push(`<${s.kind} data-id="${escXml(s.id)}" points="${pts}" ${attrs}/>`);
     }
   }
 
   const nodeParts = layouts.map(nodeSvg);
 
-  // fit the view to everything that was drawn (shapes can grow and boxes can be pushed past the edge)
+  // fit the view to everything that was drawn (shapes, labels, badges and boxes pushed past the edge)
   let minX = 0;
   let minY = 0;
   let maxX = W;
@@ -1899,6 +2989,7 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
   layouts.map(footprint).forEach(grow);
   placedLabels.forEach(grow);
   scene.compartments.forEach((c) => grow(rectOf(c.box)));
+  shapeBounds.forEach(grow);
   for (const g of geoms.values()) for (const p of g.samples) grow({ x: p[0], y: p[1], w: 0, h: 0 });
   const vw = Math.ceil(maxX - minX);
   const vh = Math.ceil(maxY - minY);
@@ -1908,14 +2999,37 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
     scene.title ? `<title>${escXml(scene.title)}</title>` : "",
     `<defs>${markers.svg()}</defs>`,
     `<rect x="${f(minX)}" y="${f(minY)}" width="${vw}" height="${vh}" fill="#ffffff"/>`,
-    `<g>${compParts.join("")}</g>`,
-    `<g>${shapeParts.join("")}</g>`,
+    `<g>${compBgParts.join("")}</g>`,
+    `<g>${shapeBackParts.join("")}</g>`,
     `<g>${edgeParts.join("")}</g>`,
     `<g>${nodeParts.join("")}</g>`,
-    `<g>${labelParts.join("")}</g>`,
+    shapeFrontParts.length ? `<g>${shapeFrontParts.join("")}</g>` : "",
+    `<g>${compLabelParts.join("")}${labelParts.join("")}</g>`,
     `</svg>`,
   ].join("");
-  return { svg, width: vw, height: vh, warnings };
+  const audit: SceneAudit = {
+    issues: auditIssues,
+    ok: !auditIssues.some((x) => x.severity === "high"),
+  };
+  return { svg, width: vw, height: vh, warnings, audit };
+}
+
+/** Deterministic local layout & coverage audit (0 API calls) — feeds concrete diagnostics into AI review & UI. */
+export function auditScene(scene: DiagramScene, opts?: { vocabulary?: string; rendered?: RenderResult }): SceneAudit {
+  const rendered = opts?.rendered ?? renderSceneSvg(scene);
+  const issues: SceneAuditIssue[] = [...rendered.audit.issues];
+  if (opts?.vocabulary) {
+    const missing = sceneMissingWords(scene, opts.vocabulary, 25);
+    if (missing.length) {
+      issues.push({
+        kind: "missing_words",
+        severity: "high",
+        ids: [],
+        message: `Missing printed terms from reference: ${missing.join(", ")}`,
+      });
+    }
+  }
+  return { issues, ok: !issues.some((x) => x.severity === "high") };
 }
 
 /** Canvas size (px) that keeps a reference image's proportions at 1000 px wide. */

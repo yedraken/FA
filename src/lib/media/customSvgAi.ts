@@ -13,12 +13,17 @@
 
 import { activeAiConfig, hasKey, imageAiConfig, loadAiSettings } from "../ai/client";
 import { callJson, callText, modelSupportsVision, ProviderError } from "../ai/providers";
+import type { PdfVectorGeometry, PositionedFigureLabel } from "../pdf/pdfProcessor";
 import type { AiConfig, MediaItem, OrganSystem } from "../types";
-import { escXml } from "./graphEngine";
+import { escXml, GRAPH_KINDS } from "./graphEngine";
 import { newMediaId, normalizeTags, saveMedia } from "./reservoir";
+import { ANATOMY_STAMP_NAMES } from "./svgAnatomyStamps";
+import { DIAGRAM_ARCHETYPES, layoutMedicalSpec, parseMedicalDiagramSpec, type DiagramArchetype } from "./svgAutoLayout";
+import { selectGoldenExample } from "./svgGoldenExamples";
 import { svgToDataUrl } from "./svgPrimitives";
 import {
   applySceneOps,
+  auditScene,
   BIO_SHAPES,
   canvasForAspect,
   EDGE_TYPES,
@@ -29,16 +34,17 @@ import {
   sceneMissingWords,
   sceneToPromptJson,
   type DiagramScene,
+  type SceneAudit,
 } from "./svgScene";
 
-export const CUSTOM_SVG_SYSTEM_PROMPT = `You are a medical textbook illustrator who outputs clean, zero-overlap standalone SVG diagrams for USMLE / medical education.
+export const CUSTOM_SVG_SYSTEM_PROMPT = `You are a medical textbook illustrator who outputs clean, zero-overlap standalone SVG diagrams at First Aid for the USMLE quality.
 
 STRICT DESIGN RULES:
 1. The Canvas: Output ONLY a valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 800" width="1000" height="800"> with a solid white <rect x="0" y="0" width="1000" height="800" fill="#ffffff"/> background.
-2. Compartments First: Draw large, lightly tinted <rect rx="14" stroke-dasharray="6 4"> regions for biological compartments (e.g., Blood, Cytosol, Mitochondria, Nucleus, Tubular Lumen, Interstitium) BEFORE any nodes or arrows. Place each compartment label clearly in its top-left corner.
-3. Shapes & Legend: Use standard shapes — rounded <rect> for substrates/metabolites/states, <ellipse> for enzymes/receptors, and <polygon> diamonds for drugs/pathology/deficiencies. Include a small horizontal legend along the bottom (y ≈ 770).
-4. Connections: Define <marker id="arrow"> (arrowhead) and <marker id="inhibit"> (red flat perpendicular T-bar) in <defs>. Connect steps with clean <line> or <path>. Use red (#dc2626) lines with marker-end="url(#inhibit)" for drug inhibition, enzyme defects, or negative feedback.
-5. Text: Use <text font-family="sans-serif" text-anchor="middle"> centered inside every shape. Keep labels concise (2–4 words per line using <tspan> if needed) so text NEVER overflows its shape or overlaps connector lines.
+2. Compartments First: Draw large, lightly tinted <rect rx="14" stroke-dasharray="6 4"> regions for biological compartments (e.g., Blood, Cytosol, Mitochondria, Nucleus, Tubular Lumen, Interstitium) BEFORE any nodes or arrows. Place each compartment label clearly in its top-left corner with a subtle pill background. For epithelial cells (nephron, parietal, thyroid), draw vertical phospholipid membranes with embedded horizontal transporters/channels.
+3. Shapes & Visual Grammar: Use rounded <rect> for substrates/metabolites/states, <ellipse> for enzymes/receptors (double border for rate-limiting steps), <polygon> diamonds or red pills for drugs/pathology/deficiencies, and curly braces for grouped drug classes or outcomes. Include a small horizontal legend along the bottom (y ≈ 770).
+4. Connections: Define <marker id="arrow"> (arrowhead, orient="auto-start-reverse") and <marker id="inhibit"> (red flat perpendicular T-bar) in <defs>. ALWAYS put fill="none" on every <path> arrow or curve. Use red (#dc2626) lines with marker-end="url(#inhibit)" for drug inhibition, enzyme defects, or negative feedback (dashed for allosteric feedback).
+5. Text: Use <text font-family="sans-serif" text-anchor="middle"> centered inside shapes, and text-anchor="start" for bulleted clinical pearl lists. Keep labels concise (2–4 words per line using <tspan> if needed) so text NEVER overflows its shape or overlaps connector lines.
 6. Clean Layout: Use a structured grid, 2–4 column panel layout, or circular layout (for cycles). Leave generous margins (>= 40px between shapes).
 
 SECURITY & OUTPUT RULES:
@@ -60,19 +66,20 @@ const FREEFORM_QUALITY_RULES = `
 
 QUALITY CHECKLIST (go through it silently before answering):
 - Every marker-start / marker-end url(#id) points at a <marker id="id"> you defined in <defs>. Arrowheads point the right way (orient="auto-start-reverse").
+- Every <path> used as an arrow, line, or curve MUST include fill="none" so it never renders as a solid black filled blob.
 - Arrows start and end ON the border of the shapes they connect — not at their centres and not in empty space. A drug/T-bar that blocks a step ends ON that step's arrow.
 - Text fits inside its shape: width ≈ 0.55 × font-size × number of characters. Make the shape bigger or wrap with <tspan x="…" dy="1.2em"> rather than letting text spill out or overlap.
 - Inside text, write & as &amp; and < as &lt;. Use Unicode for Greek letters and charges (α, β, Ca²⁺, NAD⁺, H₂O).
 - Everything stays inside the viewBox.`;
 
 const FREEFORM_ACCURACY_RULES = `
-- Facts at First Aid level and nothing invented: correct order of intermediates, the right enzyme on each step, correct cofactors and regulation, drugs and diseases attached to the exact step they affect.`;
+- Facts at First Aid level and nothing invented: correct order of intermediates, exact compartment per step, rate-limiting enzyme clearly marked, correct cofactors and ⊕/⊖ regulation, drugs and diseases attached to the exact step they affect.`;
 
 export const CUSTOM_SVG_PRESETS: { label: string; system: OrganSystem; prompt: string }[] = [
   {
     label: "Heme Synthesis & Porphyrias",
     system: "Hematology/Oncology",
-    prompt: "Heme synthesis spanning Mitochondria and Cytosol: ALA synthase (B6, inhibited by heme/hemin), ALA dehydratase (inhibited by Lead), Porphobilinogen deaminase (Acute Intermittent Porphyria), Uroporphyrinogen decarboxylase (Porphyria Cutanea Tarda), and Ferrochelatase (inhibited by Lead).",
+    prompt: "Heme synthesis spanning Mitochondria and Cytosol: ALA synthase (rate-limiting, B6, feedback inhibited by heme/hemin), ALA dehydratase (inhibited by Lead), Porphobilinogen deaminase (Acute Intermittent Porphyria), Uroporphyrinogen decarboxylase (Porphyria Cutanea Tarda), and Ferrochelatase (inhibited by Lead).",
   },
   {
     label: "Cholesterol & Lipoprotein Transport",
@@ -82,7 +89,7 @@ export const CUSTOM_SVG_PRESETS: { label: string; system: OrganSystem; prompt: s
   {
     label: "Thyroid Hormone Synthesis & Antithyroid Drugs",
     system: "Endocrine",
-    prompt: "Thyroid follicular cell spanning Blood, Follicular Cell, and Colloid Lumen: Na+/I- symporter, Pendrin, Thyroid Peroxidase (oxidation, organification, coupling → MIT/DIT → T3/T4), and red inhibition bars for Methimazole, PTU (also blocks peripheral 5'-deiodinase), and Perchlorate.",
+    prompt: "Thyroid follicular cell spanning Blood, Follicular Cell, and Colloid Lumen with vertical apical/basolateral membranes: Na+/I- symporter, Pendrin, Thyroid Peroxidase (oxidation, organification, coupling → MIT/DIT → T3/T4), and red inhibition bars for Methimazole, PTU (also blocks peripheral 5'-deiodinase), and Perchlorate.",
   },
   {
     label: "Insulin Secretion (Pancreatic β-Cell)",
@@ -92,12 +99,32 @@ export const CUSTOM_SVG_PRESETS: { label: string; system: OrganSystem; prompt: s
   {
     label: "Parietal Cell Gastric Acid Secretion",
     system: "Gastrointestinal",
-    prompt: "Gastric parietal cell spanning Blood, Cell, and Stomach Lumen: H2 (Gs/cAMP), M3 (Gq/Ca2+), CCK-B/Gastrin (Gq/Ca2+) stimulating apical H+/K+-ATPase proton pump, with red drug blocks for PPIs (Omeprazole), H2 blockers (Famotidine), Atropine, and Misoprostol (PGE2 Gi).",
+    prompt: "Gastric parietal cell spanning Blood, Cell, and Stomach Lumen with vertical membranes: basolateral H2 (Gs/cAMP), M3 (Gq/Ca2+), CCK-B/Gastrin (Gq/Ca2+) GPCRs stimulating apical H+/K+-ATPase proton pump, with red drug blocks for PPIs (Omeprazole), H2 blockers (Famotidine), Atropine, and Misoprostol (PGE2 Gi).",
   },
   {
     label: "Neuromuscular Junction & Myasthenia / Botulinum",
     system: "Neurology",
     prompt: "Presynaptic motor neuron terminal, synaptic cleft, and postsynaptic muscle motor end plate: Ca2+ influx → SNARE ACh release → nicotinic AChR depolarization → AChE breakdown, with red blocks for Lambert-Eaton (Ca2+ channel Ab), Botulinum (SNARE), Myasthenia Gravis (nAChR Ab), and Neostigmine (AChE inhibitor).",
+  },
+  {
+    label: "Catecholamine Synthesis & Metabolism",
+    system: "Biochemistry",
+    prompt: "Phenylalanine → Tyrosine (Phe hydroxylase, BH4; PKU) → DOPA (Tyrosine hydroxylase, rate-limiting, BH4; inhibited by Metyrosine) → Dopamine (DOPA decarboxylase, B6; Carbidopa blocks peripheral) → Norepinephrine (Dopamine β-hydroxylase, Vit C) → Epinephrine (PNMT, SAM, induced by cortisol), plus COMT/MAO breakdown to HVA & VMA.",
+  },
+  {
+    label: "Folate, B12 & Homocysteine Methylation",
+    system: "Hematology/Oncology",
+    prompt: "One-carbon cycle showing Methionine ↔ Homocysteine (Methionine synthase needing Vit B12 + N5-methyl-THF → THF, plus Cystathionine synthase needing Vit B6 → Cysteine) coupled to THF → N5,N10-methylene-THF → DHF (Thymidylate synthase, blocked by 5-FU) → THF (DHFR, blocked by Methotrexate/TMP) and Methylmalonyl-CoA → Succinyl-CoA (Vit B12).",
+  },
+  {
+    label: "Gram-Positive vs Gram-Negative Cell Wall",
+    system: "Microbiology",
+    prompt: "Side-by-side comparison of Gram-positive (thick peptidoglycan + teichoic/lipoteichoic acids, plasma membrane) vs Gram-negative (outer membrane with LPS/Lipid A/O-antigen + porins, periplasmic space with β-lactamases, thin peptidoglycan, inner plasma membrane) with antibiotic targets (β-lactams, Vancomycin, Polymyxins).",
+  },
+  {
+    label: "Renal Tubule Cell Transport (TAL & DCT)",
+    system: "Renal",
+    prompt: "Two-panel epithelial cell transport spanning Tubular Lumen | Cell | Blood with vertical apical/basolateral membranes: Thick Ascending Limb (NKCC2 blocked by Loop diuretics, ROMK K+ back-diffusion driving lumen-positive paracellular Ca2+/Mg2+ reabsorption) and Early DCT (NCC blocked by Thiazides, basolateral Na+/Ca2+ exchanger).",
   },
 ];
 
@@ -156,22 +183,30 @@ export function svgDimensions(svg: string): { width: number; height: number } {
 
 // ---------------------------------------------------------------- structured engine prompts
 
-const SHAPE_LIST = `rect, rounded, ellipse, circle, diamond, hexagon, pill, text (no outline). Biology icons: ${BIO_SHAPES.join(", ")}`;
+const SHAPE_LIST =
+  `rect, rounded, ellipse, circle, diamond, hexagon, pill, text (no outline), brace (curly grouping brace), cross (red X block), star (rate-limiting marker), graph (embedded quantitative medical plot via "graph": GraphSpec). ` +
+  `Medical, biology & anatomy icons: ${BIO_SHAPES.join(", ")}`;
 
 const SCENE_SCHEMA = `JSON SCHEMA (return exactly one object):
 {
   "title": "short name of the diagram",
-  "compartments": [ { "id": "c1", "label": "Mitochondrial matrix", "box": [x0, y0, x1, y1], "shape": "rounded|rect|ellipse", "style": "region|solid|membrane|double|none", "fill": "#hex", "stroke": "#hex" } ],
-  "nodes": [ { "id": "n1", "text": "exact text (\\n for a line break)", "box": [x0, y0, x1, y1], "shape": "<shape>", "fill": "#hex|none", "stroke": "#hex|none", "color": "#hex text colour", "bold": false, "italic": false, "pos": "center|below|above|left|right" } ],
-  "edges": [ { "id": "e1", "from": "n1", "to": "n2", "type": "${EDGE_TYPES.join("|")}", "label": "text on/beside the arrow", "color": "#hex", "via": [[x, y]], "curve": false, "sign": "+|-" } ],
-  "shapes": [ { "id": "s1", "kind": "path|line|polyline|polygon|rect|ellipse", "d": "M x y L x y …", "points": [[x, y]], "box": [x0, y0, x1, y1], "fill": "#hex|none", "stroke": "#hex", "width": 2, "dash": false, "head": "arrow|inhibit" } ]
+  "compartments": [ { "id": "c1", "label": "Mitochondrial matrix", "box": [x0, y0, x1, y1], "shape": "rounded|rect|ellipse", "style": "region|solid|membrane|double|none", "fill": "#hex", "stroke": "#hex", "labelPos": "top-left|top|top-right|bottom-left|bottom|bottom-right" } ],
+  "nodes": [ { "id": "n1", "text": "exact text (\\n for a line break)", "box": [x0, y0, x1, y1], "shape": "<shape>", "fill": "#hex|none", "stroke": "#hex|none", "color": "#hex text colour", "bold": false, "italic": false, "align": "left|center|right", "border": "solid|dashed|double", "badge": "RLS", "pos": "center|below|above|left|right", "orient": "horizontal|vertical", "rotate": 0, "graph": { "kind": "action_potential|pv_loop|flow_volume|ecg|xy_curves|..." } } ],
+  "edges": [ { "id": "e1", "from": "n1", "to": "n2", "type": "${EDGE_TYPES.join("|")}", "label": "text on/beside the arrow", "color": "#hex", "via": [[x, y]], "curve": false, "dashed": false, "sign": "+|-", "at": 0.5 } ],
+  "shapes": [ { "id": "s1", "kind": "path|line|polyline|polygon|rect|ellipse", "d": "M x y L x y …", "points": [[x, y]], "box": [x0, y0, x1, y1], "fill": "#hex|none", "stroke": "#hex", "width": 2, "dash": false, "head": "arrow|inhibit", "layer": "back|front" } ]
 }
-Shapes for nodes: ${SHAPE_LIST}. "pos" places the text outside an icon (icons default to below).
+Shapes for nodes: ${SHAPE_LIST}.
+- "pos" places text outside an icon (icons default to below; vertical braces default to right).
+- "orient": "vertical" draws a vertical phospholipid membrane (apical/basolateral cell walls) or vertical DNA/RNA; "horizontal" draws a horizontal channel/transporter pore for ions crossing a vertical membrane (auto-detected from box proportions too).
+- "rotate": degrees (e.g. 90, 180, 270) rotates an icon body (e.g. side-facing GPCR/receptor on a basolateral membrane, or flipped brace) while keeping its text horizontal.
+- "border": "double" highlights rate-limiting enzymes/key checkpoints; "dashed" marks deficient/absent enzymes. "badge": short pill tag on top-right corner ("RLS", "★", "B6", "①"). "align": "left" for bulleted clinical pearl lists.
+- "graph": when shape is "graph", supply a parametric GraphSpec (${GRAPH_KINDS.slice(0, 18).join(", ")}) to embed an exact quantitative curve/waveform cleanly inside the box.
 Edge types: arrow (→ conversion/activation/movement), inhibit (⊣ flat T-bar: inhibition, block, deficiency), both (↔), reversible (⇌), line (no head), dashed (indirect / feedback arrow), dotted.
-"from"/"to" are node ids — or an EDGE id when an arrow or T-bar points at another arrow (e.g. a drug blocking one reaction step, a cofactor feeding a step).
-"via" = corner points of a bent arrow; "curve": true makes it smooth. "sign": "+" or "-" when a ⊕ / ⊖ is drawn on the arrow.
+- Set "dashed": true on an "inhibit" edge for dashed negative-feedback T-bars!
+- "from"/"to" are node ids — or an EDGE id when an arrow or T-bar points at another arrow (e.g. a drug blocking a reaction step, or a cofactor feeding a step). Multiple arrows targeting the same reaction edge are spread out automatically (or set "at": 0.25–0.75).
+- "via" = corner points of a bent arrow; "curve": true makes it smooth. "sign": "+" or "-" draws a ⊕ / ⊖ badge on the arrow.
 Text: copy Unicode exactly — Greek (α β γ δ), sub/superscripts (Ca²⁺, H₂O, NAD⁺, CO₂, PO₄³⁻), arrows (↑ ↓). No HTML, no markdown.
-"shapes" are only for drawn parts that are not boxes or arrows (organ/tubule outlines, graph curves, brackets, cartoon parts); keep each path under ~40 commands.
+"shapes" are for custom outlines that are not boxes or arrows (organ contours, nephron segments, custom curves, axes); set "layer": "front" for overlays on top of nodes. Keep each path under ~40 commands.
 Ids: n1… nodes, e1… edges, c1… compartments, s1… shapes — all unique.`;
 
 const SCENE_COPY_SYSTEM = `You copy medical, biochemistry and biology diagrams (First Aid, Pathoma, lecture slides, textbook figures) into a structured drawing plan that a program renders as a clean vector diagram. Faithfulness is everything: the copy must say exactly what the reference says.
@@ -180,33 +215,74 @@ COORDINATES: a normalized 0–1000 grid laid over the reference image — x 0 = 
 
 RULES
 1. Text EXACTLY as printed: same spelling, capitals, abbreviations, numbers, Greek letters and sub/superscripts. Never paraphrase, translate, expand, shorten, "correct" or add medicine. Unreadable word → your best reading followed by "?".
-2. Every separate piece of text appears exactly once: a node's text, an arrow's "label", or a compartment's "label". Free-floating words, titles, enzyme names written beside a pathway and notes are nodes with shape "text". A word written along an arrow is that edge's label.
-3. Copy each box's shape as drawn (rectangle vs rounded vs oval vs diamond vs circle; text with no outline → "text"). Use the biology icons for drawn cells, organelles, membranes, receptors, channels, transporters, pumps, DNA/RNA, antibodies, microbes and RBCs.
-4. One edge per arrow, following the arrowhead exactly (which end has the head). Flat bar / ⊣ / red block = "inhibit". Double-headed = "both"; ⇌ = "reversible"; no head = "line"; dashed = "dashed". If an arrow or T-bar ends on another arrow, "to" is that arrow's edge id.
-5. Compartments = large background regions that contain other elements (cells, organelles, blood vs lumen, panels, "Mitochondria" vs "Cytoplasm"). Lipid bilayer / plasma membrane → style "membrane"; double membrane → "double"; dashed area → "region"; plain panel → "solid".
-6. Colours: copy fills, outlines and text colours as hex when they carry meaning (red drugs/diseases, coloured boxes). White/no fill → "none" or "#ffffff".
-7. Add NOTHING that is not in the reference: no legend, no title, no extra arrows, no explanations.
-8. Before answering, silently list every text string in the reference and check each one is in your JSON once, then check every arrowhead direction.
+2. When PDF PRINTED LABELS or PDF VECTOR GEOMETRY WITH EXACT 0–1000 COORDINATES are provided in the prompt, snap directly to their exact spellings, boxes, colors, and connector coordinates! Merge stacked lines that visually belong inside the same box using "\\n" and union their boxes; put arrow-adjacent labels on their edge's "label" rather than duplicating them as a node.
+3. Every separate piece of text appears exactly once: a node's text, an arrow's "label", or a compartment's "label". Free-floating words, titles, enzyme names written beside a pathway and notes are nodes with shape "text". A word written along an arrow is that edge's label.
+4. Copy each shape faithfully: rect vs rounded vs ellipse vs diamond vs circle; plain text → "text"; curly brackets → "brace"; red X marks → "cross"; rate-limiting stars → "star". Use medical/biology/anatomy icons (cell, nucleus, mitochondrion, membrane, receptor, gpcr, channel, transporter, pump, dna, rna, antibody, mhc, tcr, bacterium, virus, rbc, macrophage, lymphocyte, synapse, heart, kidney, lung, liver, brain, vessel, alveolus, nephron, ${ANATOMY_STAMP_NAMES.join(", ")}) with "orient"/"rotate" matching the drawing.
+5. One edge per arrow, following the arrowhead exactly (which end has the head). Flat bar / ⊣ / red block = "inhibit" (add "dashed": true if dashed). Double-headed = "both"; ⇌ = "reversible"; no head = "line"; dashed arrow = "dashed". If an arrow or T-bar ends on another arrow, "to" is that arrow's edge id.
+6. Compartments = large background regions that contain other elements (cells, organelles, blood vs lumen, panels, "Mitochondria" vs "Cytoplasm"). Lipid bilayer / plasma membrane → style "membrane"; double membrane → "double"; dashed area → "region"; plain panel → "solid".
+7. Colours: copy fills, outlines and text colours as hex when they carry meaning (red drugs/diseases, coloured boxes, blue/green/amber accents). White/no fill → "none" or "#ffffff". Use "align": "left" for left-aligned bullet lists.
+8. Add NOTHING that is not in the reference: no legend, no title, no extra arrows, no explanations.
+9. Before answering, silently verify every text string in the reference appears exactly once and every arrowhead / T-bar direction and orientation matches the image.
 
 ${SCENE_SCHEMA}
 Return ONLY the JSON.`;
 
-const SCENE_PLAN_SYSTEM = `You design textbook-quality medical diagrams for USMLE / First Aid-level study (biochemistry pathways, cell and membrane physiology, pharmacology mechanisms, immunology, microbiology). A program renders your structured plan, so you choose content and layout only.
+/**
+ * Stage 1 (Medical Fact Planning) prompt: outputs a coordinate-free MedicalDiagramSpec JSON.
+ * Stage 2 (svgAutoLayout.ts) computes all exact pixel boxes, compartments, vertical membranes,
+ * polar rings, satellite docking, and embedded GraphSpec cards deterministically.
+ */
+const SCENE_SPEC_SYSTEM = `You are a First Aid for the USMLE medical textbook author designing the exact medical topology of a teaching diagram.
+IMPORTANT: DO NOT output pixel coordinates or "box" arrays! A deterministic textbook layout engine will place every compartment, membrane, node, arrow, and embedded graph cleanly with zero overlap. Spend 100% of your precision on MEDICAL ACCURACY, completeness, roles, and clean topology.
 
-CANVAS: 1000 px wide × 800 px tall. Coordinates are pixels (x 0–1000, y 0–800). Every "box" is [x0, y0, x1, y1].
+JSON SCHEMA (return exactly one object):
+{
+  "title": "Concise First Aid diagram title",
+  "archetype": "${DIAGRAM_ARCHETYPES.join("|")}",
+  "compartments": [
+    { "id": "c1", "label": "Mitochondria", "style": "double|region|solid|membrane", "zone": "lumen|cell|blood", "fill": "#hex", "stroke": "#hex" }
+  ],
+  "nodes": [
+    {
+      "id": "n1",
+      "text": "Concise label (use \\n for 2 lines max)",
+      "role": "substrate|intermediate|product|enzyme|ratelimiting|cofactor|drug|inhibitor|toxin|disease|deficiency|hormone|signal|pearl|graph",
+      "shape": "<optional explicit shape or anatomical stamp>",
+      "compartment": "c1",
+      "placement": "ring|apical|basolateral|lumen|blood|inhibitor|cofactor",
+      "badge": "RLS",
+      "graph": { "kind": "<GraphKind>", "...": "parametric plot fields when shape is graph" }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "from": "n1", "to": "n2", "type": "${EDGE_TYPES.join("|")}", "label": "enzyme / ion / condition", "sign": "+|-", "dashed": false, "curve": false }
+  ]
+}
 
-CONTENT (accuracy first)
-- Use correct, standard, high-yield facts only: right order of intermediates, correct enzyme for each step, cofactors (e.g. B6, B12, BH4), rate-limiting steps, regulation (⊕/⊖ via "sign"), drug targets, and the disease caused by each defect. Never invent a step, enzyme, drug effect or association. If unsure, leave it out.
-- Standard names and abbreviations as in First Aid; Unicode for Greek and charges (Ca²⁺, NAD⁺, H₂O).
-- Drugs and diseases attach to the STEP they affect: an "inhibit" edge (or "dashed" for "deficient in") whose "to" is the edge id of that reaction arrow.
+MEDICAL ACCURACY CHECKLIST (verify silently before answering):
+1. Exact biological compartments: put EVERY intermediate and enzyme in the exact compartment (Mitochondria vs Cytosol; Lumen | Cell | Blood; Presynaptic | Cleft | Postsynaptic).
+2. Rate-limiting enzyme & cofactors: mark the true rate-limiting step with role: "ratelimiting" (automatically styled double-border amber + "RLS" badge) and attach exact cofactors (role: "cofactor": B₁, B₂, B₃, B₅, B₆, B₁₂, BH₄, Biotin, Vit C, Mg²⁺, SAM).
+3. Polarity & exact targets:
+   - Conversion/activation → type: "arrow" (equilibrium → "reversible" ⇌).
+   - Drug inhibition / toxin / genetic deficiency → type: "inhibit" (red ⊣) targeting the EXACT reaction edge id (e.g. "to": "e2") or transporter/channel node id!
+   - Negative allosteric feedback → type: "inhibit", "dashed": true, "curve": true, "sign": "-".
+   - Positive allosteric activation → type: "dashed", "sign": "+".
+4. Disease-to-enzyme mapping: attach each genetic deficiency / clinical syndrome (role: "disease") to the exact blocked step. Never invent an enzyme, drug target, or association — omit if unsure.
+5. First Aid Unicode & conciseness: Greek (α β γ δ), ions (Ca²⁺, Na⁺, K⁺, H⁺, Cl⁻, HCO₃⁻, H₂O, NAD⁺, NADH, CO₂, NH₄⁺), arrows (↑ ↓). Keep labels punchy (2–5 words). Include at most 1 clinical pearl node (role: "pearl") summarizing the single highest-yield USMLE takeaway.
+6. Local First Aid Excerpt: When a LOCAL FIRST AID REFERENCE EXCERPT is included in the prompt, anchor enzymes, cofactors, compartments, drugs, and diseases directly to that verified text.
 
-LAYOUT (legibility)
-- One clear flow direction (top→bottom or left→right; cycles in a ring). Compartments first (e.g. Mitochondria | Cytosol, Blood | Cell | Lumen), each containing its nodes with ≥ 20 px padding.
-- Box sizes fit their text: ~8.5 px per character at the default 15 px font, 34–48 px tall for one line, +18 px per extra line. ≥ 40 px between boxes; nothing overlaps; no arrow crosses a box.
-- Consistent visual grammar: metabolites/substrates "rounded" (fill #dbeafe, stroke #2563eb); enzymes as the arrow "label" (or "ellipse" #dcfce7/#16a34a when they are actors); cofactors "pill" #ede9fe/#7c3aed; drugs "pill" or "diamond" #fee2e2/#dc2626 with red inhibit edges; diseases red "text" (italic). Use biology icons (cell, nucleus, mitochondrion, membrane, receptor, gpcr, channel, transporter, pump, dna, antibody, bacterium, virus, rbc…) for cell-level illustrations.
-- A bold "text" title node at the top (y ≈ 10–50). No legend unless asked.
+ARCHETYPE GUIDE:
+- "pathway": Multi-step biochemical/signaling cascade across 1–3 compartments. Put substrates/intermediates along the spine; connect drugs (role: "drug") and diseases (role: "disease") via "inhibit" edges onto reaction edge ids; connect cofactors (role: "cofactor") onto reaction edge ids.
+- "cycle": Circular metabolic pathway (TCA, Urea, Folate/B12, Cori). Mark the ring intermediates with placement: "ring" in clockwise order; leave entry/exit metabolites, cofactors, drugs, and diseases outside the ring.
+- "epithelial_cell": 3-zone transport cell (zone: "lumen", "cell", "blood"). The layout engine draws vertical apical & basolateral phospholipid membranes automatically! Place transporters/channels/pumps/GPCRs with placement: "apical" or "basolateral" and shape: "transporter"|"channel"|"pump"|"gpcr"|"receptor".
+- "comparison_panels": 2–4 side-by-side panels (one compartment per panel, e.g. Gram+ vs Gram-, Hypersensitivity I–IV, Gs vs Gi vs Gq). Assign every node to its panel's compartment id.
+- "synapse": Stacked horizontal bands (Presynaptic/APC | Cleft | Postsynaptic/T-Cell). Assign each node to its band's compartment id.
+- "composite": Quantitative medical graph (left) paired with mechanistic schematic (right). Include one node with shape: "graph" and a valid parametric "graph" object (kinds: action_potential, pv_loop, flow_volume, ecg, wiggers, xy_curves, nephron_tfp, lung_compliance, spirogram, jvp_waveform, pk_curve, acid_base, autonomic_tracing, kaplan_meier, roc_curve, forest_plot, bar_chart, pedigree).
 
-${SCENE_SCHEMA}
+ANATOMICAL & BIOLOGY SHAPES (optional "shape" field when helpful):
+- Curated anatomical stamps: ${ANATOMY_STAMP_NAMES.join(", ")}
+- Cellular & molecular icons: cell, nucleus, mitochondrion, lysosome, golgi, er, ribosome, receptor, gpcr, channel, transporter, pump, dna, rna, chromosome, plasmid, antibody, mhc, tcr, bacterium, virus, rbc, neutrophil, macrophage, lymphocyte, platelet, synapse, heart, kidney, lung, liver, brain, vessel, alveolus, nephron.
+
 Return ONLY the JSON.`;
 
 const SCENE_REVIEW_COPY_SYSTEM = `You proofread a redrawn medical diagram against its reference.
@@ -214,10 +290,10 @@ IMAGE 1 = the reference (ground truth). IMAGE 2 = the current redraw, rendered f
 Find every difference that changes meaning or makes the redraw hard to read, then fix the scene with edit operations.
 
 Check, in order:
-1. Text — every label of the reference present once and spelled exactly (Greek letters, ⁺/₂, capitals, abbreviations). Remove text that is not in the reference.
-2. Arrows — each arrow present, same start and end, same DIRECTION, same type (arrow vs inhibition T-bar vs ⇌ vs dashed), same label; arrows/T-bars that land on another arrow must target that edge id.
-3. Structure — compartments and membranes present; each element in the right compartment and roughly the right place (left/right/above/below).
-4. Legibility of IMAGE 2 — overlapping or cut-off text, a box far from where it is in the reference, arrows crossing labels.
+1. Text — every label of the reference present once and spelled exactly (Greek letters, ⁺/₂, capitals, abbreviations). Add any missing PDF printed words where they belong; remove hallucinated text not in the reference.
+2. Arrows — each arrow present, same start and end, same DIRECTION, same type (arrow vs inhibition T-bar vs dashed T-bar vs ⇌ vs dashed), same label; arrows/T-bars that land on another arrow must target that edge id.
+3. Structure & Orientation — compartments and membranes present with the right orientation (vertical vs horizontal bilayer, horizontal channels on vertical membranes, correctly rotated GPCRs/receptors/braces); each element in the right compartment and position.
+4. Legibility of IMAGE 2 — fix EVERY item in the LOCAL LAYOUT AUDIT list (overlapping nodes, arrows crossing through boxes, cramped text, overlapping labels) plus any visual clutter you spot.
 Ignore pure style (font, exact shade, line width) unless it changes meaning (red T-bar vs black arrow).
 
 Return JSON: { "issues": ["one short line per problem found"], "ops": [ … ] }
@@ -225,15 +301,16 @@ ops:
  { "op": "update", "id": "n3", "data": { "text": "…", "box": [x0, y0, x1, y1], …any field } }
  { "op": "add", "type": "node|edge|compartment|shape", "data": { …full object with a NEW id } }
  { "op": "remove", "id": "e7" }
-Use the ids from the scene. If the redraw is already faithful, return { "issues": [], "ops": [] }. Never change things that are already right.`;
+Use the ids from the scene. If the redraw is already faithful and clean, return { "issues": [], "ops": [] }. Never change things that are already right.`;
 
-const SCENE_REVIEW_PLAN_SYSTEM = `You review a medical teaching diagram for a USMLE student. IMAGE 1 is the current drawing, rendered from the JSON scene in the message (pixel coordinates on a 1000×800 canvas).
+const SCENE_REVIEW_PLAN_SYSTEM = `You review a First Aid-level medical teaching diagram for a USMLE student. IMAGE 1 is the current drawing, rendered from the JSON scene in the message (pixel coordinates on a 1000×800 canvas).
 Check, in order:
-1. Medical accuracy for the requested topic — wrong or missing intermediates, wrong enzyme on a step, wrong arrow direction, inhibition shown as activation (or vice versa), a drug or disease attached to the wrong step, invented facts. Only fix what is definitely wrong at First Aid level.
-2. Legibility — overlapping or cut-off text, arrows crossing labels, boxes too close, confusing flow.
+1. Medical accuracy for the requested topic — wrong or missing intermediates, wrong compartment for a step, wrong enzyme or unmarked rate-limiting step, wrong cofactor, wrong arrow direction, inhibition shown as activation (or vice versa), a drug or disease attached to the wrong step, or invented facts. Only fix what is definitely wrong or missing at First Aid level.
+2. Orientation & icons — vertical vs horizontal membranes, horizontal channels/transporters on vertical membranes, properly rotated GPCRs/receptors, clear rate-limiting & drug inhibition visuals.
+3. Legibility — fix EVERY item in the LOCAL LAYOUT AUDIT list (overlapping nodes, arrows crossing through boxes, cramped text, overlapping edge labels) plus any cut-off text or confusing flow.
 Return JSON: { "issues": ["one short line per problem"], "ops": [ … ] } using
  { "op": "update", "id": "n3", "data": { …fields to change } }, { "op": "add", "type": "node|edge|compartment|shape", "data": { …new object with a NEW id } }, { "op": "remove", "id": "e7" }.
-If it is correct and readable, return { "issues": [], "ops": [] }.`;
+If it is medically accurate and visually clean, return { "issues": [], "ops": [] }.`;
 
 const SCENE_EDIT_SYSTEM = `You edit a medical diagram described as a JSON scene. Apply the user's requested change exactly — and nothing else.
 Keep every id that you don't change. New items need new unique ids. Coordinates use the scene's grid.
@@ -256,7 +333,8 @@ function markerDefFor(id: string, color?: string): string {
 /**
  * Fixes, without any AI call, the mistakes that make hand-written SVGs blank or misleading:
  * a bare "&" or "<" in a label (the whole drawing fails to load), arrows pointing at a marker that was never
- * defined (arrowheads vanish, so direction is lost), and a missing width/height (the image has no real size).
+ * defined (arrowheads vanish, so direction is lost), curved <path> arrows missing fill="none" (giant black blobs),
+ * marker-start arrowheads pointing backwards, and a missing width/height (the image has no real size).
  */
 export function repairFreeformSvg(svg: string): { svg: string; fixes: string[] } {
   const fixes: string[] = [];
@@ -279,10 +357,36 @@ export function repairFreeformSvg(svg: string): { svg: string; fixes: string[] }
     if (!/\sheight\s*=/i.test(a)) a += ` height="${vb[2]}"`;
     return a === attrs ? full : `<svg${a}>`;
   });
+  // Curved <path> arrows without fill="none" render as solid black filled shapes in SVG
+  let filledArrows = 0;
+  out = out.replace(/<path\b([^>]*?)(\/?>)/gi, (full, attrs: string, close: string) => {
+    if (!/marker-(?:start|mid|end)\s*[:=]/i.test(attrs)) return full;
+    if (/\bfill\s*[:=]/i.test(attrs)) return full;
+    filledArrows++;
+    return `<path fill="none"${attrs}${close}`;
+  });
+  if (filledArrows) {
+    fixes.push(`Added fill="none" to ${filledArrows} arrow path(s) so curved arrows don't fill solid black.`);
+  }
   const refs = new Map<string, string | undefined>();
-  for (const m of out.matchAll(/<[a-z]+\b([^>]*?)marker-(?:start|mid|end)\s*[:=]\s*["']?\s*url\(\s*["']?#([\w.:-]+)["']?\s*\)/gi)) {
-    const id = m[2];
+  const startRefs = new Set<string>();
+  for (const m of out.matchAll(/<[a-z]+\b([^>]*?)marker-(start|mid|end)\s*[:=]\s*["']?\s*url\(\s*["']?#([\w.:-]+)["']?\s*\)/gi)) {
+    const pos = m[2].toLowerCase();
+    const id = m[3];
+    if (pos === "start") startRefs.add(id);
     if (!refs.has(id) || !refs.get(id)) refs.set(id, m[0].match(/\bstroke\s*=\s*["'](#[0-9a-fA-F]{3,8})["']/)?.[1]);
+  }
+  // Bidirectional arrows using marker-start need orient="auto-start-reverse" so the start head points outward
+  let reversedMarkers = 0;
+  for (const id of startRefs) {
+    const re = new RegExp(`(<marker\\b[^>]*\\bid\\s*=\\s*["']${escapeRe(id)}["'][^>]*\\borient\\s*=\\s*["'])auto(["'])`, "i");
+    if (re.test(out)) {
+      out = out.replace(re, "$1auto-start-reverse$2");
+      reversedMarkers++;
+    }
+  }
+  if (reversedMarkers) {
+    fixes.push(`Fixed ${reversedMarkers} bidirectional arrowhead marker(s) to point outward on both ends.`);
   }
   const missing = [...refs.keys()].filter((id) => !new RegExp(`<marker\\b[^>]*\\bid\\s*=\\s*["']${escapeRe(id)}["']`, "i").test(out));
   if (missing.length) {
@@ -530,6 +634,18 @@ export interface SvgReferenceImage {
   vocabulary?: string;
   /** "figure": the words come from inside the figure itself; "page": from the whole PDF page */
   vocabularyScope?: "figure" | "page";
+  /** Exact 0–1000 bounding boxes of labels extracted from the PDF figure's vector text layer */
+  positionedLabels?: PositionedFigureLabel[];
+  /** Direct vector boxes, fills, strokes, and connector segments extracted from the PDF operator stream */
+  vectorGeometry?: PdfVectorGeometry;
+  /** Copy of the reference framed with an outer 0–1000 coordinate ruler margin (never covers diagram pixels) */
+  rulerImage?: { mimeType: string; base64: string };
+}
+
+/** Optional read-only local First Aid / textbook excerpt used to ground prompt-only medical diagrams. */
+export interface SvgSourceContext {
+  label: string;
+  excerpt: string;
 }
 
 export interface CustomSvgResult {
@@ -543,6 +659,12 @@ export interface CustomSvgResult {
   warnings: string[];
   /** words printed in the reference figure that the drawing still doesn't contain */
   missingWords?: string[];
+  /** local deterministic layout & coverage audit (structured engine) */
+  audit?: SceneAudit;
+  /** archetype selected during Stage 1+2 prompt planning */
+  archetype?: DiagramArchetype;
+  /** local textbook source label when grounded on the user's PDF library */
+  groundedOn?: string;
 }
 
 /**
@@ -585,12 +707,58 @@ export async function rasterizeSvgToPng(svg: string, maxSide = 1400): Promise<{ 
   }
 }
 
+/** Formats PDF-extracted figure labels with exact 0–1000 boxes for the vision model. */
+export function formatPositionedLabels(labels?: readonly PositionedFigureLabel[], maxItems = 95): string {
+  if (!labels?.length) return "";
+  const lines = labels
+    .slice(0, maxItems)
+    .map((l) => `- "${l.text.replace(/"/g, "'")}" @[${l.box.join(",")}]`);
+  return `PDF PRINTED LABELS WITH EXACT 0–1000 COORDINATES (use these exact spellings and boxes for the matching labels):\n${lines.join("\n")}`;
+}
+
+/** Formats PDF-extracted native vector boxes (with fills/strokes) and straight line segments on the 0–1000 grid. */
+export function formatVectorGeometry(vg?: PdfVectorGeometry, maxBoxes = 36, maxSegments = 40): string {
+  if (!vg || (!vg.boxes.length && !vg.segments.length)) return "";
+  const parts: string[] = [];
+  if (vg.boxes.length) {
+    const lines = vg.boxes.slice(0, maxBoxes).map((b) => {
+      const attrs = [b.fill ? `fill=${b.fill}` : "", b.stroke ? `stroke=${b.stroke}` : ""].filter(Boolean).join(" ");
+      return `- box @[${b.box.join(",")}]${attrs ? ` (${attrs})` : ""}`;
+    });
+    parts.push(`PDF VECTOR BOXES & COMPARTMENTS ON 0–1000 GRID (snap matching compartments/boxes and their colors directly to these coordinates):\n${lines.join("\n")}`);
+  }
+  if (vg.segments.length) {
+    const lines = vg.segments.slice(0, maxSegments).map((s) => `- line [${s.from.join(",")}]->[${s.to.join(",")}]${s.stroke ? ` (${s.stroke})` : ""}`);
+    parts.push(`PDF VECTOR LINE SEGMENTS ON 0–1000 GRID (connector shafts / rules):\n${lines.join("\n")}`);
+  }
+  return parts.join("\n\n");
+}
+
+function visionImageForRef(ref: SvgReferenceImage): { mimeType: string; base64: string } {
+  return ref.rulerImage ?? { mimeType: ref.mimeType, base64: ref.base64 };
+}
+
+const RULER_FRAME_NOTE =
+  "OUTER COORDINATE RULER: A crisp white margin with 0–1000 ticks/numbers frames the reference image. The inner diagram runs 0..1000 along both axes — read box coordinates directly off the outer ruler ticks and ignore the ruler margin itself.";
+
 function vocabularyNote(ref?: SvgReferenceImage): string {
-  const v = ref?.vocabulary?.replace(/\s+/g, " ").trim();
-  if (!v) return "";
-  return ref?.vocabularyScope === "figure"
-    ? `WORDS PRINTED IN THIS FIGURE (from the PDF text layer — use these exact spellings; order may be scrambled): ${v.slice(0, 2200)}`
-    : `TEXT ON THE SAME PDF PAGE (spelling guide only — most of it is body text outside the figure, do NOT copy it into the diagram): ${v.slice(0, 1800)}`;
+  const parts: string[] = [];
+  const positioned = formatPositionedLabels(ref?.positionedLabels);
+  if (positioned) {
+    parts.push(positioned);
+  } else {
+    const v = ref?.vocabulary?.replace(/\s+/g, " ").trim();
+    if (v) {
+      parts.push(
+        ref?.vocabularyScope === "figure"
+          ? `WORDS PRINTED IN THIS FIGURE (from the PDF text layer — use these exact spellings; order may be scrambled): ${v.slice(0, 2200)}`
+          : `TEXT ON THE SAME PDF PAGE (spelling guide only — most of it is body text outside the figure, do NOT copy it into the diagram): ${v.slice(0, 1800)}`,
+      );
+    }
+  }
+  const vec = formatVectorGeometry(ref?.vectorGeometry);
+  if (vec) parts.push(vec);
+  return parts.join("\n\n");
 }
 
 function isContentFailure(e: unknown): boolean {
@@ -613,16 +781,17 @@ export async function transcribeReferenceScene(
   const prompt = [
     `Copy the attached reference diagram${ref.title ? ` ("${ref.title}")` : ""} into the JSON scene.`,
     ref.width && ref.height ? `The reference image is ${ref.width}×${ref.height} px; use the 0–1000 grid on both axes.` : "Use the 0–1000 grid on both axes.",
+    ref.rulerImage ? RULER_FRAME_NOTE : "",
     opts.topic?.trim() ? `What the user says it shows (context only — copy the image, not this text): ${opts.topic.trim().slice(0, 600)}` : "",
     opts.system ? `Organ system: ${opts.system}.` : "",
     vocabularyNote(ref),
   ]
     .filter(Boolean)
-    .join("\n");
+    .join("\n\n");
   const raw = await callJson<Record<string, unknown>>(cfg, {
     system: SCENE_COPY_SYSTEM,
     prompt,
-    images: [{ mimeType: ref.mimeType, base64: ref.base64 }],
+    images: [visionImageForRef(ref)],
     maxTokens: 16000,
     thinkingBudget: 4096,
     reasoningEffort: "medium",
@@ -636,41 +805,89 @@ export async function transcribeReferenceScene(
   return res;
 }
 
-/** Plans a new diagram from a text description. */
-export async function planSceneFromTopic(topic: string, opts: { system?: OrganSystem; signal?: AbortSignal } = {}): Promise<{ scene: DiagramScene; warnings: string[] }> {
+/**
+ * Plans a new diagram from a text description using a 2-stage pipeline:
+ *  - Stage 1 (LLM): pure medical fact & topology planning (`MedicalDiagramSpec`, zero pixel math) with an
+ *    archetype-matched golden example and optional local First Aid PDF grounding excerpt.
+ *  - Stage 2 (deterministic): `layoutMedicalSpec` computes crisp textbook boxes, compartments, vertical membranes,
+ *    polar rings, satellite docking, and embedded quantitative graphs with zero overlap.
+ */
+export async function planSceneFromTopic(
+  topic: string,
+  opts: { system?: OrganSystem; archetype?: DiagramArchetype; sourceContext?: SvgSourceContext; signal?: AbortSignal } = {},
+): Promise<{ scene: DiagramScene; warnings: string[]; archetype: DiagramArchetype }> {
+  const { archetype, example } = selectGoldenExample(topic, opts.system, opts.archetype);
+  const prompt = [
+    `Diagram to design: ${topic.trim()}`,
+    opts.system ? `Organ system context: ${opts.system}.` : "",
+    opts.archetype
+      ? `Required layout archetype: "${archetype}".`
+      : `Recommended layout archetype: "${archetype}" (change only if another archetype clearly fits better).`,
+    opts.sourceContext?.excerpt
+      ? `LOCAL FIRST AID REFERENCE EXCERPT (${opts.sourceContext.label}) — anchor enzymes, cofactors, compartments, drugs, and clinical pearls to this verified text:\n${opts.sourceContext.excerpt}`
+      : "",
+    `GOLDEN REFERENCE EXAMPLE for archetype "${archetype}" (match this level of First Aid conciseness, exact roles, and topology — do NOT copy its content unless requested):\n${JSON.stringify(example)}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
   const raw = await callJson<Record<string, unknown>>(activeAiConfig(), {
-    system: SCENE_PLAN_SYSTEM,
-    prompt: [`Diagram to draw: ${topic.trim()}`, opts.system ? `Organ system context: ${opts.system}.` : ""].filter(Boolean).join("\n"),
+    system: SCENE_SPEC_SYSTEM,
+    prompt,
     maxTokens: 12000,
-    thinkingBudget: 2048,
+    thinkingBudget: 3072,
     reasoningEffort: "medium",
     timeoutMs: 180_000,
     label: "svg:plan",
     signal: opts.signal,
   });
+
+  // Stage 2: prefer deterministic archetype auto-layout; fall back gracefully if model emitted explicit pixel boxes
+  const spec = parseMedicalDiagramSpec(raw);
+  if (spec) {
+    const laid = layoutMedicalSpec(spec);
+    checkScene(laid.scene);
+    return { ...laid, archetype: spec.archetype };
+  }
   const res = normalizeScene(raw, { grid: { w: 1000, h: 800 }, canvas: { w: 1000, h: 800 }, fontSize: 15 });
   checkScene(res.scene);
-  return res;
+  return { ...res, archetype };
 }
 
 /**
- * Renders the scene, shows it to a vision model next to the reference (or alone, for text-prompt diagrams) and
- * applies the corrections it returns.
+ * Renders the scene, runs a deterministic local layout/coverage audit, shows the drawing to a vision model next to
+ * the reference (or alone, for text-prompt diagrams) and applies the corrections it returns.
  */
 export async function reviewScene(
   scene: DiagramScene,
-  opts: { reference?: SvgReferenceImage; topic?: string; signal?: AbortSignal } = {},
+  opts: { reference?: SvgReferenceImage; topic?: string; sourceContext?: SvgSourceContext; signal?: AbortSignal } = {},
 ): Promise<{ scene: DiagramScene; issues: string[]; applied: number; checked: boolean }> {
   const cfg = diagramVisionConfig();
   if (!cfg) return { scene, issues: [], applied: 0, checked: false };
-  const drawn = await rasterizeSvgToPng(renderSceneSvg(scene).svg, 1400);
+  const rendered = renderSceneSvg(scene);
+  const drawn = await rasterizeSvgToPng(rendered.svg, 1400);
   if (!drawn) return { scene, issues: [], applied: 0, checked: false };
   const ref = opts.reference;
-  const missing = ref?.vocabulary && ref.vocabularyScope === "figure" ? sceneMissingWords(scene, ref.vocabulary) : [];
+  const figVocab = ref?.vocabulary && ref.vocabularyScope === "figure" ? ref.vocabulary : undefined;
+  const missing = figVocab ? sceneMissingWords(scene, figVocab) : [];
+  const localAudit = auditScene(scene, { rendered });
+  const layoutAlerts = localAudit.issues.slice(0, 14).map((x) => `- [${x.severity}] ${x.message}`);
+  const missingPositioned =
+    ref?.positionedLabels && missing.length
+      ? ref.positionedLabels
+          .filter((l) => missing.some((w) => l.text.toLowerCase().includes(w)))
+          .slice(0, 25)
+      : [];
   const prompt = [
     ref ? "IMAGE 1 = reference, IMAGE 2 = current redraw." : "IMAGE 1 = current drawing.",
+    ref?.rulerImage ? RULER_FRAME_NOTE : "",
     opts.topic?.trim() ? `Topic: ${opts.topic.trim().slice(0, 600)}` : "",
+    !ref && opts.sourceContext?.excerpt
+      ? `LOCAL FIRST AID REFERENCE EXCERPT (${opts.sourceContext.label}) — verify medical facts against this text:\n${opts.sourceContext.excerpt.slice(0, 1800)}`
+      : "",
     missing.length ? `Words printed in the reference figure that the redraw does not contain anywhere (add each where it belongs, if it really is part of the figure): ${missing.join(", ")}` : "",
+    missingPositioned.length ? `Exact 0–1000 locations of those missing PDF labels:\n${missingPositioned.map((l) => `- "${l.text.replace(/"/g, "'")}" @[${l.box.join(",")}]`).join("\n")}` : "",
+    layoutAlerts.length ? `LOCAL LAYOUT AUDIT (fix these geometric problems):\n${layoutAlerts.join("\n")}` : "",
     `Current scene JSON:\n${sceneToPromptJson(scene)}`,
   ]
     .filter(Boolean)
@@ -678,7 +895,7 @@ export async function reviewScene(
   const raw = await callJson<Record<string, unknown>>(cfg, {
     system: ref ? SCENE_REVIEW_COPY_SYSTEM : SCENE_REVIEW_PLAN_SYSTEM,
     prompt,
-    images: ref ? [{ mimeType: ref.mimeType, base64: ref.base64 }, drawn] : [drawn],
+    images: ref ? [visionImageForRef(ref), drawn] : [drawn],
     maxTokens: 10000,
     thinkingBudget: 3072,
     reasoningEffort: "medium",
@@ -729,11 +946,16 @@ export async function reviseSceneWithInstruction(
   return { scene: next.scene, issues, applied: next.applied };
 }
 
-/** Draws a scene and packages it for the UI. */
-export function sceneResult(scene: DiagramScene, extra: { issues?: string[]; warnings?: string[]; reference?: SvgReferenceImage } = {}): CustomSvgResult {
+/** Draws a scene and packages it for the UI (including local layout/coverage audit). */
+export function sceneResult(
+  scene: DiagramScene,
+  extra: { issues?: string[]; warnings?: string[]; reference?: SvgReferenceImage; archetype?: DiagramArchetype; groundedOn?: string } = {},
+): CustomSvgResult {
   const out = renderSceneSvg(scene);
   const svg = sanitizeMedicalSvg(out.svg);
   const ref = extra.reference;
+  const figVocab = ref?.vocabulary && ref.vocabularyScope === "figure" ? ref.vocabulary : undefined;
+  const audit = auditScene(scene, { vocabulary: figVocab, rendered: out });
   return {
     svg,
     dataUrl: svgToDataUrl(svg),
@@ -741,13 +963,16 @@ export function sceneResult(scene: DiagramScene, extra: { issues?: string[]; war
     scene,
     issues: extra.issues ?? [],
     warnings: [...(extra.warnings ?? []), ...out.warnings],
-    ...(ref?.vocabulary && ref.vocabularyScope === "figure" ? { missingWords: sceneMissingWords(scene, ref.vocabulary, 25) } : {}),
+    audit,
+    ...(extra.archetype ? { archetype: extra.archetype } : {}),
+    ...(extra.groundedOn ? { groundedOn: extra.groundedOn } : {}),
+    ...(figVocab ? { missingWords: sceneMissingWords(scene, figVocab, 25) } : {}),
   };
 }
 
 async function generateFreeformSvg(
   topicPrompt: string,
-  opts: { system?: OrganSystem; referenceImage?: SvgReferenceImage; signal?: AbortSignal; onStatus?: (msg: string) => void },
+  opts: { system?: OrganSystem; referenceImage?: SvgReferenceImage; sourceContext?: SvgSourceContext; signal?: AbortSignal; onStatus?: (msg: string) => void },
 ): Promise<{ svg: string; fixes: string[]; warnings: string[] }> {
   const ref = opts.referenceImage;
   const vision = ref ? diagramVisionConfig() : null;
@@ -756,13 +981,16 @@ async function generateFreeformSvg(
   const prompt = [
     `Create a clean, textbook-grade medical diagram SVG for: ${topicPrompt.trim()}`,
     opts.system ? `Organ system context: ${opts.system}.` : "",
+    !copying && opts.sourceContext?.excerpt
+      ? `LOCAL FIRST AID REFERENCE EXCERPT (${opts.sourceContext.label}) — anchor facts to this text:\n${opts.sourceContext.excerpt.slice(0, 2000)}`
+      : "",
     copying
       ? `REFERENCE DIAGRAM ATTACHED${ref!.title ? ` (${ref!.title})` : ""}: Recreate it faithfully as a crisp, zero-overlap SVG — same elements, positions, arrow directions/types and exact labels.`
       : "",
     copying ? vocabularyNote(ref) : "",
     copying
       ? "Remember: copy mode — exact labels, no legend or extra compartments, proportions of the reference."
-      : "Remember: viewBox=\"0 0 1000 800\", white background, compartments first with top-left labels, centered sans-serif text inside shapes, zero overlapping text/arrows, red perpendicular T-bars for inhibition.",
+      : "Remember: viewBox=\"0 0 1000 800\", white background, compartments first with top-left labels, centered sans-serif text inside shapes, zero overlapping text/arrows, red perpendicular T-bars for inhibition, fill=\"none\" on all arrow paths.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -811,11 +1039,17 @@ export async function generateCustomMedicalSvg(
   opts?: {
     system?: OrganSystem;
     referenceImage?: SvgReferenceImage;
+    /** Optional First Aid layout archetype hint for Stage 1+2 prompt planning (auto-detected if omitted). */
+    archetype?: DiagramArchetype;
+    /** Optional read-only excerpt from the user's local First Aid PDF library to ground medical facts. */
+    sourceContext?: SvgSourceContext;
     signal?: AbortSignal;
     /** "structured" (default): the AI describes, the app draws. "freeform": the AI writes the SVG itself. */
     engine?: SvgEngine;
     /** Look at the drawing with a vision model and fix what's wrong (default true). */
     verify?: boolean;
+    /** Maximum automatic visual check passes (default 2: runs pass 2 only if pass 1 applied fixes and high-severity issues remain). */
+    maxVerifyPasses?: number;
     onStatus?: (msg: string) => void;
   },
 ): Promise<CustomSvgResult> {
@@ -823,41 +1057,86 @@ export async function generateCustomMedicalSvg(
   const status = opts?.onStatus ?? (() => {});
   const canSee = !!diagramVisionConfig();
   const ref = opts?.referenceImage && canSee ? opts.referenceImage : undefined;
+  const sourceContext = !ref ? opts?.sourceContext : undefined;
   if (opts?.referenceImage && !canSee) status("No model here can read images — drawing from your text instead of the reference.");
   if (engine === "freeform") {
     status(ref ? "Copying the reference as freehand SVG…" : "Drawing the SVG…");
-    return freeformWithCheck(topicPrompt, { ...opts, referenceImage: ref, canSee });
+    const res = await freeformWithCheck(topicPrompt, { ...opts, referenceImage: ref, sourceContext, canSee });
+    return sourceContext ? { ...res, groundedOn: sourceContext.label } : res;
   }
   try {
-    status(ref ? "Reading the reference diagram (every label, arrow and box)…" : "Planning the diagram…");
-    const first = ref
-      ? await transcribeReferenceScene(ref, { topic: topicPrompt, system: opts?.system, signal: opts?.signal })
-      : await planSceneFromTopic(topicPrompt, { system: opts?.system, signal: opts?.signal });
-    let scene = first.scene;
+    status(
+      ref
+        ? "Reading the reference diagram (labels, vector boxes & arrows)…"
+        : sourceContext
+          ? `Planning medical topology (grounded on ${sourceContext.label})…`
+          : "Planning medical topology & running auto-layout…",
+    );
+    let scene: DiagramScene;
+    let warnings: string[];
+    let archetype: DiagramArchetype | undefined;
+    if (ref) {
+      const first = await transcribeReferenceScene(ref, { topic: topicPrompt, system: opts?.system, signal: opts?.signal });
+      scene = first.scene;
+      warnings = first.warnings;
+    } else {
+      const first = await planSceneFromTopic(topicPrompt, {
+        system: opts?.system,
+        archetype: opts?.archetype,
+        sourceContext,
+        signal: opts?.signal,
+      });
+      scene = first.scene;
+      warnings = first.warnings;
+      archetype = first.archetype;
+    }
     const issues: string[] = [];
+    const maxPasses = Math.max(1, Math.min(2, opts?.maxVerifyPasses ?? 2));
     if (opts?.verify !== false && canSee && !opts?.signal?.aborted) {
-      status(ref ? "Comparing the drawing with the reference…" : "Checking the drawing for errors…");
-      try {
-        const checked = await reviewScene(scene, { reference: ref, topic: topicPrompt, signal: opts?.signal });
-        scene = checked.scene;
-        issues.push(...checked.issues);
-      } catch (e) {
-        if (opts?.signal?.aborted) throw e;
-        issues.push(`The check step failed (${(e as Error).message}) — showing the first draft.`);
+      for (let pass = 1; pass <= maxPasses; pass++) {
+        status(
+          pass === 1
+            ? ref
+              ? "Comparing the drawing with the reference…"
+              : "Checking medical accuracy & layout…"
+            : "Running a quick second pass to resolve remaining layout/label issues…",
+        );
+        try {
+          const checked = await reviewScene(scene, {
+            reference: ref,
+            topic: topicPrompt,
+            sourceContext,
+            signal: opts?.signal,
+          });
+          scene = checked.scene;
+          issues.push(...checked.issues);
+          if (!checked.checked || checked.applied === 0) break;
+          // Only spend a second pass if local audit still detects high-severity overlaps, crossings, or missing PDF words
+          const figVocab = ref?.vocabulary && ref.vocabularyScope === "figure" ? ref.vocabulary : undefined;
+          if (auditScene(scene, { vocabulary: figVocab }).ok) break;
+        } catch (e) {
+          if (opts?.signal?.aborted) throw e;
+          issues.push(`The check step failed (${(e as Error).message}) — showing the latest draft.`);
+          break;
+        }
       }
     }
-    return sceneResult(scene, { issues, warnings: first.warnings, reference: ref });
+    return sceneResult(scene, { issues, warnings, reference: ref, archetype, groundedOn: sourceContext?.label });
   } catch (e) {
     if (opts?.signal?.aborted || !isContentFailure(e)) throw e;
     status("The structured copy failed — drawing it freehand instead…");
-    const res = await freeformWithCheck(topicPrompt, { ...opts, referenceImage: ref, canSee });
-    return { ...res, warnings: [`Structured drawing failed (${(e as Error).message}); this one was drawn freehand.`, ...res.warnings] };
+    const res = await freeformWithCheck(topicPrompt, { ...opts, referenceImage: ref, sourceContext, canSee });
+    return {
+      ...res,
+      ...(sourceContext ? { groundedOn: sourceContext.label } : {}),
+      warnings: [`Structured drawing failed (${(e as Error).message}); this one was drawn freehand.`, ...res.warnings],
+    };
   }
 }
 
 async function freeformWithCheck(
   topicPrompt: string,
-  opts: { system?: OrganSystem; referenceImage?: SvgReferenceImage; signal?: AbortSignal; verify?: boolean; onStatus?: (msg: string) => void; canSee: boolean },
+  opts: { system?: OrganSystem; referenceImage?: SvgReferenceImage; sourceContext?: SvgSourceContext; signal?: AbortSignal; verify?: boolean; onStatus?: (msg: string) => void; canSee: boolean },
 ): Promise<CustomSvgResult> {
   const ref = opts.referenceImage;
   const first = await generateFreeformSvg(topicPrompt, opts);

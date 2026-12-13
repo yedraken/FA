@@ -316,6 +316,155 @@ export async function extractTextInNormalizedRect(
   }
 }
 
+export interface PositionedFigureLabel {
+  text: string;
+  /** [x0, y0, x1, y1] on the 0–1000 grid relative to the cropped figure */
+  box: [number, number, number, number];
+}
+
+export interface ViewportTextSpan {
+  str: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  h: number;
+}
+
+/**
+ * Pure helper: merges adjacent PDF text spans inside a figure crop into discrete labels with exact
+ * 0–1000 normalized bounding boxes (so vision models get verbatim spellings AND exact positions).
+ */
+export function groupFigureTextSpans(
+  spans: readonly ViewportTextSpan[],
+  rect: { x0: number; y0: number; x1: number; y1: number },
+  limit = 120,
+): PositionedFigureLabel[] {
+  const rw = Math.max(1, rect.x1 - rect.x0);
+  const rh = Math.max(1, rect.y1 - rect.y0);
+  const inside = spans.filter((s) => s.str.trim() && s.x1 >= rect.x0 && s.x0 <= rect.x1 && s.y1 >= rect.y0 && s.y0 <= rect.y1);
+  if (!inside.length) return [];
+
+  // Group into baseline rows first (sorted top-to-bottom in viewport Y)
+  const sorted = [...inside].sort((a, b) => a.y1 - b.y1 || a.x0 - b.x0);
+  const rows: { y1: number; h: number; items: ViewportTextSpan[] }[] = [];
+  for (const s of sorted) {
+    let hit: (typeof rows)[number] | undefined;
+    for (let i = rows.length - 1; i >= Math.max(0, rows.length - 10); i--) {
+      const tol = Math.max(3, Math.min(rows[i].h, s.h) * 0.55);
+      if (Math.abs(rows[i].y1 - s.y1) <= tol) {
+        hit = rows[i];
+        break;
+      }
+    }
+    if (hit) hit.items.push(s);
+    else rows.push({ y1: s.y1, h: s.h, items: [s] });
+  }
+
+  const clamp1000 = (v: number) => Math.max(0, Math.min(1000, Math.round(v)));
+  const labels: PositionedFigureLabel[] = [];
+  for (const row of rows) {
+    row.items.sort((a, b) => a.x0 - b.x0);
+    let curText = "";
+    let bx0 = 0;
+    let by0 = 0;
+    let bx1 = 0;
+    let by1 = 0;
+    let avgCharW = 5;
+    let chars = 0;
+    let totalW = 0;
+    for (const it of row.items) {
+      if (it.str.length > 0 && it.x1 > it.x0) {
+        chars += it.str.length;
+        totalW += it.x1 - it.x0;
+      }
+    }
+    if (chars > 0) avgCharW = Math.max(2.5, Math.min(14, totalW / chars));
+
+    const pushCur = () => {
+      const t = curText.replace(/\s+/g, " ").trim();
+      if (!t) return;
+      labels.push({
+        text: t,
+        box: [
+          clamp1000(((bx0 - rect.x0) / rw) * 1000),
+          clamp1000(((by0 - rect.y0) / rh) * 1000),
+          clamp1000(((bx1 - rect.x0) / rw) * 1000),
+          clamp1000(((by1 - rect.y0) / rh) * 1000),
+        ],
+      });
+    };
+
+    for (const it of row.items) {
+      const gap = curText ? it.x0 - bx1 : 0;
+      const splitGap = Math.max(10, avgCharW * 2.2);
+      if (!curText) {
+        curText = it.str;
+        bx0 = it.x0;
+        by0 = it.y0;
+        bx1 = it.x1;
+        by1 = it.y1;
+      } else if (gap > splitGap) {
+        pushCur();
+        curText = it.str;
+        bx0 = it.x0;
+        by0 = it.y0;
+        bx1 = it.x1;
+        by1 = it.y1;
+      } else {
+        const needsSpace = gap > Math.max(1.2, avgCharW * 0.28) && !curText.endsWith(" ") && !it.str.startsWith(" ");
+        curText += (needsSpace ? " " : "") + it.str;
+        bx0 = Math.min(bx0, it.x0);
+        by0 = Math.min(by0, it.y0);
+        bx1 = Math.max(bx1, it.x1);
+        by1 = Math.max(by1, it.y1);
+      }
+    }
+    pushCur();
+  }
+
+  return labels.sort((a, b) => Math.floor(a.box[1] / 18) - Math.floor(b.box[1] / 18) || a.box[0] - b.box[0]).slice(0, limit);
+}
+
+/**
+ * Extracts text labels inside a normalized (0..1) PDF rectangle along with each label's exact 0–1000
+ * bounding box relative to that figure crop.
+ */
+export async function extractPositionedTextInNormalizedRect(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+  rect: { x: number; y: number; w: number; h: number },
+): Promise<PositionedFigureLabel[]> {
+  const page = await doc.getPage(pageNumber);
+  try {
+    const viewport = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+    const rx0 = rect.x * viewport.width;
+    const ry0 = rect.y * viewport.height;
+    const rx1 = (rect.x + rect.w) * viewport.width;
+    const ry1 = (rect.y + rect.h) * viewport.height;
+    const spans: ViewportTextSpan[] = [];
+    for (const raw of content.items) {
+      if (!isTextItem(raw) || !raw.str.trim()) continue;
+      const [x0, y0] = viewport.convertToViewportPoint(raw.transform[4], raw.transform[5]);
+      const h = Math.max(6, Math.hypot(raw.transform[2], raw.transform[3]));
+      spans.push({
+        str: raw.str,
+        x0,
+        y0: y0 - h,
+        x1: x0 + Math.max(raw.width, 4),
+        y1: y0 + h * 0.2,
+        h,
+      });
+    }
+    return groupFigureTextSpans(spans, { x0: rx0, y0: ry0, x1: rx1, y1: ry1 });
+  } catch {
+    return [];
+  } finally {
+    page.cleanup();
+  }
+}
+
 /** Parses "12-15, 18, 20–22", "1 - 5", or "all" into sorted unique page numbers within 1..max. */
 export function parsePageRange(input: string, max: number): number[] {
   const trimmed = input.trim();
@@ -787,6 +936,215 @@ function transformPt(m: Mat, x: number, y: number): [number, number] {
   return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
+export interface VectorGraphicOpsMap {
+  save?: number;
+  restore?: number;
+  transform?: number;
+  paintFormXObjectBegin?: number;
+  paintFormXObjectEnd?: number;
+  rectangle?: number;
+  constructPath?: number;
+  moveTo?: number;
+  lineTo?: number;
+  curveTo?: number;
+  curveTo2?: number;
+  curveTo3?: number;
+  clip?: number;
+  eoClip?: number;
+  endPath?: number;
+  paintImageXObject?: number;
+  paintImageXObjectRepeat?: number;
+  paintInlineImageXObject?: number;
+}
+
+/**
+ * Pure extractor of normalized [0..1] graphic bounding boxes from a pdf.js operator list.
+ * Handles BOTH pdfjs-dist v5/v6 (`constructPath(paintOp, [DrawOPS Float32Array], minMax)`)
+ * and pdfjs-dist v3/v4 (`constructPath(opsArr, coords)`), skipping pure clipping paths.
+ */
+export function collectVectorGraphicBoxesFromOps(
+  fnArray: readonly number[],
+  argsArray: readonly unknown[],
+  ops: VectorGraphicOpsMap,
+  pageView: readonly number[],
+): { rawBoxes: NormGraphicBox[]; graphicBoxes: number; images: number } {
+  const vx0 = pageView[0] ?? 0;
+  const vy0 = pageView[1] ?? 0;
+  const vx1 = pageView[2] ?? 612;
+  const vy1 = pageView[3] ?? 792;
+  const vw = Math.max(1, vx1 - vx0);
+  const vh = Math.max(1, vy1 - vy0);
+
+  const toNormBox = (pts: [number, number][], opCount = 1): NormGraphicBox | null => {
+    if (!pts.length) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [px, py] of pts) {
+      if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    if (!Number.isFinite(minX)) return null;
+    // PDF Y axis is bottom-up; convert to top-down normalized [0..1]
+    return {
+      x1: (minX - vx0) / vw,
+      y1: (vy1 - maxY) / vh,
+      x2: (maxX - vx0) / vw,
+      y2: (vy1 - minY) / vh,
+      ops: opCount,
+    };
+  };
+
+  const rawBoxes: NormGraphicBox[] = [];
+  let imageOps = 0;
+  let ctm: Mat = IDENTITY;
+  const stack: Mat[] = [];
+
+  for (let i = 0; i < fnArray.length; i++) {
+    const fn = fnArray[i];
+    const args = argsArray[i] as unknown[] | null | undefined;
+
+    if (fn === ops.save) {
+      stack.push(ctm);
+      continue;
+    }
+    if (fn === ops.restore) {
+      ctm = stack.pop() ?? IDENTITY;
+      continue;
+    }
+    if (fn === ops.transform && Array.isArray(args) && args.length >= 6) {
+      ctm = mul(ctm, args.slice(0, 6).map(Number) as Mat);
+      continue;
+    }
+    if (fn === ops.paintFormXObjectBegin) {
+      stack.push(ctm);
+      const m = Array.isArray(args?.[0]) ? (args![0] as number[]) : null;
+      if (m && m.length >= 6) ctm = mul(ctm, m.slice(0, 6).map(Number) as Mat);
+      continue;
+    }
+    if (fn === ops.paintFormXObjectEnd) {
+      ctm = stack.pop() ?? IDENTITY;
+      continue;
+    }
+
+    if (fn === ops.rectangle && Array.isArray(args) && args.length >= 4) {
+      const [x, y, w, h] = args.map(Number);
+      const box = toNormBox(
+        [
+          transformPt(ctm, x, y),
+          transformPt(ctm, x + w, y),
+          transformPt(ctm, x, y + h),
+          transformPt(ctm, x + w, y + h),
+        ],
+        1,
+      );
+      if (box) rawBoxes.push(box);
+    } else if (fn === ops.constructPath && Array.isArray(args) && args.length >= 2) {
+      // pdfjs-dist v5/v6 format: [paintOp: number, [Float32Array(DrawOPS)], minMax?]
+      if (typeof args[0] === "number") {
+        const paintOp = args[0];
+        if (paintOp === ops.clip || paintOp === ops.eoClip || paintOp === ops.endPath) continue;
+        const buf = Array.isArray(args[1]) ? (args[1][0] as ArrayLike<number> | undefined) : (args[1] as ArrayLike<number> | undefined);
+        const pts: [number, number][] = [];
+        let subOpCount = 0;
+        if (buf && typeof buf.length === "number" && buf.length > 0) {
+          for (let j = 0; j < buf.length; ) {
+            const dOp = buf[j++];
+            subOpCount++;
+            if (dOp === 0 || dOp === 1) {
+              if (j + 1 < buf.length) pts.push(transformPt(ctm, Number(buf[j]), Number(buf[j + 1])));
+              j += 2;
+            } else if (dOp === 2) {
+              for (let k = 0; k < 3 && j + 1 < buf.length; k++, j += 2) {
+                pts.push(transformPt(ctm, Number(buf[j]), Number(buf[j + 1])));
+              }
+            } else if (dOp === 3) {
+              for (let k = 0; k < 2 && j + 1 < buf.length; k++, j += 2) {
+                pts.push(transformPt(ctm, Number(buf[j]), Number(buf[j + 1])));
+              }
+            } else if (dOp === 4) {
+              /* closePath */
+            } else {
+              break;
+            }
+          }
+        } else if (Array.isArray(args[2]) && args[2].length >= 4) {
+          const [mx0, my0, mx1, my1] = (args[2] as number[]).map(Number);
+          pts.push(
+            transformPt(ctm, mx0, my0),
+            transformPt(ctm, mx1, my0),
+            transformPt(ctm, mx0, my1),
+            transformPt(ctm, mx1, my1),
+          );
+          subOpCount = 2;
+        }
+        const box = toNormBox(pts, Math.max(1, subOpCount));
+        if (box) rawBoxes.push(box);
+        continue;
+      }
+
+      // pdfjs-dist v3/v4 format: [opsArr: number[], coords]
+      const opsArr = Array.isArray(args[0]) ? (args[0] as number[]) : [];
+      const coords = Array.isArray(args[1]) || ArrayBuffer.isView(args[1]) ? Array.from(args[1] as ArrayLike<number>) : [];
+      const pts: [number, number][] = [];
+      let ci = 0;
+      for (const subOp of opsArr) {
+        if (subOp === ops.moveTo || subOp === ops.lineTo) {
+          if (ci + 1 < coords.length) pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
+          ci += 2;
+        } else if (subOp === ops.curveTo) {
+          for (let k = 0; k < 3 && ci + 1 < coords.length; k++, ci += 2) {
+            pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
+          }
+        } else if (subOp === ops.curveTo2 || subOp === ops.curveTo3) {
+          for (let k = 0; k < 2 && ci + 1 < coords.length; k++, ci += 2) {
+            pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
+          }
+        } else if (subOp === ops.rectangle) {
+          if (ci + 3 < coords.length) {
+            const rx = Number(coords[ci]);
+            const ry = Number(coords[ci + 1]);
+            const rw = Number(coords[ci + 2]);
+            const rh = Number(coords[ci + 3]);
+            pts.push(
+              transformPt(ctm, rx, ry),
+              transformPt(ctm, rx + rw, ry),
+              transformPt(ctm, rx, ry + rh),
+              transformPt(ctm, rx + rw, ry + rh),
+            );
+          }
+          ci += 4;
+        }
+      }
+      const box = toNormBox(pts, Math.max(1, opsArr.length));
+      if (box) rawBoxes.push(box);
+    } else if (
+      fn === ops.paintImageXObject ||
+      fn === ops.paintImageXObjectRepeat ||
+      fn === ops.paintInlineImageXObject
+    ) {
+      // Include small sub-icons (e.g., cartoon cells/organelles inside a composite pathway figure)
+      imageOps++;
+      const box = toNormBox(
+        [
+          transformPt(ctm, 0, 0),
+          transformPt(ctm, 1, 0),
+          transformPt(ctm, 0, 1),
+          transformPt(ctm, 1, 1),
+        ],
+        3,
+      );
+      if (box) rawBoxes.push(box);
+    }
+  }
+
+  return { rawBoxes, graphicBoxes: Math.max(0, rawBoxes.length - imageOps), images: imageOps };
+}
+
 /**
  * Detects and crops vector-drawn pathways, flowcharts, graphs, and cartoon diagrams on a PDF page
  * by clustering PDF vector operator bounding boxes and cropping from a single rendered page canvas.
@@ -804,138 +1162,16 @@ export async function extractPdfVectorDiagramRegions(
   const pdfjs = await loadPdfJs();
   const page = await doc.getPage(pageNumber);
   let regions: [number, number, number, number][] = [];
-  let imageOps = 0;
   try {
     const opList = await page.getOperatorList();
-    const { OPS } = pdfjs;
-    const [vx0, vy0, vx1, vy1] = page.view;
-    const vw = Math.max(1, vx1 - vx0);
-    const vh = Math.max(1, vy1 - vy0);
-
-    const toNormBox = (pts: [number, number][], ops = 1): NormGraphicBox | null => {
-      if (!pts.length) return null;
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const [px, py] of pts) {
-        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-        if (px < minX) minX = px;
-        if (px > maxX) maxX = px;
-        if (py < minY) minY = py;
-        if (py > maxY) maxY = py;
-      }
-      if (!Number.isFinite(minX)) return null;
-      // PDF Y axis is bottom-up; convert to top-down normalized [0..1]
-      return {
-        x1: (minX - vx0) / vw,
-        y1: (vy1 - maxY) / vh,
-        x2: (maxX - vx0) / vw,
-        y2: (vy1 - minY) / vh,
-        ops,
-      };
-    };
-
-    const rawBoxes: NormGraphicBox[] = [];
-    let ctm: Mat = IDENTITY;
-    const stack: Mat[] = [];
-
-    for (let i = 0; i < opList.fnArray.length; i++) {
-      const fn = opList.fnArray[i];
-      const args = opList.argsArray[i] as unknown[] | null;
-
-      if (fn === OPS.save) {
-        stack.push(ctm);
-        continue;
-      }
-      if (fn === OPS.restore) {
-        ctm = stack.pop() ?? IDENTITY;
-        continue;
-      }
-      if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
-        ctm = mul(ctm, args.slice(0, 6).map(Number) as Mat);
-        continue;
-      }
-      if (fn === OPS.paintFormXObjectBegin) {
-        stack.push(ctm);
-        const m = Array.isArray(args?.[0]) ? (args![0] as number[]) : null;
-        if (m && m.length >= 6) ctm = mul(ctm, m.slice(0, 6).map(Number) as Mat);
-        continue;
-      }
-      if (fn === OPS.paintFormXObjectEnd) {
-        ctm = stack.pop() ?? IDENTITY;
-        continue;
-      }
-
-      if (fn === OPS.rectangle && Array.isArray(args) && args.length >= 4) {
-        const [x, y, w, h] = args.map(Number);
-        const box = toNormBox(
-          [
-            transformPt(ctm, x, y),
-            transformPt(ctm, x + w, y),
-            transformPt(ctm, x, y + h),
-            transformPt(ctm, x + w, y + h),
-          ],
-          1,
-        );
-        if (box) rawBoxes.push(box);
-      } else if (fn === OPS.constructPath && Array.isArray(args) && args.length >= 2) {
-        const opsArr = Array.isArray(args[0]) ? (args[0] as number[]) : [];
-        const coords = Array.isArray(args[1]) || ArrayBuffer.isView(args[1]) ? Array.from(args[1] as ArrayLike<number>) : [];
-        const pts: [number, number][] = [];
-        let ci = 0;
-        for (const subOp of opsArr) {
-          if (subOp === OPS.moveTo || subOp === OPS.lineTo) {
-            if (ci + 1 < coords.length) pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
-            ci += 2;
-          } else if (subOp === OPS.curveTo) {
-            for (let k = 0; k < 3 && ci + 1 < coords.length; k++, ci += 2) {
-              pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
-            }
-          } else if (subOp === OPS.curveTo2 || subOp === OPS.curveTo3) {
-            for (let k = 0; k < 2 && ci + 1 < coords.length; k++, ci += 2) {
-              pts.push(transformPt(ctm, Number(coords[ci]), Number(coords[ci + 1])));
-            }
-          } else if (subOp === OPS.rectangle) {
-            if (ci + 3 < coords.length) {
-              const rx = Number(coords[ci]);
-              const ry = Number(coords[ci + 1]);
-              const rw = Number(coords[ci + 2]);
-              const rh = Number(coords[ci + 3]);
-              pts.push(
-                transformPt(ctm, rx, ry),
-                transformPt(ctm, rx + rw, ry),
-                transformPt(ctm, rx, ry + rh),
-                transformPt(ctm, rx + rw, ry + rh),
-              );
-            }
-            ci += 4;
-          }
-        }
-        const box = toNormBox(pts, Math.max(1, opsArr.length));
-        if (box) rawBoxes.push(box);
-      } else if (
-        fn === OPS.paintImageXObject ||
-        fn === OPS.paintImageXObjectRepeat ||
-        fn === OPS.paintInlineImageXObject
-      ) {
-        // Include small sub-icons (e.g., cartoon cells/organelles inside a composite pathway figure)
-        imageOps++;
-        const box = toNormBox(
-          [
-            transformPt(ctm, 0, 0),
-            transformPt(ctm, 1, 0),
-            transformPt(ctm, 0, 1),
-            transformPt(ctm, 1, 1),
-          ],
-          3,
-        );
-        if (box) rawBoxes.push(box);
-      }
-    }
-
+    const { rawBoxes, graphicBoxes, images } = collectVectorGraphicBoxesFromOps(
+      opList.fnArray,
+      opList.argsArray,
+      pdfjs.OPS,
+      page.view,
+    );
     regions = clusterVectorGraphicBoxes(rawBoxes, { existingBoxes: opts?.existingBoxes });
-    opts?.onStats?.({ graphicBoxes: Math.max(0, rawBoxes.length - imageOps), images: imageOps });
+    opts?.onStats?.({ graphicBoxes, images });
   } finally {
     page.cleanup();
   }
@@ -960,7 +1196,7 @@ export async function extractPdfVectorDiagramRegions(
         yBottom: box[3],
         bbox: box,
         sourceKind: "vector_diagram",
-        signature: `vec:${cropped.width}x${cropped.height}:${box.map((n) => n.toFixed(2)).join(",")}`,
+        signature: `vec:p${pageNumber}:${cropped.width}x${cropped.height}:${box.map((n) => n.toFixed(2)).join(",")}`,
       });
     } catch {
       /* skip uncroppable region */
@@ -968,3 +1204,514 @@ export async function extractPdfVectorDiagramRegions(
   }
   return out;
 }
+
+// ---------------------------------------------------------------- Direct PDF vector geometry inside a figure crop
+
+export interface PdfVectorBox {
+  /** Tight [x0, y0, x1, y1] bounding box on the figure's 0–1000 coordinate grid */
+  box: [number, number, number, number];
+  fill?: string;
+  stroke?: string;
+}
+
+export interface PdfVectorSegment {
+  /** Start [x, y] on the figure's 0–1000 coordinate grid */
+  from: [number, number];
+  /** End [x, y] on the figure's 0–1000 coordinate grid */
+  to: [number, number];
+  stroke?: string;
+}
+
+export interface PdfVectorGeometry {
+  boxes: PdfVectorBox[];
+  segments: PdfVectorSegment[];
+}
+
+export interface PdfVectorOpsMap {
+  save?: number;
+  restore?: number;
+  transform?: number;
+  paintFormXObjectBegin?: number;
+  paintFormXObjectEnd?: number;
+  rectangle?: number;
+  constructPath?: number;
+  moveTo?: number;
+  lineTo?: number;
+  curveTo?: number;
+  curveTo2?: number;
+  curveTo3?: number;
+  closePath?: number;
+  stroke?: number;
+  closeStroke?: number;
+  fill?: number;
+  eoFill?: number;
+  fillStroke?: number;
+  eoFillStroke?: number;
+  closeFillStroke?: number;
+  closeEOFillStroke?: number;
+  endPath?: number;
+  clip?: number;
+  eoClip?: number;
+  setFillRGBColor?: number;
+  setStrokeRGBColor?: number;
+  setFillGray?: number;
+  setStrokeGray?: number;
+  setFillCMYKColor?: number;
+  setStrokeCMYKColor?: number;
+  setFillTransparent?: number;
+  setStrokeTransparent?: number;
+}
+
+function byteHex(n: number): string {
+  return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const scale = r <= 1 && g <= 1 && b <= 1 ? 255 : 1;
+  return `#${byteHex(r * scale)}${byteHex(g * scale)}${byteHex(b * scale)}`;
+}
+
+function parsePdfColor(kind: "rgb" | "gray" | "cmyk", args: unknown[] | null | undefined): string | undefined {
+  if (!Array.isArray(args) || !args.length) return undefined;
+  // pdfjs-dist v5/v6 often passes a pre-formatted CSS hex string in args[0]
+  if (typeof args[0] === "string") {
+    const s = args[0].trim();
+    if (/^#[0-9a-f]{3,8}$/i.test(s)) return s.toLowerCase();
+    const rgb = s.match(/^rgb\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/i);
+    if (rgb) return rgbToHex(Number(rgb[1]), Number(rgb[2]), Number(rgb[3]));
+  }
+  const nums = args.map(Number);
+  if (kind === "rgb" && nums.length >= 3 && nums.slice(0, 3).every(Number.isFinite)) {
+    return rgbToHex(nums[0], nums[1], nums[2]);
+  }
+  if (kind === "gray" && Number.isFinite(nums[0])) {
+    const v = nums[0] <= 1 ? nums[0] * 255 : nums[0];
+    return `#${byteHex(v)}${byteHex(v)}${byteHex(v)}`;
+  }
+  if (kind === "cmyk" && nums.length >= 4 && nums.slice(0, 4).every(Number.isFinite)) {
+    const [c, m, y, k] = nums.map((v) => (v > 1 ? v / 100 : v));
+    return rgbToHex(255 * (1 - c) * (1 - k), 255 * (1 - m) * (1 - k), 255 * (1 - y) * (1 - k));
+  }
+  return undefined;
+}
+
+interface PendingSubpath {
+  pts: [number, number][];
+  closed: boolean;
+  hasCurve: boolean;
+  /** True when the subpath is a single straight line (moveTo + lineTo) */
+  isStraightLine: boolean;
+}
+
+/**
+ * Pure, testable extractor of vector boxes (rectangles / closed rounded shapes) and straight line segments
+ * from a pdf.js operator list inside a normalized figure rectangle `normRect` (0..1 page coordinates).
+ * Supports both pdfjs-dist v5/v6 (`constructPath(paintOp, [DrawOPS Float32Array], minMax)`)
+ * and pdfjs-dist v3/v4 (`constructPath(opsArr, coords)` + separate stroke/fill ops).
+ */
+export function extractFigureVectorsFromOps(
+  fnArray: readonly number[],
+  argsArray: readonly unknown[],
+  ops: PdfVectorOpsMap,
+  pageView: readonly number[],
+  normRect: { x: number; y: number; w: number; h: number },
+  limits: { maxBoxes?: number; maxSegments?: number } = {},
+): PdfVectorGeometry {
+  const vx0 = pageView[0] ?? 0;
+  const vy0 = pageView[1] ?? 0;
+  const vx1 = pageView[2] ?? 612;
+  const vy1 = pageView[3] ?? 792;
+  const vw = Math.max(1, vx1 - vx0);
+  const vh = Math.max(1, vy1 - vy0);
+  const rx = normRect.x;
+  const ry = normRect.y;
+  const rw = Math.max(1e-4, normRect.w);
+  const rh = Math.max(1e-4, normRect.h);
+
+  const toFigurePt = (px: number, py: number): [number, number] => {
+    const nx = (px - vx0) / vw;
+    const ny = (vy1 - py) / vh;
+    return [((nx - rx) / rw) * 1000, ((ny - ry) / rh) * 1000];
+  };
+
+  const isFillOp = (op: number) =>
+    op === ops.fill ||
+    op === ops.eoFill ||
+    op === ops.fillStroke ||
+    op === ops.eoFillStroke ||
+    op === ops.closeFillStroke ||
+    op === ops.closeEOFillStroke;
+  const isStrokeOp = (op: number) =>
+    op === ops.stroke ||
+    op === ops.closeStroke ||
+    op === ops.fillStroke ||
+    op === ops.eoFillStroke ||
+    op === ops.closeFillStroke ||
+    op === ops.closeEOFillStroke;
+  const isClipOrEndOp = (op: number) => op === ops.clip || op === ops.eoClip || op === ops.endPath;
+
+  interface GState {
+    ctm: Mat;
+    fill?: string;
+    stroke?: string;
+  }
+
+  let state: GState = { ctm: IDENTITY, fill: "#000000", stroke: "#000000" };
+  const stack: GState[] = [];
+  let pending: PendingSubpath[] = [];
+  const boxes: PdfVectorBox[] = [];
+  const segments: PdfVectorSegment[] = [];
+
+  const emitPending = (paintOp: number) => {
+    const doFill = isFillOp(paintOp);
+    const doStroke = isStrokeOp(paintOp);
+    if (!doFill && !doStroke) {
+      pending = [];
+      return;
+    }
+    const fill = doFill ? state.fill : undefined;
+    const stroke = doStroke ? state.stroke : undefined;
+
+    for (const sp of pending) {
+      if (sp.pts.length < 2) continue;
+      const fPts = sp.pts.map(([x, y]) => toFigurePt(x, y));
+
+      // Straight connector segment (arrow shaft, line, rule)
+      if (sp.isStraightLine && doStroke && fPts.length === 2) {
+        const [a, b] = fPts;
+        if (
+          Math.max(a[0], b[0]) < -10 ||
+          Math.min(a[0], b[0]) > 1010 ||
+          Math.max(a[1], b[1]) < -10 ||
+          Math.min(a[1], b[1]) > 1010
+        ) {
+          continue;
+        }
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len >= 18 && len <= 950) {
+          const clamp = (v: number) => Math.max(0, Math.min(1000, Math.round(v)));
+          segments.push({
+            from: [clamp(a[0]), clamp(a[1])],
+            to: [clamp(b[0]), clamp(b[1])],
+            ...(stroke ? { stroke } : {}),
+          });
+        }
+        continue;
+      }
+
+      // Closed box / compartment / rounded node shape
+      if (sp.closed || fPts.length >= 4) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const [fx, fy] of fPts) {
+          if (!Number.isFinite(fx) || !Number.isFinite(fy)) continue;
+          if (fx < minX) minX = fx;
+          if (fx > maxX) maxX = fx;
+          if (fy < minY) minY = fy;
+          if (fy > maxY) maxY = fy;
+        }
+        if (!Number.isFinite(minX)) continue;
+        // Must mostly lie inside the figure crop
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        if (cx < -10 || cx > 1010 || cy < -10 || cy > 1010) continue;
+        const x0 = Math.max(0, Math.min(1000, Math.round(minX)));
+        const y0 = Math.max(0, Math.min(1000, Math.round(minY)));
+        const x1 = Math.max(0, Math.min(1000, Math.round(maxX)));
+        const y1 = Math.max(0, Math.min(1000, Math.round(maxY)));
+        const bw = x1 - x0;
+        const bh = y1 - y0;
+        // Skip tiny ticks/arrowheads (<16x12) and full-canvas page backdrops (>965x965)
+        if (bw < 16 || bh < 12) continue;
+        if (bw > 965 && bh > 965) continue;
+        // Skip pure white backdrop fills without stroke
+        if (!stroke && (!fill || fill === "#ffffff")) continue;
+        boxes.push({
+          box: [x0, y0, x1, y1],
+          ...(fill ? { fill } : {}),
+          ...(stroke ? { stroke } : {}),
+        });
+      }
+    }
+    pending = [];
+  };
+
+  // pdfjs-dist v5/v6 DrawOPS numeric constants: 0=moveTo, 1=lineTo, 2=curveTo, 3=quadraticCurveTo, 4=closePath
+  const parseDrawOpsBuffer = (data: ArrayLike<number>, ctm: Mat): PendingSubpath[] => {
+    const out: PendingSubpath[] = [];
+    let cur: PendingSubpath | null = null;
+    const finish = () => {
+      if (cur && cur.pts.length >= 2) {
+        cur.isStraightLine = !cur.closed && !cur.hasCurve && cur.pts.length === 2;
+        out.push(cur);
+      }
+      cur = null;
+    };
+    for (let i = 0; i < data.length; ) {
+      const dOp = data[i++];
+      if (dOp === 0) {
+        // moveTo
+        finish();
+        if (i + 1 < data.length) {
+          cur = { pts: [transformPt(ctm, Number(data[i]), Number(data[i + 1]))], closed: false, hasCurve: false, isStraightLine: false };
+        }
+        i += 2;
+      } else if (dOp === 1) {
+        // lineTo
+        if (cur && i + 1 < data.length) cur.pts.push(transformPt(ctm, Number(data[i]), Number(data[i + 1])));
+        i += 2;
+      } else if (dOp === 2) {
+        // curveTo (cp1, cp2, end)
+        if (cur && i + 5 < data.length) {
+          cur.hasCurve = true;
+          cur.pts.push(
+            transformPt(ctm, Number(data[i]), Number(data[i + 1])),
+            transformPt(ctm, Number(data[i + 2]), Number(data[i + 3])),
+            transformPt(ctm, Number(data[i + 4]), Number(data[i + 5])),
+          );
+        }
+        i += 6;
+      } else if (dOp === 3) {
+        // quadraticCurveTo (cp, end)
+        if (cur && i + 3 < data.length) {
+          cur.hasCurve = true;
+          cur.pts.push(
+            transformPt(ctm, Number(data[i]), Number(data[i + 1])),
+            transformPt(ctm, Number(data[i + 2]), Number(data[i + 3])),
+          );
+        }
+        i += 4;
+      } else if (dOp === 4) {
+        // closePath
+        if (cur) cur.closed = true;
+        finish();
+      } else {
+        break;
+      }
+    }
+    finish();
+    return out;
+  };
+
+  for (let i = 0; i < fnArray.length; i++) {
+    const fn = fnArray[i];
+    const args = argsArray[i] as unknown[] | null | undefined;
+
+    if (fn === ops.save) {
+      stack.push({ ...state });
+      continue;
+    }
+    if (fn === ops.restore) {
+      state = stack.pop() ?? { ctm: IDENTITY, fill: "#000000", stroke: "#000000" };
+      continue;
+    }
+    if (fn === ops.transform && Array.isArray(args) && args.length >= 6) {
+      state = { ...state, ctm: mul(state.ctm, args.slice(0, 6).map(Number) as Mat) };
+      continue;
+    }
+    if (fn === ops.paintFormXObjectBegin) {
+      stack.push({ ...state });
+      const m = Array.isArray(args?.[0]) ? (args![0] as number[]) : null;
+      if (m && m.length >= 6) state = { ...state, ctm: mul(state.ctm, m.slice(0, 6).map(Number) as Mat) };
+      continue;
+    }
+    if (fn === ops.paintFormXObjectEnd) {
+      state = stack.pop() ?? { ctm: IDENTITY, fill: "#000000", stroke: "#000000" };
+      continue;
+    }
+
+    // Color state updates
+    if (fn === ops.setFillRGBColor) {
+      state = { ...state, fill: parsePdfColor("rgb", args) ?? state.fill };
+      continue;
+    }
+    if (fn === ops.setStrokeRGBColor) {
+      state = { ...state, stroke: parsePdfColor("rgb", args) ?? state.stroke };
+      continue;
+    }
+    if (fn === ops.setFillGray) {
+      state = { ...state, fill: parsePdfColor("gray", args) ?? state.fill };
+      continue;
+    }
+    if (fn === ops.setStrokeGray) {
+      state = { ...state, stroke: parsePdfColor("gray", args) ?? state.stroke };
+      continue;
+    }
+    if (fn === ops.setFillCMYKColor) {
+      state = { ...state, fill: parsePdfColor("cmyk", args) ?? state.fill };
+      continue;
+    }
+    if (fn === ops.setStrokeCMYKColor) {
+      state = { ...state, stroke: parsePdfColor("cmyk", args) ?? state.stroke };
+      continue;
+    }
+    if (fn === ops.setFillTransparent) {
+      state = { ...state, fill: undefined };
+      continue;
+    }
+    if (fn === ops.setStrokeTransparent) {
+      state = { ...state, stroke: undefined };
+      continue;
+    }
+
+    // Path construction ops
+    if (fn === ops.rectangle && Array.isArray(args) && args.length >= 4) {
+      const [x, y, w, h] = args.map(Number);
+      pending.push({
+        pts: [
+          transformPt(state.ctm, x, y),
+          transformPt(state.ctm, x + w, y),
+          transformPt(state.ctm, x + w, y + h),
+          transformPt(state.ctm, x, y + h),
+        ],
+        closed: true,
+        hasCurve: false,
+        isStraightLine: false,
+      });
+      continue;
+    }
+
+    if (fn === ops.constructPath && Array.isArray(args) && args.length >= 2) {
+      // pdfjs-dist v5/v6 format: [paintOp, [Float32Array], minMax]
+      if (typeof args[0] === "number") {
+        const paintOp = args[0];
+        if (!isClipOrEndOp(paintOp)) {
+          const buf = Array.isArray(args[1]) ? (args[1][0] as ArrayLike<number> | undefined) : (args[1] as ArrayLike<number> | undefined);
+          if (buf && typeof buf.length === "number") {
+            pending.push(...parseDrawOpsBuffer(buf, state.ctm));
+          }
+          emitPending(paintOp);
+        } else {
+          pending = [];
+        }
+        continue;
+      }
+
+      // pdfjs-dist v3/v4 format: [opsArr, coords]
+      const opsArr = Array.isArray(args[0]) ? (args[0] as number[]) : [];
+      const coords = Array.isArray(args[1]) || ArrayBuffer.isView(args[1]) ? Array.from(args[1] as ArrayLike<number>) : [];
+      let ci = 0;
+      let cur: PendingSubpath | null = null;
+      const flushCur = () => {
+        if (cur && cur.pts.length >= 2) {
+          cur.isStraightLine = !cur.closed && !cur.hasCurve && cur.pts.length === 2;
+          pending.push(cur);
+        }
+        cur = null;
+      };
+      for (const subOp of opsArr) {
+        if (subOp === ops.moveTo) {
+          flushCur();
+          if (ci + 1 < coords.length) {
+            cur = { pts: [transformPt(state.ctm, Number(coords[ci]), Number(coords[ci + 1]))], closed: false, hasCurve: false, isStraightLine: false };
+          }
+          ci += 2;
+        } else if (subOp === ops.lineTo) {
+          if (cur && ci + 1 < coords.length) cur.pts.push(transformPt(state.ctm, Number(coords[ci]), Number(coords[ci + 1])));
+          ci += 2;
+        } else if (subOp === ops.curveTo) {
+          if (cur) cur.hasCurve = true;
+          for (let k = 0; k < 3 && ci + 1 < coords.length; k++, ci += 2) {
+            cur?.pts.push(transformPt(state.ctm, Number(coords[ci]), Number(coords[ci + 1])));
+          }
+        } else if (subOp === ops.curveTo2 || subOp === ops.curveTo3) {
+          if (cur) cur.hasCurve = true;
+          for (let k = 0; k < 2 && ci + 1 < coords.length; k++, ci += 2) {
+            cur?.pts.push(transformPt(state.ctm, Number(coords[ci]), Number(coords[ci + 1])));
+          }
+        } else if (subOp === ops.closePath) {
+          if (cur) cur.closed = true;
+          flushCur();
+        } else if (subOp === ops.rectangle) {
+          flushCur();
+          if (ci + 3 < coords.length) {
+            const rx0 = Number(coords[ci]);
+            const ry0 = Number(coords[ci + 1]);
+            const rw0 = Number(coords[ci + 2]);
+            const rh0 = Number(coords[ci + 3]);
+            pending.push({
+              pts: [
+                transformPt(state.ctm, rx0, ry0),
+                transformPt(state.ctm, rx0 + rw0, ry0),
+                transformPt(state.ctm, rx0 + rw0, ry0 + rh0),
+                transformPt(state.ctm, rx0, ry0 + rh0),
+              ],
+              closed: true,
+              hasCurve: false,
+              isStraightLine: false,
+            });
+          }
+          ci += 4;
+        }
+      }
+      flushCur();
+      continue;
+    }
+
+    if (isClipOrEndOp(fn)) {
+      pending = [];
+      continue;
+    }
+    if (isFillOp(fn) || isStrokeOp(fn)) {
+      emitPending(fn);
+    }
+  }
+
+  // Deduplicate near-identical boxes (e.g. separate fill + stroke ops on the exact same rect)
+  const dedupBoxes: PdfVectorBox[] = [];
+  for (const b of boxes) {
+    const prev = dedupBoxes.find(
+      (x) =>
+        Math.abs(x.box[0] - b.box[0]) <= 6 &&
+        Math.abs(x.box[1] - b.box[1]) <= 6 &&
+        Math.abs(x.box[2] - b.box[2]) <= 6 &&
+        Math.abs(x.box[3] - b.box[3]) <= 6,
+    );
+    if (prev) {
+      if (!prev.fill && b.fill) prev.fill = b.fill;
+      if (!prev.stroke && b.stroke) prev.stroke = b.stroke;
+    } else {
+      dedupBoxes.push(b);
+    }
+  }
+  dedupBoxes.sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]);
+
+  // Deduplicate overlapping line segments
+  const dedupSegs: PdfVectorSegment[] = [];
+  for (const s of segments) {
+    const dup = dedupSegs.some(
+      (x) =>
+        (Math.hypot(x.from[0] - s.from[0], x.from[1] - s.from[1]) <= 6 && Math.hypot(x.to[0] - s.to[0], x.to[1] - s.to[1]) <= 6) ||
+        (Math.hypot(x.from[0] - s.to[0], x.from[1] - s.to[1]) <= 6 && Math.hypot(x.to[0] - s.from[0], x.to[1] - s.from[1]) <= 6),
+    );
+    if (!dup) dedupSegs.push(s);
+  }
+  dedupSegs.sort((a, b) => Math.min(a.from[1], a.to[1]) - Math.min(b.from[1], b.to[1]) || Math.min(a.from[0], a.to[0]) - Math.min(b.from[0], b.to[0]));
+
+  return {
+    boxes: dedupBoxes.slice(0, limits.maxBoxes ?? 45),
+    segments: dedupSegs.slice(0, limits.maxSegments ?? 60),
+  };
+}
+
+/**
+ * Extracts native PDF vector boxes (with fills/strokes) and straight line segments inside a figure's normalized rect,
+ * mapped to 0–1000 figure coordinates so the SVG transcriber can snap compartments, boxes, colors, and arrows accurately.
+ */
+export async function extractVectorGeometryInNormalizedRect(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+  rect: { x: number; y: number; w: number; h: number },
+): Promise<PdfVectorGeometry> {
+  const pdfjs = await loadPdfJs();
+  const page = await doc.getPage(pageNumber);
+  try {
+    const opList = await page.getOperatorList();
+    return extractFigureVectorsFromOps(opList.fnArray, opList.argsArray, pdfjs.OPS, page.view, rect);
+  } finally {
+    page.cleanup();
+  }
+}
+

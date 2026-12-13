@@ -8,7 +8,7 @@ import { CustomSvgCreator } from "@/components/media/CustomSvgCreator";
 import { GraphStudio } from "@/components/media/GraphStudio";
 import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
-import { hasKey } from "@/lib/ai/client";
+import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { listPdfDocs } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
@@ -97,13 +97,18 @@ export default function MediaStudioPage() {
   const [useAiLocator, setUseAiLocator] = useState(true);
   const [cands, setCands] = useState<FigureCandidate[]>([]);
   const [finding, setFinding] = useState<string | null>(null);
+  const [savingCands, setSavingCands] = useState(false);
   const [findMsg, setFindMsg] = useState<string | null>(null);
   const [confirmAiPages, setConfirmAiPages] = useState<number | null>(null);
   const findAbort = useRef<AbortController | null>(null);
+  const renderSeqRef = useRef(0);
   // "Adjust crop" on a found figure: open its page in the crop editor with the box preselected
   const pendingCropBox = useRef<BBox | null>(null);
   const [adjustingKey, setAdjustingKey] = useState<string | null>(null);
   const cropSectionRef = useRef<HTMLElement>(null);
+
+  // Subscribe so canAutoLabel() and hasKey() re-render live after editing API keys in Settings
+  useAiSettings();
 
   // Online search state
   const [onlineQ, setOnlineQ] = useState("");
@@ -156,26 +161,30 @@ export default function MediaStudioPage() {
 
   const loadPdfPage = useCallback(async (id: string, p: number) => {
     if (!id || p < 1) return;
+    const seq = ++renderSeqRef.current;
     setRenderingPage(true);
     setCropMsg(null);
     setCropBox(undefined);
     try {
       const full = await getPdfDoc(id);
-      if (!full) return;
+      if (!full || renderSeqRef.current !== seq) return;
       const clamped = Math.max(1, Math.min(full.pageCount, p));
       if (clamped !== p) setPageNum(clamped);
       const pdf = await openPdf(full.id, full.blob);
+      if (renderSeqRef.current !== seq) return;
       const b64 = await renderPagePng(pdf, clamped, 1500);
+      if (renderSeqRef.current !== seq) return;
       setPageDataUrl(`data:image/png;base64,${b64}`);
       if (pendingCropBox.current) {
         setCropBox(pendingCropBox.current);
         pendingCropBox.current = null;
       }
     } catch (e) {
+      if (renderSeqRef.current !== seq) return;
       setPageDataUrl(null);
       setCropMsg((e as Error).message || String(e));
     } finally {
-      setRenderingPage(false);
+      if (renderSeqRef.current === seq) setRenderingPage(false);
     }
   }, []);
 
@@ -184,6 +193,18 @@ export default function MediaStudioPage() {
       void loadPdfPage(docId, pageNum);
     }
   }, [tab, docId, pageNum, loadPdfPage]);
+
+  const switchDoc = (nextId: string) => {
+    findAbort.current?.abort();
+    pendingCropBox.current = null;
+    setDocId(nextId);
+    setPageNum(1);
+    setCands([]);
+    setConfirmAiPages(null);
+    setFindMsg(null);
+    setAdjustingKey(null);
+    setCropBox(undefined);
+  };
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -207,14 +228,14 @@ export default function MediaStudioPage() {
   /** Pages the AI scan would look at (for the cost warning). */
   const AI_CONFIRM_PAGES = 40;
 
-  const runFindFigures = async (confirmed = false) => {
+  const runFindFigures = async (confirmed = false, aiOverride?: boolean) => {
     if (!selectedDoc) return;
     const pages = autoPages.trim() ? parsePageRange(autoPages, selectedDoc.pageCount) : [pageNum];
     if (!pages.length) {
       setFindMsg("Enter pages like 12, 40-55 or 1-" + selectedDoc.pageCount);
       return;
     }
-    const aiOn = useAiLocator && canAutoLabel();
+    const aiOn = (aiOverride ?? useAiLocator) && canAutoLabel();
     if (aiOn && pages.length > AI_CONFIRM_PAGES && !confirmed) {
       setConfirmAiPages(pages.length);
       return;
@@ -294,19 +315,25 @@ export default function MediaStudioPage() {
   };
 
   const saveCandidates = async () => {
-    if (!selectedDoc) return;
+    if (!selectedDoc || savingCands) return;
     const chosen = cands.filter((c) => c.selected && c.status !== "saved" && c.status !== "duplicate");
-    let flagged = 0;
-    for (const c of chosen) {
-      const item = await candidateToMedia(c, selectedDoc.id);
-      if (item.needsLabel) flagged++;
-      await saveMedia(item);
-      patchCand(c.key, (x) => ({ ...x, status: "saved", selected: false }));
+    if (!chosen.length) return;
+    setSavingCands(true);
+    try {
+      let flagged = 0;
+      for (const c of chosen) {
+        const item = await candidateToMedia(c, selectedDoc.id);
+        if (item.needsLabel) flagged++;
+        await saveMedia(item);
+        patchCand(c.key, (x) => ({ ...x, status: "saved", selected: false }));
+      }
+      setFindMsg(
+        `Saved ${chosen.length} figure(s) to the Reservoir${flagged ? ` — ${flagged} need your label (find them with the “Needs your label” filter)` : ""}.`,
+      );
+      await refresh();
+    } finally {
+      setSavingCands(false);
     }
-    setFindMsg(
-      `Saved ${chosen.length} figure(s) to the Reservoir${flagged ? ` — ${flagged} need your label (find them with the “Needs your label” filter)` : ""}.`,
-    );
-    await refresh();
   };
 
   /** Re-runs the AI labeller on Reservoir items flagged "Needs your label"; confident results clear the flag. */
@@ -816,7 +843,7 @@ export default function MediaStudioPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <select className={`${inputBase} min-w-0 max-w-full flex-1 basis-52 sm:max-w-md`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); setCands([]); }} aria-label="PDF">
+            <select className={`${inputBase} min-w-0 max-w-full flex-1 basis-52 sm:max-w-md`} value={docId} onChange={(e) => switchDoc(e.target.value)} aria-label="PDF">
               {docs.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name} ({d.pageCount} pages)
@@ -868,6 +895,7 @@ export default function MediaStudioPage() {
                 onClick={() => {
                   setConfirmAiPages(null);
                   setUseAiLocator(false);
+                  void runFindFigures(true, false);
                 }}
               >
                 Without AI scan
@@ -892,8 +920,8 @@ export default function MediaStudioPage() {
                 <button type="button" className={btn.ghost} onClick={() => setCands((cs) => cs.map((c) => ({ ...c, selected: false })))}>
                   Select none
                 </button>
-                <button type="button" className={btn.primary} disabled={!cands.some((c) => c.selected) || !!finding} onClick={() => void saveCandidates()}>
-                  Save {cands.filter((c) => c.selected).length} to Reservoir
+                <button type="button" className={btn.primary} disabled={!cands.some((c) => c.selected) || !!finding || savingCands} onClick={() => void saveCandidates()}>
+                  {savingCands ? "Saving…" : `Save ${cands.filter((c) => c.selected).length} to Reservoir`}
                 </button>
               </div>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -908,6 +936,7 @@ export default function MediaStudioPage() {
                     : c.status === "saved" ? ["✓ Saved", "bg-app-good-soft text-app-good"]
                     : c.status === "error" ? ["⚠ Labelling failed", "bg-app-amber-soft text-app-amber"]
                     : ["⚠ Not labelled", "bg-app-amber-soft text-app-amber"];
+                  const printedPg = selectedDoc?.pageOffset ? printedPage(c.page, selectedDoc.pageOffset) : null;
                   return (
                     <article key={c.key} className={`flex flex-col overflow-hidden rounded-xl border ${warn ? "border-app-amber/70" : "border-app-border"} ${c.selected ? "" : "opacity-60"}`}>
                       <label className="relative flex h-36 cursor-pointer items-center justify-center bg-white p-2">
@@ -926,7 +955,9 @@ export default function MediaStudioPage() {
                             {c.sourceKind === "ai_diagram" ? "AI Diagram" : "Pathway / Vector"}
                           </span>
                         )}
-                        <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[10px] text-white">p. {c.page}</span>
+                        <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[10px] text-white">
+                          p. {c.page}{printedPg != null ? ` (book ${printedPg})` : ""}
+                        </span>
                         {c.bbox && c.status !== "saved" && c.status !== "duplicate" && (
                           <button
                             type="button"
@@ -985,7 +1016,7 @@ export default function MediaStudioPage() {
                         <input
                           className={`${inputBase} w-full py-1 text-xs`}
                           value={c.label.tags.join(", ")}
-                          onChange={(e) => patchCand(c.key, (x) => ({ ...x, label: { ...x.label, tags: e.target.value.split(",").map((t: string) => t.trim()).filter(Boolean) } }))}
+                          onChange={(e) => patchCand(c.key, (x) => ({ ...x, label: { ...x.label, tags: e.target.value.split(",").map((t: string) => t.trimStart()) } }))}
                           placeholder="tags, e.g. histology, granuloma"
                           aria-label="Tags"
                           disabled={c.status === "saved" || c.status === "duplicate"}
@@ -1012,7 +1043,7 @@ export default function MediaStudioPage() {
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(300px,1fr)]">
               <div className="min-w-0 space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <select className={`${inputBase} min-w-0 max-w-full flex-1 basis-52`} value={docId} onChange={(e) => { setDocId(e.target.value); setPageNum(1); }}>
+                  <select className={`${inputBase} min-w-0 max-w-full flex-1 basis-52`} value={docId} onChange={(e) => switchDoc(e.target.value)}>
                     {docs.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.name} ({d.pageCount} pages)

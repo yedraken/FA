@@ -135,9 +135,9 @@ const AI_BOX_PAD = 0.012;
 async function locatePageDiagramsWithAi(
   pdf: Awaited<ReturnType<typeof openPdf>>,
   pageNumber: number,
+  cfg: ReturnType<typeof activeAiConfig>,
   signal?: AbortSignal,
 ): Promise<{ crops: ExtractedPdfImage[]; titles: Map<string, AiLocatedFigureBox> }> {
-  const cfg = activeAiConfig();
   const pagePngBase64 = await renderPagePng(pdf, pageNumber, 1400);
   const raw = await callJson<{ figures?: unknown[] }>(cfg, {
     system: AI_DIAGRAM_LOCATOR_SYSTEM,
@@ -148,6 +148,7 @@ async function locatePageDiagramsWithAi(
     reasoningEffort: "low",
     signal,
     busyRetries: 0,
+    keepModel: true,
     label: `figures:ai-locate p.${pageNumber}`,
   });
   const located = parseAiDiagramBoxes(raw);
@@ -163,7 +164,8 @@ async function locatePageDiagramsWithAi(
     try {
       const cropped = await cropDataUrl(pageUrl, box);
       if (cropped.width < 110 || cropped.height < 85) continue;
-      const signature = `aidiag:${box.map((n) => n.toFixed(2)).join(",")}`;
+      // Include pageNumber so identically positioned columns across different pages never collide in aiTitles
+      const signature = `aidiag:p${pageNumber}:${box.map((n) => n.toFixed(2)).join(",")}`;
       crops.push({
         page: pageNumber,
         dataUrl: cropped.dataUrl,
@@ -360,7 +362,7 @@ export async function findPdfFigures(
     // 1. local extraction (free) — cached so a busy-retry of the AI step doesn't redo it
     if (!rasterByPage.has(p)) {
       let pageRasters = xbRasters.get(p) ?? [];
-      if (!xb?.images.length) {
+      if (!pageRasters.length) {
         try {
           pageRasters = (await extractPdfPageImages(pdf, p, { withPageBox: true })).map((im) => ({ ...im, sourceKind: "raster" as const }));
         } catch {
@@ -388,7 +390,7 @@ export async function findPdfFigures(
         report.aiSkippedTextPages++;
       } else {
         try {
-          const found = await locatePageDiagramsWithAi(pdf, p, signal);
+          const found = await locatePageDiagramsWithAi(pdf, p, aiCfg, signal);
           aiByPage.set(p, found.crops);
           for (const [k, v] of found.titles) aiTitles.set(k, v);
           report.aiPages++;
