@@ -13,6 +13,9 @@ import {
   getSvgCreatorSession,
   getWardRuntime,
   getWardSession,
+  resetMediaFindSession,
+  resetReviewBatchSession,
+  resetSvgCreatorSession,
   resetWardSession,
   updateMediaFindSession,
   updateReviewBatchSession,
@@ -21,6 +24,7 @@ import {
   upsertBackgroundJob,
 } from "../src/lib/jobs/jobStore";
 import { computeReorderedPdfIds } from "../src/lib/pdf/pdfLibrary";
+import { wardGradePrompt } from "../src/lib/ai/prompts/wardPrompts";
 import {
   SPEED_DRILL_MAX_ASK,
   SPEED_DRILL_MAX_EXAM,
@@ -28,10 +32,13 @@ import {
   auditHistoryAndExamCoverage,
   buildGapFlashcards,
   buildIllnessScript,
+  clearMedRecDecision,
   commitPreTestDdx,
   computeComplaintMastery,
   placeOrder,
   preTestGateStatus,
+  resolveWardHubTarget,
+  setMedRecDecision,
   speedDrillQuota,
   submitTriageWarmup,
 } from "../src/lib/ward/engine";
@@ -509,6 +516,137 @@ describe("Cross-Tab AI Persistence & Zero Unmount-Abort Stress Tests", () => {
     // Blinded roulette spoiler regression check: WardHub must not leak pick.key in roulette message
     const wardHubSrc = fs.readFileSync(path.join(process.cwd(), "src/components/ward/WardHub.tsx"), "utf8");
     assert.doesNotMatch(wardHubSrc, /setRoulette\(`\$\{pick\.key\}/, "Weakest-topic roulette must stay blinded");
+  });
+
+  it("resolveWardHubTarget never snaps back when exiting an encounter or clicking Ward in sidebar, while resuming active cases from other tabs", () => {
+    // 1. Clicking "← All encounters" while stale ?id=ward_123 is still in searchParams during router.replace("/ward/")
+    assert.deepEqual(
+      resolveWardHubTarget({
+        urlId: "ward_123",
+        prevUrlId: "ward_123",
+        hasStartParam: false,
+        exitingId: "ward_123",
+        persistedActiveId: null,
+        isInitialMount: false,
+      }),
+      { action: "exit_to_hub" },
+    );
+
+    // 2. Clicking "Ward" in left sidebar or pressing Back while already inside /ward/?id=ward_123 (urlId transitions ward_123 -> null)
+    assert.deepEqual(
+      resolveWardHubTarget({
+        urlId: null,
+        prevUrlId: "ward_123",
+        hasStartParam: false,
+        exitingId: null,
+        persistedActiveId: "ward_123",
+        isInitialMount: false,
+      }),
+      { action: "exit_to_hub" },
+    );
+
+    // 3. Returning to /ward/ from ANOTHER tab (fresh mount, no ?id=, active case persisted) -> resumes active encounter!
+    assert.deepEqual(
+      resolveWardHubTarget({
+        urlId: null,
+        prevUrlId: null,
+        hasStartParam: false,
+        exitingId: null,
+        persistedActiveId: "ward_123",
+        isInitialMount: true,
+      }),
+      { action: "resume_if_active", encounterId: "ward_123" },
+    );
+
+    // 4. Launching a brand-new case via ?start=1 stays on hub / compile screen without reopening old case
+    assert.deepEqual(
+      resolveWardHubTarget({
+        urlId: null,
+        prevUrlId: null,
+        hasStartParam: true,
+        exitingId: null,
+        persistedActiveId: "ward_123",
+        isInitialMount: true,
+      }),
+      { action: "stay_hub" },
+    );
+
+    // 5. Explicitly opening a different case from the Hub list opens it even if another case was previously exited
+    assert.deepEqual(
+      resolveWardHubTarget({
+        urlId: "ward_999",
+        prevUrlId: null,
+        hasStartParam: false,
+        exitingId: "ward_123",
+        persistedActiveId: null,
+        isInitialMount: false,
+      }),
+      { action: "open", encounterId: "ward_999" },
+    );
+  });
+
+  it("Kardex Adjust stores adjustedOrder, forwards it to the grader, clears on Continue/Hold, and supports Clear undo", () => {
+    let enc = makeEncounter();
+    enc = setMedRecDecision(
+      enc,
+      "Prednisolone 10 mg PO daily",
+      "adjust",
+      "Sepsis stress-dose steroid",
+      "Hydrocortisone 100 mg IV q6h",
+    );
+    assert.equal(enc.medRec?.length, 1);
+    assert.equal(enc.medRec?.[0].decision, "adjust");
+    assert.equal(enc.medRec?.[0].adjustedOrder, "Hydrocortisone 100 mg IV q6h");
+    assert.equal(enc.medRec?.[0].note, "Sepsis stress-dose steroid");
+    assert.ok(enc.turns.some((t) => t.kind === "medrec" && t.input.includes("→ Hydrocortisone 100 mg IV q6h")));
+
+    // Grader prompt includes the exact adjusted dose!
+    const gp = wardGradePrompt(
+      enc.truth!,
+      enc.turns,
+      [],
+      { problemRepresentation: "54F PE", likely: ["PE"], mustNotMiss: ["PE"], mimics: [], plan: "Anticoagulate" },
+      { medRec: enc.medRec },
+    );
+    assert.ok(gp.includes("Prednisolone 10 mg PO daily: ADJUST → Hydrocortisone 100 mg IV q6h (Sepsis stress-dose steroid)"));
+
+    // Switching to Continue clears adjustedOrder
+    enc = setMedRecDecision(enc, "Prednisolone 10 mg PO daily", "continue", "Stable on PO");
+    assert.equal(enc.medRec?.[0].decision, "continue");
+    assert.equal(enc.medRec?.[0].adjustedOrder, undefined);
+
+    // Clear undo removes the entry without touching other meds
+    enc = setMedRecDecision(enc, "Ramipril 5 mg PO daily", "hold", "Hypotension");
+    enc = clearMedRecDecision(enc, "Prednisolone 10 mg PO daily");
+    assert.equal(enc.medRec?.length, 1);
+    assert.equal(enc.medRec?.[0].med, "Ramipril 5 mg PO daily");
+  });
+
+  it("all jobStore reset helpers cleanly reset persisted tab state and abort any active runtime controller", () => {
+    const mediaCtrl = new AbortController();
+    getMediaFindRuntime().abortCtrl = mediaCtrl;
+    updateMediaFindSession({ docId: "doc_1", autoPages: "1-10", cands: [{ id: "c1" }], findMsg: "Done" });
+    resetMediaFindSession();
+    assert.equal(mediaCtrl.signal.aborted, true);
+    assert.equal(getMediaFindSession().cands.length, 0);
+    assert.equal(getMediaFindSession().findMsg, null);
+
+    const svgCtrl = new AbortController();
+    getSvgCreatorRuntime().abortCtrl = svgCtrl;
+    updateSvgCreatorSession({ prompt: "Heme", svg: "<svg/>", err: "Oops" });
+    resetSvgCreatorSession();
+    assert.equal(svgCtrl.signal.aborted, true);
+    assert.equal(getSvgCreatorSession().prompt, "");
+    assert.equal(getSvgCreatorSession().svg, null);
+    assert.equal(getSvgCreatorSession().err, null);
+
+    const revCtrl = new AbortController();
+    getReviewBatchRuntime().abortCtrl = revCtrl;
+    updateReviewBatchSession({ batchMsg: "Built 3 cards", batchErr: "Old error" });
+    resetReviewBatchSession();
+    assert.equal(revCtrl.signal.aborted, true);
+    assert.equal(getReviewBatchSession().batchMsg, null);
+    assert.equal(getReviewBatchSession().batchErr, null);
   });
 });
 

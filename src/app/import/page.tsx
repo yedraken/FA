@@ -1354,10 +1354,11 @@ export default function ImportPage() {
             own AI provider for reading.
           </p>
         </div>
-        {(drafts.length > 0 || saved) && !busy && (
+        {(drafts.length > 0 || !!saved || !!text.trim() || shots.length > 0 || pick.pages.length > 0 || !!err || !!importNote) && !busy && (
           <button
             type="button"
             className={btn.ghost}
+            title="Clear current import sources, drafts, and messages to start fresh"
             onClick={() => {
               resetImportSession();
               clearOriginalCache();
@@ -1368,7 +1369,7 @@ export default function ImportPage() {
               setOnlyIssues(false);
             }}
           >
-            New import
+            Start fresh
           </button>
         )}
       </header>

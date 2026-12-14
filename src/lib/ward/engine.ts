@@ -643,25 +643,53 @@ export function normalizeMedList(rawMeds: unknown, history?: WardHistoryItem[]):
 }
 
 /** Records a Home Medication Reconciliation decision (Continue / Hold / Dose-Adjust) on the Kardex. */
-export function setMedRecDecision(enc: WardEncounter, med: string, decision: MedRecDecision, note?: string): WardEncounter {
+export function setMedRecDecision(
+  enc: WardEncounter,
+  med: string,
+  decision: MedRecDecision,
+  note?: string,
+  adjustedOrder?: string,
+): WardEncounter {
   const cleanMed = formatClinicalItem(med);
   if (!cleanMed || /^\[object\s+object\]$/i.test(cleanMed)) return enc;
   const existing = enc.medRec ?? [];
   const prev = existing.find((m) => m.med.toLowerCase() === cleanMed.toLowerCase());
   const cleanNote = note !== undefined ? note.trim() : prev?.note?.trim() ?? "";
+  const cleanAdj =
+    decision === "adjust"
+      ? (adjustedOrder !== undefined ? adjustedOrder.trim() : prev?.adjustedOrder?.trim() ?? "")
+      : "";
   const nextRec = [
     ...existing.filter((m) => m.med.toLowerCase() !== cleanMed.toLowerCase()),
-    { med: cleanMed, decision, ...(cleanNote ? { note: cleanNote } : {}), updatedAtMin: enc.clockMin },
+    {
+      med: cleanMed,
+      decision,
+      ...(cleanAdj ? { adjustedOrder: cleanAdj } : {}),
+      ...(cleanNote ? { note: cleanNote } : {}),
+      updatedAtMin: enc.clockMin,
+    },
   ];
-  const label = decision === "continue" ? "Continue" : decision === "hold" ? "Hold" : "Dose-adjust";
+  const label = decision === "continue" ? "Continue" : decision === "hold" ? "Hold" : "Adjust";
+  const adjSuffix = cleanAdj ? ` → ${cleanAdj}` : "";
+  const noteSuffix = cleanNote ? ` (${cleanNote})` : "";
   const turn: WardTurn = {
     id: uid("t"),
     atMin: enc.clockMin,
     kind: "medrec",
-    input: `Med Rec: ${label} ${cleanMed}${cleanNote ? ` (${cleanNote})` : ""}`,
-    reply: `Drug chart updated — ${cleanMed}: ${label.toUpperCase()}${cleanNote ? ` (${cleanNote})` : ""}.`,
+    input: `Med Rec: ${label} ${cleanMed}${adjSuffix}${noteSuffix}`,
+    reply: `Drug chart updated — ${cleanMed}: ${label.toUpperCase()}${adjSuffix}${noteSuffix}.`,
   };
   return { ...enc, medRec: nextRec, turns: [...(enc.turns ?? []), turn] };
+}
+
+/** Removes a Kardex medication reconciliation decision so the student can undo/re-choose cleanly. */
+export function clearMedRecDecision(enc: WardEncounter, med: string): WardEncounter {
+  const cleanMed = formatClinicalItem(med);
+  if (!cleanMed) return enc;
+  const existing = enc.medRec ?? [];
+  const nextRec = existing.filter((m) => m.med.toLowerCase() !== cleanMed.toLowerCase());
+  if (nextRec.length === existing.length) return enc;
+  return { ...enc, medRec: nextRec };
 }
 
 /** Updates the optional clinical rationale note on an already-reconciled Kardex medication without spamming extra turns. */
@@ -677,6 +705,37 @@ export function updateMedRecNote(enc: WardEncounter, med: string, note: string):
     i === idx ? { ...m, ...(cleanNote ? { note: cleanNote } : { note: undefined }), updatedAtMin: enc.clockMin } : m,
   );
   return { ...enc, medRec: nextRec };
+}
+
+/**
+ * Pure WardHub navigation/persistence resolver:
+ * - Prevents the exit race condition (stale `?id=` during router.replace("/ward/") never snaps you back into the encounter!)
+ * - Clicking "Ward" in the sidebar or pressing Back while already inside an encounter exits cleanly to the Ward Hub
+ * - Returning to `/ward/` from ANOTHER tab seamlessly resumes an in-progress active encounter (never traps you in a finished debrief)
+ */
+export function resolveWardHubTarget(params: {
+  urlId: string | null;
+  prevUrlId: string | null;
+  hasStartParam: boolean;
+  exitingId: string | null;
+  persistedActiveId: string | null;
+  isInitialMount: boolean;
+}):
+  | { action: "open"; encounterId: string }
+  | { action: "resume_if_active"; encounterId: string }
+  | { action: "exit_to_hub" }
+  | { action: "stay_hub" } {
+  const { urlId, prevUrlId, hasStartParam, exitingId, persistedActiveId, isInitialMount } = params;
+  if (urlId) {
+    if (exitingId && urlId === exitingId) return { action: "exit_to_hub" };
+    return { action: "open", encounterId: urlId };
+  }
+  if (hasStartParam) return { action: "stay_hub" };
+  if (prevUrlId) return { action: "exit_to_hub" };
+  if (isInitialMount && persistedActiveId && persistedActiveId !== exitingId) {
+    return { action: "resume_if_active", encounterId: persistedActiveId };
+  }
+  return { action: "stay_hub" };
 }
 
 export function fmtDuration(min: number): string {

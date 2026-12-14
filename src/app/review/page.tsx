@@ -31,6 +31,7 @@ import {
 import { useGuidelineStyle } from "@/lib/guidelines";
 import {
   getReviewBatchRuntime,
+  resetReviewBatchSession,
   updateReviewBatchSession,
   upsertBackgroundJob,
   useReviewBatchSession,
@@ -1216,8 +1217,23 @@ export default function ReviewPage() {
                 </div>
               )}
             </div>
-            {batchMsg && <p className="mt-2 text-xs font-medium text-app-good">{batchMsg}</p>}
-            {batchErr && <p className="mt-2 text-xs font-medium text-app-bad">{batchErr}</p>}
+            {(batchMsg || batchErr) && (
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  {batchMsg && <p className="text-xs font-medium text-app-good">{batchMsg}</p>}
+                  {batchErr && <p className="text-xs font-medium text-app-bad">{batchErr}</p>}
+                </div>
+                {!batchState && (
+                  <button
+                    type="button"
+                    onClick={resetReviewBatchSession}
+                    className="shrink-0 rounded px-2 py-0.5 text-[11px] font-medium text-app-muted hover:bg-app-surface hover:text-app-text"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            )}
           </section>
         )}
 

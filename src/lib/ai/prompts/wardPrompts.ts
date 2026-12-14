@@ -347,7 +347,7 @@ export function wardGradePrompt(
         .join("\n") || "(none)"
     }`,
     opts?.medRec && opts.medRec.length
-      ? `Home medication reconciliation:\n${opts.medRec.map((m) => `- ${m.med}: ${m.decision.toUpperCase()}${m.note ? ` (${m.note})` : ""}`).join("\n")}`
+      ? `Home medication reconciliation:\n${opts.medRec.map((m) => `- ${m.med}: ${m.decision.toUpperCase()}${m.adjustedOrder ? ` → ${m.adjustedOrder}` : ""}${m.note ? ` (${m.note})` : ""}`).join("\n")}`
       : truth.meds?.length
         ? `Home medication reconciliation: (not reconciled; patient's regular meds were: ${truth.meds.join("; ")})`
         : "",

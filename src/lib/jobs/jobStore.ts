@@ -454,6 +454,13 @@ export function updateMediaFindSession(
   mediaFindListeners.forEach((l) => l());
 }
 
+export function resetMediaFindSession(): void {
+  mediaFindRuntime.abortCtrl?.abort();
+  mediaFindRuntime.abortCtrl = null;
+  mediaFindState = initialMediaFindState();
+  mediaFindListeners.forEach((l) => l());
+}
+
 const SERVER_MEDIA_FIND_STATE = initialMediaFindState();
 
 export function useMediaFindSession(): MediaFindSessionState {
@@ -536,6 +543,15 @@ export function updateSvgCreatorSession(
   svgCreatorListeners.forEach((l) => l());
 }
 
+export function resetSvgCreatorSession(): void {
+  svgCreatorRuntime.abortCtrl?.abort();
+  svgCreatorRuntime.abortCtrl = null;
+  svgCreatorRuntime.activeRef = null;
+  svgCreatorRuntime.activeSourceContext = null;
+  svgCreatorState = initialSvgCreatorState();
+  svgCreatorListeners.forEach((l) => l());
+}
+
 const SERVER_SVG_CREATOR_STATE = initialSvgCreatorState();
 
 export function useSvgCreatorSession(): SvgCreatorSessionState {
@@ -583,6 +599,13 @@ export function updateReviewBatchSession(
   updater: Partial<ReviewBatchSessionState> | ((prev: ReviewBatchSessionState) => ReviewBatchSessionState),
 ): void {
   reviewBatchState = typeof updater === "function" ? updater(reviewBatchState) : { ...reviewBatchState, ...updater };
+  reviewBatchListeners.forEach((l) => l());
+}
+
+export function resetReviewBatchSession(): void {
+  reviewBatchRuntime.abortCtrl?.abort();
+  reviewBatchRuntime.abortCtrl = null;
+  reviewBatchState = initialReviewBatchState();
   reviewBatchListeners.forEach((l) => l());
 }
 

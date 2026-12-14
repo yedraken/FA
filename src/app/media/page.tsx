@@ -13,6 +13,7 @@ import { listPdfDocs } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import {
   getMediaFindRuntime,
+  resetMediaFindSession,
   updateMediaFindSession,
   upsertBackgroundJob,
   useMediaFindSession,
@@ -949,11 +950,23 @@ export default function MediaStudioPage() {
             <button type="button" className={btn.primary} disabled={!!finding} onClick={() => void runFindFigures()}>
               {finding ?? "Find figures"}
             </button>
-            {finding && (
+            {finding ? (
               <button type="button" className={btn.ghost} onClick={() => getMediaFindRuntime().abortCtrl?.abort()}>
                 Stop
               </button>
-            )}
+            ) : (cands.length > 0 || !!findMsg || !!autoPages.trim()) ? (
+              <button
+                type="button"
+                className={btn.ghost}
+                onClick={() => {
+                  setConfirmAiPages(null);
+                  resetMediaFindSession();
+                }}
+                title="Clear scanned candidates and page range to start fresh"
+              >
+                Start fresh
+              </button>
+            ) : null}
           </div>
           {confirmAiPages != null && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-amber/60 bg-app-amber-soft px-3 py-2 text-xs text-app-amber">

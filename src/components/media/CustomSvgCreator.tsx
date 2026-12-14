@@ -6,6 +6,7 @@ import { btn, input } from "@/components/ui/buttons";
 import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
 import {
   getSvgCreatorRuntime,
+  resetSvgCreatorSession,
   updateSvgCreatorSession,
   upsertBackgroundJob,
   useSvgCreatorSession,
@@ -691,11 +692,34 @@ export function CustomSvgCreator({
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
               {busy ? "Working…" : hasRef ? "Copy reference" : "Generate SVG Diagram"}
             </button>
-            {busy && (
+            {busy ? (
               <button type="button" className={btn.ghost} onClick={() => getAbortCtrl()?.abort()}>
                 Stop
               </button>
-            )}
+            ) : (prompt.trim() || title.trim() || svg || err || savedMsg || hasRef) ? (
+              <button
+                type="button"
+                className={btn.ghost}
+                title="Clear prompt, reference, and current diagram to start fresh"
+                onClick={() => {
+                  setUploadedRef(null);
+                  setRefMediaId("");
+                  if (compact) {
+                    setPrompt("");
+                    setTitle("");
+                    setErr(null);
+                    setSvg(null);
+                    setDataUrl(null);
+                    setScene(null);
+                    setSavedMsg(null);
+                  } else {
+                    resetSvgCreatorSession();
+                  }
+                }}
+              >
+                Start fresh
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

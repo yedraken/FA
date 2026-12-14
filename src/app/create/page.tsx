@@ -1309,11 +1309,20 @@ export default function CreatePage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(facts.length > 0 || slots.length > 0) && !busy && !extracting && (
-            <button type="button" className={btn.ghost} onClick={resetCreateSession}>
-              New block
-            </button>
-          )}
+          {(facts.length > 0 ||
+            slots.length > 0 ||
+            !!topic.trim() ||
+            snippets.some((s) => s.text.trim().length > 0) ||
+            images.length > 0 ||
+            pdfPick.pages.length > 0 ||
+            !!genError ||
+            extractErrors.length > 0) &&
+            !busy &&
+            !extracting && (
+              <button type="button" className={btn.ghost} onClick={resetCreateSession} title="Clear all sources, facts, and progress to start a fresh block">
+                Start fresh
+              </button>
+            )}
           {!keyed && (
             <button type="button" className={btn.primary} onClick={openSettings}>
               Add an API key to start

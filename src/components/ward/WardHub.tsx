@@ -16,7 +16,7 @@ import { setLabUnits, useLabUnits } from "@/lib/units";
 import { buildAttempts, summarize } from "@/lib/stats";
 import { abortWardStart, startEncounterInBackground, WARD_ENCOUNTER_UPDATED_EVENT } from "@/lib/ward/backgroundRunner";
 import { CURATED_LINKS, markdownToSchema, normTerm, parseCustomDdxList, schemaToMarkdown } from "@/lib/ward/ddxCatalog";
-import { computeComplaintMastery, type StartOptions } from "@/lib/ward/engine";
+import { computeComplaintMastery, resolveWardHubTarget, type StartOptions } from "@/lib/ward/engine";
 import { summarizeWardStats } from "@/lib/ward/scoring";
 import { structureDdxWithAi } from "@/lib/ward/service";
 import { WARD_CHANGED_EVENT, allBridges, allEncounters, deleteEncounter, getEncounter, hideSchema, loadCatalog, loadSeedCatalog, resetSchema, saveSchema, saveSchemas } from "@/lib/ward/store";
@@ -64,12 +64,25 @@ export function WardHub() {
     return () => window.removeEventListener(WARD_CHANGED_EVENT, reload);
   }, [reload]);
 
+  const exitingIdRef = useRef<string | null>(null);
+  const prevUrlIdRef = useRef<string | null>(null);
+  const hasMountedRef = useRef(false);
+
+  const exitToHub = useCallback(() => {
+    const curId = active?.id ?? search.get("id");
+    exitingIdRef.current = curId;
+    setActive(null);
+    updateWardSession({ activeEncounterId: null });
+    router.replace("/ward/");
+  }, [active?.id, router, search]);
+
   const begin = useCallback(
     async (o: StartOptions & { displayLabel?: string }) => {
       if (!hasKey()) {
         openSettings();
         return;
       }
+      exitingIdRef.current = null;
       const e = await startEncounterInBackground(o);
       if (e) {
         setActive(e);
@@ -79,8 +92,8 @@ export function WardHub() {
     [router],
   );
 
-  // Deep links: ?id=<encounter> or ?start=1&topic=…&q=…&ddx=…&link=…&chain=…&mode=…&modifier=…
-  // Also seamlessly auto-resumes wardSession.activeEncounterId if returning from another tab!
+  // Deep links: ?id=<encounter> or ?start=1&topic=…
+  // Uses resolveWardHubTarget so exiting ("← All encounters", sidebar "Ward", or Back) NEVER snaps back!
   const id = search.get("id");
   const start = search.get("start");
   const startKey = start ? search.toString() : null;
@@ -88,44 +101,81 @@ export function WardHub() {
 
   useEffect(() => {
     let alive = true;
-    const targetId = id ?? (!start ? wardSession.activeEncounterId : null);
-    if (targetId) {
-      void getEncounter(targetId).then((e) => {
-        if (!alive) return;
-        if (e?.truth) {
-          setActive(e);
-          if (wardSession.activeEncounterId !== e.id) updateWardSession({ activeEncounterId: e.id });
-          if (!id) router.replace(`/ward/?id=${encodeURIComponent(e.id)}`);
-        } else {
-          setActive(null);
-          if (wardSession.activeEncounterId === targetId) updateWardSession({ activeEncounterId: null });
-        }
-      });
-    } else {
-      setActive(null);
+    const isInitialMount = !hasMountedRef.current;
+    hasMountedRef.current = true;
+
+    const decision = resolveWardHubTarget({
+      urlId: id,
+      prevUrlId: prevUrlIdRef.current,
+      hasStartParam: !!start,
+      exitingId: exitingIdRef.current,
+      persistedActiveId: wardSession.activeEncounterId,
+      isInitialMount,
+    });
+    prevUrlIdRef.current = id;
+
+    // Clear exiting guard once URL has actually dropped the exited id
+    if (!id || id !== exitingIdRef.current) {
+      exitingIdRef.current = null;
     }
+
+    if (decision.action === "exit_to_hub") {
+      setActive(null);
+      if (wardSession.activeEncounterId !== null) updateWardSession({ activeEncounterId: null });
+      return () => {
+        alive = false;
+      };
+    }
+
+    if (decision.action === "stay_hub") {
+      setActive(null);
+      return () => {
+        alive = false;
+      };
+    }
+
+    void getEncounter(decision.encounterId).then((e) => {
+      if (!alive) return;
+      if (e?.truth) {
+        const isBusy = !!wardSession.busyByEncounter[e.id];
+        // On auto-resume from another tab, only reopen active/in-flight encounters — never trap in a finished debrief!
+        if (decision.action === "resume_if_active" && e.status === "done" && !isBusy) {
+          setActive(null);
+          updateWardSession({ activeEncounterId: null });
+          return;
+        }
+        setActive(e);
+        if (wardSession.activeEncounterId !== e.id) updateWardSession({ activeEncounterId: e.id });
+        if (!id) router.replace(`/ward/?id=${encodeURIComponent(e.id)}`);
+      } else {
+        setActive(null);
+        if (wardSession.activeEncounterId === decision.encounterId) updateWardSession({ activeEncounterId: null });
+      }
+    });
+
     return () => {
       alive = false;
     };
-  }, [id, start, wardSession.activeEncounterId, router]);
+    // Intentionally keyed on URL params (`id`, `start`) — NEVER on `wardSession.activeEncounterId` so exiting never re-triggers!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, start, router]);
 
   // Reload active encounter live whenever a background turn, huddle, compile, or grade finishes
   useEffect(() => {
     const onUpdated = (ev: Event) => {
       const encId = (ev as CustomEvent<{ encounterId?: string }>).detail?.encounterId;
       void reload();
-      if (encId && (!active || active.id === encId || wardSession.activeEncounterId === encId)) {
+      if (!encId || exitingIdRef.current === encId) return;
+      // Only auto-open if we are ALREADY viewing this encounter, OR a fresh compile just finished (wardSession.activeEncounterId === encId while on hub after compile)
+      if (active?.id === encId || (!active && wardSession.activeEncounterId === encId && id === encId)) {
         void getEncounter(encId).then((fresh) => {
-          if (fresh?.truth) {
-            setActive(fresh);
-            if (!id) router.replace(`/ward/?id=${encodeURIComponent(fresh.id)}`);
-          }
+          if (fresh?.truth) setActive(fresh);
         });
       }
     };
     window.addEventListener(WARD_ENCOUNTER_UPDATED_EVENT, onUpdated);
     return () => window.removeEventListener(WARD_ENCOUNTER_UPDATED_EVENT, onUpdated);
-  }, [active, id, reload, router, wardSession.activeEncounterId]);
+  }, [active, id, reload, wardSession.activeEncounterId]);
 
   useEffect(() => {
     if (!startKey || startedRef.current === startKey) return;
@@ -173,11 +223,7 @@ export function WardHub() {
       <EncounterWorkspace
         encounter={active}
         onChange={(e) => setActive(e)}
-        onExit={() => {
-          updateWardSession({ activeEncounterId: null });
-          setActive(null);
-          router.replace("/ward/");
-        }}
+        onExit={exitToHub}
       />
     );
 

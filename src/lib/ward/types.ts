@@ -258,6 +258,8 @@ export type MedRecDecision = "continue" | "hold" | "adjust";
 export interface MedRecEntry {
   med: string;
   decision: MedRecDecision;
+  /** Modified dose, route, or frequency when decision === "adjust" (e.g. "Hydrocortisone 100 mg IV q6h (stress dose)") */
+  adjustedOrder?: string;
   note?: string;
   updatedAtMin: number;
 }
