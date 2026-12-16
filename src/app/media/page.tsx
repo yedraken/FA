@@ -1351,7 +1351,7 @@ export default function MediaStudioPage() {
                 studioMode === "custom_svg" ? "bg-app-surface text-app-accent shadow-sm" : "text-app-muted hover:text-app-text"
               }`}
             >
-              AI Custom SVG Creator
+              Medical SVG Studio
             </button>
           </div>
           {studioMode === "parametric" ? (

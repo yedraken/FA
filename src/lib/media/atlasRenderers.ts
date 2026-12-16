@@ -1,6 +1,7 @@
 // Deterministic zero-overlap 1000x800 SVG renderers for the 22 bespoke textbook pathway & schematic diagrams
 // in the Built-In High-Yield Medical Visual Atlas (complementing the 6 parametric GraphSpec atlas entries).
 
+import {escXml} from "./graphEngine";
 import {
   arrow,
   compartment,
@@ -366,7 +367,7 @@ export function renderVqMismatchSvg(): string {
     const lines = notes
       .map(
         (n, i) =>
-          `<text x="${x + 18}" y="${520 + i * 30}" font-size="12" font-weight="${i === 0 ? "700" : "500"}" fill="#0f172a">${n}</text>`,
+          `<text x="${x + 18}" y="${520 + i * 30}" font-size="12" font-weight="${i === 0 ? "700" : "500"}" fill="#0f172a">${escXml(n)}</text>`,
       )
       .join("");
     return panelBox(x, 82, 300, 650, title, tone, airway + capillary + gas + labelPill(cx, 480, vq, "#0f172a") + lines);

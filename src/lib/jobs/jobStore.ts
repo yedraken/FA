@@ -477,6 +477,8 @@ export function useMediaFindSession(): MediaFindSessionState {
 // ---------- Persistent Custom SVG Creator Store ----------
 
 export interface SvgCreatorSessionState {
+  system?: import("../types").OrganSystem;
+  tags?:string;
   prompt: string;
   title: string;
   busy: boolean;

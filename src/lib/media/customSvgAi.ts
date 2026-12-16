@@ -11,6 +11,7 @@
 // Classic engine ("freeform"): the model writes the SVG itself (kept for artistic one-offs).
 // Every result passes the XSS sanitizer before it is shown or saved.
 
+import {economy} from "../ai/economy";
 import { activeAiConfig, hasKey, imageAiConfig, loadAiSettings } from "../ai/client";
 import { callJson, callText, modelSupportsVision, ProviderError } from "../ai/providers";
 import type { PdfVectorGeometry, PositionedFigureLabel } from "../pdf/pdfProcessor";
@@ -76,6 +77,10 @@ const FREEFORM_ACCURACY_RULES = `
 - Facts at First Aid level and nothing invented: correct order of intermediates, exact compartment per step, rate-limiting enzyme clearly marked, correct cofactors and ⊕/⊖ regulation, drugs and diseases attached to the exact step they affect.`;
 
 export const CUSTOM_SVG_PRESETS: { label: string; system: OrganSystem; prompt: string }[] = [
+  {label:"Clinical timeline",system:"Multisystem",prompt:"Build a Step 2 timeline from my case below. Align symptoms, investigations and interventions in chronological columns. Mark the decision point with ? and separate later outcomes. Never invent measurements or times. Case: "},
+  {label:"Diagnostic branches",system:"Multisystem",prompt:"Draw a Step 2 branching diagnostic pathway for the presentation below. Begin with stability, put one discriminator per branch, label alternatives explicitly, and stop at the requested decision. Only use supplied evidence. Presentation and source: "},
+  {label:"Lesion localisation",system:"Neurology",prompt:"Compare intact and interrupted neural pathways side by side. Maintain left/right orientation, mark the crossing and lesion level, and align resulting findings. Pathway: "},
+  {label:"Microscopy comparison",system:"Hematology/Oncology",prompt:"Illustrate the two supplied microscopic patterns as matched schematic panels at the same scale with short leader labels for cell morphology, distribution and distinguishing structures. Patterns: "},
   {
     label: "Heme Synthesis & Porphyrias",
     system: "Hematology/Oncology",
@@ -233,6 +238,7 @@ Return ONLY the JSON.`;
  * polar rings, satellite docking, and embedded GraphSpec cards deterministically.
  */
 const SCENE_SPEC_SYSTEM = `You are a First Aid for the USMLE medical textbook author designing the exact medical topology of a teaching diagram.
+Choose a visual form for the task. For time courses use chronological stages. For diagnostic branches label every outgoing decision, and for localisation preserve laterality and crossings. For quantitative plots use a supported graph spec with units. Preserve supplied numeric data and mark missing inputs instead of inventing clinical values. Keep question exhibits free of interpretive titles, answers and diagnosis labels when asked to blind them.
 IMPORTANT: DO NOT output pixel coordinates or "box" arrays! A deterministic textbook layout engine will place every compartment, membrane, node, arrow, and embedded graph cleanly with zero overlap. Spend 100% of your precision on MEDICAL ACCURACY, completeness, roles, and clean topology.
 
 JSON SCHEMA (return exactly one object):
@@ -826,7 +832,7 @@ export async function planSceneFromTopic(
     opts.sourceContext?.excerpt
       ? `LOCAL FIRST AID REFERENCE EXCERPT (${opts.sourceContext.label}) — anchor enzymes, cofactors, compartments, drugs, and clinical pearls to this verified text:\n${opts.sourceContext.excerpt}`
       : "",
-    `GOLDEN REFERENCE EXAMPLE for archetype "${archetype}" (match this level of First Aid conciseness, exact roles, and topology — do NOT copy its content unless requested):\n${JSON.stringify(example)}`,
+    economy() ? "Use the schema directly. Keep labels short and show only necessary connections." : `GOLDEN REFERENCE EXAMPLE for archetype "${archetype}" (match this level of First Aid conciseness, exact roles, and topology — do NOT copy its content unless requested):\n${JSON.stringify(example)}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -1175,8 +1181,8 @@ export async function saveCustomSvgToReservoir(input: {
     system: input.system,
     tags: normalizeTags(input.tags.length ? input.tags : input.title.split(/\s+/)),
     origin: "generated_graph",
-    sourceRef: "AI Custom SVG Creator",
-    attribution: "Custom AI-generated textbook SVG diagram",
+    sourceRef: "Medical SVG Studio",
+    attribution: "Medical SVG Studio · Educational illustration",
     dataUrl: svgToDataUrl(safe),
     width,
     height,

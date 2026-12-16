@@ -1,7 +1,7 @@
 "use client";
 
-import {GOLDEN_EXAMPLES} from "@/lib/media/svgGoldenExamples";
-import {layoutMedicalSpec} from "@/lib/media/svgAutoLayout";
+import {FigurePicker, LabelPractice} from "./FigurePicker";
+import {ZoomImage} from "./ZoomImage";
 import {SceneTools} from "./SceneTools";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
@@ -154,8 +154,14 @@ export function CustomSvgCreator({
   const setPrompt = (v: string) => (compact ? setLocalPrompt(v) : updateSvgCreatorSession({ prompt: v }));
   const title = compact ? localTitle : (shared.title || initialTitle);
   const setTitle = (v: string) => (compact ? setLocalTitle(v) : updateSvgCreatorSession({ title: v }));
-  const [system, setSystem] = useState<OrganSystem>(initialSystem);
-  const [tags, setTags] = useState("");
+  const [localSystem, localSetSystem] = useState<OrganSystem>(initialSystem);
+  const [localTags, localSetTags] = useState("");
+  const system=compact?localSystem:shared.system??initialSystem
+  const tags=compact?localTags:shared.tags??""
+  const setSystem=(v:OrganSystem)=>compact?localSetSystem(v):updateSvgCreatorSession({system:v})
+  const setTags=(v:string)=>compact?localSetTags(v):updateSvgCreatorSession({tags:v})
+  const preview=useRef<HTMLDivElement>(null)
+  const [editingTemplate,editTemplate]=useState(false)
   const [reservoirImgs, setReservoirImgs] = useState<MediaItem[]>([]);
   const [refMediaId, setRefMediaId] = useState<string>("");
   const [refFilter, setRefFilter] = useState("");
@@ -284,7 +290,7 @@ export function CustomSvgCreator({
   };
 
   const showResult = (res: CustomSvgResult) => {
-    setSvg(res.svg);
+    setSavedMsg(null);setSvg(res.svg);
     setDataUrl(res.dataUrl);
     setScene(res.scene ?? null);
     setResultEngine(res.engine);
@@ -534,29 +540,22 @@ export function CustomSvgCreator({
       }}
     >
       <div>
-        <h3 className={compact ? "text-sm font-semibold" : "text-base font-semibold"}>AI Custom SVG Diagram Creator</h3>
-        <p className="mt-0.5 text-xs text-app-muted">
-          Copy a diagram from your PDFs, a screenshot or a photo — or describe a new one. In <b>Faithful</b> mode the AI reads every label, box and arrow and the app draws them cleanly, then checks the layout locally. You can request a visual comparison.
-        </p>
+        <h3 className={compact ? "text-sm font-semibold" : "text-base font-semibold"}>Medical SVG studio</h3>
+        <p className="mt-1 text-xs text-app-muted">Browse exam figures, redraw a reference or describe a new diagram. Edit and practise labels locally.</p>
       </div>
-
-      {!svg && !busy && !hasRef && <details className="text-sm">
-        <summary>Open an editable template · no AI</summary>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {Object.values(GOLDEN_EXAMPLES).map(spec=><button key={spec.archetype} type="button" className={btn.secondary} onClick={()=>{
-            try {
-              const {scene}=layoutMedicalSpec(spec);
-              setTitle(scene.title||spec.archetype);
-              showResult(sceneResult(scene,{archetype:spec.archetype}));
-              setErr(null);
-            } catch(e){setErr(String(e))}
-          }}>{spec.archetype.replaceAll("_"," ")}</button>)}
-        </div>
-      </details>}
+      {!svg && !busy && !hasRef && <FigurePicker compact={compact} load={(t,result,v)=>{
+        setSystem(t.system);setTags(t.tags.join(", "));setTitle(t.name+(v===-1?" · Custom":t.variants?" · Case "+String.fromCharCode(65+v):""))
+        setPrompt(t.name);setErr(null);setIssues([]);setSavedMsg(null);setCheckNote(null)
+        setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null)
+        setFixText("");setShowCode(false);editTemplate(true);showResult(result)
+        requestAnimationFrame(()=>preview.current?.scrollIntoView({block:"start"}))
+      }}/>}
+      <details open={(!editingTemplate && (!!svg||hasRef||compact||!!initialPrompt))||busy} className="space-y-3">
+      <summary className="cursor-pointer text-sm font-semibold text-app-accent">Create with AI · Describe or copy a reference</summary>
       {/* 1-Click Presets */}
       {!compact && (
         <div className="space-y-1.5">
-          <div className="text-xs font-medium text-app-muted">Quick Step 1 pathway prompts (not already in the 28-diagram Built-In Atlas):</div>
+          <div className="text-xs font-medium text-app-muted">Step 1 mechanisms &amp; Step 2 clinical reasoning</div>
           <div className="flex flex-wrap gap-1.5">
             {CUSTOM_SVG_PRESETS.map((p) => (
               <button
@@ -646,7 +645,7 @@ export function CustomSvgCreator({
 
       <div className={compact ? "space-y-2.5" : "grid gap-3 sm:grid-cols-[1fr_220px]"}>
         <label className="block text-xs">
-          <span className="mb-1 block font-medium">{hasRef ? "Notes for the copy (optional)" : "Describe the pathway, compartments, enzymes & drug targets"}</span>
+          <span className="mb-1 block font-medium">{hasRef ? "Notes for the copy (optional)" : "Describe what the student should see, compare or predict"}</span>
           <textarea
             className={`${input} ${compact ? "min-h-20 text-xs" : "min-h-24 text-sm"}`}
             value={prompt}
@@ -740,12 +739,21 @@ export function CustomSvgCreator({
         </div>
       </div>
 
+      </details>
       {status && <p className="rounded-lg bg-app-accent-soft px-3 py-2 text-xs font-medium text-app-accent">{status}</p>}
       {err && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-app-bad">{err}</p>}
       {savedMsg && <p className="rounded-lg bg-app-good-soft px-3 py-2 text-xs font-medium text-app-good">✓ {savedMsg}</p>}
 
       {dataUrl && svg && (
-        <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-3">
+        <div ref={preview} className="min-w-0 scroll-mt-24 space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <b className="min-w-0 break-words text-sm">{title||"Diagram preview"}</b>
+            <button type="button" className={btn.secondary} disabled={busy} onClick={()=>{
+              if(!savedMsg && !window.confirm("Discard this unsaved diagram and return to the library?"))return
+              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);editTemplate(false);setShowCode(false)
+              if(!compact)resetSvgCreatorSession()
+            }}>← Diagram library</button>
+          </div>
           {(groundedOn || usedArchetype) && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {groundedOn && (
@@ -772,13 +780,18 @@ export function CustomSvgCreator({
             )}
             <figure className="min-w-0 space-y-1">
               {activeRefUrl && !compact && <figcaption className="text-[11px] font-medium text-app-muted">Redraw</figcaption>}
-              <div className="overflow-auto rounded-lg border border-app-border bg-white p-2 shadow-sm">
+              <div className="relative overflow-auto rounded-lg border border-app-border bg-white p-2 shadow-sm">
+                <ZoomImage src={dataUrl} title={title||"Diagram"}/>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={dataUrl} alt={title || "Generated medical SVG"} className="mx-auto max-h-[540px] w-full max-w-[900px] object-contain" />
               </div>
             </figure>
           </div>
 
+          {!busy && !showCode && <LabelPractice key={svg} svg={svg} title={title||"Diagram"} system={system} save={async masked=>{
+            const saved=await saveCustomSvgToReservoir({svg:masked,title:(title||"Diagram")+" · Masked",description:"Label identification exercise",system,tags:tags.split(",").map(t=>t.trim()).filter(Boolean),usage:"exhibit"})
+            onSaved?.(saved)
+          }}/>}
           {checkNote && (
             <div className="rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
               <p className="font-medium">{checkNote}</p>
@@ -862,7 +875,7 @@ export function CustomSvgCreator({
               </button>
             )}
             <button type="button" className={btn.secondary} disabled={busy} onClick={() => void runGenerate()}>
-              ↻ Regenerate
+              ↻ Regenerate with AI
             </button>
             <button type="button" className={btn.ghost} onClick={() => setShowCode((v) => !v)}>
               {showCode ? "Hide SVG code" : "Edit SVG code"}
@@ -983,7 +996,7 @@ export function CustomSvgCreator({
                 value={svg}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setSvg(val);
+                  setSavedMsg(null);setSvg(val);
                   // hand-edited markup no longer matches the structured parts: from here on it is edited as SVG source
                   setScene(null);
                   setResultEngine("freeform");
