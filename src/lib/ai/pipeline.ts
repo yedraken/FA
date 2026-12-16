@@ -283,6 +283,7 @@ function finalize(
     correctChoiceId: sorted.correctChoiceId,
     explanation: { ...sorted.explanation, faFactTag: sorted.explanation.faFactTag || fact.title },
     sourceFact: {
+      factId:synthetic?undefined:fact.id,
       title: topicTitle.slice(0, 140),
       fact: synthetic ? sorted.explanation.educationalObjective : fact.fact,
       ...(fact.sourceRef ? { ref: fact.sourceRef } : {}),

@@ -374,6 +374,7 @@ export default function LibraryPage() {
                   <Link href={`/exam/?id=${b.id}`} prefetch={false} className={btn.primary}>
                     {!s ? "Start" : s.status === "completed" ? "Review" : "Resume"}
                   </Link>
+                  {b.format!=="self_assessment" && (s?.mode??b.settings.mode)==="tutor" && <Link className={btn.secondary} prefetch={false} href={`/exam/?id=${b.id}&ideas=1`}>Big Ideas</Link>}
                   {firstPdfRef?.docId && (
                     <Link
                       href={`/pdf/?doc=${encodeURIComponent(firstPdfRef.docId)}${firstPdfRef.pdfPage ? `&page=${firstPdfRef.pdfPage}` : ""}`}

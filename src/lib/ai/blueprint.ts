@@ -1,6 +1,7 @@
 // Stage 2 (deterministic half): allocate question slots across facts, styles and formats
 // from the sliders and checkboxes. The model then plans each slot (prompts/itemWriter.ts).
 
+import {depthMix} from "../readiness";
 import { TASK_MIX_PRESETS, TASK_SHORT, apportion } from "../data/step2Blueprint";
 import type { BlockSettings, ConceptProgression, Discipline, ExtractedFact, FactKind, ItemFormat, ItemStyle, PhysicianTask } from "../types";
 import type { BlueprintSlot, DifficultyTier } from "./schemas";
@@ -148,13 +149,8 @@ function allocateStep1(
     niche_pearl: selected.filter((f) => f.kind === "niche_pearl"),
   };
 
-  let nicheCount = Math.round((n * settings.nichePercent) / 100);
-  if (progression === "foundations_only") nicheCount = 0;
-  else if (progression === "niche_drill") nicheCount = Math.max(nicheCount, Math.round(n * 0.75));
-  if (!pools.niche_pearl!.length) nicheCount = 0;
-  if (!pools.big_concept!.length) nicheCount = n;
-  nicheCount = Math.max(0, Math.min(n, nicheCount));
-  const bigCount = n - nicheCount;
+  const {bigCount,nicheCount}=depthMix(selected,settings);
+  if(progression==="foundations_only" && !pools.big_concept!.length)throw new Error("Select a core concept or choose a mixed block.");
 
   // Big Ideas First orders ALL big_concept slots strictly before niche_pearl slots so learners build the core mental model first.
   let granularities: FactKind[];

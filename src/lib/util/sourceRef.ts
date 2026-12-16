@@ -2,21 +2,30 @@ import type { ExtractedFact, SourceRef } from "../types";
 
 export function formatSourceRefLabel(ref?: SourceRef): string {
   if (!ref) return "";
-  if (ref.docName && ref.printedPage != null) return `${ref.docName} · p. ${ref.printedPage}`;
-  if (ref.docName && ref.pdfPage != null) return `${ref.docName} · PDF p. ${ref.pdfPage}`;
+  if (ref.docName && ref.printedPage != null)
+    return `${ref.docName} · p. ${ref.printedPage}`;
+  if (ref.docName && ref.pdfPage != null)
+    return `${ref.docName} · PDF p. ${ref.pdfPage}`;
   if (ref.label) return ref.label;
   if (ref.pdfPage != null) return `PDF p. ${ref.pdfPage}`;
   return "";
 }
 
-export function sourceRefPdfHref(ref?: SourceRef, searchHint?: string): string | null {
+export function sourceRefPdfHref(
+  ref?: SourceRef,
+  searchHint?: string,
+): string | null {
   if (!ref?.docId) return null;
   const page = ref.pdfPage ?? 1;
   const q = searchHint?.trim();
   return `/pdf/?doc=${encodeURIComponent(ref.docId)}&page=${page}${q ? `&q=${encodeURIComponent(q.slice(0, 80))}` : ""}`;
 }
 
-export function extractBestExcerpt(text: string, hint: string, maxLen = 320): string | undefined {
+export function extractBestExcerpt(
+  text: string,
+  hint: string,
+  maxLen = 320,
+): string | undefined {
   const cleaned = text.replace(/\[PDF page \d+\]/gi, "").trim();
   if (!cleaned) return undefined;
 
@@ -67,16 +76,62 @@ export interface PdfEnrichContext {
 
 export function enrichExtractedFacts(
   facts: ExtractedFact[],
-  ctx: { pdf?: PdfEnrichContext; sourceId?: string; label?: string; rawText?: string },
+  ctx: {
+    pdf?: PdfEnrichContext;
+    sourceId?: string;
+    label?: string;
+    rawText?: string;
+  },
 ): ExtractedFact[] {
+  const pdf = ctx.pdf;
+  const candidates =
+    pdf?.pages.filter(
+      (p) => Number.isInteger(p) && p >= 1 && p <= pdf.pageCount,
+    ) ?? [];
+  const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const texts = new Map(
+    candidates.map((p) => [p, normalize(pdf?.pageTextMap.get(p) ?? "")]),
+  );
   return facts.map((fact) => {
     if (ctx.pdf) {
       const hintPage = fact.sourceRef?.pdfPage;
-      const pdfPage =
-        hintPage != null && Number.isInteger(hintPage) && hintPage >= 1 && hintPage <= ctx.pdf.pageCount
+      let pdfPage =
+        hintPage != null && candidates.includes(hintPage)
           ? hintPage
-          : ctx.pdf.pages[0] ?? 1;
-      const printedPage = ctx.pdf.pageOffset ? pdfPage + ctx.pdf.pageOffset : undefined;
+          : candidates.length === 1
+            ? candidates[0]
+            : undefined;
+      if (pdfPage == null) {
+        for (const term of [normalize(fact.fact), normalize(fact.title)]) {
+          if (term.length < 10) continue;
+          const matches = candidates.filter((p) =>
+            texts.get(p)?.includes(term),
+          );
+          if (matches.length === 1) {
+            pdfPage = matches[0];
+            break;
+          }
+        }
+      }
+      if (pdfPage == null) {
+        const label =
+          ctx.pdf.docName +
+          " · " +
+          candidates.length +
+          " selected pages (page uncertain)";
+        return {
+          ...fact,
+          sourceRef: {
+            docId: ctx.pdf.docId,
+            docName: ctx.pdf.docName,
+            label,
+            sourceId: ctx.sourceId,
+          },
+        };
+      }
+      const printedPage = ctx.pdf.pageOffset
+        ? pdfPage + ctx.pdf.pageOffset
+        : undefined;
       const pageText = ctx.pdf.pageTextMap.get(pdfPage) ?? ctx.rawText ?? "";
       const ref: SourceRef = {
         docId: ctx.pdf.docId,
@@ -94,7 +149,14 @@ export function enrichExtractedFacts(
       const ref: SourceRef = {
         ...(ctx.sourceId ? { sourceId: ctx.sourceId } : {}),
         ...(ctx.label ? { label: ctx.label } : {}),
-        ...(ctx.rawText ? { excerpt: extractBestExcerpt(ctx.rawText, `${fact.title} ${fact.fact}`) } : {}),
+        ...(ctx.rawText
+          ? {
+              excerpt: extractBestExcerpt(
+                ctx.rawText,
+                `${fact.title} ${fact.fact}`,
+              ),
+            }
+          : {}),
       };
       return { ...fact, sourceRef: ref };
     }

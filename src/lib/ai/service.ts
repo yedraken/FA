@@ -534,6 +534,7 @@ Return JSON only.`,
   };
 }
 
+import {mergeBriefs,sampleAcross,studyBatches,sectionsFor} from "../readiness";
 const BIG_IDEAS_BRIEF_SYSTEM = `You are a master USMLE / clinical medical educator helping a student build a rock-solid conceptual framework BEFORE they start answering questions.
 Return ONLY valid JSON with this exact shape:
 {
@@ -559,7 +560,7 @@ Return ONLY valid JSON with this exact shape:
 }
 Rules:
 - Produce 3 to 6 bigIdeas (fewer if the input is short; never pad with fluff).
-- Produce 2 to 4 readinessChecks targeting the highest-yield prerequisites or mechanism bottlenecks.
+- Produce 2 to 6 readinessChecks targeting the highest-yield prerequisites or mechanism bottlenecks.
 - Map EVERY provided fact ID to at least one bigIdea when relevant (only use exact fact IDs given in the prompt).
 - Keep language crisp, clinical, and direct. No emojis.`;
 
@@ -569,11 +570,26 @@ export async function generateBigIdeasBrief(
   exam: Exam,
   signal?: AbortSignal,
 ): Promise<import("../types").BigIdeasBriefData> {
+  return generateGuide(sourceText,facts,exam,false,signal)
+}
+
+export async function generateGuide(sourceText:string,facts:readonly import("../types").ExtractedFact[],exam:Exam,detailed:boolean,signal?:AbortSignal,progress?:(part:number,total:number)=>void){
+ const batches=detailed && facts.length?studyBatches(facts):[sampleAcross(sectionsFor(facts).flatMap(s=>s.facts),45)]
+ const parts:import("../types").BigIdeasBriefData[]=[]
+ for(const [i,batch] of batches.entries()){
+  signal?.throwIfAborted()
+  progress?.(i+1,batches.length)
+  parts.push(await generateSection(sourceText,batch,exam,detailed,signal))
+ }
+ return mergeBriefs(parts)
+}
+
+async function generateSection(sourceText:string,facts:readonly import("../types").ExtractedFact[],exam:Exam,detailed:boolean,signal?:AbortSignal):Promise<import("../types").BigIdeasBriefData>{
   const factLines = facts
-    .slice(0, 45)
-    .map((f) => `- [${f.id}] (${f.kind} | ${f.system} | ${f.yieldTag}) ${f.title}: ${f.fact.slice(0, 220)}`)
+    .map((f) => `- [${f.id}] (${f.kind} | ${f.system} | ${f.yieldTag}) ${f.title}: ${f.fact.slice(0,detailed?850:220)}${detailed && f.sourceRef?.excerpt && !f.fact.includes(f.sourceRef.excerpt)?" · Source: "+f.sourceRef.excerpt.slice(0,350):""} [${f.sourceRef?.docName||f.sourceLabel||""} ${f.sourceRef?.pdfPage??""}]`)
     .join("\n");
-  const excerpt = sourceText.trim().slice(0, 5500);
+  const text=sourceText.trim();
+  const excerpt = facts.length ? "" : text.length<=5500?text:[0,1,2,3,4].map(i=>{const start=Math.floor(i*(text.length-1100)/4);return text.slice(start,start+1100)}).join("\n…\n");
   const examLabel = exam === "step2ck" ? "USMLE Step 2 CK" : exam === "msra_cps" ? "UK MSRA CPS" : "USMLE Step 1";
 
   const out = await callJson<{
@@ -594,9 +610,10 @@ export async function generateBigIdeasBrief(
     }[];
   }>(helperAiConfig(), {
     label: "facts:primer",
-    system: BIG_IDEAS_BRIEF_SYSTEM,
+    system: (detailed?BIG_IDEAS_BRIEF_SYSTEM.replace("1-2 sentences explaining","3-5 sentences explaining"):BIG_IDEAS_BRIEF_SYSTEM)+(detailed?"\nDetailed lesson. For each corePrinciple give 3–5 sentences: cause, mechanism, predicted finding, and the exception or discriminator. Connect facts across pages where supported. Cover each source group and give one application check per idea. Use only supplied evidence.":""),
+
     prompt: `Target exam: ${examLabel}\n\nExtracted concepts/facts:\n${factLines || "(none yet — infer from excerpt)"}\n\nSource material excerpt:\n${excerpt || "(none)"}\n\nBuild the pre-block Big Ideas concept map, cross-links, and Readiness Checks. Return JSON only.`,
-    maxTokens: 4096,
+    maxTokens: detailed?6500:4096,
     thinkingBudget: 512,
     reasoningEffort: "low",
     timeoutMs: 90_000,
@@ -620,7 +637,7 @@ export async function generateBigIdeasBrief(
 
   const readinessChecks = (out.readinessChecks ?? [])
     .filter((r) => r && r.question)
-    .slice(0, 5)
+    .slice(0, 6)
     .map((r, i) => ({
       id: String(r.id || `rc_${i + 1}`),
       conceptTitle: String(r.conceptTitle || `Check ${i + 1}`).trim(),

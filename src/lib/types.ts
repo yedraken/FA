@@ -236,7 +236,7 @@ export interface Question {
   choices: Choice[];
   correctChoiceId: string;
   explanation: Explanation;
-  sourceFact: { title: string; fact: string; ref?: SourceRef };
+  sourceFact: { factId?:string; title: string; fact: string; ref?: SourceRef };
   qualityFlags: string[];
   /** Missing on items created before Step 2 CK / MSRA support → treat as Step 1 */
   exam?: Exam;
@@ -438,6 +438,8 @@ export interface BlockSection {
 }
 
 export interface Block {
+  readiness?: BigIdeasBriefData;
+  reviewFirst?: boolean;
   id: string;
   title: string;
   createdAt: number;
@@ -501,6 +503,8 @@ export interface ItemState {
 }
 
 export interface Session {
+  readinessSeen?:boolean;
+  readyIds?:string[];
   blockId: string;
   mode: ExamMode;
   status: "in_progress" | "completed";

@@ -69,6 +69,7 @@ export default function BlockModePage() {
   const [loaded, setLoaded] = useState(false);
 
   // Mode & block configuration
+  const [reviewFirst,setReviewFirst]=useState(false);
   const [practiceMode, setPracticeMode] = useState<PracticeMode>("random_timed");
   const [poolStatus, setPoolStatus] = useState<PoolStatus>("all");
   const [poolOrigin, setPoolOrigin] = useState<PoolOrigin>("all");
@@ -349,7 +350,7 @@ export default function BlockModePage() {
         format: "standard",
       };
       await saveBlockWithQuestions(block, []);
-      router.push(`/exam/?id=${blockId}&mode=${examMode}`);
+      router.push(`/exam/?id=${blockId}&mode=${examMode}${reviewFirst && examMode==="tutor"?"&ideas=1":""}`);
     } finally {
       setBusy(false);
     }
@@ -794,6 +795,7 @@ export default function BlockModePage() {
             </p>
           )}
         </div>
+        {practiceMode!=="mock" && practiceMode!=="random_timed" && <label className="text-sm"><input type="checkbox" checked={reviewFirst} onChange={e=>setReviewFirst(e.target.checked)}/> Review Big Ideas before question 1</label>}
         <button
           type="button"
           className={btn.primary}

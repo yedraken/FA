@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
-import { BigIdeasBrief } from "@/components/ingestion/BigIdeasBrief";
+import {depthMix} from "@/lib/readiness";
+import { BigIdeasBrief,applyBigIdeasToFacts } from "@/components/ingestion/BigIdeasBrief";
 import { FactSelector } from "@/components/ingestion/FactSelector";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
 import { MultiPdfTopicGatherer } from "@/components/ingestion/MultiPdfTopicGatherer";
@@ -380,7 +381,20 @@ export default function CreatePage() {
     }
   }, [exam]);
 
-  const [bigIdeasBrief, setBigIdeasBrief] = useState<BigIdeasBriefData | null>(null);
+  const [lesson,setLesson]=useState<{scope:string;data:BigIdeasBriefData|null}|null>(null)
+  const [reviewFirst,setReviewFirst]=useState(false)
+  const scope=useMemo(()=>JSON.stringify([exam,sourceId,facts.filter(f=>f.selected).map(f=>[f.id,f.title,f.fact,f.kind,f.sourceRef])]),[exam,sourceId,facts])
+  const bigIdeasBrief=lesson?.scope===scope?lesson.data:null
+  const plannedFacts=useMemo(()=>bigIdeasBrief?applyBigIdeasToFacts(facts,bigIdeasBrief):facts,[facts,bigIdeasBrief])
+  const mix=depthMix(plannedFacts,settings)
+  const broaderMix=useMemo(()=>{
+    if(exam!=="step1" || !mix.repeats || !mix.core || !mix.niche || settings.progression==="foundations_only")return null
+    return Array.from({length:21},(_,i)=>i*5).filter(n=>settings.progression!=="niche_drill"||n>=75)
+      .map(n=>({n,...depthMix(plannedFacts,{...settings,nichePercent:n})})).filter(m=>m.repeats<mix.repeats)
+      .sort((a,b)=>a.repeats-b.repeats||Math.abs(a.n-settings.nichePercent)-Math.abs(b.n-settings.nichePercent))[0]
+  },[exam,settings,plannedFacts])
+  const missingCore=exam==="step1" && settings.progression==="foundations_only" && !mix.core
+
 
   const keyed = hasKey(ai);
   const selectedCount = facts.filter((f) => f.selected).length;
@@ -388,7 +402,7 @@ export default function CreatePage() {
   const canExtract = keyed && !extracting && (text.trim().length > 40 || pdfPick.pages.length > 0 || multiPdfPageCount > 0 || images.length > 0);
   const step2 = exam === "step2ck";
   // Step 2 CK can build a block purely from the blueprint (no notes): every slot is gap-filled.
-  const canGenerate = keyed && settings.formats.length > 0 && (selectedCount > 0 || step2);
+  const canGenerate = !missingCore && keyed && settings.formats.length > 0 && (selectedCount > 0 || step2);
 
   // ---------- Topic / blueprint-only mode ----------
   const planTopic = async () => {
@@ -1062,7 +1076,7 @@ export default function CreatePage() {
     const ctrl = new AbortController();
     rt.abortCtrl = ctrl;
 
-    const selectedFacts = facts.filter((f) => f.selected);
+    const selectedFacts = plannedFacts.filter((f) => f.selected);
     const runSettings: BlockSettings = { ...settings, exam };
 
     // Slots (fact, style, format, patient hint, angle) are assigned by the app — no planning call. The writer plans
@@ -1074,6 +1088,8 @@ export default function CreatePage() {
       createdAt: now,
       questionIds: [],
       settings: runSettings,
+      readiness:bigIdeasBrief??undefined,
+      reviewFirst:reviewFirst && runSettings.mode==="tutor",
       sourceId: sourceId ?? undefined,
       kind: "generated",
       exam,
@@ -1514,7 +1530,7 @@ export default function CreatePage() {
           <div className="flex flex-wrap items-baseline gap-3">
             <h2 className="text-base font-semibold">2 · {step2 ? "Decision points" : "Testable facts"}</h2>
             <span className="text-sm text-app-muted">
-              Click a chip to include/exclude, ★ to force it into the block, ⓘ to edit. {selectedCount} selected.
+              Click a chip to include/exclude, ★ to prioritise it within the block, ⓘ to edit. {selectedCount} selected.
             </span>
           </div>
           <BigIdeasBrief
@@ -1522,8 +1538,8 @@ export default function CreatePage() {
             facts={facts}
             exam={exam}
             brief={bigIdeasBrief}
-            onChangeBrief={setBigIdeasBrief}
-            onApplyFacts={setFacts}
+            key={scope}
+            onChangeBrief={data=>setLesson({scope,data})}
           />
           <FactSelector facts={facts} onChange={setFacts} exam={exam} />
         </section>
@@ -1657,7 +1673,7 @@ export default function CreatePage() {
                             const nextProg: ConceptProgression = opt.id;
                             let nextNiche = settings.nichePercent;
                             if (nextProg === "foundations_only") nextNiche = 0;
-                            else if (nextProg === "niche_drill" && nextNiche < 70) nextNiche = 80;
+                            else if (nextProg === "niche_drill" && nextNiche < 75) nextNiche = 80;
                             else if (nextProg === "big_first" && (nextNiche === 0 || nextNiche === 100)) nextNiche = 40;
                             setSettings({ ...settings, progression: nextProg, nichePercent: nextNiche });
                           }}
@@ -1673,24 +1689,33 @@ export default function CreatePage() {
                 <span className="mb-1 flex justify-between font-medium">
                   Niche share{" "}
                   <span className="text-app-muted">
-                    {(settings.progression ?? "big_first") === "foundations_only" ? "0% (Core Big Ideas only)" : granLabel(settings.nichePercent)}
+                    {(settings.progression ?? "big_first") === "foundations_only" ? "0% (Core Big Ideas only)" : granLabel(Math.max(settings.progression==="niche_drill"?75:0,settings.nichePercent))}
                   </span>
                 </span>
                 <input
                   type="range"
-                  min={0}
+                  min={settings.progression==="niche_drill"?75:0}
                   max={100}
-                  step={10}
+                  step={5}
                   disabled={(settings.progression ?? "big_first") === "foundations_only"}
-                  value={(settings.progression ?? "big_first") === "foundations_only" ? 0 : settings.nichePercent}
+                  value={(settings.progression ?? "big_first") === "foundations_only" ? 0 : Math.max(settings.progression==="niche_drill"?75:0,settings.nichePercent)}
                   onChange={(e) => setSettings({ ...settings, nichePercent: Number(e.target.value) })}
                   className="w-full"
                 />
                 <span className="flex justify-between text-xs text-app-muted">
-                  <span>Big mechanisms</span>
-                  <span>Heavy niche FA traps</span>
+                  <span>{settings.progression==="niche_drill"?"75% niche":"Big mechanisms"}</span>
+                  <span>100% niche</span>
                 </span>
               </label>
+              {exam==="step1" && !!selectedCount && <div className="space-y-1 rounded-lg bg-app-bg p-3 text-sm" aria-live="polite">
+               {missingCore?<p>Select a core fact or switch to mixed practice.</p>:<>
+               <strong>Planned block · {mix.bigCount} core · {mix.nicheCount} niche</strong>
+               <p>{mix.core} core and {mix.niche} niche facts available. Stars take priority within the mix.</p>
+               {!!mix.repeats && <p>{mix.repeats} slots revisit a fact. Select more facts or change the mix for broader coverage.</p>}
+               {broaderMix && <button type="button" className={btn.secondary} onClick={()=>setSettings({...settings,nichePercent:broaderMix.n})}>Cover more facts · {broaderMix.bigCount} core / {broaderMix.nicheCount} niche</button>}
+               {mix.conflict && <p>Some stars cannot fit. Increase the block size or adjust the progression.</p>}
+               </>}
+              </div>}
             </div>
             <div className="space-y-5">
               <fieldset className="text-sm">
@@ -1851,6 +1876,7 @@ export default function CreatePage() {
           </div>
 
           <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-app-border pt-4">
+            {settings.mode==="tutor" && <label className="w-full text-sm"><input type="checkbox" checked={reviewFirst} onChange={e=>setReviewFirst(e.target.checked)}/> Review Big Ideas before question 1 · {bigIdeasBrief?"saved lesson and readiness checks":"local review, no extra AI"}</label>}
             <button className={btn.primary} onClick={generate} disabled={!canGenerate || busy}>
               {phase === "blueprint"
                 ? `Planning blueprint${bpProgress ? ` (${bpProgress.done}/${bpProgress.total})` : ""}…`

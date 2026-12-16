@@ -1,5 +1,7 @@
 "use client";
 
+import {BlockGuide} from "../ingestion/BlockGuide";
+import {blockPoints} from "@/lib/readiness";
 import {Primer} from "../StudyBridge";
 import {economy} from "@/lib/ai/economy";
 import Link from "next/link";
@@ -55,6 +57,9 @@ export function ExamView() {
   const blockId = search?.get("id") ?? "";
   const startQuestion = search?.get("q") ?? "";
   const router = useRouter();
+  const [guide,setGuide]=useState(false)
+  const requestGuide=search?.get("ideas")==="1"
+
 
   const [block, setBlock] = useState<Block | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -125,6 +130,8 @@ export function ExamView() {
           if (i >= 0 && (s.status === "completed" || sectionOfIndex(blockSections(b), i) === (s.section ?? 0))) s = { ...s, currentIndex: i };
         }
         if (!alive) return;
+        setGuide(s.mode==="tutor" && b.format!=="self_assessment" && !startQuestion &&
+          (requestGuide || (!!b.reviewFirst && !s.readinessSeen && !Object.keys(s.items).length)) && !!(b.readiness || blockPoints(qs).length))
         setBlock(b);
         setQuestions(qs);
         setSession(s);
@@ -238,7 +245,7 @@ export function ExamView() {
   };
 
   // ---------- Timer ----------
-  const hasSession = !!session;
+  const hasSession = !!session && !guide;
   const [, forceTick] = useState(0);
   useEffect(() => {
     if (!hasSession || completed) return;
@@ -373,8 +380,8 @@ export function ExamView() {
     return () => window.removeEventListener(EXPLANATION_READY_EVENT, onReady);
   }, []);
   useEffect(() => {
-    if (q?.explanationStatus === "pending" && !q.explanationError && (!economy() || (reveal && item.selected && item.selected!==q.correctChoiceId))) void ensureExplanation(q.id);
-  }, [q?.id, q?.explanationStatus, q?.explanationError, reveal, item.selected,q?.correctChoiceId]);
+    if (!guide && q?.explanationStatus === "pending" && !q.explanationError && (!economy() || (reveal && item.selected && item.selected!==q.correctChoiceId))) void ensureExplanation(q.id);
+  }, [guide,q?.id, q?.explanationStatus, q?.explanationError, reveal, item.selected,q?.correctChoiceId]);
 
   const attachFigureToQuestion = async (img: QuestionImage, replaceId?: string | null) => {
     if (!q) return;
@@ -530,6 +537,7 @@ export function ExamView() {
   // ---------- Keyboard ----------
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   keyHandlerRef.current = (e: KeyboardEvent) => {
+    if(guide)return;
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
     if (e.metaKey || e.ctrlKey || e.altKey || !q) return;
@@ -574,6 +582,23 @@ export function ExamView() {
     );
   }
   if (!session || !block || !q) return <div className="grid min-h-screen place-items-center text-app-muted">Loading block…</div>;
+
+  if(guide && session.mode==="tutor" && block.format!=="self_assessment"){
+    const ready=session.readyIds??block.readiness?.readinessChecks.filter(c=>c.checked).map(c=>c.id)??[]
+    return <BlockGuide key={blockId} block={block} questions={questions} ready={ready}
+      toggle={id=>setSession({...session,readyIds:ready.includes(id)?ready.filter(x=>x!==id):[...ready,id]})}
+      start={()=>{
+        const next={...session,readinessSeen:true,startedAt:!session.readinessSeen && !Object.keys(session.items).length?Date.now():session.startedAt}
+        setSession(next)
+        setGuide(false)
+        if(requestGuide){
+          const url=new URL(window.location.href)
+          url.searchParams.delete("ideas")
+          window.history.replaceState(null,"",url)
+        }
+        void putOne("sessions",next)
+      }}/>
+  }
 
   const elapsed = Math.floor((Date.now() - session.startedAt) / 1000);
   const totalTimeSec = Math.round(Object.values(session.items).reduce((s, it) => s + it.timeSpentMs, 0) / 1000);
@@ -683,6 +708,7 @@ export function ExamView() {
 
         {/* Question */}
         <main id="exam-main" className="thin-scroll min-w-0 flex-1 overflow-y-auto">
+            {session.mode==="tutor" && (block.readiness || questions.some(x=>x.sourceFact.fact || x.explanation.educationalObjective)) && <button className="mx-3 mt-3 rounded border border-ex-border px-3 py-2 text-sm font-semibold" onClick={()=>setGuide(true)}>Block Big Ideas · Review concepts</button>}
             {session.mode==="tutor" && !reveal && <Primer key={q.id} q={q}/>}
           {completed && idx === 0 && (
             <div className="mx-auto mt-4 max-w-4xl rounded-md border border-ex-border bg-ex-panel px-5 py-3 text-sm">
