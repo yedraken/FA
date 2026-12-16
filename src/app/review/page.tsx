@@ -1,5 +1,6 @@
 "use client";
 
+import {Suggestion} from "@/components/Plan";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DECK_CHANGED_EVENT, openSettings } from "@/components/AppShell";
@@ -949,6 +950,7 @@ export default function ReviewPage() {
   return (
     <>
       <div className="space-y-6">
+      <Suggestion place="review"/>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">Mistakes &amp; Medical Flashcards</h1>

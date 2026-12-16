@@ -38,7 +38,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/stats/", label: "Stats", icon: "stats", group: "Practice" },
 ];
 
-const MOBILE_PRIMARY = ["/", "/create/", "/blocks/", "/quick/"];
+const MOBILE_PRIMARY = ["/", "/blocks/", "/quick/", "/stats/"];
 const STUDIO_THEME_KEY = "fa-qbank:studio-theme";
 
 export const OPEN_SETTINGS_EVENT = "fa-qbank:open-settings";
@@ -474,7 +474,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 key={item.href}
                 href={item.href}
                 prefetch={false}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${href==="/quick/"?"study-quick":""} ${
                   active ? "text-app-accent font-semibold" : "text-app-muted"
                 }`}
               >

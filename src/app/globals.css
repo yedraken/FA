@@ -434,3 +434,24 @@ mark.hl {
 input[type="range"] {
   accent-color: var(--app-accent);
 }
+
+.study-hero {
+  color: #f8fafc;
+  background: radial-gradient(ellipse at 92% 0%, #10766e 0%, transparent 60%), linear-gradient(125deg,#132840,#12465d);
+  box-shadow: 0 8px 26px #102d4814;
+}
+.study-hero a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.study-quick { color: var(--app-accent); background: var(--app-accent-soft); border-radius: 16px; margin: 5px 2px; }
+.study-progress { width:100%; height:8px; border:0; border-radius:8px; overflow:hidden; accent-color:var(--app-accent); }
+.study-progress::-webkit-progress-bar { background:var(--app-border); }
+.study-progress::-webkit-progress-value { background:var(--app-accent); border-radius:8px; }
+.study-duration:hover { border-color: var(--app-accent); background:var(--app-accent-soft); }
+@media (pointer:coarse) {
+  main :is(button,a).inline-flex { min-height: 44px; }
+  .study-duration { min-height: 84px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+ .study-duration { transition: transform .15s ease, background-color .15s; }
+ .study-duration:active { transform:scale(.985); }
+ .study-progress::-webkit-progress-value {transition:width .24s ease;}
+}

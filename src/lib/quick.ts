@@ -10,7 +10,9 @@ export function buildQueue(
   sessions: Session[],
   ward: WardEncounter[],
   now = Date.now(),
+  priorities:import("./planner").Topic[]=[] ,
 ) {
+  const scores=new Map(priorities.flatMap(t=>t.qs.map(q=>[q.id,t.score] as const)))
   const m = mastery(qs, sessions, ward, logs, cards, fc);
   const questions = new Map(qs.map((q) => [q.id, q]));
   const flash = new Map(fc.map((f) => [f.id, f]));
@@ -86,7 +88,7 @@ export function buildQueue(
   }
   const weak = qs
     .filter((q) => m.get(m.resolve(q)).answered > 0)
-    .sort((a, b) => m.weakness(b) - m.weakness(a));
+    .sort((a, b) => (scores.get(b.id)??m.weakness(b)) - (scores.get(a.id)??m.weakness(a)));
   if (minutes >= 5 || !minutes) {
     const q = weak.find(
       (q) =>

@@ -1,4 +1,5 @@
 "use client";
+import {Suggestion} from "@/components/Plan";
 import Link from "next/link";
 import { useRef, useState, useEffect } from "react";
 import { getAll, getOne } from "@/lib/db/qbankDb";
@@ -13,7 +14,8 @@ import { btn, card } from "@/components/ui/buttons";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { Usage } from "@/components/Usage";
 import type { SrsRating } from "@/lib/types";
-const key = "fa:quick-progress";
+import {useExam} from "@/lib/exam";
+import {planStudy} from "@/lib/planner";
 type Progress = {
   minutes: number;
   done: string[];
@@ -22,6 +24,9 @@ type Progress = {
   remaining?: string[];
 };
 export default function QuickStudy() {
+  const exam=useExam();
+  const [includeAll,include]=useState(false);
+  const key="fa:quick-progress:"+(includeAll?"all":exam);
   const [queue, setQueue] = useState<ReturnType<typeof buildQueue>>([]);
   const [session, setSession] = useState<Progress>();
   const [saved, setSaved] = useState<Progress>();
@@ -31,10 +36,11 @@ export default function QuickStudy() {
     touch = useRef([0, 0]);
   useEffect(() => {
     try {
+      setSaved(undefined);setSession(undefined);setQueue([]);
       const s = JSON.parse(localStorage.getItem(key) || "null");
       if (Array.isArray(s?.done) && s.remaining?.length) setSaved(s);
     } catch {}
-  }, []);
+  }, [key]);
   function persist(s: Progress) {
     setSession(s);
     setSaved(s);
@@ -60,7 +66,9 @@ export default function QuickStudy() {
         getAll("wardEncounters"),
       ] as const);
       const done = new Set(prior?.done);
-      const available = buildQueue(minutes, ...data).filter(
+      const [questions,flash,cards,logs,sessions,ward]=data
+      const plan=planStudy({questions,flash,cards,logs,sessions,ward},includeAll?"all":exam)
+      const available = buildQueue(minutes,plan.questions,flash,plan.cards,plan.logs,plan.sessions,plan.ward,Date.now(),plan.rows).filter(
         (t) => !done.has(t.id),
       );
       const byId = new Map(available.map((t) => [t.id, t]));
@@ -108,7 +116,7 @@ export default function QuickStudy() {
         lock.current = false;
         await start(0, {
           ...session,
-          done: done.filter((x) => x.startsWith("w")),
+          done,remaining:undefined,
         });
         return;
       }
@@ -134,6 +142,8 @@ export default function QuickStudy() {
       {error && <p role="alert">{error}</p>}
       {!session ? (
         <>
+      {!includeAll && <Suggestion place="quick"/>}
+      <label className="block text-sm"><input type="checkbox" checked={includeAll} disabled={busy} onChange={e=>include(e.target.checked)}/> Include all exams and unassigned cards</label>
           <p>
             Review due cards, revisit misses and practise clinical decisions.
             Works from your saved material.
@@ -147,7 +157,7 @@ export default function QuickStudy() {
               Resume · {saved.done.length} completed
             </button>
           )}
-          <div className="grid gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             {[
               "1 min · Recall",
               "3 min · Diagram & recall",
@@ -158,17 +168,18 @@ export default function QuickStudy() {
               <button
                 disabled={busy}
                 key={label}
-                className={card + " p-4 text-left font-semibold"}
+                className={card + " study-duration p-4 text-left font-semibold last:sm:col-span-2"}
                 onClick={() => start([1, 3, 5, 10, 0][i])}
               >
-                {label}
+                <span className="block text-xl text-app-accent">{label.split(" · ")[0]}</span><span className="text-sm">{label.split(" · ")[1]} →</span>
               </button>
             ))}
           </div>
           <Usage />
         </>
       ) : !t ? (
-        <section className={card + " p-5"}>
+        <section className={card + " space-y-4 p-5"}>
+          {session.done.length>0&&<div className="text-sm font-semibold text-app-good">Session complete ✓</div>}
           <h2>
             {session.done.length
               ? session.done.length + " completed"
@@ -184,6 +195,7 @@ export default function QuickStudy() {
           >
             Finish
           </button>
+          <Link href="/stats/" className="ml-3 text-sm text-app-accent">See progress →</Link>
         </section>
       ) : (
         <>
@@ -195,6 +207,7 @@ export default function QuickStudy() {
               Pause
             </button>
           </div>
+          <progress aria-label="Session progress" className="study-progress" max={session.done.length+queue.length} value={session.done.length}/>
           <section
             className={card + " space-y-4 p-5"}
             style={{ touchAction: "pan-y" }}

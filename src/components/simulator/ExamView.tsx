@@ -278,7 +278,7 @@ export function ExamView() {
   // ---------- Actions ----------
   const select = (id: string) => {
     if (!q || locked) return;
-    patchItem(q.id, (s) => ({ ...s, selected: id, struck: s.struck.filter((x) => x !== id) }));
+    patchItem(q.id, (s) => ({ ...s, confidence:s.selected===id?s.confidence:undefined, selected: id, struck: s.struck.filter((x) => x !== id) }));
   };
   const toggleStrike = (id: string) => {
     if (!q || locked) return;
@@ -708,6 +708,9 @@ export function ExamView() {
 
         {/* Question */}
         <main id="exam-main" className="thin-scroll min-w-0 flex-1 overflow-y-auto">
+
+            {block.focus?.mode==="read" && !reveal && <p className="m-3 border-l-2 px-3 text-sm">Read the lead-in first. Highlight the qualifier that changes your answer before choosing.</p>}
+            {completed && block.focus && <Link className="m-3 inline-block rounded bg-ex-bar px-3 py-2 text-ex-bar-text" href={"/focus/?after="+encodeURIComponent(block.id)}>Continue to case, recall & reassessment →</Link>}
             {session.mode==="tutor" && (block.readiness || questions.some(x=>x.sourceFact.fact || x.explanation.educationalObjective)) && <button className="mx-3 mt-3 rounded border border-ex-border px-3 py-2 text-sm font-semibold" onClick={()=>setGuide(true)}>Block Big Ideas · Review concepts</button>}
             {session.mode==="tutor" && !reveal && <Primer key={q.id} q={q}/>}
           {completed && idx === 0 && (
@@ -793,11 +796,13 @@ export function ExamView() {
                   </div>
                 )}
                 <OptionList q={q} selected={item.selected} struck={item.struck} locked={locked} reveal={reveal} onSelect={select} onToggleStrike={toggleStrike} />
+            {!locked && item.selected && <div className="mx-3 mt-3 flex flex-wrap items-center gap-2 text-sm"><span>Confidence (optional)</span>{(["low","medium","high"] as const).map(c=><button key={c} className={"rounded border border-ex-border px-3 py-2 capitalize "+(item.confidence===c?"bg-ex-bar text-ex-bar-text":"")} aria-pressed={item.confidence===c} onClick={()=>patchItem(q.id,s=>({...s,confidence:s.confidence===c?undefined:c}))}>{c}</button>)}</div>}
               </>
             )}
 
             {reveal && (
               <ExplanationPanel
+                blockId={blockId}
                 q={q}
                 selected={item.selected}
                 missReason={item.missReason}

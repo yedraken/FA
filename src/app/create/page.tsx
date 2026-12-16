@@ -1,5 +1,6 @@
 "use client";
 
+import {Suggestion} from "@/components/Plan";
 import {economy} from "@/lib/ai/economy";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -41,7 +42,7 @@ import { getPageTexts, getPdfDoc, loadPageTexts, takeSelection, type MultiPdfSel
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { extractPdfWithXberg } from "@/lib/pdf/xbergClient";
-import { buildAttempts, summarize } from "@/lib/stats";
+import {loadStudy,planStudy} from "@/lib/planner";
 import {
   CONCEPT_PROGRESSION_OPTIONS,
   EXAM_LABELS,
@@ -347,14 +348,9 @@ export default function CreatePage() {
     }
     if (params.get("weak") === "1") {
       void (async () => {
-        const [sessions, all] = await Promise.all([getAll("sessions"), getAll("questions")]);
-        const want = (params.get("exam") as Exam | null) ?? null;
-        const qs = want ? all.filter((q) => examOf(q) === want) : all;
-        const map = new Map(qs.map((q) => [q.id, q]));
-        const sum = summarize(buildAttempts(sessions, map), sessions);
-        const byTitle = new Map(qs.map((q) => [q.sourceFact.title, q]));
-        const weak: ExtractedFact[] = sum.weakestTopics.slice(0, 15).flatMap((t) => {
-          const q = byTitle.get(t.key);
+        const plan=planStudy(await loadStudy(),exam);
+        const weak: ExtractedFact[] = plan.rows.filter(t=>t.failed.length||t.fading||t.cases.some(e=>e.evaluation!.score<65)).slice(0,15).flatMap((t)=>{
+          const q=t.failed.at(-1)?.q??t.qs[0]
           return q
             ? [
                 {
@@ -1548,6 +1544,7 @@ export default function CreatePage() {
       {/* Step 3 */}
       {(facts.length > 0 || step2) && (
         <section className={`${card} p-5`}>
+      <Suggestion place="create" apply={n=>setSettings(s=>({...s,nichePercent:n,progression:n>=75?"niche_drill":"big_first"}))}/>
           <h2 className="mb-1 text-base font-semibold">3 · {step2 ? "Blueprint & block configuration" : "Block configuration"}</h2>
           {step2 && facts.length === 0 && (
             <p className="mb-4 text-sm text-app-muted">

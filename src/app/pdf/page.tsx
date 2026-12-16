@@ -1,5 +1,6 @@
 "use client";
 
+import {Suggestion} from "@/components/Plan";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -681,6 +682,7 @@ export default function PdfLibraryPage() {
 
   return (
     <div className="space-y-5">
+      <Suggestion place="pdf"/>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">PDF study workspace</h1>

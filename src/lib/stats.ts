@@ -11,6 +11,7 @@ export interface Attempt {
   at: number;
   q: Question;
   selected?: string;
+  confidence?: "low"|"medium"|"high";
   missReason?: MissReason;
 }
 
@@ -28,6 +29,7 @@ export function buildAttempts(sessions: Session[], questions: Map<string, Questi
         at: st.answeredAt,
         q,
         selected: st.selected,
+        confidence:st.confidence,
         missReason: st.missReason,
       });
     }

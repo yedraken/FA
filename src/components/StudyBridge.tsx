@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import {planStudy,topicKey,focusHref} from "@/lib/planner";
 import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { getAll } from "@/lib/db/qbankDb";
@@ -63,7 +64,7 @@ export function Primer({ q }: { q: Question }) {
     </aside>
   );
 }
-export function StudyBridge({ q }: { q: Question }) {
+export function StudyBridge({ q, blockId }: { q: Question; blockId?: string }) {
   const [patient, show] = useState<WardEncounter>();
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -72,6 +73,8 @@ export function StudyBridge({ q }: { q: Question }) {
     active?: WardEncounter;
     latest?: WardEncounter;
     misses: number;
+    history?:string;
+    href?:string;
     notes: string[];
   }>();
   useEffect(() => {
@@ -87,7 +90,10 @@ export function StudyBridge({ q }: { q: Question }) {
     ])
       .then(([qs, s, w, l, c, f, n]) => {
         if (!live) return;
-        const m = mastery(qs, s, w, l, c, f),
+        const plan=planStudy({questions:qs,sessions:s,ward:w,logs:l,cards:c,flash:f},q.exam??"step1")
+        const row=plan.rows.find(r=>r.key===topicKey(q))
+        const prior=row?.failed.filter(a=>a.questionId!==q.id || a.blockId!==blockId).at(-1)
+        const m = mastery(plan.questions,plan.sessions,plan.ward,plan.logs,plan.cards,f),
           id = m.resolve(q),
           x = m.get(id);
         const cases = w
@@ -97,6 +103,8 @@ export function StudyBridge({ q }: { q: Question }) {
           )
           .sort((a, b) => b.updatedAt - a.updatedAt);
         set({
+          history:prior?"Previous miss · "+new Date(prior.at).toLocaleDateString()+" · "+(prior.missReason?.replaceAll("_"," ")||prior.q.leadIn):undefined,
+          href:row?focusHref(row):undefined,
           text: [
             "Questions " + (x.answered - x.misses) + "/" + x.answered,
             "Recall " + x.recall + "/" + x.reviews,
@@ -117,7 +125,7 @@ export function StudyBridge({ q }: { q: Question }) {
     return () => {
       live = false;
     };
-  }, [q.id, patient?.status]);
+  }, [q.id, blockId, patient?.status]);
   async function start() {
     if (summary?.active) return show(summary.active);
     setBusy(true);
@@ -140,6 +148,8 @@ export function StudyBridge({ q }: { q: Question }) {
   return (
     <section className="my-3 space-y-2 rounded-lg border border-ex-border p-3 text-sm">
       <div>{summary?.text}</div>
+      {summary?.history&&<p>{summary.history}</p>}
+      {summary?.href&&<Link className="underline" href={summary.href}>Practise this topic →</Link>}
       {summary && summary.misses >= 2 && (
         <p>Repeated misses · Try this concept with a patient.</p>
       )}

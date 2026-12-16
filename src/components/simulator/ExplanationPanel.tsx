@@ -27,6 +27,7 @@ const REGEN_ISSUE_CHIPS = [
 ];
 
 export function ExplanationPanel({
+  blockId,
   q,
   selected,
   missReason,
@@ -52,6 +53,7 @@ export function ExplanationPanel({
   onOpenWard,
   onOpenPersona,
 }: {
+  blockId?: string;
   q: Question;
   selected?: string;
   missReason?: MissReason;
@@ -523,7 +525,7 @@ export function ExplanationPanel({
             onSave={onQuickEdit}
           />
         )}
-        <StudyBridge key={q.id} q={q}/>
+        <StudyBridge blockId={blockId} key={q.id} q={q}/>
         {onOpenWard && onOpenPersona && <WardLaunchBar questionId={q.id} topic={ex.faFactTag || q.sourceFact.title} onOpenWard={onOpenWard} onOpenPersona={onOpenPersona} />}
         {onUpdateTags && (
           <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs">

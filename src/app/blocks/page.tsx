@@ -1,5 +1,6 @@
 "use client";
 
+import {Suggestion} from "@/components/Plan";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -372,6 +373,7 @@ export default function BlockModePage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
+      <Suggestion place="blocks"/>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">

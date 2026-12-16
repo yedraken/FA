@@ -1,4 +1,5 @@
 "use client";
+import {Suggestion} from "@/components/Plan";
 // /ward/ — encounters (start, resume, weakest-topic roulette), the DDx & causal explorer (browse, edit, import your
 // DDx lists, launch cases from any complaint or causal link) and quick drills on any topic.
 
@@ -229,6 +230,7 @@ export function WardHub() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
+      <Suggestion place="ward"/>
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-bold">Ward</h1>

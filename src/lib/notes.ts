@@ -3,6 +3,7 @@
 import { deleteOne, getAll, getByIndex, getOne, putOne } from "./db/qbankDb";
 import type { Flashcard, FlashcardDeck, FlashcardTier, Note, OrganSystem, PdfDoc, Question, SourceRef, SrsCard } from "./types";
 import { uid } from "./util/id";
+import {getExam} from "./exam";
 import { newCard } from "./srs/fsrs";
 import { belongsToPdfDoc } from "./pdf/pdfIdentity";
 
@@ -308,6 +309,7 @@ export async function addFlashcards(
     const fc: Flashcard = {
       id: uid("fc"),
       front: cleanFront,
+      exam:getExam(),
       diagram:c.diagram,
       back: isCloze ? cleanBack : cleanBack,
       cardType: isCloze ? "cloze" : "qa",

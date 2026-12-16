@@ -7,7 +7,9 @@ import { btn, card } from "@/components/ui/buttons";
 import { drillMissedQuestions } from "@/lib/ai/drillMistakes";
 import { getAll } from "@/lib/db/qbankDb";
 import { buildAttempts, summarize, summarizeSrs, weakness, type Attempt, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
-import { useExam } from "@/lib/exam";
+import {loadStudy,planStudy,type Study} from "@/lib/planner";
+import {Dashboard} from "@/components/Plan";
+import {setExam as switchExam, useExam } from "@/lib/exam";
 import { EXAM_LABELS, examOf, type Exam, type Session } from "@/lib/types";
 import { BlindSpotPanel } from "@/components/ward/BlindSpotPanel";
 import { summarizeWardStats, type WardStats } from "@/lib/ward/scoring";
@@ -88,25 +90,16 @@ export default function StatsPage() {
   const router = useRouter();
   const globalExam = useExam();
   const [exam, setExam] = useState<Exam | "all">(globalExam);
-  const [data, setData] = useState<{ attempts: Attempt[]; sessions: Session[] } | null>(null);
-  const [srs, setSrs] = useState<SrsSummary | null>(null);
+  const [raw,setRaw]=useState<Study>()
+  const [failed,setFailed]=useState(false)
+  const data=useMemo(()=>raw?planStudy(raw,exam):null,[raw,exam])
+  const srs=useMemo(()=>data?summarizeSrs(data.cards,data.logs):null,[data])
   const [drillBusy, setDrillBusy] = useState<string | null>(null);
   const [drillErr, setDrillErr] = useState<string | null>(null);
   useEffect(() => setExam(globalExam), [globalExam]);
 
-  useEffect(() => {
-    void (async () => {
-      const [sessions, questions, cards, logs] = await Promise.all([getAll("sessions"), getAll("questions"), getAll("cards"), getAll("reviewLogs")]);
-      const map = new Map(questions.map((q) => [q.id, q]));
-      setData({ attempts: buildAttempts(sessions, map), sessions });
-      setSrs(summarizeSrs(cards, logs));
-    })();
-  }, []);
-
-  const scopedAttempts = useMemo(
-    () => (data ? (exam === "all" ? data.attempts : data.attempts.filter((a) => examOf(a.q) === exam)) : []),
-    [data, exam],
-  );
+  useEffect(()=>{void loadStudy().then(setRaw).catch(()=>setFailed(true))},[])
+  const scopedAttempts=data?.attempts??[]
   const stats: StatsSummary | null = useMemo(() => {
     if (!data) return null;
     return summarize(scopedAttempts, data.sessions);
@@ -148,14 +141,15 @@ export default function StatsPage() {
     </select>
   );
 
-  if (!stats || !srs) return <p className="text-app-muted">Loading…</p>;
+  if(failed)return <p>Could not load study history. Reopen Stats to try again.</p>
+  if (!data || !stats || !srs) return <p className="text-app-muted">Loading…</p>;
 
-  if (!stats.totalAnswered) {
+  if (!stats.totalAnswered && !data.rows.length && !data.cards.length && !data.ward.length) {
     return (
       <div className="space-y-6">
         <div className={`${card} p-10 text-center`}>
           <div className="mb-3 flex justify-center">{examPicker}</div>
-          <h1 className="text-xl font-semibold">No {exam === "all" ? "" : EXAM_LABELS[exam] + " "}statistics yet</h1>
+          <h1 className="text-xl font-semibold">No {exam === "all" ? "" : EXAM_LABELS[exam] + " "}study records yet</h1>
           <p className="mt-2 text-sm text-app-muted">Answer some questions and your performance by system, topic area, error breakdown, and accuracy shows up here.</p>
           <Link
             href={exam === "msra_cps" ? "/exam/?id=demo_msra_cps" : exam === "step2ck" ? "/exam/?id=demo_step2ck" : "/exam/?id=demo_cardio_renal"}
@@ -165,7 +159,7 @@ export default function StatsPage() {
             Try the demo block
           </Link>
         </div>
-        <WardTelemetry />
+        <WardTelemetry encs={data.ward} />
       </div>
     );
   }
@@ -177,22 +171,23 @@ export default function StatsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Statistics</h1>
           <p className="mt-1 text-sm text-app-muted">
-            Weakest areas first (ranked by accuracy, adjusted for how many questions you have seen).
+            Choose a topic to practise from your saved questions, cases and cards.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {examPicker}
           {missedAttempts.length > 0 && (
             <button type="button" className={btn.primary} disabled={!!drillBusy} onClick={() => void runQuickMistakeDrill()}>
-              {drillBusy ? drillBusy : `Drill Top Mistakes (${Math.min(5, missedAttempts.length)} Fresh Qs)`}
+              {drillBusy ? drillBusy : `AI drill · recent mistakes (${Math.min(5, missedAttempts.length)} Fresh Qs)`}
             </button>
           )}
-          <Link href={`/create/?weak=1${exam !== "all" ? `&exam=${exam}` : ""}`} prefetch={false} className={btn.secondary}>
-            Open weak topics in Create
+          <Link onClick={()=>{if(exam!=="all"&&exam!==globalExam)switchExam(exam)}} href={`/create/?weak=1&exam=${exam==="all"?globalExam:exam}`} prefetch={false} className={btn.secondary}>
+            Open {EXAM_LABELS[exam==="all"?globalExam:exam]} weaknesses in Create
           </Link>
         </div>
       </div>
 
+      <Dashboard key={exam} plan={data}/>
       {drillErr && <p className="rounded-xl border border-app-bad/30 bg-red-500/10 px-4 py-2.5 text-sm text-app-bad">{drillErr}</p>}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -327,22 +322,13 @@ export default function StatsPage() {
           ))}
         </div>
       </section>
-      <WardTelemetry />
+      <WardTelemetry encs={data.ward} />
     </div>
   );
 }
 
-function WardTelemetry() {
-  const [encs, setEncs] = useState<import("@/lib/ward/types").WardEncounter[]>([]);
-  const [w, setW] = useState<WardStats | null>(null);
-  useEffect(() => {
-    void getAll("wardEncounters")
-      .then((list) => {
-        setEncs(list);
-        setW(summarizeWardStats(list));
-      })
-      .catch(() => setW(null));
-  }, []);
+function WardTelemetry({encs}:{encs:Study["ward"]}) {
+  const w=summarizeWardStats(encs)
   if (!w || (!w.encounters && !w.sctDrills && !w.bayesDrills && !w.synthesisDrills)) return null;
   const tiles: [string, string][] = [
     ["Ward cases", String(w.encounters)],

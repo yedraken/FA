@@ -438,6 +438,7 @@ export interface BlockSection {
 }
 
 export interface Block {
+  focus?: {topics:string[]; mode:string};
   readiness?: BigIdeasBriefData;
   reviewFirst?: boolean;
   id: string;
@@ -488,6 +489,7 @@ export const MISS_REASON_META: Record<MissReason, { label: string; short: string
 };
 
 export interface ItemState {
+  confidence?: "low"|"medium"|"high";
   selected?: string;
   struck: string[];
   flagged: boolean;
@@ -800,6 +802,7 @@ export type FlashcardSourceType = "pdf" | "question" | "tutor" | "note" | "ward"
 export type FlashcardExamFocus = "preclinical" | "clinical";
 
 export interface Flashcard {
+  exam?: Exam;
   diagram?: string;
   conceptId?: string;
   id: string;

@@ -238,6 +238,7 @@ function Report() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
+      {block.focus && <Link className={btn.primary} href={"/focus/?after="+encodeURIComponent(block.id)}>Continue your study plan →</Link>}
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-app-muted">

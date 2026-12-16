@@ -1,5 +1,6 @@
 "use client";
-import { useState } from "react";
+import { loadStudy, planStudy } from "@/lib/planner";
+import { useEffect, useState } from "react";
 import { FACT_KIND_META, type Block, type Question } from "@/lib/types";
 import {
   localOverview,
@@ -123,8 +124,37 @@ export function BlockGuide({
   ready: string[];
   toggle: (id: string) => void;
 }) {
-  const points = blockPoints(questions);
+  const [weak, setWeak] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    let live = true;
+    void loadStudy()
+      .then((data) => {
+        if (!live) return;
+        const rows = planStudy(data, block.exam ?? "step1").rows.filter(
+          (t) => t.failed.length || t.fading,
+        );
+        setWeak(
+          new Set(
+            rows.flatMap((t) =>
+              t.qs.flatMap((q) => [
+                q.sourceFact.title,
+                q.sourceFact.factId || q.id,
+              ]),
+            ),
+          ),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [block.id, block.exam]);
+  const points = blockPoints(questions).sort(
+    (a, b) => Number(weak.has(b.title)) - Number(weak.has(a.title)),
+  );
   const brief = block.readiness ?? localOverview(points);
+  const priority = (b: (typeof brief.bigIdeas)[number]) =>
+    weak.has(b.title) || b.relatedFactIds.some((id) => weak.has(id));
   const [part, set] = useState(0);
   const checks = brief?.readinessChecks || [];
   return (
@@ -155,31 +185,38 @@ export function BlockGuide({
         {part === 0 && brief && (
           <>
             <p className="whitespace-pre-line">{brief.summary}</p>
-            {brief.bigIdeas.map((b) => (
-              <article
-                key={b.id}
-                className={card + " space-y-3 p-4 [overflow-wrap:anywhere]"}
-              >
-                <h2 className="font-semibold">{b.title}</h2>
-                {b.confidence && (
-                  <span className="text-xs font-medium text-app-accent">
-                    {b.confidence === "fuzzy" ? "Review first" : b.confidence}
-                  </span>
-                )}
-                <Markdown text={b.corePrinciple} />
-                {b.linksTo.map((l, i) => (
-                  <p className="border-l-2 border-app-accent pl-3" key={i}>
-                    {l}
-                  </p>
-                ))}
-                {b.highYieldTrap && (
-                  <p>
-                    <b>Watch for </b>
-                    {b.highYieldTrap}
-                  </p>
-                )}
-              </article>
-            ))}
+            {[...brief.bigIdeas]
+              .sort((a, b) => Number(priority(b)) - Number(priority(a)))
+              .map((b) => (
+                <article
+                  key={b.id}
+                  className={card + " space-y-3 p-4 [overflow-wrap:anywhere]"}
+                >
+                  <h2 className="font-semibold">{b.title}</h2>
+                  {priority(b) && (
+                    <p className="text-xs text-app-accent">
+                      Review first · Previous difficulty
+                    </p>
+                  )}
+                  {b.confidence && (
+                    <span className="text-xs font-medium text-app-accent">
+                      {b.confidence === "fuzzy" ? "Review first" : b.confidence}
+                    </span>
+                  )}
+                  <Markdown text={b.corePrinciple} />
+                  {b.linksTo.map((l, i) => (
+                    <p className="border-l-2 border-app-accent pl-3" key={i}>
+                      {l}
+                    </p>
+                  ))}
+                  {b.highYieldTrap && (
+                    <p>
+                      <b>Watch for </b>
+                      {b.highYieldTrap}
+                    </p>
+                  )}
+                </article>
+              ))}
           </>
         )}
         {part === 1 && (
