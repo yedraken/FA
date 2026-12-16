@@ -16,7 +16,8 @@ export const ORDER_CATALOG: OrderDef[] = [
   { id: "cbg", label: "Capillary blood glucose", category: "Bedside", turnaroundMin: 2, aka: ["fingerstick glucose", "bm", "cbg"] },
   { id: "ecg", label: "12-lead ECG", category: "Cardiac", turnaroundMin: 10, aka: ["ecg", "ekg"] },
   { id: "telemetry", label: "Telemetry / Rhythm strip", category: "Cardiac", turnaroundMin: 5, aka: ["rhythm strip", "telemetry", "cardiac monitor"] },
-  { id: "abg", label: "Arterial blood gas", category: "Bedside", turnaroundMin: 10, aka: ["abg", "blood gas", "vbg", "venous blood gas"] },
+  { id: "abg", label: "Arterial blood gas", category: "Bedside", turnaroundMin: 10, aka: ["abg", "blood gas"] },
+  {id:"vbg",label:"Venous blood gas",category:"Bedside",turnaroundMin:10,aka:["vbg"]},
   { id: "urinalysis", label: "Urinalysis (dipstick + microscopy)", category: "Bedside", turnaroundMin: 15, aka: ["urine dip", "ua"] },
   { id: "bhcg", label: "Pregnancy test (β-hCG)", category: "Bedside", turnaroundMin: 15, aka: ["hcg", "pregnancy test"] },
   { id: "urine-ketones", label: "Urine / capillary ketones", category: "Bedside", turnaroundMin: 5, aka: ["ketones", "beta-hydroxybutyrate"] },
@@ -45,9 +46,9 @@ export const ORDER_CATALOG: OrderDef[] = [
   { id: "sputum", label: "Sputum culture", category: "Microbiology", turnaroundMin: 1440 },
   { id: "lp", label: "Lumbar puncture (CSF)", category: "Microbiology", turnaroundMin: 90, aka: ["lp", "csf"] },
   { id: "paracentesis", label: "Diagnostic paracentesis (ascitic tap)", category: "Microbiology", turnaroundMin: 90, aka: ["ascitic tap"] },
-  { id: "cxr", label: "Chest X-ray", category: "Imaging", turnaroundMin: 45, aka: ["cxr", "chest x-ray"] },
+  { id: "cxr", label: "Chest X-ray", category: "Imaging", turnaroundMin: 45, aka: ["cxr", "chest x-ray", "chest xray", "chest radiograph"] },
   { id: "axr", label: "Abdominal X-ray / erect CXR", category: "Imaging", turnaroundMin: 60 },
-  { id: "ct-head", label: "CT head", category: "Imaging", turnaroundMin: 60 },
+  { id: "ct-head", label: "CT head", category: "Imaging", turnaroundMin: 60, aka:["head CT","CT brain"] },
   { id: "ct-ap", label: "CT abdomen/pelvis (contrast)", category: "Imaging", turnaroundMin: 120, aka: ["ct abdomen"] },
   { id: "ctpa", label: "CT pulmonary angiogram", category: "Imaging", turnaroundMin: 120, aka: ["ctpa"] },
   { id: "us-abdo", label: "Ultrasound abdomen (RUQ / renal)", category: "Imaging", turnaroundMin: 180, aka: ["ruq ultrasound"] },
@@ -119,6 +120,16 @@ const GENERIC_ORDER_WORDS = new Set([
 export function findResult<T extends { order: string }>(results: T[], label: string, aka: string[] = []): T | undefined {
   const keys = [label, ...aka].map(n).filter(Boolean);
   if (!keys.length) return undefined;
+  // Do not transfer results between specimens or between different imaging studies.
+  const target=orderDef(label)
+  if(target?.category==="Imaging" || target?.id==="abg" || target?.id==="vbg"){
+    return results.find(r=>orderDef(r.order)?.id===target.id)
+      ?? results.find(r=>!orderDef(r.order) && [target.label,target.id,...(target.aka??[])].some(alias=>n(r.order).startsWith(n(alias)+" ")))
+  }
+  results=results.filter(r=>{
+    const candidate=orderDef(r.order)
+    return candidate?.category!=="Imaging" && candidate?.id!=="abg" && candidate?.id!=="vbg"
+  })
   return (
     results.find((r) => {
       const ro = n(r.order);

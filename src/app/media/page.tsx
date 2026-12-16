@@ -1,4 +1,5 @@
 "use client";
+import {ZoomImage} from "@/components/media/ZoomImage";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -838,6 +839,7 @@ export default function MediaStudioPage() {
                         Teaching only
                       </span>
                     )}
+                    <ZoomImage cover src={m.dataUrl} title={m.title}/>
                   </div>
                   <div className="flex flex-1 flex-col gap-2 border-t border-app-border p-3.5">
                     <div>

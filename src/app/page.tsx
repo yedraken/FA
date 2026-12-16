@@ -45,6 +45,7 @@ export default function Dashboard() {
 
   useEffect(() => {
     setGoal(loadStudyGoal());
+    if(location.hash==="#goals")setEditingGoal(true);
     void (async () => {
       const [study,pdfs,media] = await Promise.all([
         loadStudy(),
@@ -186,7 +187,7 @@ export default function Dashboard() {
           <div className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-app-border bg-app-surface p-4 text-app-text">
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-app-muted">Today&apos;s Goal</span>
+                <span id="goals" className="scroll-mt-24 text-xs font-semibold uppercase tracking-wider text-app-muted">Today&apos;s Goal</span>
                 <button
                   type="button"
                   onClick={() => setEditingGoal((v) => !v)}

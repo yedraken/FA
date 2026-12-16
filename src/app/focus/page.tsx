@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
+import { localOverview, blockPoints } from "@/lib/readiness";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -264,23 +265,28 @@ export default function Focus() {
           {mode !== "timed" &&
             rows.slice(0, 3).map((x) => {
               const source = x.qs[0];
+              const idea = localOverview(blockPoints(x.qs)).bigIdeas[0];
               return source ? (
                 <details key={x.key} open={mode === "core" || mode === "mixed"}>
                   <summary className="cursor-pointer font-semibold">
                     {x.title}
                   </summary>
-                  <Markdown
-                    text={
-                      source.sourceFact.fact ||
-                      source.explanation.educationalObjective
-                    }
-                  />
-                  {source.images && (
-                    <QuestionFigures
-                      images={source.images}
-                      show="explanation"
+                  {idea && <p className="my-2">{idea.corePrinciple}</p>}
+                  <details>
+                    <summary>Show source detail</summary>
+                    <Markdown
+                      text={
+                        source.sourceFact.fact ||
+                        source.explanation.educationalObjective
+                      }
                     />
-                  )}
+                    {source.images && (
+                      <QuestionFigures
+                        images={source.images}
+                        show="explanation"
+                      />
+                    )}
+                  </details>
                 </details>
               ) : null;
             })}

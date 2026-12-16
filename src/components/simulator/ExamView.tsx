@@ -586,6 +586,14 @@ export function ExamView() {
   if(guide && session.mode==="tutor" && block.format!=="self_assessment"){
     const ready=session.readyIds??block.readiness?.readinessChecks.filter(c=>c.checked).map(c=>c.id)??[]
     return <BlockGuide key={blockId} block={block} questions={questions} ready={ready}
+      saveLesson={async readiness=>{
+        const latest=await getOne("blocks",block.id)
+        if(!latest)throw Error("Block no longer exists")
+        const updated={...latest,readiness,updatedAt:Date.now()}
+        await putOne("blocks",updated)
+        setBlock(updated)
+        setSession(s=>s?{...s,readyIds:[]}:s)
+      }}
       toggle={id=>setSession({...session,readyIds:ready.includes(id)?ready.filter(x=>x!==id):[...ready,id]})}
       start={()=>{
         const next={...session,readinessSeen:true,startedAt:!session.readinessSeen && !Object.keys(session.items).length?Date.now():session.startedAt}

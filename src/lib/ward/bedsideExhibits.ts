@@ -357,10 +357,9 @@ export function inferCascadeEcg(
 
 function parseAcidBaseFromText(text: string): { ph: number; hco3: number } | null {
   const phMatch = text.match(/\bph\s*[:=]?\s*(6\.\d+|7\.\d+)/i);
-  const hco3Match = text.match(/(?:hco3|bicarb(?:onate)?)\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
-  if (!phMatch && !hco3Match) return null;
-  const ph = phMatch ? Math.min(7.8, Math.max(7.0, Number(phMatch[1]))) : 7.35;
-  const hco3 = hco3Match ? Math.min(48, Math.max(2, Number(hco3Match[1]))) : 22;
+  const hco3Match = text.match(/(?:hco[3₃][-⁻]?|bicarb(?:onate)?)\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
+  if (!phMatch || !hco3Match) return null;
+  const ph=Number(phMatch[1]), hco3=Number(hco3Match[1])
   return { ph, hco3 };
 }
 

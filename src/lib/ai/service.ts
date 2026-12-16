@@ -534,7 +534,7 @@ Return JSON only.`,
   };
 }
 
-import {mergeBriefs,sampleAcross,studyBatches,sectionsFor} from "../readiness";
+import {mergeBriefs,overviewSample,studyBatches,sectionsFor} from "../readiness";
 const BIG_IDEAS_BRIEF_SYSTEM = `You are a master USMLE / clinical medical educator helping a student build a rock-solid conceptual framework BEFORE they start answering questions.
 Return ONLY valid JSON with this exact shape:
 {
@@ -559,9 +559,11 @@ Return ONLY valid JSON with this exact shape:
   ]
 }
 Rules:
-- Produce 3 to 6 bigIdeas (fewer if the input is short; never pad with fluff).
+- Teach the general model one level above the input. Group examples by mechanism or clinical decision, never by question. Explain normal function, perturbation, downstream effect, and a useful contrast. Never reveal an answer key, recycle a stem or quiz a memorised detail.
+- Produce 1 to 6 bigIdeas. Separate unrelated page topics. Name the page or source in each link when known. Link related pages by explaining why they converge or differ. Do not force connections.
+- Checks must transfer the principle to a changed situation. Ask what changes and why. Explain the reasoning in the refresher.
 - Produce 2 to 6 readinessChecks targeting the highest-yield prerequisites or mechanism bottlenecks.
-- Map EVERY provided fact ID to at least one bigIdea when relevant (only use exact fact IDs given in the prompt).
+- Include at least one supporting ID per source group in detailed mode. Map EVERY provided fact ID to at least one bigIdea when relevant (only use exact fact IDs given in the prompt).
 - Keep language crisp, clinical, and direct. No emojis.`;
 
 export async function generateBigIdeasBrief(
@@ -574,7 +576,7 @@ export async function generateBigIdeasBrief(
 }
 
 export async function generateGuide(sourceText:string,facts:readonly import("../types").ExtractedFact[],exam:Exam,detailed:boolean,signal?:AbortSignal,progress?:(part:number,total:number)=>void){
- const batches=detailed && facts.length?studyBatches(facts):[sampleAcross(sectionsFor(facts).flatMap(s=>s.facts),45)]
+ const batches=detailed && facts.length?studyBatches(facts):[overviewSample(facts)]
  const parts:import("../types").BigIdeasBriefData[]=[]
  for(const [i,batch] of batches.entries()){
   signal?.throwIfAborted()
@@ -585,9 +587,8 @@ export async function generateGuide(sourceText:string,facts:readonly import("../
 }
 
 async function generateSection(sourceText:string,facts:readonly import("../types").ExtractedFact[],exam:Exam,detailed:boolean,signal?:AbortSignal):Promise<import("../types").BigIdeasBriefData>{
-  const factLines = facts
-    .map((f) => `- [${f.id}] (${f.kind} | ${f.system} | ${f.yieldTag}) ${f.title}: ${f.fact.slice(0,detailed?850:220)}${detailed && f.sourceRef?.excerpt && !f.fact.includes(f.sourceRef.excerpt)?" · Source: "+f.sourceRef.excerpt.slice(0,350):""} [${f.sourceRef?.docName||f.sourceLabel||""} ${f.sourceRef?.pdfPage??""}]`)
-    .join("\n");
+  const indexed=facts.map((f,i)=>({...f,id:String(i+1)}))
+  const factLines=sectionsFor(indexed).map((s,i)=>"Group "+(i+1)+" · "+s.label+"\n"+s.facts.map(f=>"["+f.id+"] "+f.system+" / "+f.yieldTag+" · "+f.title+" — "+f.fact.slice(0,detailed?850:300)+(detailed && f.sourceRef?.excerpt && !f.fact.includes(f.sourceRef.excerpt)?" · "+f.sourceRef.excerpt.slice(0,350):"")).join("\n")).join("\n")
   const text=sourceText.trim();
   const excerpt = facts.length ? "" : text.length<=5500?text:[0,1,2,3,4].map(i=>{const start=Math.floor(i*(text.length-1100)/4);return text.slice(start,start+1100)}).join("\n…\n");
   const examLabel = exam === "step2ck" ? "USMLE Step 2 CK" : exam === "msra_cps" ? "UK MSRA CPS" : "USMLE Step 1";
@@ -610,7 +611,7 @@ async function generateSection(sourceText:string,facts:readonly import("../types
     }[];
   }>(helperAiConfig(), {
     label: "facts:primer",
-    system: (detailed?BIG_IDEAS_BRIEF_SYSTEM.replace("1-2 sentences explaining","3-5 sentences explaining"):BIG_IDEAS_BRIEF_SYSTEM)+(detailed?"\nDetailed lesson. For each corePrinciple give 3–5 sentences: cause, mechanism, predicted finding, and the exception or discriminator. Connect facts across pages where supported. Cover each source group and give one application check per idea. Use only supplied evidence.":""),
+    system: (detailed?BIG_IDEAS_BRIEF_SYSTEM.replace("1-2 sentences explaining","3-5 sentences explaining"):BIG_IDEAS_BRIEF_SYSTEM)+(detailed?"\nDetailed lesson. For each corePrinciple give 3–5 sentences: cause, mechanism, predicted finding, and the exception or discriminator. Connect facts across pages where supported. Cover each source group, even a single unrelated page, and give one application check per idea. Use only supplied evidence.":""),
 
     prompt: `Target exam: ${examLabel}\n\nExtracted concepts/facts:\n${factLines || "(none yet — infer from excerpt)"}\n\nSource material excerpt:\n${excerpt || "(none)"}\n\nBuild the pre-block Big Ideas concept map, cross-links, and Readiness Checks. Return JSON only.`,
     maxTokens: detailed?6500:4096,
@@ -620,7 +621,7 @@ async function generateSection(sourceText:string,facts:readonly import("../types
     signal,
   });
 
-  const validFactIds = new Set(facts.map((f) => f.id));
+  const validFactIds = new Map(facts.map((f,i) => [String(i+1),f.id]));
   const bigIdeas = (out.bigIdeas ?? [])
     .filter((b) => b && (b.title || b.corePrinciple))
     .slice(0, 6)
@@ -631,7 +632,7 @@ async function generateSection(sourceText:string,facts:readonly import("../types
       linksTo: Array.isArray(b.linksTo) ? b.linksTo.map((x) => String(x).trim()).filter(Boolean).slice(0, 4) : [],
       ...(b.highYieldTrap ? { highYieldTrap: String(b.highYieldTrap).trim() } : {}),
       relatedFactIds: Array.isArray(b.relatedFactIds)
-        ? b.relatedFactIds.map(String).filter((id) => validFactIds.has(id))
+        ? b.relatedFactIds.flatMap(id=>validFactIds.get(String(id).trim())??[])
         : [],
     }));
 

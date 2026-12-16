@@ -614,7 +614,7 @@ export default function SyncPage() {
     <div className="mx-auto max-w-5xl space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Backup &amp; Cloud Sync</h1>
+          <Link href="/settings/" className="text-sm text-app-accent">← Settings</Link><h1 className="text-2xl font-semibold tracking-tight">Backup &amp; Cloud Sync</h1>
           <p className="mt-1 text-sm text-app-muted">
             Keep your questions, progress, flashcards, notes, Ward cases, and Media Reservoir in sync across laptop &amp; phone — using either zero-setup <strong>Simple File / Folder Sync</strong> (OneDrive, Google Drive, Dropbox, Syncthing) or direct <strong>Google Drive API Sync</strong>.
           </p>

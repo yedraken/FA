@@ -10,7 +10,8 @@ import {
 } from "../jobs/jobStore";
 import { uid } from "../util/id";
 import { advanceClock, applyTreatmentPhysiology, startEncounter, type StartOptions } from "./engine";
-import { gradeWardEncounter, requestRegistrarHuddle, resolveWardTurn } from "./service";
+import {attachReport,missingReport} from "./reports";
+import { requestWardReport,gradeWardEncounter, requestRegistrarHuddle, resolveWardTurn } from "./service";
 import { getEncounter, putEncounter } from "./store";
 import type { WardCommit, WardEncounter, WardTurn } from "./types";
 
@@ -217,6 +218,38 @@ export async function runWardTurnInBackground(
 }
 
 /** Requests a Socratic mid-case Registrar Huddle nudge (Feature #10) in the background and saves it to the encounter. */
+export async function runReportInBackground(encId:string,orderId:string){
+  const cur=await getEncounter(encId)
+  const order=cur?.orders.find(o=>o.id===orderId)
+  const active=getWardRuntime().turnAbortByEncounter
+  if(!cur?.truth || cur.status==="done" || !order || !missingReport(order) || order.readyAtMin>cur.clockMin || active.has(encId))return null
+  const ctrl=new AbortController()
+  active.set(encId,ctrl)
+  const job={id:"ward:turn:"+encId,kind:"ward" as const,title:"Ward · "+order.label,href:"/ward/?id="+encodeURIComponent(encId)}
+  setEncounterBusy(encId,"Preparing report…")
+  setEncounterError(encId,null)
+  upsertBackgroundJob({...job,detail:"Preparing simulated report…",status:"running"})
+  try{
+    const report=await requestWardReport(cur.truth,order.label,ctrl.signal)
+    const latest=await getEncounter(encId)
+    ctrl.signal.throwIfAborted()
+    if(!latest || latest.status==="done")throw Error("Encounter is no longer active.")
+    const saved=await putEncounter(attachReport(latest,orderId,report))
+    upsertBackgroundJob({...job,detail:"Report ready",status:"done"})
+    emitWardUpdate(encId)
+    return saved
+  }catch(e){
+    if(!ctrl.signal.aborted){
+      const detail=(e as Error).message || "Could not generate report"
+      setEncounterError(encId,detail)
+      upsertBackgroundJob({...job,detail,status:"error"})
+    }
+    return null
+  }finally{
+    if(active.get(encId)===ctrl){active.delete(encId);setEncounterBusy(encId,null)}
+  }
+}
+
 export async function runRegistrarHuddleInBackground(encId: string): Promise<WardEncounter | null> {
   const cur = await getEncounter(encId);
   if (!cur?.truth || cur.status === "done") return null;

@@ -28,7 +28,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/import/", label: "Import", icon: "import", group: "Study" },
   { href: "/media/", label: "Media & Graphs", shortLabel: "Media", icon: "media", group: "Resources" },
   { href: "/pdf/", label: "PDFs", icon: "pdf", group: "Resources" },
-  { href: "/sync/", label: "Backup & Sync", shortLabel: "Sync", icon: "sync", group: "Resources" },
+  { href: "/settings/", label: "Settings", shortLabel: "Settings", icon: "sync", group: "Resources" },
   { href: "/blocks/", label: "Block & Mock", shortLabel: "Blocks", icon: "blocks", group: "Practice" },
   { href: "/library/", label: "Library", icon: "library", group: "Practice" },
   { href: "/quick/", label: "Quick Study", shortLabel:"Quick", icon: "review", group: "Practice" },
@@ -99,8 +99,7 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
     case "sync":
       return (
         <svg {...common}>
-          <path d="M6.5 18a4.5 4.5 0 01-.4-8.98A6 6 0 0117.7 8.2 4 4 0 0118 16h-1.5" />
-          <path d="M12 12v7m0 0l-2.5-2.5M12 19l2.5-2.5" />
+          <circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>
         </svg>
       );
     case "blocks":
@@ -199,9 +198,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const h = () => setOpen(true);
+    window.addEventListener("fa:theme-toggle",toggleDark);
     window.addEventListener(OPEN_SETTINGS_EVENT, h);
-    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, h);
-  }, []);
+    return () => {window.removeEventListener("fa:theme-toggle",toggleDark);window.removeEventListener(OPEN_SETTINGS_EVENT, h)};
+  }, [dark]);
 
   useEffect(() => {
     setMoreOpen(false);

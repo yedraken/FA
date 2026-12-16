@@ -355,7 +355,7 @@ export function computeSerialLabTrend(
     const gluMg = parseNumNear(baseResult, /glucose\s*[:=]?\s*(\d{3}(?:\.\d+)?)\s*mg/i);
     const gluMmol = parseNumNear(baseResult, /glucose\s*[:=]?\s*(\d{1,2}(?:\.\d+)?)\s*mmol/i);
     const phBase = parseNumNear(baseResult, /\bph\s*[:=]?\s*(6\.\d+|7\.\d+)/i);
-    const bicarbBase = parseNumNear(baseResult, /(?:hco3|bicarb(?:onate)?)\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
+    const bicarbBase = parseNumNear(baseResult, /(?:hco[3₃][-⁻]?|bicarb(?:onate)?)\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
     const lacBase = parseNumNear(baseResult, /lactate\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
 
     if (isDkaOrHyperglyc || gaveInsulin) {
@@ -510,7 +510,8 @@ export function placeOrder(enc: WardEncounter, label: string, hypothesis?: strin
   const cleanHyp = hypothesis?.trim() || undefined;
   const turnaround = def?.turnaroundMin ?? 60;
   const r = findResult(truth.results, canonicalLabel, def?.aka ?? []);
-  const baseResult = r?.result ?? (def?.category === "Imaging" ? "No acute abnormality reported." : "Within normal limits.");
+  const missingReport=!r && (def?.category==="Imaging" || def?.id==="abg" || def?.id==="vbg")
+  const baseResult = r?.result ?? (missingReport?"No report supplied for this case.":"Within normal limits.");
   const baseAbnormal = r?.abnormal ?? false;
 
   const prevCount = (enc.orders ?? []).filter((o) => o.label.toLowerCase() === canonicalLabel.toLowerCase()).length;
@@ -520,14 +521,14 @@ export function placeOrder(enc: WardEncounter, label: string, hypothesis?: strin
   let abnormal = baseAbnormal;
   let trendNote: string | undefined;
 
-  if (repeatNumber > 1 && isSerializableOrder(canonicalLabel)) {
+  if (!missingReport && repeatNumber > 1 && isSerializableOrder(canonicalLabel)) {
     const trended = computeSerialLabTrend(enc, canonicalLabel, baseResult, baseAbnormal, repeatNumber);
     result = trended.result;
     abnormal = trended.abnormal;
     trendNote = trended.trendNote;
   }
 
-  const exhibitKind = detectBedsideExhibitKind(canonicalLabel);
+  const exhibitKind = missingReport ? undefined : detectBedsideExhibitKind(canonicalLabel);
   const twoStageVisual = exhibitKind != null && exhibitKind !== "abg";
   const exhibitReadyAtMin = twoStageVisual ? enc.clockMin + 5 : exhibitKind === "abg" ? enc.clockMin + turnaround : undefined;
   const formalReadyAtMin = twoStageVisual ? enc.clockMin + Math.max(45, turnaround) : undefined;

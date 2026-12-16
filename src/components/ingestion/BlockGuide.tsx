@@ -1,6 +1,11 @@
 "use client";
 import { loadStudy, planStudy } from "@/lib/planner";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { openSettings } from "../AppShell";
+import { hasKey } from "@/lib/ai/client";
+import { generateGuide } from "@/lib/ai/service";
+import { guideFacts, studyBatches } from "@/lib/readiness";
+import { useRef, useEffect, useState } from "react";
 import { FACT_KIND_META, type Block, type Question } from "@/lib/types";
 import {
   localOverview,
@@ -117,12 +122,14 @@ export function BlockGuide({
   start,
   ready,
   toggle,
+  saveLesson,
 }: {
   block: Block;
   questions: Question[];
   start: () => void;
   ready: string[];
   toggle: (id: string) => void;
+  saveLesson: (data: NonNullable<Block["readiness"]>) => Promise<void>;
 }) {
   const [weak, setWeak] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -152,20 +159,91 @@ export function BlockGuide({
   const points = blockPoints(questions).sort(
     (a, b) => Number(weak.has(b.title)) - Number(weak.has(a.title)),
   );
-  const brief = block.readiness ?? localOverview(points);
+  const local = localOverview(points);
+  const brief = block.readiness ?? local;
+  const facts = guideFacts(blockPoints(questions));
+  const batches = studyBatches(facts);
+  const [progress, status] = useState("");
+  const [error, fail] = useState("");
+  const ctrl = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => {
+      if (
+        e.key === "Escape" &&
+        !document.querySelector('[role="dialog"],dialog[open]')
+      )
+        window.location.assign("/blocks/");
+    };
+    window.addEventListener("keydown", escape);
+    return () => {
+      ctrl.current?.abort();
+      window.removeEventListener("keydown", escape);
+    };
+  }, []);
+  async function build(deep: boolean) {
+    if (!hasKey()) {
+      openSettings();
+      return;
+    }
+    if (ctrl.current) return;
+    const c = new AbortController();
+    ctrl.current = c;
+    fail("");
+    status("Preparing…");
+    try {
+      const lesson = await generateGuide(
+        "",
+        facts,
+        block.exam ?? "step1",
+        deep,
+        c.signal,
+        (i, n) => status("Building " + i + " of " + n),
+      );
+      c.signal.throwIfAborted();
+      await saveLesson(lesson);
+    } catch (e) {
+      if (!c.signal.aborted) fail(String(e));
+    } finally {
+      ctrl.current = null;
+      status("");
+    }
+  }
+  function linkedSources(ids: string[]) {
+    const keys = new Set(ids);
+    return sectionsFor(
+      facts.filter((f) => keys.has(f.id) || (!!f.factId && keys.has(f.factId))),
+    ).map((s) => s.label);
+  }
   const priority = (b: (typeof brief.bigIdeas)[number]) =>
-    weak.has(b.title) || b.relatedFactIds.some((id) => weak.has(id));
+    weak.has(b.title) ||
+    b.relatedFactIds.some(
+      (id) =>
+        weak.has(id) || weak.has(facts.find((f) => f.id === id)?.title ?? ""),
+    ) ||
+    (!block.readiness && b.linksTo.some((t) => weak.has(t)));
   const [part, set] = useState(0);
-  const checks = brief?.readinessChecks || [];
+  const checks = brief.readinessChecks.length
+    ? brief.readinessChecks
+    : brief.bigIdeas.map((b) => ({
+        id: b.id,
+        conceptTitle: b.title,
+        question:
+          "If the initiating change reversed, what would you predict and why?",
+        quickRefresher: b.corePrinciple,
+      }));
   return (
     <main className="min-h-dvh bg-app-bg px-3 pb-28 text-app-text">
       <div className="mx-auto max-w-3xl space-y-4">
         <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-app-border bg-app-bg py-3">
-          <h1 className="text-xl font-bold">Big Ideas</h1>
+          <nav className="flex items-center gap-4 text-sm font-medium text-app-accent">
+            <Link href="/blocks/">← Blocks</Link>
+            <Link href="/">Home</Link>
+          </nav>
           <button className={btn.primary} onClick={start}>
             Continue to questions →
           </button>
         </header>
+        <h1 className="text-xl font-bold">Big Ideas</h1>
         <p className="break-words text-sm text-app-muted">
           {block.title} · {questions.length} questions · Tutor
         </p>
@@ -184,6 +262,49 @@ export function BlockGuide({
         </div>
         {part === 0 && brief && (
           <>
+            {facts.length > 0 && (
+              <div className={card + " space-y-2 p-3 text-sm"}>
+                <p>
+                  {block.readiness
+                    ? "Saved lesson · Reopening is free"
+                    : "Build a mechanism map with transfer questions. Saved to this block."}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {progress ? (
+                    <>
+                      <span role="status">{progress}</span>
+                      <button
+                        className={btn.secondary}
+                        onClick={() => ctrl.current?.abort()}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        className={btn.secondary}
+                        onClick={() => build(true)}
+                      >
+                        {block.readiness ? "Rebuild" : "Map Big Ideas"} · All
+                        sources · {batches.length} AI{" "}
+                        {batches.length === 1 ? "call" : "calls"}
+                      </button>
+                      {batches.length > 1 && (
+                        <button
+                          className={btn.secondary}
+                          onClick={() => build(false)}
+                        >
+                          Short overview · 1 AI call
+                          {facts.length > 45 ? " · sample" : ""}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+                {error && <p role="alert">{error}</p>}
+              </div>
+            )}
             <p className="whitespace-pre-line">{brief.summary}</p>
             {[...brief.bigIdeas]
               .sort((a, b) => Number(priority(b)) - Number(priority(a)))
@@ -193,6 +314,11 @@ export function BlockGuide({
                   className={card + " space-y-3 p-4 [overflow-wrap:anywhere]"}
                 >
                   <h2 className="font-semibold">{b.title}</h2>
+                  {block.readiness && (
+                    <p className="text-xs text-app-muted">
+                      {linkedSources(b.relatedFactIds).join(" · ")}
+                    </p>
+                  )}
                   {priority(b) && (
                     <p className="text-xs text-app-accent">
                       Review first · Previous difficulty
@@ -204,11 +330,23 @@ export function BlockGuide({
                     </span>
                   )}
                   <Markdown text={b.corePrinciple} />
-                  {b.linksTo.map((l, i) => (
-                    <p className="border-l-2 border-app-accent pl-3" key={i}>
-                      {l}
-                    </p>
-                  ))}
+                  {!block.readiness ? (
+                    <>
+                      <p>{checks.find((c) => c.id === b.id)?.quickRefresher}</p>
+                      <details>
+                        <summary className="cursor-pointer text-app-accent text-sm">
+                          Related topics
+                        </summary>
+                        <p>{b.linksTo.join(" · ")}</p>
+                      </details>
+                    </>
+                  ) : (
+                    b.linksTo.map((l, i) => (
+                      <p className="border-l-2 border-app-accent pl-3" key={i}>
+                        {l}
+                      </p>
+                    ))
+                  )}
                   {b.highYieldTrap && (
                     <p>
                       <b>Watch for </b>
@@ -231,26 +369,14 @@ export function BlockGuide({
         {part === 2 && (
           <section className="space-y-3">
             <p className="font-semibold">
-              {
-                (checks.length ? checks : points).filter((c) =>
-                  ready.includes(c.id),
-                ).length
-              }{" "}
-              of {checks.length || points.length} ready
+              {checks.filter((c) => ready.includes(c.id)).length} of{" "}
+              {checks.length} ready
             </p>
             <p>
               Try each prompt before revealing the explanation. Mark it ready
               when you can explain it unaided.
             </p>
-            {(checks.length
-              ? checks
-              : points.map((p) => ({
-                  id: p.id,
-                  conceptTitle: p.title,
-                  question: "What would you expect, and why?",
-                  quickRefresher: p.fact,
-                }))
-            ).map((c) => (
+            {checks.map((c) => (
               <article
                 key={c.id}
                 className={card + " space-y-3 p-4 [overflow-wrap:anywhere]"}
@@ -279,12 +405,11 @@ export function BlockGuide({
           <button
             className={btn.secondary}
             onClick={() => {
-              set(part === 0 && points.length ? 1 : 2);
+              set(2);
               window.scrollTo(0, 0);
             }}
           >
-            {part === 0 && points.length ? "Review sources" : "Check readiness"}{" "}
-            →
+            Optional readiness check →
           </button>
         )}
       </div>

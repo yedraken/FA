@@ -110,12 +110,14 @@ export function BigIdeasBrief({
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState(false);
 
-  const [deep, setDeep] = useState(false);
+  const [depth, setDeep] = useState<boolean>();
   const [progress, setProgress] = useState("");
   const ctrl = useRef<AbortController | null>(null);
   useEffect(() => () => ctrl.current?.abort(), []);
   const selected = facts.filter((f) => f.selected);
   const batches = studyBatches(selected);
+  const deep =
+    depth ?? (sectionsFor(selected).length > 1 && batches.length === 1);
   const controls = (
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <select
@@ -143,8 +145,10 @@ export function BigIdeasBrief({
           : deep
             ? "All selected facts in source groups"
             : selected.length > 45
-              ? "Samples 45 facts across the selection"
-              : "Concise overview"}
+              ? "Samples 45 facts. Detailed includes every page."
+              : batches.length > 1
+                ? "For full coverage choose Detailed"
+                : "Concise overview"}
       </span>
     </div>
   );
@@ -253,6 +257,10 @@ export function BigIdeasBrief({
     );
   }
 
+  const mapped = new Set(brief.bigIdeas.flatMap((b) => b.relatedFactIds));
+  const skipped = sectionsFor(selected).filter(
+    (s) => !s.facts.some((f) => mapped.has(f.id)),
+  );
   const checkedCount = brief.readinessChecks.filter((r) => r.checked).length;
 
   return (
@@ -302,7 +310,13 @@ export function BigIdeasBrief({
               core idea first. Clear a rating to restore the original selection.
             </p>
             <p className="text-xs">
-              {new Set(brief.bigIdeas.flatMap((b) => b.relatedFactIds)).size} of{" "}
+              {skipped.length > 0 && (
+                <span className="block text-app-amber">
+                  {skipped.length} source groups have no linked idea. Review by
+                  source or rebuild with Detailed.
+                </span>
+              )}
+              {selected.filter((f) => mapped.has(f.id)).length} of{" "}
               {selected.length} facts linked to the overview. The source review
               includes every selected fact.
             </p>

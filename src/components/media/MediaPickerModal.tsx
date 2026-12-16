@@ -1,4 +1,5 @@
 "use client";
+import {ZoomImage} from "@/components/media/ZoomImage";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { GraphStudio } from "@/components/media/GraphStudio";
@@ -259,8 +260,7 @@ export function MediaPickerModal({
             ) : (
               <div className="grid max-h-[55vh] grid-cols-2 gap-3 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4">
                 {filteredPool.map((m) => (
-                  <button
-                    key={m.id}
+                  <div className="relative grid" key={m.id}><button
                     type="button"
                     onClick={() => {
                       if (isBuiltInAtlasId(m.id)) void ensureAtlasInReservoir(m.id);
@@ -282,13 +282,13 @@ export function MediaPickerModal({
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={m.dataUrl} alt={m.title} className="max-h-full max-w-full object-contain" />
                     </div>
-                    <div className="border-t border-app-border p-2">
+                    <div className="border-t border-app-border p-2 pr-16">
                       <div className="truncate text-xs font-semibold text-app-text group-hover:text-app-accent">{m.title}</div>
                       <div className="truncate text-[11px] text-app-muted">
                         {m.system} · {m.kind}
                       </div>
                     </div>
-                  </button>
+                  </button><ZoomImage src={m.dataUrl} title={m.title}/></div>
                 ))}
               </div>
             )}

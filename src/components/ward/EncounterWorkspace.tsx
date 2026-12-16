@@ -23,7 +23,7 @@ import {
   abortWardEncounterRequest,
   gradeEncounterInBackground,
   runRegistrarHuddleInBackground,
-  runWardTurnInBackground,
+  runWardTurnInBackground, runReportInBackground,
 } from "@/lib/ward/backgroundRunner";
 import { resolveBedsideImageExhibit } from "@/lib/ward/bedsideExhibits";
 import { matchTopicToDdx } from "@/lib/ward/ddxCatalog";
@@ -51,6 +51,7 @@ import {
   submitTriageWarmup,
   updateMedRecNote,
 } from "@/lib/ward/engine";
+import {reportKind,missingReport} from "@/lib/ward/reports"
 import { ORDER_CATALOG, type OrderCategory } from "@/lib/ward/orderCatalog";
 import { computeMews, computeNews2 } from "@/lib/ward/scoring";
 import { loadCatalog, putEncounter } from "@/lib/ward/store";
@@ -595,6 +596,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
     }
   };
 
+  async function fillReport(o:WardOrder){
+    if(busy||done)return
+    if(!hasKey())return openSettings()
+    const saved=await runReportInBackground(enc.id,o.id)
+    if(saved && encRef.current.id===saved.id){
+      encRef.current=saved;setEnc(saved);onChange(saved)
+    }
+  }
   const order = async (label: string) => {
     if (!label.trim() || busy || speedQuota.active) return;
     await save(placeOrder(encRef.current, label.trim(), orderHypothesis.trim() || undefined));
@@ -1167,7 +1176,12 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                         {o.label}
                         {o.repeatNumber && o.repeatNumber > 1 ? ` (#${o.repeatNumber})` : ""}:
                       </span>{" "}
-                      {o.result}
+                      {reportKind(o.label)?<div className="mt-1 rounded-lg border border-app-border bg-app-surface p-3 text-sm [overflow-wrap:anywhere]">
+                        <b>{reportKind(o.label)} · Simulated report</b>
+                        {missingReport(o)?<><p>No detailed report saved.</p>{!done&&<button type="button" disabled={!!busy} className={btn.secondary+" mt-2"} onClick={()=>void fillReport(o)}>Generate baseline report · 1 AI call</button>}</>:
+                         <><p className="mt-2 whitespace-pre-line tabular-nums">{o.result?.replace(/;\s*|\s+(?=Impression:)/gi,"\n")}</p>
+                         <p className="mt-2 text-xs text-app-muted">{o.exhibitKind==="abg"||/blood gas/i.test(o.label)?"What is the primary disturbance? Is compensation appropriate?":"Which finding changes your differential?"}</p></>}
+                       </div>:o.result}
                       {o.hypothesis && <div className="mt-0.5 text-[10px] font-medium text-app-muted">Hypothesis: {o.hypothesis}</div>}
                       {o.trendNote && <div className="mt-0.5 text-[10px] font-semibold text-app-accent">Trend: {o.trendNote}</div>}
                     </div>
@@ -1948,8 +1962,8 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                               <div className="text-[11px] font-bold uppercase text-app-muted">{c}</div>
                               <div className="flex flex-wrap gap-1">
                                 {list.map((o) => (
-                                  <button key={o.id} type="button" disabled={!!busy} className="rounded border border-app-border px-2 py-0.5 text-xs hover:bg-app-bg disabled:opacity-50" onClick={() => void order(o.label)} title={`~${fmtDuration(o.turnaroundMin)}`}>
-                                    {o.label}
+                                  <button key={o.id} type="button" disabled={!!busy} className="rounded border border-app-border px-2 py-2 text-xs hover:bg-app-bg disabled:opacity-50" onClick={() => void order(o.label)} title={`~${fmtDuration(o.turnaroundMin)}`}>
+                                    {o.id==="abg"?"ABG · Arterial blood gas":o.label} · {o.turnaroundMin}m
                                   </button>
                                 ))}
                               </div>

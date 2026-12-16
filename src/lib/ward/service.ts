@@ -678,3 +678,15 @@ export async function structureDdxWithAi(text: string): Promise<SyndromeDdxSchem
   });
   return parseDdxJson(JSON.stringify(raw.schemas ?? []));
 }
+
+export async function requestWardReport(t:WardTruthSheet,label:string,signal:AbortSignal){
+ const {age,sex,diagnosis,secondaryDiagnosis,vitals,chiefComplaint,exam,results}=t
+ const gas=/blood gas/i.test(label)
+ const r=await callJson<{result?:string;abnormal?:boolean}>(tutorAiConfig(),{
+ label:"ward:report",signal,thinkingBudget:0,maxTokens:450,
+ system:'Write a simulated baseline test report for a fictional teaching case. Keep consistent with all supplied observations. Return JSON {"result":"...","abnormal":boolean}. No management, answer key or teaching commentary.',
+ prompt:JSON.stringify({test:label,units:getLabUnits(),format:gas?"pH, PCO2, PO2, HCO3, lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type.":"Findings: ... Impression: ... (under 70 words)",age,sex,diagnosis,secondaryDiagnosis,vitals,chiefComplaint,exam:exam.map(e=>e.finding),results:results.map(r=>r.order+" "+r.result)})})
+ const result=str(r.result)
+ if(!result||typeof r.abnormal!=="boolean"||(gas&&!/pH\s*[:=]?\s*\d/i.test(result)))throw Error("Incomplete simulated report")
+ return {result,abnormal:r.abnormal}
+}
