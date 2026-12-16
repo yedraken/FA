@@ -3,6 +3,7 @@
 // without forcing an LLM to hand-author fragile raw SVG path strings.
 
 export const ANATOMY_STAMP_NAMES = [
+  "lung_pair", "erythrocyte",
   "spinal_cord",
   "brainstem",
   "brachial_plexus",
@@ -26,6 +27,7 @@ export type AnatomyStampName = (typeof ANATOMY_STAMP_NAMES)[number];
 export const ANATOMY_STAMP_SET = new Set<string>(ANATOMY_STAMP_NAMES);
 
 export const ANATOMY_STAMP_COLORS: Record<AnatomyStampName, [string, string]> = {
+  lung_pair:["#fecdd3","#be123c"], erythrocyte:["#f87171","#991b1b"],
   spinal_cord: ["#f3e8ff", "#7e22ce"],
   brainstem: ["#ede9fe", "#6d28d9"],
   brachial_plexus: ["#fef3c7", "#b45309"],
@@ -45,6 +47,7 @@ export const ANATOMY_STAMP_COLORS: Record<AnatomyStampName, [string, string]> = 
 };
 
 export const ANATOMY_STAMP_ALIASES: Record<string, AnatomyStampName> = {
+  lungs:"lung_pair",rbc:"erythrocyte",
   spinalcord: "spinal_cord",
   cord: "spinal_cord",
   spinaltract: "spinal_cord",
@@ -98,6 +101,8 @@ const f = (n: number) => (Number.isFinite(n) ? String(Math.round(n * 100) / 100)
 
 function stampInner(name: AnatomyStampName, fill: string, stroke: string): string {
   switch (name) {
+    case "lung_pair": return `<g fill="${fill}" stroke="${stroke}" stroke-width="3"><path d="M43 23Q28 8 13 54T42 82Z M57 23Q72 8 87 54T58 82Z"/><path d="M50 4V42L28 62M50 42L72 62" fill="none" stroke-width="6"/></g>`
+    case "erythrocyte": return `<ellipse cx="50" cy="50" rx="45" ry="34" fill="${fill}" stroke="${stroke}" stroke-width="3"/><ellipse cx="50" cy="50" rx="22" ry="14" fill="#fff" opacity=".5"/>`
     case "spinal_cord":
       // Oval white matter + butterfly H-shaped gray matter + central canal + dorsal/ventral root stubs
       return [

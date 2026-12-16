@@ -217,6 +217,7 @@ export interface Explanation {
 }
 
 export interface Question {
+  conceptId?: string;
   id: string;
   blockId: string;
   createdAt: number;
@@ -295,6 +296,7 @@ export type MediaKind =
 export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "wellcome" | "openi" | "bioart" | "reactome" | "generated_graph";
 
 export interface MediaItem {
+  conceptId?: string;
   id: string;
   title: string;
   /** Blinded NBME exhibit label shown during an exam (never reveals the diagnosis) */
@@ -733,6 +735,7 @@ export interface TutorThread {
 }
 
 export interface Note {
+  conceptId?: string;
   id: string;
   title: string;
   text: string; // markdown
@@ -793,6 +796,8 @@ export type FlashcardSourceType = "pdf" | "question" | "tutor" | "note" | "ward"
 export type FlashcardExamFocus = "preclinical" | "clinical";
 
 export interface Flashcard {
+  diagram?: string;
+  conceptId?: string;
   id: string;
   front: string;
   back: string;

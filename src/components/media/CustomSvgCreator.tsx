@@ -1,5 +1,8 @@
 "use client";
 
+import {GOLDEN_EXAMPLES} from "@/lib/media/svgGoldenExamples";
+import {layoutMedicalSpec} from "@/lib/media/svgAutoLayout";
+import {SceneTools} from "./SceneTools";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { btn, input } from "@/components/ui/buttons";
@@ -160,7 +163,7 @@ export function CustomSvgCreator({
   const [engine, setEngine] = useState<SvgEngine>("structured");
   const [archetype, setArchetype] = useState<"" | DiagramArchetype>("");
   const [groundLocalPdf, setGroundLocalPdf] = useState(true);
-  const [verify, setVerify] = useState(true);
+  const [verify, setVerify] = useState(false);
 
   const [localBusy, setLocalBusy] = useState(false);
   const [localStatus, setLocalStatus] = useState<string | null>(null);
@@ -346,7 +349,7 @@ export function CustomSvgCreator({
         archetype: !reference && archetype ? archetype : undefined,
         sourceContext: sourceContext ?? undefined,
         engine,
-        verify,
+        verify:verify || undefined,
         signal: ctrl.signal,
         onStatus: setStatus,
       });
@@ -533,10 +536,23 @@ export function CustomSvgCreator({
       <div>
         <h3 className={compact ? "text-sm font-semibold" : "text-base font-semibold"}>AI Custom SVG Diagram Creator</h3>
         <p className="mt-0.5 text-xs text-app-muted">
-          Copy a diagram from your PDFs, a screenshot or a photo — or describe a new one. In <b>Faithful</b> mode the AI reads every label, box and arrow and the app draws them cleanly, then compares the drawing with the reference and fixes any differences.
+          Copy a diagram from your PDFs, a screenshot or a photo — or describe a new one. In <b>Faithful</b> mode the AI reads every label, box and arrow and the app draws them cleanly, then checks the layout locally. You can request a visual comparison.
         </p>
       </div>
 
+      {!svg && !busy && !hasRef && <details className="text-sm">
+        <summary>Open an editable template · no AI</summary>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {Object.values(GOLDEN_EXAMPLES).map(spec=><button key={spec.archetype} type="button" className={btn.secondary} onClick={()=>{
+            try {
+              const {scene}=layoutMedicalSpec(spec);
+              setTitle(scene.title||spec.archetype);
+              showResult(sceneResult(scene,{archetype:spec.archetype}));
+              setErr(null);
+            } catch(e){setErr(String(e))}
+          }}>{spec.archetype.replaceAll("_"," ")}</button>)}
+        </div>
+      </details>}
       {/* 1-Click Presets */}
       {!compact && (
         <div className="space-y-1.5">
@@ -686,7 +702,7 @@ export function CustomSvgCreator({
           )}
           <label className="flex items-center gap-1.5" title="Renders the drawing, shows it to your vision model next to the reference, and fixes the differences (one extra AI call)">
             <input type="checkbox" checked={verify && canSee} disabled={!canSee} onChange={(e) => setVerify(e.target.checked)} />
-            {hasRef ? "Check against reference & fix" : "Check the drawing & fix"}
+            Always run vision check (otherwise only flagged scenes)
           </label>
           <div className="flex gap-1.5">
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
@@ -853,6 +869,7 @@ export function CustomSvgCreator({
             </button>
           </div>
 
+          {scene && !busy && <SceneTools scene={scene} title={title||prompt} system={system} edit={editScene}/>}
           {scene && (
             <details className="rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
               <summary className="cursor-pointer font-medium">

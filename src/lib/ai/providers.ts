@@ -191,7 +191,9 @@ export interface ChatMessage {
   content: string;
 }
 
+import {meter,reuse} from "./economy";
 export interface CallOptions {
+  measure?: ReturnType<typeof meter>;
   system: string;
   /** Final user message (ignored when `messages` is given) */
   prompt: string;
@@ -333,11 +335,13 @@ async function send(
   label: string,
   signal?: AbortSignal,
   timeoutMs = 120_000,
+  measure?: CallOptions["measure"],
 ): Promise<unknown> {
   let r: { status: number; text: string };
   try {
     r = await postJson(url, headers, body, signal, timeoutMs);
   } catch (e) {
+    measure?.();
     if ((e as Error).name === "AbortError") throw e;
     if ((e as Error).name === "TimeoutError" || /timed out/i.test((e as Error).message)) {
       throw new ProviderError((e as Error).message, 504, "timeout");
@@ -345,12 +349,13 @@ async function send(
     throw new ProviderError((e as Error).message, 503, "network");
   }
   if (r.status < 200 || r.status >= 300) {
+    measure?.();
     const hint = r.status === 401 || r.status === 403 ? " — check the API key in Settings." : r.status === 404 ? " — check the model id." : r.status === 429 ? " — rate limited; wait a moment or lower concurrency." : "";
     const code: ProviderErrorCode = r.status === 429 ? "rate_limit" : "http";
     throw new ProviderError(`${label} ${r.status}: ${errorMessage(r.text, r.status)}${hint}`, r.status, code);
   }
   try {
-    return JSON.parse(r.text);
+    const data=JSON.parse(r.text); measure?.(data); return data;
   } catch {
     throw new ProviderError(`${label} returned a non-JSON response.`, 502, "parse");
   }
@@ -384,7 +389,7 @@ async function callAnthropic(cfg: AiConfig, spec: ProviderSpec, o: CallOptions):
     },
     "Anthropic",
     o.signal,
-    o.timeoutMs,
+    o.timeoutMs, o.measure,
   )) as { content?: { type: string; text?: string }[]; stop_reason?: string };
   if (data.stop_reason === "max_tokens") throw new ProviderError("The response hit the model's output token limit.", 502, "output_limit");
   return (data.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
@@ -429,11 +434,11 @@ async function callOpenAICompatible(cfg: AiConfig, spec: ProviderSpec, o: CallOp
   type OpenAiResp = { choices?: { message?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string }[] };
   let data: OpenAiResp;
   try {
-    data = (await send(`${base}/chat/completions`, headers, buildBody(useEffort, useTemp), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+    data = (await send(`${base}/chat/completions`, headers, buildBody(useEffort, useTemp), spec.label, o.signal, o.timeoutMs,o.measure)) as OpenAiResp;
   } catch (e) {
     if ((useEffort || useTemp || ds) && e instanceof ProviderError && e.status === 400 && /reasoning_effort|temperature|thinking|Unsupported (parameter|value)|Invalid|unknown/i.test(e.message)) {
       const dropThinking = /thinking/i.test(e.message);
-      data = (await send(`${base}/chat/completions`, headers, buildBody(false, false, !dropThinking), spec.label, o.signal, o.timeoutMs)) as OpenAiResp;
+      data = (await send(`${base}/chat/completions`, headers, buildBody(false, false, !dropThinking), spec.label, o.signal, o.timeoutMs,o.measure)) as OpenAiResp;
     } else {
       throw e;
     }
@@ -489,7 +494,7 @@ async function callGemini(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Pr
   const headers = { "x-goog-api-key": cfg.apiKey };
   let data: GeminiResp;
   try {
-    data = (await send(url, headers, buildBody(!!thinkingCfg), "Gemini", o.signal, o.timeoutMs)) as GeminiResp;
+    data = (await send(url, headers, buildBody(!!thinkingCfg), "Gemini", o.signal, o.timeoutMs,o.measure)) as GeminiResp;
   } catch (e) {
     if (
       thinkingCfg &&
@@ -497,7 +502,7 @@ async function callGemini(cfg: AiConfig, spec: ProviderSpec, o: CallOptions): Pr
       e.status === 400 &&
       /thinkingConfig|thinkingBudget|thinkingLevel|Unknown name|Invalid JSON payload/i.test(e.message)
     ) {
-      data = (await send(url, headers, buildBody(false), "Gemini", o.signal, o.timeoutMs)) as GeminiResp;
+      data = (await send(url, headers, buildBody(false), "Gemini", o.signal, o.timeoutMs,o.measure)) as GeminiResp;
     } else {
       throw e;
     }
@@ -532,6 +537,7 @@ export async function callModel(cfg: AiConfig, o: CallOptions): Promise<string> 
       cfg = r;
     }
   }
+  o={...o,measure:o.measure ?? meter(cfg,o)};
   if (!callObservers.size) return callModelInner(cfg, o);
   const t0 = Date.now();
   const promptChars = o.system.length + (o.messages ? o.messages.reduce((n, m) => n + m.content.length, 0) : o.prompt.length);
@@ -670,6 +676,10 @@ export function parseJsonLoose<T = unknown>(raw: string): T {
 }
 
 export async function callJson<T>(cfg: AiConfig, o: CallOptions): Promise<T> {
+  const target=o.images?.length && !(o.keepModel && modelSupportsVision(cfg.provider,cfg.model)) ? imageRouteFor(cfg):cfg;
+  return reuse(target,o,()=>freshJson<T>(cfg,{...o,measure:meter(target,o)}));
+}
+async function freshJson<T>(cfg:AiConfig,o:CallOptions):Promise<T>{
   const raw = await callModel(cfg, { ...o, json: true });
   try {
     return parseJsonLoose<T>(raw);

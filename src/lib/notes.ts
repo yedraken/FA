@@ -96,6 +96,7 @@ export async function allNotes(): Promise<Note[]> {
 }
 
 export interface DraftedCard {
+  diagram?: string;
   action?: "create" | "enrich_existing";
   targetCardId?: string | null;
   cardType?: import("./types").FlashcardType;
@@ -307,6 +308,7 @@ export async function addFlashcards(
     const fc: Flashcard = {
       id: uid("fc"),
       front: cleanFront,
+      diagram:c.diagram,
       back: isCloze ? cleanBack : cleanBack,
       cardType: isCloze ? "cloze" : "qa",
       ...(pearl ? { mechanismPearl: pearl, context: pearl } : {}),

@@ -2551,7 +2551,7 @@ interface EdgeGeom {
 }
 
 export interface SceneAuditIssue {
-  kind: "node_overlap" | "cramped_text" | "edge_crosses_node" | "edge_label_overlap" | "degenerate_edge" | "missing_words";
+  kind: "outside" | "node_overlap" | "cramped_text" | "edge_crosses_node" | "edge_label_overlap" | "degenerate_edge" | "missing_words";
   severity: "high" | "medium";
   ids: string[];
   message: string;
@@ -3018,6 +3018,10 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
 export function auditScene(scene: DiagramScene, opts?: { vocabulary?: string; rendered?: RenderResult }): SceneAudit {
   const rendered = opts?.rendered ?? renderSceneSvg(scene);
   const issues: SceneAuditIssue[] = [...rendered.audit.issues];
+  for(const n of scene.nodes){
+    const [x,y,r,b]=n.box
+    if(x<0||y<0||r>scene.grid.w||b>scene.grid.h||r<=x||b<=y) issues.push({kind:"outside",severity:"high",ids:[n.id],message:n.id+" extends beyond the canvas or has no area."})
+  }
   if (opts?.vocabulary) {
     const missing = sceneMissingWords(scene, opts.vocabulary, 25);
     if (missing.length) {

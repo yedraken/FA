@@ -314,6 +314,7 @@ export interface WardEvaluation {
 export type WardHxStyle = "guided" | "free_recall";
 
 export interface WardEncounter {
+  conceptId?: string;
   id: string;
   mode: WardMode;
   questionId?: string;

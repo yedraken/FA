@@ -1,6 +1,7 @@
 // The 4-stage pipeline (extract → blueprint → write → quality gate) for Step 1 and Step 2 CK.
 // Runs in the app; the UI drives the per-item fan-out so one failed item never sinks a whole block.
 
+import {economy} from "@/lib/ai/economy";
 import type { AiConfig, Exam, ExtractedFact, ItemFormat, ItemStyle, MediaItem, Question, QuestionImage } from "../types";
 import { examOf } from "../types";
 import { defaultBlindedCaption } from "../media/reservoir";
@@ -370,7 +371,7 @@ async function gate(
   let repaired = false;
   let criticRan = false;
   let criticProblems: string[] = [];
-  if (report.hard.length || llmReview) {
+  if (report.hard.length || (llmReview && (!economy() || report.soft.length || !opts.core))) {
     criticRan = true;
     const { item, verdict, problems } = await critique(cfg, draft, plan, report.hard, signal, { proof: opts.proof });
     criticProblems = problems ?? [];

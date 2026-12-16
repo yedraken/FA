@@ -706,6 +706,7 @@ export default function ReviewPage() {
                     </button>
                   </div>
                 )}
+                {fc.diagram?.startsWith("data:image/") && <img alt="Recall the hidden label" src={fc.diagram} className="max-h-80 mx-auto"/>}
                 <Markdown
                   text={isCloze ? (shown ? clozeRevealed!.revealedMarkdown : maskClozeFront(fc.front)) : fc.front}
                   className="text-lg font-medium"

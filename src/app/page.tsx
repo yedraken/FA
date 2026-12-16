@@ -146,7 +146,7 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      {/* Daily Command Center */}
+      <Link href="/quick/" className="block rounded-xl bg-app-accent p-4 font-semibold text-white">Quick Study → <span className="text-sm font-normal">1, 3, 5 or 10 minutes · No AI required</span></Link>
       <section className={`${card} overflow-hidden`}>
         <div className="grid grid-cols-1 gap-5 p-4 sm:p-5 md:grid-cols-[1.4fr_1fr] md:p-6">
           <div className="min-w-0 space-y-3">

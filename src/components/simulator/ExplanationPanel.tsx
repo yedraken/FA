@@ -13,6 +13,7 @@ import { addFlashcards, quickDraftQuestionFlashcards } from "@/lib/notes";
 import { FACT_KIND_META, IMPORT_SOURCE_LABELS, MISS_REASON_META, examOf, isImported } from "@/lib/types";
 import type { MissReason, Question } from "@/lib/types";
 import { normalizeQuestionTags } from "@/lib/util/questionSearch";
+import {StudyBridge} from "../StudyBridge";
 import { WardLaunchBar } from "@/components/ward/WardLaunchBar";
 import type { WardTab } from "@/components/ward/WardDrawer";
 import type { WardPersona } from "@/lib/ward/types";
@@ -239,7 +240,7 @@ export function ExplanationPanel({
                 )}
               </>
             ) : (
-              <span className="flex-1 animate-pulse">The explanation is being written — it appears here in a few seconds.</span>
+              <button className="rounded bg-ex-bar px-3 py-2 text-ex-bar-text" onClick={onExplain} disabled={explainState?.busy}>{explainState?.busy ? "Writing…" : "Get full explanation"}</button>
             )}
           </div>
         )}
@@ -522,6 +523,7 @@ export function ExplanationPanel({
             onSave={onQuickEdit}
           />
         )}
+        <StudyBridge key={q.id} q={q}/>
         {onOpenWard && onOpenPersona && <WardLaunchBar questionId={q.id} topic={ex.faFactTag || q.sourceFact.title} onOpenWard={onOpenWard} onOpenPersona={onOpenPersona} />}
         {onUpdateTags && (
           <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs">

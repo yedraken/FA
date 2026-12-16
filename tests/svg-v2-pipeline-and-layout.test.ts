@@ -15,8 +15,8 @@ import {
 } from "../src/lib/pdf/pdfProcessor";
 import { buildFirstAidQuery, rulerFrameMetrics } from "../src/lib/media/svgReference";
 
-test("Curated anatomical vector stamp pack: all 16 stamps render cleanly and sanitize", () => {
-  assert.equal(ANATOMY_STAMP_NAMES.length, 16);
+test("Curated anatomical vector stamp pack: all 18 stamps render cleanly and sanitize", () => {
+  assert.equal(ANATOMY_STAMP_NAMES.length, 18);
   assert.equal(toNodeShape("Brachial Plexus"), "brachial_plexus");
   assert.equal(toNodeShape("Spinal Cord"), "spinal_cord");
   assert.equal(toNodeShape("Bowman's capsule"), "glomerulus");

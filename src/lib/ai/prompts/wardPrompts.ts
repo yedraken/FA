@@ -1,5 +1,6 @@
 // Prompts for the ward clinical-reasoning engine. Every call returns strict JSON.
 
+import {economy} from "../economy";
 import { JSON_ONLY } from "./nbmeRules";
 import { guidelineStylePromptHint, type GuidelineStyle } from "../../guidelines";
 import { unitSystemPromptHint, type LabUnitSystem } from "../../units";
@@ -239,7 +240,7 @@ export function turnPrompt(
   units: LabUnitSystem = "us",
   opts?: { noisyPatient?: boolean },
 ): string {
-  const recent = turns.slice(-8).map((t) => `[${t.kind}] ${t.input} → ${t.reply}`).join("\n");
+  const recent = turns.slice(-8).map((t,i,a) => `[${t.kind}] ${t.input} → ${economy() && i<a.length-3 && t.kind==="ask" ? t.reply.slice(0,120) : t.reply}`).join("\n");
   return [
     `Truth sheet (hidden from the student):\n${JSON.stringify({ ...truth, teachingPoints: undefined, ddx: undefined, mimicMatrix: undefined, whatIfPivots: undefined, hxFramework: undefined, topThreeQuestions: undefined })}`,
     `Preferred lab/clinical units: ${units === "uk" ? "UK (SI: mmol/L, g/L, µmol/L, kPa, °C)" : "US (Conventional: mg/dL, g/dL, mmHg, °C)"}`,

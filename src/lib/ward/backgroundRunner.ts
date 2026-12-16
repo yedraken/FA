@@ -332,6 +332,14 @@ export async function gradeEncounterInBackground(
       evaluation,
       status: "done",
     });
+    try {
+      const {wardCards}=await import("../conceptStore");
+      const cards=wardCards(saved);
+      if(cards.length) {
+        const {addFlashcards}=await import("../notes");
+        await addFlashcards(cards,{questionId:saved.questionId,topic:saved.topic,system:saved.system,sourceType:"ward",parentSourceId:saved.id,deck:"ward_dominoes"});
+      }
+    } catch(error){console.warn("Could not save Ward review cards",error)}
     // Clear saved commit draft for this encounter once completed
     const drafts = { ...getWardSession().draftByEncounter };
     delete drafts[encId];

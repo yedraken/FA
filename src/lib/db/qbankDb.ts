@@ -2,6 +2,7 @@
 // Stores: sources (FA input + extracted facts), questions, blocks, sessions (one per block).
 // Browser-only: import from client components.
 
+import {linked} from "../conceptStore";
 import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 
@@ -155,14 +156,14 @@ export async function getAll<S extends StoreName>(store: S): Promise<StoreMap[S]
 
 export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]): Promise<void> {
   await tx(store, "readwrite", (os) => {
-    os.put(value);
+    os.put(linked(store,value));
   });
 }
 
 export async function putMany<S extends StoreName>(store: S, values: StoreMap[S][]): Promise<void> {
   if (!values.length) return;
   await tx(store, "readwrite", (os) => {
-    for (const v of values) os.put(v);
+    for (const v of values) os.put(linked(store,v));
   });
 }
 
@@ -270,7 +271,7 @@ export async function saveBlockWithQuestions(block: Block, questions: Question[]
   const db = await openDb();
   const t = db.transaction(["blocks", "questions"], "readwrite");
   t.objectStore("blocks").put(block);
-  for (const q of questions) t.objectStore("questions").put(q);
+  for (const q of questions) t.objectStore("questions").put(linked("questions",q));
   await new Promise<void>((resolve, reject) => {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);

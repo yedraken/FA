@@ -31,13 +31,14 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/sync/", label: "Backup & Sync", shortLabel: "Sync", icon: "sync", group: "Resources" },
   { href: "/blocks/", label: "Block & Mock", shortLabel: "Blocks", icon: "blocks", group: "Practice" },
   { href: "/library/", label: "Library", icon: "library", group: "Practice" },
+  { href: "/quick/", label: "Quick Study", shortLabel:"Quick", icon: "review", group: "Practice" },
   { href: "/review/", label: "Review", icon: "review", group: "Practice" },
   { href: "/ward/", label: "Ward", icon: "ward", group: "Practice" },
   { href: "/notes/", label: "Notes", icon: "notes", group: "Practice" },
   { href: "/stats/", label: "Stats", icon: "stats", group: "Practice" },
 ];
 
-const MOBILE_PRIMARY = ["/", "/create/", "/blocks/", "/media/"];
+const MOBILE_PRIMARY = ["/", "/create/", "/blocks/", "/quick/"];
 const STUDIO_THEME_KEY = "fa-qbank:studio-theme";
 
 export const OPEN_SETTINGS_EVENT = "fa-qbank:open-settings";

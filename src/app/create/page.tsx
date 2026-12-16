@@ -1,5 +1,6 @@
 "use client";
 
+import {economy} from "@/lib/ai/economy";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1013,7 +1014,7 @@ export default function CreatePage() {
       updateCreateState({ block: nextBlock });
       await saveBlockWithQuestions(nextBlock, qs);
       const pending = qs.filter((q) => q.explanationStatus === "pending").map((q) => q.id);
-      if (pending.length)
+      if (pending.length && !economy())
         enqueueExplanations(pending, log, {
           firstAid: curState.settings.faExplanationFigures !== false,
           online: !!curState.settings.onlineExplanationImages && !explanationMedia,

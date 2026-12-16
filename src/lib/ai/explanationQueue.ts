@@ -59,7 +59,8 @@ async function run(job: Job) {
       void _b;
       void _e;
       // Figures for the explanation (First Aid page / online) — added after the text, never blocking it.
-      const fo = figureOpts.get(job.id);
+      const settings = figureOpts.has(job.id) ? undefined : (await getOne("blocks",q.blockId))?.settings;
+      const fo = figureOpts.get(job.id) ?? (settings ? {firstAid:settings.faExplanationFigures!==false,online:!!settings.onlineExplanationImages && !q.images?.some(i=>i.placement==="explanation")} : undefined);
       let extraImages: Question["images"] = [];
       if (fo && (fo.firstAid || fo.online)) {
         extraImages = await findExplanationFigures({ ...latest, explanation: r.explanation }, fo, log).catch(() => []);

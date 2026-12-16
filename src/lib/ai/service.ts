@@ -14,6 +14,7 @@ import type {
   Question,
 } from "../types";
 import { allocateSlots } from "./blueprint";
+import {economy} from "./economy";
 import { activeAiConfig, helperAiConfig, tutorAiConfig } from "./client";
 import {
   buildDirectPlans,
@@ -124,6 +125,7 @@ export function similar(q: Question, opts: { missedChoiceId?: string; llmReview:
 
 export function tutorReply(q: Question, state: TutorStudentState, messages: ChatMessage[], signal?: AbortSignal): Promise<string> {
   return callText(tutorAiConfig(), {
+    label: "tutor:question",
     system: tutorSystem(q, state),
     prompt: "",
     messages,
@@ -157,6 +159,7 @@ export function pdfPageTutorReply(
   ].join("\n\n");
 
   return callText(tutorAiConfig(), {
+    label:"tutor:page",
     system,
     prompt: "",
     messages,
@@ -172,6 +175,7 @@ export function pdfPageTutorReply(
 export async function extractInsights(q: Question, messages: ChatMessage[]): Promise<{ title: string; text: string }[]> {
   const transcript = messages.map((m) => `${m.role === "user" ? "Student" : "Tutor"}: ${m.content}`).join("\n\n");
   const out = await callJson<{ insights?: { title?: string; text?: string }[] }>(tutorAiConfig(), {
+    label: "tutor:insight",
     system: INSIGHT_SYSTEM,
     prompt: `Question topic: ${q.sourceFact.title}\nEducational objective: ${q.explanation.educationalObjective}\n\nConversation:\n${transcript}\n\nReturn the insights JSON.`,
     maxTokens: 4096,
@@ -192,7 +196,8 @@ async function runMedicalFlashcardCall(
   },
 ): Promise<MedicalCardDraft[]> {
   const existingIds = new Set((opts.existingCards ?? []).map((c) => c.id));
-  const raw = await callJson<{ cards?: Record<string, unknown>[] }>(tutorAiConfig(), {
+  const raw = await callJson<{ cards?: Record<string, unknown>[] }>(economy() ? helperAiConfig() : tutorAiConfig(), {
+    label:"cards:generate",
     system: MEDICAL_FLASHCARD_SYSTEM,
     prompt,
     maxTokens: 4096,
@@ -219,8 +224,9 @@ async function runMedicalFlashcardCall(
 
   if (badEntries.length > 0 && !opts.signal?.aborted) {
     try {
-      const repairedRaw = await callJson<{ cards?: Record<string, unknown>[] }>(tutorAiConfig(), {
-        system: MEDICAL_FLASHCARD_SYSTEM,
+      const repairedRaw = await callJson<{ cards?: Record<string, unknown>[] }>(economy() ? helperAiConfig() : tutorAiConfig(), {
+    label:"cards:repair",
+    system: MEDICAL_FLASHCARD_SYSTEM,
         prompt: buildContextLeakRepairPrompt(
           badEntries.map((b) => ({ card: b.card, issues: b.issues })),
           opts.clinicalSubject,
@@ -587,6 +593,7 @@ export async function generateBigIdeasBrief(
       quickRefresher?: string;
     }[];
   }>(helperAiConfig(), {
+    label: "facts:primer",
     system: BIG_IDEAS_BRIEF_SYSTEM,
     prompt: `Target exam: ${examLabel}\n\nExtracted concepts/facts:\n${factLines || "(none yet — infer from excerpt)"}\n\nSource material excerpt:\n${excerpt || "(none)"}\n\nBuild the pre-block Big Ideas concept map, cross-links, and Readiness Checks. Return JSON only.`,
     maxTokens: 4096,

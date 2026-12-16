@@ -1,5 +1,7 @@
 "use client";
 
+import {Primer} from "../StudyBridge";
+import {economy} from "@/lib/ai/economy";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -371,8 +373,8 @@ export function ExamView() {
     return () => window.removeEventListener(EXPLANATION_READY_EVENT, onReady);
   }, []);
   useEffect(() => {
-    if (q?.explanationStatus === "pending" && !q.explanationError) void ensureExplanation(q.id);
-  }, [q?.id, q?.explanationStatus, q?.explanationError]);
+    if (q?.explanationStatus === "pending" && !q.explanationError && (!economy() || (reveal && item.selected && item.selected!==q.correctChoiceId))) void ensureExplanation(q.id);
+  }, [q?.id, q?.explanationStatus, q?.explanationError, reveal, item.selected,q?.correctChoiceId]);
 
   const attachFigureToQuestion = async (img: QuestionImage, replaceId?: string | null) => {
     if (!q) return;
@@ -541,7 +543,7 @@ export function ExamView() {
     else if (!uncuedActive && e.key === "Enter" && session?.mode === "tutor") void submitTutor();
   };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    const onKey = (e: KeyboardEvent) => {if (!document.querySelector('[aria-label="Bedside history"]')) keyHandlerRef.current(e)};
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -681,6 +683,7 @@ export function ExamView() {
 
         {/* Question */}
         <main id="exam-main" className="thin-scroll min-w-0 flex-1 overflow-y-auto">
+            {session.mode==="tutor" && !reveal && <Primer key={q.id} q={q}/>}
           {completed && idx === 0 && (
             <div className="mx-auto mt-4 max-w-4xl rounded-md border border-ex-border bg-ex-panel px-5 py-3 text-sm">
               <strong>{multi ? "Exam complete." : "Block complete."}</strong> Score {score.correct}/{questions.length} ({Math.round((score.correct / questions.length) * 100)}%) · {questions.length - score.answered} omitted · total time {fmtClock(totalTimeSec)}. Missed questions were added to your review deck.{" "}

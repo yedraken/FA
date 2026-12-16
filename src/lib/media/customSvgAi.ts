@@ -1092,7 +1092,7 @@ export async function generateCustomMedicalSvg(
     }
     const issues: string[] = [];
     const maxPasses = Math.max(1, Math.min(2, opts?.maxVerifyPasses ?? 2));
-    if (opts?.verify !== false && canSee && !opts?.signal?.aborted) {
+    if (opts?.verify !== false && canSee && !opts?.signal?.aborted && (opts?.verify || !auditScene(scene,{vocabulary:ref?.vocabularyScope==="figure"?ref.vocabulary:undefined}).ok)) {
       for (let pass = 1; pass <= maxPasses; pass++) {
         status(
           pass === 1
@@ -1142,7 +1142,7 @@ async function freeformWithCheck(
   const first = await generateFreeformSvg(topicPrompt, opts);
   let svg = first.svg;
   const issues = [...first.fixes];
-  if (opts.verify !== false && opts.canSee && !opts.signal?.aborted) {
+  if (opts.verify === true && opts.canSee && !opts.signal?.aborted) {
     opts.onStatus?.(ref ? "Comparing the drawing with the reference…" : "Checking the drawing for errors…");
     try {
       const checked = await reviewFreeformSvg(svg, { reference: ref, topic: topicPrompt, signal: opts.signal });

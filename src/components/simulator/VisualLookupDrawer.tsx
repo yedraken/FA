@@ -482,7 +482,7 @@ export function VisualLookupDrawer({
               <CustomSvgCreator
                 key={`${q.id}-${replaceImageId ?? "add"}`}
                 compact
-                initialPrompt={`Clear textbook mechanism diagram for ${defaultSvgTopic} (${q.system}). Show biological compartments, key substrates/enzymes/receptors, and relevant pathology or drug inhibition sites.`}
+                initialPrompt={`Clear textbook mechanism diagram for ${defaultSvgTopic} (${q.system}). Show biological compartments, key substrates/enzymes/receptors, and relevant pathology or drug inhibition sites. Source fact: ${q.sourceFact.fact.slice(0,700)}`}
                 initialTitle={defaultSvgTopic}
                 initialSystem={q.system}
                 attachLabel={replaceImageId ? "Save & Replace Figure" : "Save & Attach to Question"}
