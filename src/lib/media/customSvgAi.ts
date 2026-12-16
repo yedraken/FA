@@ -16,7 +16,7 @@ import { activeAiConfig, hasKey, imageAiConfig, loadAiSettings } from "../ai/cli
 import { callJson, callText, modelSupportsVision, ProviderError } from "../ai/providers";
 import type { PdfVectorGeometry, PositionedFigureLabel } from "../pdf/pdfProcessor";
 import type { AiConfig, MediaItem, OrganSystem } from "../types";
-import { escXml, GRAPH_KINDS } from "./graphEngine";
+import {escXml,GRAPH_KINDS,normalizeGraphSpec,renderGraphSvg} from "./graphEngine";
 import { newMediaId, normalizeTags, saveMedia } from "./reservoir";
 import { ANATOMY_STAMP_NAMES } from "./svgAnatomyStamps";
 import { DIAGRAM_ARCHETYPES, layoutMedicalSpec, parseMedicalDiagramSpec, type DiagramArchetype } from "./svgAutoLayout";
@@ -238,6 +238,7 @@ Return ONLY the JSON.`;
  * polar rings, satellite docking, and embedded GraphSpec cards deterministically.
  */
 const SCENE_SPEC_SYSTEM = `You are a First Aid for the USMLE medical textbook author designing the exact medical topology of a teaching diagram.
+For biochemistry, show what the pathway accomplishes, where it occurs, and why a key step matters. Label the enzyme on the reaction leaving its substrate, distinguish carriers from intermediates and name all terminal products. Use cycle only when the last reaction regenerates the first substrate. For open chains use pathway. Give one short mechanistic consequence per major control point in teaching diagrams. Keep question exhibits blinded.
 Choose a visual form for the task. For time courses use chronological stages. For diagnostic branches label every outgoing decision, and for localisation preserve laterality and crossings. For quantitative plots use a supported graph spec with units. Preserve supplied numeric data and mark missing inputs instead of inventing clinical values. Keep question exhibits free of interpretive titles, answers and diagnosis labels when asked to blind them.
 IMPORTANT: DO NOT output pixel coordinates or "box" arrays! A deterministic textbook layout engine will place every compartment, membrane, node, arrow, and embedded graph cleanly with zero overlap. Spend 100% of your precision on MEDICAL ACCURACY, completeness, roles, and clean topology.
 
@@ -655,6 +656,7 @@ export interface SvgSourceContext {
 }
 
 export interface CustomSvgResult {
+  reaction?:import("./graphTypes").MetabolicCycleSpec;
   svg: string;
   dataUrl: string;
   engine: SvgEngine;
@@ -1045,6 +1047,7 @@ export async function generateCustomMedicalSvg(
   opts?: {
     system?: OrganSystem;
     referenceImage?: SvgReferenceImage;
+    reactionMap?:boolean;
     /** Optional First Aid layout archetype hint for Stage 1+2 prompt planning (auto-detected if omitted). */
     archetype?: DiagramArchetype;
     /** Optional read-only excerpt from the user's local First Aid PDF library to ground medical facts. */
@@ -1065,6 +1068,21 @@ export async function generateCustomMedicalSvg(
   const ref = opts?.referenceImage && canSee ? opts.referenceImage : undefined;
   const sourceContext = !ref ? opts?.sourceContext : undefined;
   if (opts?.referenceImage && !canSee) status("No model here can read images — drawing from your text instead of the reference.");
+  if(opts?.reactionMap){
+    if(opts.referenceImage&&!ref)throw Error("Select an image reader to interpret the reference.")
+    status("Identifying substrates and reactions…")
+    const raw=await callJson<Record<string,unknown>>(ref?diagramVisionConfig()!:activeAiConfig(),{
+      label:"svg:reactions",signal:opts.signal,maxTokens:4200,thinkingBudget:0,reasoningEffort:"low",
+      system:`Produce one accurate, compact medical teaching pathway. Return JSON {title,summary,topology:"linear"|"cycle",steps:[{metabolite,enzyme,entry,exit,defect,reason}]}. Use 2–24 ordered steps. The enzyme, cofactor input, side product, disease block and short causal explanation refer to the reaction LEAVING each metabolite. Omit absent fields. Explain why the pathway matters in summary. For a linear pathway finish with the products and no enzyme. Only close a cycle if the first substrate is regenerated. Never loop tyrosine degradation. Preserve full names. With a reference use only supported facts, retain masked labels, flag illegible parts with ?, and do not invent links. For branching diagrams return {error:"Use Faithful mode for branches"}. For a question exhibit omit answers, teaching hints and diagnoses.`,
+      prompt:[topicPrompt,sourceContext?.excerpt,ref?vocabularyNote(ref):""].filter(Boolean).join("\n"),
+      ...(ref?{images:[visionImageForRef(ref)]}:{})
+    })
+    if(typeof raw.error==="string")throw Error(raw.error)
+    if(!Array.isArray(raw.steps)||raw.steps.length>24||raw.steps.some(s=>typeof s?.metabolite!=="string"||!s.metabolite.trim()))throw Error("Incomplete pathway. Try Faithful mode.")
+    const reaction=normalizeGraphSpec({...raw,kind:"metabolic_cycle"})
+    if(reaction?.kind!=="metabolic_cycle")throw Error("The reader could not identify a reaction sequence.")
+    return {...freeformResult(renderGraphSvg(reaction)),reaction,groundedOn:sourceContext?.label}
+  }
   if (engine === "freeform") {
     status(ref ? "Copying the reference as freehand SVG…" : "Drawing the SVG…");
     const res = await freeformWithCheck(topicPrompt, { ...opts, referenceImage: ref, sourceContext, canSee });

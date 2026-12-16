@@ -1,10 +1,11 @@
+import {mechanisms} from "./mechanisms";
 import type { OrganSystem } from "../types";
 import type { GraphSpec } from "./graphTypes";
 
 export interface GraphPreset {
   id: string;
   label: string;
-  category: "Cardio / Hemodynamics" | "Pulmonary" | "ECG" | "Biochem / Pharm" | "Biostats / EBM" | "Genetics / Renal";
+  category: "Mechanisms" | "Cardio / Hemodynamics" | "Pulmonary" | "ECG" | "Biochem / Pharm" | "Biostats / EBM" | "Genetics / Renal";
   system: OrganSystem;
   caption: string;
   tags: string[];
@@ -729,12 +730,12 @@ export const GRAPH_PRESETS: GraphPreset[] = [
     tags: ["urea cycle", "otc deficiency", "ammonia", "citrulline", "ornithine", "orotic acid", "biochemistry"],
     spec: {
       kind: "metabolic_cycle",
-      title: "Hepatic Urea Cycle",
+      title: "Hepatic Urea Cycle",topology:"cycle",summary:"The liver disposes of nitrogen as urea. Ornithine is regenerated when arginase releases urea.",
       centerLabel: "Urea Cycle",
       steps: [
         { metabolite: "Ornithine", enzyme: "OTC", entry: "Carbamoyl-P", defect: "OTC deficiency" },
-        { metabolite: "Citrulline", entry: "Aspartate" },
-        { metabolite: "Argininosuccinate", exit: "Fumarate" },
+        { metabolite: "Citrulline", enzyme:"Argininosuccinate synthetase",entry: "Aspartate + ATP" },
+        { metabolite: "Argininosuccinate", enzyme:"Argininosuccinate lyase",exit: "Fumarate" },
         { metabolite: "Arginine", enzyme: "Arginase", exit: "Urea" },
       ],
     },
@@ -758,4 +759,7 @@ export const GRAPH_PRESETS: GraphPreset[] = [
       defectNote: "Primary thyroid failure → ↓ Free T4 → loss of negative feedback → ↑ TRH & ↑ TSH",
     },
   },
+  ...mechanisms.map(({tags,question,answer,...spec}):GraphPreset=>({
+    id:"mechanism_"+spec.title.toLowerCase().replace(/[^a-z]+/g,"_"),category:"Mechanisms",system:"Biochemistry",tags,label:spec.title,caption:"Biochemical reaction sequence",spec
+  })),
 ];

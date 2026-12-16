@@ -501,7 +501,7 @@ export function layoutMedicalSpec(spec: MedicalDiagramSpec): { scene: DiagramSce
 
   let contentBottom = 760 - pearlH;
 
-  if (spec.archetype === "cycle") {
+  if (spec.archetype === "cycle" && findLongestCycle(mainNodes.map(n=>n.id),spec.edges).length>=3) {
     contentBottom = layoutCycle(spec, mainNodes, rawComps, rawNodes, rawEdges, contentTop, contentBottom);
   } else if (spec.archetype === "epithelial_cell") {
     contentBottom = layoutEpithelialCell(spec, mainNodes, rawComps, rawNodes, rawEdges, contentTop, contentBottom);

@@ -493,7 +493,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     id: "atlas_nephron_diuretics",
     title: "Whole Nephron & Diuretic Sites of Action",
     caption: "Nephron segments and diuretic targets",
-    description: "Stretched-out nephron mapping PCT (Acetazolamide), Thin Descending (Mannitol), TAL NKCC2 (Loop diuretics), DCT NCC (Thiazides), and Collecting Duct ENaC/Aldo (Spironolactone/Amiloride).",
+    description: "Numbered nephron map linking segment function to PCT (Acetazolamide), Thin Descending (Mannitol), TAL NKCC2 (Loop diuretics), DCT NCC (Thiazides), and Collecting Duct ENaC/Aldo (Spironolactone/Amiloride).",
     system: "Renal",
     kind: "diagram",
     usage: "teaching",

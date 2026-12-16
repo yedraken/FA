@@ -477,6 +477,7 @@ export function useMediaFindSession(): MediaFindSessionState {
 // ---------- Persistent Custom SVG Creator Store ----------
 
 export interface SvgCreatorSessionState {
+  reaction?: import("../media/graphTypes").MetabolicCycleSpec;
   system?: import("../types").OrganSystem;
   tags?:string;
   prompt: string;

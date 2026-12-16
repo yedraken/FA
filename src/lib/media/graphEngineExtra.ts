@@ -2,6 +2,7 @@
 // Action Potential, Nephron PCT TF/P Ratio, Autonomic BP/HR Tracing, Lung Compliance,
 // Spirometry Volume-Time Spirogram, Jugular Venous Pulse (JVP), and Pharmacokinetics Curves.
 
+import {renderReactions} from "./reactionMap";
 import type {
   ActionPotentialOverlayId,
   ActionPotentialSpec,
@@ -17,7 +18,7 @@ import type {
   LungComplianceSpec,
   MembraneTransporter,
   MembraneTransportSpec,
-  MetabolicCycleSpec,
+
   MetabolicCycleStep,
   NephronSoluteId,
   NephronTfpSpec,
@@ -873,88 +874,7 @@ function renderMembraneTransport(spec: MembraneTransportSpec): string {
 
 // ---------- 9. Circular Metabolic / Organ Cycle Wheel ----------
 
-function renderMetabolicCycle(spec: MetabolicCycleSpec): string {
-  const w = 680;
-  const h = 420;
-  const cx = w / 2;
-  const cy = 222;
-  const R = 122;
-  const steps = (spec.steps || []).slice(0, 8);
-  if (steps.length < 3) return wrapSvg(w, h, `<text x="${cx}" y="${cy}" text-anchor="middle" font-size="12" fill="#475569">Need at least 3 cycle steps</text>`, spec.title);
 
-  const parts: string[] = [];
-
-  // Subtle cycle ring guide + center hub title
-  parts.push(`<circle cx="${cx}" cy="${cy}" r="${R}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>`);
-  if (spec.centerLabel) {
-    parts.push(`<circle cx="${cx}" cy="${cy}" r="48" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>`);
-    parts.push(`<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#164e63">${escXml(spec.centerLabel.slice(0, 18))}</text>`);
-  }
-
-  const pts = steps.map((_, i) => {
-    const a = -Math.PI / 2 + (i * 2 * Math.PI) / steps.length;
-    return { a, x: cx + R * Math.cos(a), y: cy + R * Math.sin(a) };
-  });
-
-  // Draw clockwise arcs between consecutive metabolites
-  for (let i = 0; i < steps.length; i++) {
-    const cur = steps[i];
-    const p1 = pts[i];
-    const p2 = pts[(i + 1) % steps.length];
-    const midA = p1.a + Math.PI / steps.length;
-    const ctrlR = R + 22;
-    const ctrlX = cx + ctrlR * Math.cos(midA);
-    const ctrlY = cy + ctrlR * Math.sin(midA);
-    const col = cur.defect ? "#dc2626" : "#0284c7";
-    parts.push(
-      `<path d="M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}" fill="none" stroke="${col}" stroke-width="2.2" ${cur.defect ? 'stroke-dasharray="4 3"' : ""}/>`,
-    );
-
-    // Midpoint label for enzyme or defect
-    const mx = 0.25 * p1.x + 0.5 * ctrlX + 0.25 * p2.x;
-    const my = 0.25 * p1.y + 0.5 * ctrlY + 0.25 * p2.y;
-    // Arrowhead at ~65% along arc
-    const tangAngle = Math.atan2(p2.y - ctrlY, p2.x - ctrlX);
-    parts.push(
-      `<polygon points="${(mx + 4 * Math.cos(tangAngle)).toFixed(1)},${(my + 4 * Math.sin(tangAngle)).toFixed(1)} ${(mx - 6 * Math.cos(tangAngle) + 4 * Math.sin(tangAngle)).toFixed(1)},${(my - 6 * Math.sin(tangAngle) - 4 * Math.cos(tangAngle)).toFixed(1)} ${(mx - 6 * Math.cos(tangAngle) - 4 * Math.sin(tangAngle)).toFixed(1)},${(my - 6 * Math.sin(tangAngle) + 4 * Math.cos(tangAngle)).toFixed(1)}" fill="${col}"/>`,
-    );
-
-    if (cur.defect) {
-      parts.push(`<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="9" fill="#dc2626"/>`);
-      parts.push(`<text x="${mx.toFixed(1)}" y="${(my + 3.5).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">✕</text>`);
-      const dx = cx + (R + 58) * Math.cos(midA);
-      const dy = cy + (R + 52) * Math.sin(midA);
-      parts.push(`<text x="${dx.toFixed(1)}" y="${dy.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#b91c1c">${escXml(cur.defect.slice(0, 26))}</text>`);
-    } else if (cur.enzyme) {
-      const ex = cx + (R + 48) * Math.cos(midA);
-      const ey = cy + (R + 42) * Math.sin(midA);
-      parts.push(`<text x="${ex.toFixed(1)}" y="${ey.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#475569">${escXml(cur.enzyme.slice(0, 22))}</text>`);
-    }
-  }
-
-  // Draw metabolite nodes & entry/exit side-branches
-  steps.forEach((st, i) => {
-    const p = pts[i];
-    const lbl = st.blindedLabel ? `Metabolite ${st.blindedLabel}` : st.metabolite;
-    const bw = Math.max(88, Math.min(148, lbl.length * 6.8 + 20));
-    const bh = 28;
-    parts.push(`<rect x="${(p.x - bw / 2).toFixed(1)}" y="${(p.y - bh / 2).toFixed(1)}" width="${bw}" height="${bh}" rx="14" fill="#ffffff" stroke="${st.defect ? "#e11d48" : "#334155"}" stroke-width="1.8"/>`);
-    parts.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">${escXml(lbl.slice(0, 20))}</text>`);
-
-    if (st.entry) {
-      const ix = cx + (R + 72) * Math.cos(p.a - 0.14);
-      const iy = cy + (R + 62) * Math.sin(p.a - 0.14);
-      parts.push(`<text x="${ix.toFixed(1)}" y="${iy.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#047857">+ ${escXml(st.entry.slice(0, 18))}</text>`);
-    }
-    if (st.exit) {
-      const ox = cx + (R + 72) * Math.cos(p.a + 0.14);
-      const oy = cy + (R + 62) * Math.sin(p.a + 0.14);
-      parts.push(`<text x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#b45309">→ ${escXml(st.exit.slice(0, 18))}</text>`);
-    }
-  });
-
-  return wrapSvg(w, h, parts.join(""), spec.title || spec.caption);
-}
 
 // ---------- 10. Endocrine / Homeostatic Multi-Tier Feedback Axis ----------
 
@@ -1042,7 +962,7 @@ export function renderExtraGraphSvg(spec: GraphSpec): string | null {
     case "membrane_transport":
       return renderMembraneTransport(spec);
     case "metabolic_cycle":
-      return renderMetabolicCycle(spec);
+      return renderReactions(spec);
     case "feedback_axis":
       return renderFeedbackAxis(spec);
     default:
@@ -1231,21 +1151,24 @@ export function normalizeExtraGraphSpec(
     const rawSteps = Array.isArray(o.steps) ? o.steps : [];
     const steps: MetabolicCycleStep[] = rawSteps
       .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
-      .slice(0, 8)
+      .slice(0, 24)
       .map((s) => ({
-        metabolite: String(s.metabolite ?? "Intermediate").slice(0, 24),
-        enzyme: typeof s.enzyme === "string" && s.enzyme.trim() ? s.enzyme.trim().slice(0, 28) : undefined,
-        entry: typeof s.entry === "string" && s.entry.trim() ? s.entry.trim().slice(0, 24) : undefined,
-        exit: typeof s.exit === "string" && s.exit.trim() ? s.exit.trim().slice(0, 24) : undefined,
-        defect: typeof s.defect === "string" && s.defect.trim() ? s.defect.trim().slice(0, 32) : undefined,
+        reason: typeof s.reason==="string"?s.reason.trim().slice(0,300):undefined,
+        metabolite: String(s.metabolite ?? "Intermediate").slice(0, 180),
+        enzyme: typeof s.enzyme === "string" && s.enzyme.trim() ? s.enzyme.trim().slice(0, 180) : undefined,
+        entry: typeof s.entry === "string" && s.entry.trim() ? s.entry.trim().slice(0, 180) : undefined,
+        exit: typeof s.exit === "string" && s.exit.trim() ? s.exit.trim().slice(0, 180) : undefined,
+        defect: typeof s.defect === "string" && s.defect.trim() ? s.defect.trim().slice(0, 180) : undefined,
         blindedLabel: typeof s.blindedLabel === "string" && s.blindedLabel.trim() ? s.blindedLabel.trim().slice(0, 4) : undefined,
       }));
-    if (steps.length < 3) return null;
+    if (steps.length < 2) return null;
     return {
       kind,
       title,
       caption,
-      centerLabel: typeof o.centerLabel === "string" ? o.centerLabel.slice(0, 24) : undefined,
+      topology:o.topology==="linear"||o.topology==="cycle"?o.topology:undefined,
+      summary:typeof o.summary==="string"?o.summary.slice(0,350):undefined,
+      centerLabel: typeof o.centerLabel === "string" ? o.centerLabel.slice(0, 180) : undefined,
       steps,
     };
   }

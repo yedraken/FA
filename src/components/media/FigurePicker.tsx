@@ -15,6 +15,61 @@ import { ZoomImage } from "./ZoomImage";
 import type { OrganSystem } from "@/lib/types";
 
 const groups = [...new Set(catalog.map((t) => t.group))];
+function Walkthrough({ lesson }: { lesson: NonNullable<Template["lesson"]> }) {
+  const [i, move] = useState(0);
+  const a = lesson.steps[i],
+    next =
+      lesson.steps[i + 1] ??
+      (lesson.topology === "cycle" ? lesson.steps[0] : null);
+  return (
+    <section className="space-y-2 rounded-xl bg-app-bg p-3 text-sm [overflow-wrap:anywhere]">
+      <p>{lesson.summary}</p>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          className={btn.secondary}
+          disabled={!i}
+          onClick={() => move(i - 1)}
+        >
+          ← Back
+        </button>
+        <b className="text-xs">
+          Step {i + 1} of {lesson.steps.length}
+        </b>
+        <button
+          type="button"
+          className={btn.secondary}
+          disabled={i === lesson.steps.length - 1}
+          onClick={() => move(i + 1)}
+        >
+          Next →
+        </button>
+      </div>
+      <div aria-live="polite" className="space-y-1">
+        <p className="font-semibold">
+          {a.metabolite}
+          {next ? " → " + next.metabolite : ""}
+        </p>
+        {a.enzyme && (
+          <p className="font-semibold text-app-accent">{a.enzyme}</p>
+        )}
+        <p>
+          {[a.entry && "In · " + a.entry, a.exit && "Out · " + a.exit]
+            .filter(Boolean)
+            .join("  /  ")}
+        </p>
+        {a.defect && <b className="text-app-bad">{a.defect}</b>}
+        <p>{a.reason}</p>
+      </div>
+      <details>
+        <summary className="cursor-pointer font-medium text-app-accent">
+          {lesson.question}
+        </summary>
+        <p>{lesson.answer}</p>
+      </details>
+    </section>
+  );
+}
 export function FigurePicker({
   load,
   compact,
@@ -125,10 +180,18 @@ export function FigurePicker({
                   <img
                     src={result.dataUrl}
                     alt={t.name}
-                    className="max-h-80 w-full object-contain"
+                    className={
+                      t.lesson || t.teaching
+                        ? "max-h-[65vh] w-full object-contain"
+                        : "max-h-80 w-full object-contain"
+                    }
                   />
                   <ZoomImage title={t.name} src={result.dataUrl} />
                 </div>
+                {t.lesson && <Walkthrough key={t.name} lesson={t.lesson} />}
+                {t.teaching && (
+                  <p className="rounded-lg bg-app-bg p-3">{t.teaching}</p>
+                )}
                 {t.variants && (
                   <div className="flex flex-wrap items-center gap-2">
                     {t.variants.map((_, i) => (

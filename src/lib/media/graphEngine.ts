@@ -1254,7 +1254,7 @@ export function normalizeGraphSpec(raw: unknown): GraphSpec | null {
   const o = raw as Record<string, unknown>;
   const kind = String(o.kind ?? "") as GraphKind;
   if (!GRAPH_KINDS.includes(kind)) return null;
-  const title = typeof o.title === "string" && o.title.trim() ? o.title.trim().slice(0, 90) : undefined;
+  const title = typeof o.title === "string" && o.title.trim() ? o.title.trim().slice(0, kind==="metabolic_cycle"?360:90) : undefined;
   const caption = typeof o.caption === "string" && o.caption.trim() ? o.caption.trim().slice(0, 140) : undefined;
 
   try {

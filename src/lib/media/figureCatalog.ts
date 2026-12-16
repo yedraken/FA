@@ -1,3 +1,4 @@
+import { mechanisms } from "./mechanisms";
 import { BUILTIN_ATLAS } from "./atlasDiagrams";
 import { GRAPH_PRESETS } from "./graphPresets";
 import { renderGraphSvg } from "./graphEngine";
@@ -17,6 +18,8 @@ export interface Template {
   group: string;
   system: OrganSystem;
   tags: string[];
+  lesson?: (typeof mechanisms)[number];
+  teaching?: string;
   variants?: string[];
   prompt?: string;
   input?: import("./examFigures").FigureInput;
@@ -38,6 +41,20 @@ export const catalog: Template[] = [
   })),
   ...Object.values(GOLDEN_EXAMPLES).map((s): Template => ({
     name: s.title,
+    teaching: {
+      pathway:
+        "Follow the carbon skeleton from glycine and succinyl-CoA to haem. The first and last steps occur in mitochondria. A block causes precursors upstream of it to accumulate.",
+      cycle:
+        "The liver combines nitrogen from ammonia and aspartate into urea. Arginase releases urea and regenerates ornithine, allowing another turn.",
+      epithelial_cell:
+        "Read from the tubular lumen towards blood. The sodium gradient drives salt uptake through NKCC2. Recycling potassium into the lumen helps drive calcium and magnesium reabsorption.",
+      comparison_panels:
+        "Compare each envelope from inside out. A thick peptidoglycan layer distinguishes Gram-positive cells. Gram-negative cells have an additional outer membrane containing lipopolysaccharide.",
+      synapse:
+        "Calcium entry triggers acetylcholine release. Receptor activation depolarises the muscle membrane. Locate a defect by asking whether release or the response is impaired.",
+      composite:
+        "Use the rapid sodium upstroke, calcium-supported plateau and potassium-mediated repolarisation as landmarks. Predict which phase changes when a channel is blocked.",
+    }[s.archetype],
     group: "Mechanisms",
     system: systems[s.archetype],
     tags: [
@@ -55,6 +72,12 @@ export const catalog: Template[] = [
     system: a.system,
     tags: a.tags,
     group: "Atlas",
+    teaching:
+      a.id === "atlas_etc_oxphos"
+        ? "Compare electron entry at I and II. Both routes converge on Q, but only entry at I powers the first pump. Follow the returning protons through V to see where the gradient becomes ATP."
+        : a.id === "atlas_nephron_diuretics"
+          ? "Trace filtrate down the water-permeable limb and back up the salt-transporting limb. Blocking salt removal here also reduces the gradient used downstream to recover water."
+          : undefined,
     build: () =>
       freeformResult(
         a.graphSpec ? renderGraphSvg(a.graphSpec) : a.renderSvg!(),
@@ -62,10 +85,14 @@ export const catalog: Template[] = [
   })),
   ...GRAPH_PRESETS.map((g): Template => ({
     name: g.label,
+    lesson: mechanisms.find((m) => m.title === g.label),
     group: g.category,
     system: g.system,
     tags: g.tags,
-    build: () => freeformResult(renderGraphSvg(g.spec)),
+    build: () => ({
+      ...freeformResult(renderGraphSvg(g.spec)),
+      reaction: g.spec.kind === "metabolic_cycle" ? g.spec : undefined,
+    }),
   })),
 ];
 const clean = (s: string) =>

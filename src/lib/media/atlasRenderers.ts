@@ -168,54 +168,7 @@ export function renderStorageDiseasesSvg(): string {
 }
 
 /** 4. Electron Transport Chain & Oxidative Phosphorylation */
-export function renderEtcOxPhosSvg(): string {
-  const body = [
-    compartment(35, 80, 930, 190, "Intermembrane Space (High [H⁺] · Acidic)", "amber"),
-    compartment(35, 275, 930, 195, "Inner Mitochondrial Membrane", "blue"),
-    compartment(35, 475, 930, 260, "Mitochondrial Matrix (Low [H⁺] · ATP Production)", "teal"),
-    // Complexes
-    enzyme(150, 375, 62, 46, ["Complex I", "NADH DH"], "green", 12),
-    enzyme(290, 415, 55, 34, ["Complex II", "Succinate DH"], "green", 11),
-    substrate(385, 355, 44, 34, ["CoQ"], "amber", 12),
-    enzyme(495, 375, 62, 46, ["Complex III", "Cyt bc₁"], "green", 12),
-    substrate(600, 320, 50, 34, ["Cyt c"], "amber", 11.5),
-    enzyme(705, 375, 62, 46, ["Complex IV", "Cyt Oxidase"], "green", 12),
-    enzyme(875, 375, 64, 52, ["Complex V", "ATP Synthase"], "violet", 12),
-    // Substrates & H+ pumping
-    substrate(150, 560, 145, 44, ["NADH → NAD⁺"], "blue", 12),
-    substrate(290, 560, 140, 44, ["FADH₂ → FAD"], "blue", 12),
-    substrate(705, 560, 140, 44, ["½ O₂ + 2H⁺ → H₂O"], "teal", 12),
-    substrate(875, 560, 145, 44, ["ADP + Pi → ATP"], "teal", 12),
-    // Electron flow & H+ pumping arrows
-    arrow(150, 536, 150, 423, { color: "blue", label: "e⁻" }),
-    arrow(290, 536, 290, 451, { color: "blue", label: "e⁻" }),
-    arrow(212, 365, 361, 355, { color: "amber" }),
-    arrow(342, 395, 367, 370, { color: "amber" }),
-    arrow(407, 355, 433, 368, { color: "amber" }),
-    arrow(555, 355, 577, 333, { color: "amber" }),
-    arrow(625, 333, 647, 355, { color: "amber" }),
-    arrow(705, 423, 705, 536, { color: "blue" }),
-    // H+ pumps up
-    arrow(150, 327, 150, 215, { color: "amber", label: "4 H⁺" }),
-    arrow(495, 327, 495, 215, { color: "amber", label: "4 H⁺" }),
-    arrow(705, 327, 705, 215, { color: "amber", label: "2 H⁺" }),
-    // H+ down through ATP synthase
-    arrow(875, 215, 875, 321, { color: "green", label: "H⁺ gradient" }),
-    arrow(875, 429, 875, 536, { color: "green" }),
-    // Inhibitors (red diamonds)
-    drugDiamond(150, 668, 72, 34, ["Rotenone", "MPP+"], "red", 11),
-    inhibit(150, 634, 150, 586),
-    drugDiamond(495, 668, 74, 34, ["Antimycin A"], "red", 11),
-    inhibit(495, 634, 495, 424),
-    drugDiamond(705, 668, 86, 36, ["Cyanide / CO", "Azide / H₂S"], "red", 11),
-    inhibit(705, 632, 705, 586),
-    drugDiamond(875, 668, 74, 34, ["Oligomycin"], "red", 11),
-    inhibit(875, 634, 875, 586),
-    drugDiamond(785, 160, 128, 42, ["Uncouplers: 2,4-DNP,", "Aspirin, Thermogenin", "(↑ Heat, ↓ ATP)"], "red", 10.5),
-    curveArrow("M785,202 C785,295 795,435 795,498", { color: "amber", dashed: true, label: "H⁺ leak", lx: 792, ly: 295 }),
-  ].join("");
-  return svgCanvas("Electron Transport Chain & Oxidative Phosphorylation", "Complexes I–V, proton-motive force, ETC poisons, and mitochondrial uncouplers", body);
-}
+export {renderEtcOxPhosSvg,renderNephronDiureticsSvg} from "./physiologyMaps";
 
 /** 5. Autonomic Baroreceptor Reflex */
 export function renderBaroreceptorReflexSvg(): string {
@@ -703,41 +656,6 @@ export function renderTcellBcellActivationSvg(): string {
 }
 
 /** 15. Stretched-Out Whole Nephron & Diuretics */
-export function renderNephronDiureticsSvg(): string {
-  const body = [
-    compartment(28, 76, 944, 245, "Renal Cortex (Glomerulus · PCT · DCT · Cortical CD)", "amber"),
-    compartment(28, 330, 944, 220, "Renal Medulla (Loop of Henle · Hypertonic Interstitium)", "blue"),
-    compartment(28, 560, 944, 180, "Diuretic Classes, Ion Transporters & Electrolyte Side Effects", "slate"),
-    // Stretched nephron tubular segments
-    `<circle cx="92" cy="188" r="36" fill="#fee2e2" stroke="#dc2626" stroke-width="2.5"/>`,
-    `<text x="92" y="185" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">Glomer-</text><text x="92" y="200" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">ulus</text>`,
-    substrate(248, 188, 175, 66, ["1. PCT (65% Na⁺)", "Na⁺/H⁺ · SGLT2 · CA", "Reabsorbs Glucose, AA, HCO₃⁻"], "blue", 11),
-    substrate(385, 425, 165, 66, ["2. Thin Descending", "Permeable to H₂O ONLY", "(Concentrates urine)"], "teal", 11),
-    substrate(585, 425, 175, 66, ["3. Thick Ascending (TAL)", "NKCC2 (25% Na⁺)", "Impermeable to H₂O · Ca²⁺/Mg²⁺"], "blue", 11),
-    substrate(685, 188, 165, 66, ["4. Early DCT (5% Na⁺)", "NCC Symporter", "PTH ↑ Ca²⁺ reabsorption"], "violet", 11),
-    substrate(882, 295, 145, 92, ["5. Collecting Duct", "Principal: ENaC (Aldo)", "AQP2 (ADH / V₂)", "α-Intercalated: H⁺"], "teal", 10.5),
-    // Tubular flow path
-    arrow(128, 188, 158, 188, { color: "blue" }),
-    curveArrow("M335,188 L385,188 L385,390", { color: "blue" }),
-    arrow(468, 425, 496, 425, { color: "blue" }),
-    curveArrow("M672,425 L685,425 L685,223", { color: "blue" }),
-    curveArrow("M768,188 L882,188 L882,247", { color: "blue" }),
-    arrow(882, 342, 882, 535, { color: "blue", label: "Urine" }),
-    // Diuretic drug diamonds + inhibition bars
-    drugDiamond(128, 650, 88, 44, ["Acetazolamide", "Blocks CA (PCT)", "→ Normal AG Met. Acid."], "red", 10),
-    inhibit(175, 610, 225, 223),
-    drugDiamond(315, 650, 88, 44, ["Mannitol (Osmotic)", "PCT & Thin Desc.", "→ ↑ ICP / Glaucoma"], "amber", 10),
-    inhibit(335, 608, 365, 460),
-    drugDiamond(505, 650, 92, 46, ["Loop Diuretics", "Furosemide · NKCC2", "“Loops Lose Ca²⁺” ↓K⁺"], "red", 10),
-    inhibit(535, 605, 575, 460),
-    drugDiamond(698, 650, 90, 46, ["Thiazides (HCTZ)", "Blocks NCC (DCT)", "↑Ca²⁺, ↓K⁺, HyperGLUC"], "red", 10),
-    inhibit(698, 604, 688, 223),
-    drugDiamond(882, 650, 88, 46, ["K⁺-Sparing", "Spironolactone / Amiloride", "→ ↑K⁺, Met. Acidosis"], "red", 10),
-    inhibit(882, 604, 882, 345),
-  ].join("");
-  return svgCanvas("The Nephron & Diuretic Sites of Action", "Segmental ion transport (PCT → Loop → TAL → DCT → Collecting Duct) and diuretic targets", body);
-}
-
 /** 16. The RAAS Pathway */
 export function renderRaasPathwaySvg(): string {
   const body = [

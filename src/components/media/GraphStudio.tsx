@@ -1,4 +1,5 @@
 "use client";
+import {ReactionEditor} from "./ReactionEditor";
 
 import { useEffect, useState } from "react";
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
@@ -138,8 +139,9 @@ export function GraphStudio({
       tags: normalizeTags(tagsText),
       origin: "generated_graph",
       dataUrl: svgToDataUrl(svg),
-      width: 640,
-      height: 420,
+      width: Number(svg.match(/width="([0-9]+)"/)?.[1])||640,
+      height: Number(svg.match(/height="([0-9]+)"/)?.[1])||420,
+      ...(spec.kind==="metabolic_cycle"?{usage:"teaching" as const}:{}),
       graphSpec: { ...spec, caption: caption.trim() || spec.caption },
       createdAt: initialMedia?.createdAt ?? Date.now(),
     };
@@ -227,6 +229,7 @@ export function GraphStudio({
           </select>
         </label>
 
+        {spec.kind==="metabolic_cycle"&&<ReactionEditor key={presetId} spec={spec} change={applySpec}/>}
         {/* Contextual Controls by Kind */}
         {spec.kind === "ecg" && (() => {
           const ecg = spec as EcgSpec;

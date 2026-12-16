@@ -391,6 +391,7 @@ export interface MembraneTransportSpec extends GraphBase {
 }
 
 export interface MetabolicCycleStep {
+  reason?: string;
   metabolite: string;
   enzyme?: string;
   entry?: string;
@@ -401,6 +402,8 @@ export interface MetabolicCycleStep {
 
 export interface MetabolicCycleSpec extends GraphBase {
   kind: "metabolic_cycle";
+  topology?: "linear" | "cycle";
+  summary?: string;
   centerLabel?: string;
   steps: MetabolicCycleStep[];
 }
