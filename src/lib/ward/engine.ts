@@ -1298,14 +1298,32 @@ export function buildGapFlashcards(enc: WardEncounter, deck: FlashcardDeck = "cl
     front,back,context:mechanismPearl,evidence,deck,tier:"key_fact",gapKind:"pearl"
   }));
   const out: GapFlashcardDraft[] = [];
-  for (const name of ev?.missedMustNotMiss ?? []) {
-    const row = truth.mimicMatrix?.find(r=>sameDiagnosis(r.diagnosis,name));
-    const sign = row?.bedsideExam?.trim();
-    if (!sign || !row?.wardTrap || sign.split(/\s+/).length>8 || sign.toLowerCase().includes(name.toLowerCase())) continue;
-    const front = `Which bedside finding should raise suspicion for ${name}?`;
-    if (front.split(/\s+/).length<30) out.push({front,back:sign,context:row.wardTrap,deck,tier:"discriminator",gapKind:"missed_mnm"});
+  if (!ev) return [];
+  // Older cases have no AI takeaways. Use complete facts from their structured data.
+  const add = (gapKind: GapFlashcardDraft["gapKind"], front:string, back?:string, context?:string) => {
+    if (!back?.trim() || !context?.trim() || front.split(/\s+/).length>=30 || back.split(/\s+/).length>8 ||
+        front.toLowerCase().includes(back.toLowerCase()) || out.some(c=>c.back===back)) return;
+    out.push({gapKind,front,back,context,deck,tier:gapKind==="pearl"?"key_fact":"discriminator"});
+  };
+  const audit = auditHistoryAndExamCoverage(truth,enc.turns??[]);
+  const hx = audit.history.missed.find(h=>h.highYield && h.discriminates);
+  if(hx) add("missed_hx",`Which history feature does “${hx.answer}” illustrate?`,hx.topic,hx.discriminates);
+  const exam = audit.exam.missed.find(h=>h.highYield && h.discriminates);
+  if(exam) add("missed_exam",`In ${truth.diagnosis}, which ${exam.system} finding supports suspicion?`,exam.finding,exam.discriminates);
+  const main = truth.mimicMatrix?.find(r=>sameDiagnosis(r.diagnosis,truth.diagnosis));
+  for(const name of ev.missedMustNotMiss??[]){
+    const row=truth.mimicMatrix?.find(r=>sameDiagnosis(r.diagnosis,name));
+    if(!row) continue;
+    if(row.historyPivot) add("missed_mnm",`${row.historyPivot}. Which initial investigation does the case specify for suspected ${name}?`,row.firstTest,row.wardTrap||row.bedsideExam);
+    if(main?.historyPivot && row.bedsideExam) add("mimic_contrast",`Which bedside finding favours ${name} over ${main.diagnosis}?`,row.bedsideExam,row.historyPivot+" vs "+main.historyPivot);
   }
-  return out.slice(0, 3);
+  if(ev.safetyIssues?.length && main?.wardTrap) add("safety_trap",`With ${main.historyPivot}, what reasoning error could delay recognition of ${main.diagnosis}?`,main.wardTrap,main.bedsideExam);
+  for(const point of truth.teachingPoints??[]){
+    if(out.length>=5)break;
+    const parts=point.replace(/\.$/,"").split(/ = | requires? /i);
+    if(parts.length===2) add("pearl",point.includes(" = ")?parts[0]+". What diagnosis should be prioritised?":parts[0]+". What does the teaching point recommend?",parts[1],point);
+  }
+  return out.slice(0,6);
 }
 
 // ---------------------------------------------------------------------------------------------
