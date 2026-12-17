@@ -1,5 +1,6 @@
 "use client";
 
+import {ReasoningCheck} from "./ReasoningCheck";
 import { useState } from "react";
 import Link from "next/link";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
@@ -107,16 +108,9 @@ export function ExplanationPanel({
   const saveQuickPearlCard = async () => {
     if (quickSaved) return;
     const drafts = quickDraftQuestionFlashcards(q, selected && !correct ? selected : undefined);
-    const first = drafts[0] ?? {
-      front: `${q.msra?.header || q.sourceFact.title}: key clinical takeaway?`,
-      back: ex.educationalObjective || q.sourceFact.fact || correctChoice?.text || "",
-      tier: "key_fact" as const,
-    };
-    if (!first.back.trim()) return;
-    await addFlashcards(
-      [{ front: first.front, back: first.back, tier: first.tier ?? "key_fact", context: first.context }],
-      { questionId: q.id, topic: q.msra?.header || q.sourceFact.title, system: q.system, deck: "clinical_pearls" },
-    );
+    const first = drafts[0];
+    if (!first) { setFcOpen(true); return; }
+    await addFlashcards([first],{ questionId:q.id,topic:q.msra?.header||q.sourceFact.title,system:q.system,deck:"clinical_pearls",sourceType:"question",parentSourceId:q.id });
     setQuickSaved(true);
     setFcToast("Saved 1 pearl card straight to FSRS Review");
     window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
@@ -176,6 +170,22 @@ export function ExplanationPanel({
           )}
         </span>
       </div>
+      {!pending && (ex.educationalObjective || ex.choiceBreakdown?.length>0 || q.sourceExplanation) && (
+        <div key={q.id} className="rounded-lg border border-ex-border p-3 text-sm space-y-2">
+          <strong>{correct?"Can you explain the deciding clue?":selected?"What would change your choice next time?":"Which clue narrows the options?"}</strong>
+          <ReasoningCheck q={q} selected={selected}/>
+          <details>
+            <summary className="cursor-pointer font-semibold">Compare with answer key</summary>
+            {ex.educationalObjective ? <Markdown text={ex.educationalObjective}/> : !ex.choiceBreakdown?.length && q.sourceExplanation ? <Markdown text={q.sourceExplanation}/> : null}
+            {[q.correctChoiceId,...(!correct&&selected?[selected]:[])].map(id=>{
+              const reason=ex.choiceBreakdown?.find(b=>b.choiceId===id)?.text;
+              return reason?<div key={id} className="my-2 border-l-2 border-ex-border pl-2"><b>{id===q.correctChoiceId?"Why the key fits":"Why your choice falls short"} · {q.choices.find(c=>c.id===id)?.text||id}</b><Markdown text={reason}/></div>:null
+            })}
+            <p>What single change would make {selected&&!correct?"your choice":"a competing answer"} more likely?</p>
+            <button className="my-2 rounded border border-ex-border p-2" onClick={()=>setFcOpen(true)}>Turn this decision into cards</button>
+          </details>
+        </div>
+      )}
       {!correct && selected && onSetMissReason && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-md border border-red-500/25 bg-red-500/5 px-3 py-2 text-xs">
           <span className="font-semibold text-ex-muted">Why did you miss this?</span>

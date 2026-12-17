@@ -117,22 +117,6 @@ export async function allFlashcards(): Promise<Flashcard[]> {
   return (await getAll("flashcards")).sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
 }
 
-function compactWords(text: string, maxWords: number): string {
-  const words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-  if (words.length <= maxWords) return words.join(" ");
-  return `${words.slice(0, maxWords).join(" ")}…`;
-}
-
-function stripContextLeakPhrases(text: string): string {
-  return text
-    .replace(/\b(?:this|the|that)\s+patient(?:'s)?\b/gi, "a patient")
-    .replace(/\bwhich\s+of\s+the\s+following\b/gi, "what")
-    .replace(/\b(?:this|the)\s+case\b/gi, "this presentation")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** Deterministic $0-API medical flashcard extractor following single-decision, <30w front, 1-8w back & contrast rules. */
 export function quickDraftQuestionFlashcards(q: Question, missedChoiceId?: string, tiers?: FlashcardTier[]): DraftedCard[] {
   const want = new Set<FlashcardTier>(tiers?.length ? tiers : ["big_picture", "key_fact", "discriminator", "detail"]);
   const topic = (q.explanation.faFactTag?.trim() || q.sourceFact.title || q.system).replace(/\s+/g, " ");
@@ -141,95 +125,53 @@ export function quickDraftQuestionFlashcards(q: Question, missedChoiceId?: strin
     q.format === "arrow" && correctChoice?.cells?.length ? correctChoice.cells.join(" / ") : correctChoice?.text ?? q.correctChoiceId
   ).trim();
 
-  const wrongId =
-    missedChoiceId && missedChoiceId !== q.correctChoiceId
-      ? missedChoiceId
-      : q.explanation.choiceBreakdown.find((b) => b.choiceId !== q.correctChoiceId)?.choiceId;
-  const wrongChoice = wrongId ? q.choices.find((c) => c.id === wrongId) : undefined;
-  const wrongText = (
-    q.format === "arrow" && wrongChoice?.cells?.length ? wrongChoice.cells.join(" / ") : wrongChoice?.text ?? ""
-  ).trim();
-  const whyWrong = wrongId ? q.explanation.choiceBreakdown.find((b) => b.choiceId === wrongId)?.text?.trim() : undefined;
-
-  const obj = q.explanation.educationalObjective?.trim() || q.sourceFact.fact?.trim() || "";
-  const mech = q.explanation.walkthrough?.replace(/[*_`#>]/g, "").trim() || obj;
-  const contrastLine =
-    wrongText && wrongText !== correctText
-      ? whyWrong
-        ? `Unlike ${wrongText}, ${correctText} fits here because ${whyWrong.replace(/^[A-Z]\.\s*/, "")}`
-        : `Distinguish ${correctText} from ${wrongText} using the key clinical/lab discriminator in ${topic}.`
-      : `Separate ${correctText} from look-alike ${q.system} mimics by confirming its defining mechanism.`;
-
-  const baseTags = Array.from(new Set([q.system, q.yieldTag, ...(q.tags ?? [])].filter(Boolean))).slice(0, 4);
-  const out: DraftedCard[] = [];
-
-  // 1. Primary Q&A clinical decision card (concise <30w front + 1-8w back + pearl + contrast)
-  if ((want.has("key_fact") || want.has("big_picture")) && correctText) {
-    const cleanLead = stripContextLeakPhrases(q.leadIn || `what is the key finding or management for ${topic}?`);
-    const cue = compactWords(stripContextLeakPhrases(q.sourceFact.fact || q.stem), 16);
-    const front = compactWords(`${topic} (${cue}): ${cleanLead}`, 28);
-    out.push({
-      action: "create",
-      targetCardId: null,
-      cardType: "qa",
-      front,
-      back: compactWords(correctText, 8),
-      mechanismPearl: compactWords(mech || obj || `${correctText} is the defining mechanism/answer for ${topic}.`, 38),
-      distractorContrast: compactWords(contrastLine, 32),
-      cognitiveLevel: q.exam === "step2ck" || q.exam === "msra_cps" ? "management" : "diagnosis",
-      tags: baseTags,
-      tier: "key_fact",
-      context: compactWords(mech || obj, 28),
-    });
+  const words=(s:string)=>s.trim().split(/\s+/).length
+  const sentences=(s="")=>s.replace(/[*_\x60#]/g,"").replace(/\(Choice [A-J]\)\s*/gi,"").replace(/^Correct\s*[:—-]\s*/i,"").split(/(?<=[.!?])\s+|\n+/).map(t=>t.trim()).filter(t=>t && !/\b(this patient|this case|the vignette|the following|choice [a-j])\b/i.test(t))
+  const choice=(id?:string)=>q.explanation.choiceBreakdown?.find(b=>b.choiceId===id)?.text
+  const wrong=q.choices.find(c=>c.id===missedChoiceId && c.id!==q.correctChoiceId)
+  const objective=sentences(q.explanation.educationalObjective)
+  const facts=[...objective,...sentences(q.sourceFact.fact),...sentences(choice(q.correctChoiceId)),...sentences(q.explanation.walkthrough)]
+  const why=sentences(choice(wrong?.id)).find(x=>words(x)<=32)
+  const contrast=wrong?.text && why ? wrong.text+" — "+why:""
+  const out:DraftedCard[]=[]
+  const seen=new Set<string>()
+  function add(tier:FlashcardTier,statement:string,answer:string,whyItMatters:string){
+    if(!answer||words(answer)>8||words(statement)>=30||!whyItMatters||seen.has(answer.toLowerCase()))return
+    const idx=statement.toLowerCase().indexOf(answer.toLowerCase())
+    if(idx<0)return
+    const before=statement.slice(0,idx),after=statement.slice(idx+answer.length)
+    if(words(before+" "+after)<4 || (before+after).toLowerCase().includes(answer.toLowerCase()))return
+    const front=before+"{{c1::"+statement.slice(idx,idx+answer.length)+"}}"+after
+    out.push({action:"create",targetCardId:null,cardType:"cloze",front,back:"",tier,mechanismPearl:whyItMatters,distractorContrast:contrast,cognitiveLevel:tier==="discriminator"?"differentiator":"mechanism",context:wrong?"Missed trap · "+wrong.text:topic,tags:[q.system,...(q.tags??[])].slice(0,4)})
+    seen.add(answer.toLowerCase())
   }
-
-  // 2. Forced look-alike discriminator card (Q&A)
-  if (want.has("discriminator") && correctText && wrongText && wrongText !== correctText) {
-    const front = compactWords(`${topic}: which finding favors ${correctText} over ${wrongText}?`, 24);
-    out.push({
-      action: "create",
-      targetCardId: null,
-      cardType: "qa",
-      front,
-      back: compactWords(correctText, 8),
-      mechanismPearl: compactWords(obj || mech || `${correctText} explains the defining clinical cue.`, 36),
-      distractorContrast: compactWords(contrastLine, 34),
-      cognitiveLevel: "differentiator",
-      tags: baseTags,
-      tier: "discriminator",
-      context:
-        missedChoiceId && missedChoiceId !== q.correctChoiceId
-          ? `Missed trap (chose ${wrongText})`
-          : `Contrast vs ${wrongText}`,
-    });
+  const pearl=(s:string)=>facts.find(x=>x!==s && words(x)>=5 && words(x)<=38)??""
+  if(want.has("key_fact")||want.has("big_picture")){
+    for(const fact of facts){
+      const subject=fact.match(/^(.{3,70}?) (?:reduces|causes|presents|increases|inhibits|is characterized|acts|leads|produces|prevents|blocks|binds)\b/i)?.[1]
+      const target=correctText && fact.toLowerCase().includes(correctText.toLowerCase())?correctText:subject
+      if(target && !/^(it|its|this|a |the patient|they|these)\b/i.test(target))add("key_fact",fact,target,pearl(fact))
+      if(out.length)break
+    }
   }
-
-  // 3. Mechanism Cloze card (only if distinct from the Q&A answer)
-  if (want.has("detail") && correctText && (q.sourceFact.fact?.trim() || obj)) {
-    const factBase = stripContextLeakPhrases(q.sourceFact.fact?.trim() || obj);
-    const hasMatch = factBase.toLowerCase().includes(correctText.toLowerCase());
-    const clozeFront = hasMatch
-      ? compactWords(
-          factBase.replace(new RegExp(correctText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), `{{c1::${correctText}}}`),
-          28,
-        )
-      : compactWords(`${topic}: the key mechanism/answer is {{c1::${compactWords(correctText, 6)}}}.`, 28);
-    out.push({
-      action: "create",
-      targetCardId: null,
-      cardType: "cloze",
-      front: clozeFront,
-      back: "",
-      mechanismPearl: compactWords(mech || obj, 36),
-      distractorContrast: compactWords(contrastLine, 32),
-      cognitiveLevel: "mechanism",
-      tags: baseTags,
-      tier: "detail",
-      context: `${q.system}${q.yieldTag ? ` · ${q.yieldTag}` : ""}`,
-    });
+  if(want.has("discriminator") && why && wrong?.text && contrast){
+    const statement=why.toLowerCase().includes(wrong.text.toLowerCase())?why:wrong.text+" — "+why
+    const examples=why.match(/^([^()]+) \([^)]+\)/)?.[1]
+    const contrastCue=why.split(/, so |, whereas /)[0]
+    if(examples && contrastCue.includes(examples) && words(contrastCue)<30)add("discriminator",contrastCue,examples,pearl(why))
+    else add("discriminator",statement,wrong.text,pearl(why))
   }
-
-  return out.slice(0, 3);
+  if(want.has("detail")){
+    for(const fact of facts){
+      const effect=fact.match(/\b(?:causes?|leads? to|results? in|inhibits?|presents? with|blocks?|produces?|is associated with) ([^.;,]+)/i)?.[1]
+      if(!effect)continue
+      const statement=/^(its|it|this drug)\b/i.test(fact)? topic+" — "+fact:fact
+      const count=out.length
+      add("detail",statement,effect,pearl(fact))
+      if(out.length>count)break
+    }
+  }
+  return out
 }
 
 /** Saves new flashcards or enriches existing matching cards in-place, scheduling new ones in FSRS. */

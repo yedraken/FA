@@ -457,7 +457,7 @@ export default function ReviewPage() {
     }
     await load();
     setBatchMsg(
-      `Created ${added} medical flashcard${added === 1 ? "" : "s"} (Q&A + Cloze with contrast) from ${processed} missed question${processed === 1 ? "" : "s"} ($0 offline).`,
+      `Created ${added} medical flashcard${added === 1 ? "" : "s"} (source-based cloze) from ${processed} missed question${processed === 1 ? "" : "s"} ($0 offline).`,
     );
   };
 

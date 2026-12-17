@@ -146,7 +146,7 @@ export function FlashcardMaker({
     setError(null);
     const out = quickDraftQuestionFlashcards(q, missedChoiceId);
     if (!out.length) {
-      setError("This question has no explanation/objective text to extract yet. Try AI extract or write by hand.");
+      setError("No complete fact could be isolated offline. Try drafting with AI.");
       return;
     }
     setCards((c) => [...c.filter((x) => x.front.trim() || x.back.trim()), ...out]);

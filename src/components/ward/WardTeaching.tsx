@@ -5,9 +5,12 @@ import { applyVitalsDelta, getVitalsLog } from "@/lib/ward/engine";
 import { computeNews2 } from "@/lib/ward/scoring";
 import { BookPicker } from "@/components/media/BookPicker";
 import { Capacitor, registerPlugin } from "@capacitor/core";
-const native = registerPlugin<{ say(o: { text: string }): Promise<void>; stop(): Promise<void> }>(
-  "PatientSpeech",
-);
+import { voiceFor, patientSpeech, type PatientVoice } from "@/lib/ward/patientVoice";
+const native = registerPlugin<{
+  voices(): Promise<{ voices: PatientVoice[] }>;
+  say(o: { text: string; voice: string; rate: number }): Promise<void>;
+  stop(): Promise<void>;
+}>("PatientSpeech");
 function stop() {
   if (Capacitor.getPlatform() === "android") void native.stop().catch(() => {});
   else window.speechSynthesis?.cancel();
@@ -15,10 +18,38 @@ function stop() {
 export function usePatient(enc: WardEncounter) {
   const [mode, set] = useState("Text only"),
     [warning, warn] = useState("");
+  const [voices, setVoices] = useState<PatientVoice[]>([]);
+  const [preferred, choose] = useState("");
+  const [rate, setRate] = useState(0.96);
+  useEffect(() => {
+    choose(localStorage.getItem("wardVoice") || "");
+    const saved = Number(localStorage.getItem("wardRate"));
+    if (saved >= 0.7 && saved <= 1.3) setRate(saved);
+    let live = true;
+    const refresh = async () => {
+      const options =
+        Capacitor.getPlatform() === "android"
+          ? (await native.voices().catch(() => ({ voices: [] }))).voices
+          : (window.speechSynthesis?.getVoices() || [])
+              .filter((v) => v.localService && /^en\b/i.test(v.lang))
+              .map((v) => ({ id: v.voiceURI, label: v.name + " · " + v.lang }));
+      if (live) setVoices(options.sort((a, b) => a.label.localeCompare(b.label)));
+    };
+    void refresh();
+    window.speechSynthesis?.addEventListener("voiceschanged", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", refresh);
+      window.speechSynthesis?.removeEventListener("voiceschanged", refresh);
+    };
+  }, []);
+  const chosen = voiceFor(voices, preferred, enc.id);
   const last = enc.turns.filter((t) => t.kind === "ask").at(-1);
   const prior = useRef(last?.id);
   const active = useRef(0);
   function play(text: string) {
+    text = patientSpeech(text);
     const current = ++active.current;
     const fail = () => {
       if (current === active.current) {
@@ -28,15 +59,17 @@ export function usePatient(enc: WardEncounter) {
     };
     stop();
     if (Capacitor.getPlatform() === "android") {
-      void native.say({ text }).catch(fail);
+      void native.say({ text, voice: chosen, rate }).catch(fail);
       return;
     }
     const synth = window.speechSynthesis;
-    const voice = synth?.getVoices().find((v) => v.localService && v.lang.startsWith("en"));
+    const voice = synth
+      ?.getVoices()
+      .find((v) => v.localService && (chosen ? v.voiceURI === chosen : v.lang.startsWith("en")));
     if (!voice) return fail();
     const u = new SpeechSynthesisUtterance(text);
     u.voice = voice;
-    u.rate = 0.96;
+    u.rate = rate;
     u.onerror = (event) => {
       if (!["interrupted", "canceled"].includes(event.error)) fail();
     };
@@ -85,6 +118,60 @@ export function usePatient(enc: WardEncounter) {
             Stop voice
           </button>
         )}
+        <details className="basis-full">
+          <summary className="cursor-pointer">
+            Patient voice · {voices.find((v) => v.id === chosen)?.label || "Device voices"}
+          </summary>
+          <div className="flex flex-wrap items-center gap-3 py-2">
+            <select
+              aria-label="Patient voice"
+              className="max-w-full min-h-11 rounded border bg-app-surface"
+              value={preferred}
+              onChange={(e) => {
+                stop();
+                choose(e.target.value);
+                localStorage.setItem("wardVoice", e.target.value);
+              }}
+            >
+              <option value="">Vary by patient</option>
+              {voices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+            <label>
+              Speed {rate.toFixed(2)}×{" "}
+              <input
+                type="range"
+                min="0.7"
+                max="1.3"
+                step="0.02"
+                value={rate}
+                onChange={(e) => {
+                  setRate(Number(e.target.value));
+                  localStorage.setItem("wardRate", e.target.value);
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                warn("");
+                play("It started yesterday. Now it's 10/10 pain.");
+              }}
+            >
+              Preview voice
+            </button>
+            <button type="button" onClick={stop}>
+              Stop
+            </button>
+          </div>
+          <p className="text-xs">
+            Add English voices in your device’s speech settings and reopen the app. Only local voices exposed
+            by your speech engine appear here.
+          </p>
+        </details>
         <span role="status">{warning}</span>
         <BookPicker />
       </div>

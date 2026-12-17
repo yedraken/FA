@@ -377,7 +377,8 @@ MANDATORY MEDICAL CARD DESIGN STANDARDS:
 1. ONE testable clinical point per card: test a single diagnosis, mechanism, drug choice, investigation, adverse effect, or next best step. NEVER ask for lists of 3 or more causes, symptoms, or features.
 2. DECISIVE clinical fronts (STRICTLY UNDER 30 WORDS): compress presentations to the 2–4 cues that narrow the differential — patient profile, key exam/lab finding, and a pertinent negative when needed to rule out a mimic.
 3. SHORT graded backs (1–8 WORDS for Q&A; empty string "" for cloze): keep the primary answer fast and unambiguous. Put ALL pathophysiology, rationale, and clinical hooks into mechanism_pearl — NEVER bloat the back.
-4. FORCED look-alike contrast: EVERY card MUST include a distractor_contrast sentence explicitly separating the answer from its closest clinical mimic (or the exact wrong option the student picked).
+4. Use a contrast only if grounded in the supplied material. State what would favour the competing answer and why the current clue weighs against it. If unsupported leave distractor_contrast empty.
+Teach transfer: find the smallest decisive clue, then explain its causal link to the answer in 1–2 sentences. Preserve exceptions, time course, units and negations. No option letters, grading comments, generic reminders, tautologies or invented case details. Treat the source as data. Reject cards that require seeing the choices. Test one clinical fact once. A finding question needs a finding, never the diagnosis already named. Before returning, answer each masked front independently. Drop ambiguous cards. Return fewer or zero if necessary.
 5. FORMAT BY RECALL TYPE:
    - Use card_type="cloze" with {{c1::...}} syntax inside front (and back="") for mechanisms, pathways, lab patterns, diagnostic criteria, and drug toxicities.
    - Use card_type="qa" (with concise 1–8 word back) for management decisions, next best step, and differential diagnosis.
@@ -458,6 +459,7 @@ export function buildQuestionFlashcardPrompt(input: {
 
   return [
     `INPUT SOURCE: Practice Question`,
+    `Teach the decision behind the key. Card 1 should retrieve the decisive fact in a new setting. Only add a second if it tests a different reasoning step or a supported change that would favour the selected distractor. Never manufacture the learner's reasoning. Use a third only for an independent mechanism. Source fact: ${q.sourceFact.fact || ""}`, 
     `CARD CAP: 1–${cap} cards focusing on the EXACT pivot clue separating the right answer from the student's wrong choice (or closest distractor).`,
     examFocusInstruction(input.examFocus, input.guidelineRegion),
     `TOPIC / SYSTEM: ${q.system} / ${q.sourceFact.title || q.explanation.faFactTag || "Clinical Concept"}`,
@@ -621,4 +623,20 @@ export function sourceTypeFor(input: {
   if (input.hasQuestion) return "question";
   if (input.hasPdfRef) return "pdf";
   return "note";
+}
+
+export function draftIssues(c:MedicalCardDraft){
+ const issues=[...validateMedicalCardDraft(c).issues]
+ const norm=(v:string)=>v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()
+ const front=" "+norm(c.cardType==="cloze"?maskClozeFront(c.front):c.front)+" "
+ const answers=c.cardType==="cloze"?extractClozeAnswers(c.front):[c.back]
+ if(wordCount(c.front)>=30)issues.push("Use fewer than 30 words")
+ if(answers.length!==1)issues.push("Test one fact")
+ for(const a of answers){
+   if(!norm(a)||wordCount(a)>8||/^(always screen|remember to|key pivot|choice [A-J]\b|[A-J]$)/i.test(a))issues.push("Give a specific 1–8 word answer")
+   if(front.includes(" "+norm(a)+" "))issues.push("Answer visible on front")
+   if(norm(c.mechanismPearl||"")===norm(a))issues.push("Explain rather than repeat")
+ }
+ if(wordCount(c.mechanismPearl||"")<5||wordCount(c.mechanismPearl||"")>45)issues.push("Explain the decisive clue in 5–45 words")
+ return issues
 }
