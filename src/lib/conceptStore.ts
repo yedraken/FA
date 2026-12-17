@@ -120,8 +120,12 @@ export function wardCards(e: WardEncounter) {
       return;
     cards.push({ front, back });
   }
-  if (!g.diagnosisCorrect && topic !== t.diagnosis)
-    add("In the ward case presenting with " + topic + ", what was the final diagnosis?", t.diagnosis);
+  if (g.diagnosisCorrect === false && t.diagnosis) {
+    const clue = [t.chiefComplaint, t.handoff, e.topic]
+      .map((value) => clean(value || "").split(/[.!?]\s/)[0].split(" ").slice(0, 16).join(" "))
+      .find((value) => value && !value.toLowerCase().includes(t.diagnosis.toLowerCase()));
+    if (clue) add("Ward case — " + clue + " — what was the diagnosis?", t.diagnosis);
+  }
   for (const h of g.missedHistory ?? []) {
     const why = clean(h.why || "").replace(/^(excludes?|rules? out)\s+/i, "To assess for ");
     if (why && why !== h.answer) add("In " + topic + ", why ask about " + h.topic + "?", why);
