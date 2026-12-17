@@ -1,6 +1,8 @@
 "use client";
 
 import {FigurePicker, LabelPractice} from "./FigurePicker";
+import {LivingEditor} from './LivingEditor'
+import {parseLiving,renderLiving,type Living} from '@/lib/media/living'
 import {ReactionEditor} from "./ReactionEditor"
 import {renderGraphSvg} from "@/lib/media/graphEngine"
 import {ZoomImage} from "./ZoomImage";
@@ -168,7 +170,13 @@ export function CustomSvgCreator({
   const [refMediaId, setRefMediaId] = useState<string>("");
   const [refFilter, setRefFilter] = useState("");
   const [uploadedRef, setUploadedRef] = useState<{ dataUrl: string; title: string } | null>(null);
-  const [sequence,useSequence]=useState(false)
+  const [style,styleSet]=useState<"Faithful"|"Simplified"|"Explanatory">("Simplified")
+ const [structural,structureSet]=useState(false)
+ const [localLiving,changeLiving]=useState<Living>()
+ const living=compact?localLiving:shared.living
+ const setLiving=(value?:Living)=>compact?changeLiving(value):updateSvgCreatorSession({living:value})
+ const [library,librarySet]=useState<MediaItem[]>([])
+ const [sequence,useSequence]=useState(false)
   const [localReaction,changeLocal]=useState<CustomSvgResult["reaction"]>()
   const reaction=compact?localReaction:shared.reaction
   const setReaction=(r:CustomSvgResult["reaction"])=>compact?changeLocal(r):updateSvgCreatorSession({reaction:r})
@@ -264,6 +272,7 @@ export function CustomSvgCreator({
 
   useEffect(() => {
     void listMedia()
+      .then(all=>{librarySet(all.filter(m=>m.living));return all})
       .then((all) => setReservoirImgs(all.filter((m) => /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(m.dataUrl))))
       .catch(() => {});
     try {
@@ -296,7 +305,7 @@ export function CustomSvgCreator({
   };
 
   const showResult = (res: CustomSvgResult) => {
-    setReaction(res.reaction);setSavedMsg(null);setSvg(res.svg);
+    setLiving(res.living);setReaction(res.reaction);setSavedMsg(null);setSvg(res.svg);
     setDataUrl(res.dataUrl);
     setScene(res.scene ?? null);
     setResultEngine(res.engine);
@@ -329,7 +338,7 @@ export function CustomSvgCreator({
       openSettings();
       return;
     }
-    if(sequence && hasRef && !canSee){setErr("Select an image reader in Settings first.");return}
+    if((sequence||structural) && hasRef && !canSee){setErr("Select an image reader in Settings first.");return}
     getAbortCtrl()?.abort();
     const ctrl = new AbortController();
     setAbortCtrl(ctrl);
@@ -361,7 +370,7 @@ export function CustomSvgCreator({
         referenceImage: reference ?? undefined,
         archetype: !reference && archetype ? archetype : undefined,
         sourceContext: sourceContext ?? undefined,
-        engine,reactionMap:sequence,
+        engine,reactionMap:sequence,structure:structural?style:undefined,examples:structural?library.flatMap(m=>{try{return [parseLiving(m.living)]}catch{return []}}):[],
         verify:verify || undefined,
         signal: ctrl.signal,
         onStatus: setStatus,
@@ -369,7 +378,7 @@ export function CustomSvgCreator({
       showResult(res);
       setIssues(res.issues);
       if (res.issues.length) setCheckNote(`Checks found and fixed ${res.issues.length} problem(s):`);
-      else if (!sequence && verify && canSee) setCheckNote(reference ? "Compared with the reference — no differences found." : "Checked — no problems found.");
+      else if (!sequence && !structural && verify && canSee) setCheckNote(reference ? "Compared with the reference — no differences found." : "Checked — no problems found.");
       if (!title.trim()) setTitle((selectedRef?.title ?? uploadedRef?.title ?? p).slice(0, 72));
       if (!compact) {
         upsertBackgroundJob({
@@ -506,7 +515,7 @@ export function CustomSvgCreator({
       setErr((e as Error).message);
     }
   };
-  const textRuns = useMemo(() => (svg && !scene ? svgTextRuns(svg) : []), [svg, scene]);
+  const textRuns = useMemo(() => (svg && !scene && !living ? svgTextRuns(svg) : []), [svg, scene]);
   const canRefine = !!svg && (!!scene || resultEngine === "freeform");
 
   const handleSave = async (andAttach = false) => {
@@ -514,7 +523,7 @@ export function CustomSvgCreator({
     setErr(null);
     try {
       const saved = await saveCustomSvgToReservoir({
-        svg,
+        svg,living,
         title: title.trim() || prompt.trim().slice(0, 80) || "Custom medical diagram",
         description: prompt.trim().slice(0, 350),
         system,
@@ -524,6 +533,7 @@ export function CustomSvgCreator({
           .filter(Boolean),
         usage: "teaching",
       });
+      if(saved.living)librarySet([saved,...library])
       setSavedMsg(`Saved “${saved.title}” to your Media Reservoir.`);
       onSaved?.(saved);
       if (andAttach) onAttach?.(saved);
@@ -677,14 +687,18 @@ export function CustomSvgCreator({
           </label>
           <label className="block">
             <span className="mb-1 block font-medium">Drawing engine</span>
-            <select className={input} value={sequence?"reaction":engine} onChange={(e) => {useSequence(e.target.value==="reaction");if(e.target.value!=="reaction")pickEngine(e.target.value as SvgEngine)}} aria-label="Drawing engine">
+            <select className={input} value={structural?"living":sequence?"reaction":engine} onChange={(e) => {structureSet(e.target.value==="living");useSequence(e.target.value==="reaction");if(!["living","reaction"].includes(e.target.value))pickEngine(e.target.value as SvgEngine)}} aria-label="Drawing engine">
               <option value="structured">Faithful (recommended)</option>
+              <option value="living">Anatomy &amp; structures · interactive</option>
               <option value="reaction">Biochemistry · Reaction map</option>
               <option value="freeform">Freehand (AI writes the SVG)</option>
             </select>
           </label>
+          {structural&&<div className="space-y-2"><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
+ <p>Use a reference to guide landmarks. Save approved plans to reuse their geometry during visual review.</p>
+ {!!library.length&&<select aria-label="Open saved structure" value="" className={input} onChange={e=>{const item=library.find(x=>x.id===e.target.value);if(!item)return;try{const living=parseLiving(item.living);setTitle(item.title);setSystem(item.system);setActiveRefUrl(null);showResult({...freeformResult(renderLiving(living)),living,engine:'structured'})}catch(err){setErr(String(err))}}}><option value="">Reopen a saved structure…</option>{library.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select>}</div>}
           {sequence&&<p>Read one pathway or cycle into editable steps. Use Faithful for branches and membrane diagrams.</p>}
-          {!hasRef && !sequence && (
+          {!hasRef && !sequence && !structural && (
             <label className="block">
               <span className="mb-1 block font-medium">Layout archetype</span>
               <select
@@ -759,7 +773,7 @@ export function CustomSvgCreator({
             <b className="min-w-0 break-words text-sm">{title||"Diagram preview"}</b>
             <button type="button" className={btn.secondary} disabled={busy} onClick={()=>{
               if(!savedMsg && !window.confirm("Discard this unsaved diagram and return to the library?"))return
-              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);useSequence(false);editTemplate(false);setShowCode(false)
+              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);useSequence(false);setLiving(undefined);structureSet(false);editTemplate(false);setShowCode(false)
               if(!compact)resetSvgCreatorSession()
             }}>← Diagram library</button>
           </div>
@@ -777,7 +791,7 @@ export function CustomSvgCreator({
               )}
             </div>
           )}
-          <div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
+          {living?<LivingEditor key={living.title} scene={living} system={system} reference={activeRefUrl} change={next=>{const xml=renderLiving(next);setLiving(next);setSvg(xml);setDataUrl('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml));setSavedMsg(null)}}/>:<div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
             {activeRefUrl && !compact && (
               <figure className="min-w-0 space-y-1">
                 <figcaption className="text-[11px] font-medium text-app-muted">Reference</figcaption>
@@ -797,6 +811,7 @@ export function CustomSvgCreator({
             </figure>
           </div>
 
+          }
           {reaction&&!busy&&!showCode&&<ReactionEditor spec={reaction} change={r=>showResult({...freeformResult(renderGraphSvg(r)),reaction:r})}/>}
           {!busy && !showCode && <LabelPractice key={svg} svg={svg} title={title||"Diagram"} system={system} save={async masked=>{
             const saved=await saveCustomSvgToReservoir({svg:masked,title:(title||"Diagram")+" · Masked",description:"Label identification exercise",system,tags:tags.split(",").map(t=>t.trim()).filter(Boolean),usage:"exhibit"})
@@ -1006,7 +1021,7 @@ export function CustomSvgCreator({
                 value={svg}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setReaction(undefined);setSavedMsg(null);setSvg(val);
+                  setLiving(undefined);setReaction(undefined);setSavedMsg(null);setSvg(val);
                   // hand-edited markup no longer matches the structured parts: from here on it is edited as SVG source
                   setScene(null);
                   setResultEngine("freeform");

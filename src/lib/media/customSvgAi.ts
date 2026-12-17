@@ -655,7 +655,9 @@ export interface SvgSourceContext {
   excerpt: string;
 }
 
+import {parseLiving,renderLiving,geometry,forms,layers,relations,signature,type Living} from './living'
 export interface CustomSvgResult {
+ living?:Living;
   reaction?:import("./graphTypes").MetabolicCycleSpec;
   svg: string;
   dataUrl: string;
@@ -1048,6 +1050,8 @@ export async function generateCustomMedicalSvg(
     system?: OrganSystem;
     referenceImage?: SvgReferenceImage;
     reactionMap?:boolean;
+ structure?:'Faithful'|'Simplified'|'Explanatory';
+ examples?:Living[];
     /** Optional First Aid layout archetype hint for Stage 1+2 prompt planning (auto-detected if omitted). */
     archetype?: DiagramArchetype;
     /** Optional read-only excerpt from the user's local First Aid PDF library to ground medical facts. */
@@ -1068,6 +1072,40 @@ export async function generateCustomMedicalSvg(
   const ref = opts?.referenceImage && canSee ? opts.referenceImage : undefined;
   const sourceContext = !ref ? opts?.sourceContext : undefined;
   if (opts?.referenceImage && !canSee) status("No model here can read images — drawing from your text instead of the reference.");
+  if(opts?.structure){
+ if(opts.referenceImage&&!ref)throw Error("Select an image reader to trace this reference.")
+ status("Mapping boundaries, connections and teaching points…")
+ const cfg=ref?diagramVisionConfig()!:activeAiConfig()
+ const system="Plan a single editable medical illustration. Return only JSON {title,parts:[{id,name,form,layer,parent,relation,target,points,width,endWidth,count,fact,cue,prediction,outcome,uncertain}]}. 1–24 parts, unique short IDs. form "+forms.join('/')+"; layer "+layers.join('/')+"; relation "+relations.join('/')+". Use empty strings for absent parent/target. Points are 2–64 [x,y] control landmarks, both axes 0–1000 from top left, LOCAL to parent's bounding box if parent set. Containers precede children. Closed contours/layers/sections/insets need 4+ ordered perimeter landmarks. Tubes use smooth centerlines with width and endWidth 2–140. Repeat places count tapered marks normal to the path. Use relation along with repeat and a target for marks following its path, or surrounds with layer and a target contour for an enclosing layer. Use traverses for a path passing through a compartment. A branch starts at nearest target landmark, continues starts at target end, inhibits ends on target. Draw annotations as connected paths. Avoid crossings. Never draw text or legend. Each named object may include one short factual explanation and a standalone recall question whose answer is its name. Optionally include a prediction question about a change to that part and its supported outcome. Never invent facts or include the answer in the cue. With a source use only supported details. Flag uncertain structures, omit unsupported facts. Faithful traces source landmarks. Simplified preserves topology with fewer details. Explanatory reorganizes for clarity."
+ const prompt=[opts.structure,topicPrompt,sourceContext?.excerpt,ref?vocabularyNote(ref):'',ref?.vectorGeometry?formatVectorGeometry(ref.vectorGeometry):'',formatPositionedLabels(ref?.positionedLabels)].join("\n")
+ const raw=await callJson<Living>(cfg,{system,prompt,label:"svg:structure",signal:opts.signal,maxTokens:6500,...(ref?{images:[visionImageForRef(ref)]}:{})})
+ const read=(r:unknown)=>({...parseLiving(r),source:ref?.title||sourceContext?.label||'Generated from topic',aspect:ref?.width&&ref.height?Math.max(.35,Math.min(3,ref.width/ref.height)):1})
+ let living=read(raw)
+ const warnings:string[]=[]
+ const example=opts.examples?.map(s=>({s,score:living.parts.filter(p=>s.parts.some(q=>q.form===p.form&&q.relation===p.relation)).length/Math.max(s.parts.length,living.parts.length)})).sort((a,b)=>b.score-a.score)[0]
+ if(opts.verify&&canSee){
+ status("Checking the rendering against its source and relationships…")
+ try{
+ const png=await rasterizeSvgToPng(renderLiving(living))
+ if(!png)throw Error('Preview unavailable')
+ const review=await callJson<{issues:string[],revision?:Living}>(diagramVisionConfig()!,{system:system+" Now audit the LAST image. Return {issues:string[],revision?:{title,parts}}. Check medical fidelity, shape, continuity, containment, annotation targets, readability and teaching purpose. Only revise if needed. Preserve every ID and name. Do not change facts or questions.",prompt:prompt+"\nPlan "+JSON.stringify(living)+"\nLocal flags "+geometry(living).issues.join(", ")+(example&&example.score>.55?"\nApproved geometry example (layout only, never copy content) "+JSON.stringify(signature(example.s)).slice(0,4500):""),images:[...(ref?[visionImageForRef(ref)]:[]),png],label:'svg:structure-review',signal:opts.signal,maxTokens:7000})
+ const issues=Array.isArray(review.issues)?review.issues.filter(x=>typeof x==='string'):[]
+ warnings.push(...issues.map(x=>'Check · '+x))
+ if(issues.length&&review.revision){
+ const candidate=read(review.revision)
+ const same=candidate.parts.length===living.parts.length&&candidate.parts.every(p=>living.parts.some(q=>p.id===q.id&&p.name===q.name&&p.target===q.target&&p.parent===q.parent&&p.relation===q.relation))
+ if(same){
+ candidate.parts=candidate.parts.map(p=>{const q=living.parts.find(x=>x.id===p.id)!;return {...p,fact:q.fact,cue:q.cue,prediction:q.prediction,outcome:q.outcome,uncertain:q.uncertain||p.uncertain}})
+ const after=geometry(candidate).issues,before=geometry(living).issues
+ if(after.length<before.length&&after.every(x=>before.includes(x)))living=candidate
+ else warnings.push("Original retained. The repair did not reduce local flags.")
+ }
+ }
+ }catch(e){if(opts.signal?.aborted)throw e;warnings.push("Visual review incomplete. Check against your source.")}
+ }
+ const svg=renderLiving(living)
+ return {living,svg,dataUrl:svgToDataUrl(svg),engine:"structured",issues:[],warnings:[...warnings,...geometry(living).issues],groundedOn:living.source}
+ }
   if(opts?.reactionMap){
     if(opts.referenceImage&&!ref)throw Error("Select an image reader to interpret the reference.")
     status("Identifying substrates and reactions…")
@@ -1181,6 +1219,7 @@ async function freeformWithCheck(
 }
 
 export async function saveCustomSvgToReservoir(input: {
+  living?:Living;
   svg: string;
   title: string;
   description: string;
@@ -1192,6 +1231,7 @@ export async function saveCustomSvgToReservoir(input: {
   const { width, height } = svgDimensions(safe);
   const item: MediaItem = {
     id: newMediaId(),
+    ...(input.living?{living:input.living}:{}),
     title: input.title.trim().slice(0, 120) || "Custom AI medical diagram",
     caption: "Schematic medical diagram",
     description: input.description.trim().slice(0, 400) || input.title.trim(),

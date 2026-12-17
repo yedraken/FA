@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import {Capacitor,registerPlugin,type Plugin} from '@capacitor/core'
+import { useRouter,usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiKeyModal } from "@/components/settings/ApiKeyModal";
 import { FileSyncWatcher } from "@/components/sync/FileSyncWatcher";
@@ -31,6 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/settings/", label: "Settings", shortLabel: "Settings", icon: "sync", group: "Resources" },
   { href: "/blocks/", label: "Block & Mock", shortLabel: "Blocks", icon: "blocks", group: "Practice" },
   { href: "/library/", label: "Library", icon: "library", group: "Practice" },
+  { href: "/recall/", label: "Quick Recall", shortLabel:"Recall", icon: "review", group: "Practice" },
   { href: "/quick/", label: "Quick Study", shortLabel:"Quick", icon: "review", group: "Practice" },
   { href: "/review/", label: "Review", icon: "review", group: "Practice" },
   { href: "/ward/", label: "Ward", icon: "ward", group: "Practice" },
@@ -165,7 +167,14 @@ function isRouteActive(pathname: string, href: string): boolean {
   return pathname === base || pathname.startsWith(`${base}/`);
 }
 
+const launches=registerPlugin<Plugin>('RecallLaunch')
 export function AppShell({ children }: { children: ReactNode }) {
+  const router=useRouter()
+  useEffect(()=>{
+    if(Capacitor.getPlatform()!=='android')return
+    const listener=launches.addListener('openRecall',()=>router.push('/recall/')).catch(()=>undefined)
+    return ()=>{void listener.then(handle=>handle?.remove())}
+  },[router])
   const pathname = usePathname() ?? "/";
   const settings = useAiSettings();
   const exam = useExam();
@@ -232,7 +241,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, [pathname]);
 
-  if (pathname === "/exam" || pathname.startsWith("/exam/")) {
+  if (pathname === "/recall" || pathname.startsWith("/recall/") || pathname === "/exam" || pathname.startsWith("/exam/")) {
     return (
       <>
         {children}

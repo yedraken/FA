@@ -296,6 +296,7 @@ export type MediaKind =
 export type MediaOrigin = "fa_pdf" | "upload" | "wikimedia" | "wellcome" | "openi" | "bioart" | "reactome" | "generated_graph";
 
 export interface MediaItem {
+  living?:import("./media/living").Living;
   conceptId?: string;
   id: string;
   title: string;
@@ -804,6 +805,7 @@ export type FlashcardExamFocus = "preclinical" | "clinical";
 export interface Flashcard {
   exam?: Exam;
   diagram?: string;
+  locate?:{scene:import('./media/living').Living;target:string};
   conceptId?: string;
   id: string;
   front: string;

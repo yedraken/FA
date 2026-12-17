@@ -1,5 +1,6 @@
 "use client";
 
+import {locatedDiagram} from '@/lib/media/living'
 import {Suggestion} from "@/components/Plan";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -707,7 +708,7 @@ export default function ReviewPage() {
                     </button>
                   </div>
                 )}
-                {fc.diagram?.startsWith("data:image/") && <img alt="Recall the hidden label" src={fc.diagram} className="max-h-80 mx-auto"/>}
+                {fc.diagram?.startsWith("data:image/") && <img alt="Recall the hidden label" src={shown && fc.locate?locatedDiagram(fc.locate,fc.diagram):fc.diagram} className="max-h-80 mx-auto"/>}
                 <Markdown
                   text={isCloze ? (shown ? clozeRevealed!.revealedMarkdown : maskClozeFront(fc.front)) : fc.front}
                   className="text-lg font-medium"

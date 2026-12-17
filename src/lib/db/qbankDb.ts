@@ -292,3 +292,21 @@ export async function clearStores(stores: readonly StoreName[]): Promise<void> {
     t.onabort = () => reject(t.error ?? new Error("Clear transaction aborted"));
   });
 }
+
+/** Reject stale reviews across windows and commit the whole grade together. */
+export async function commitRecall(before:SrsCard|undefined, draft:Flashcard|undefined, card:SrsCard, log:ReviewLog){
+ const db=await openDb()
+ return new Promise<void>((resolve,reject)=>{
+ const t=db.transaction(['flashcards','cards','reviewLogs'],'readwrite')
+ t.oncomplete=()=>resolve()
+ t.onabort=()=>reject(t.error??Error("Card changed in another session. Reload Quick Recall."))
+ const cards=t.objectStore('cards'),req=cards.get(card.id)
+ req.onsuccess=()=>{
+ const old=req.result as SrsCard|undefined
+ if(before?(!old||old.suspended||old.reps!==before.reps||old.due!==before.due):!!old){t.abort();return}
+ if(draft)t.objectStore('flashcards').add(linked('flashcards',draft))
+ cards.put(linked('cards',card))
+ t.objectStore('reviewLogs').add(linked('reviewLogs',log))
+ }
+ })
+}

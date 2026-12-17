@@ -98,6 +98,7 @@ export async function allNotes(): Promise<Note[]> {
 
 export interface DraftedCard {
   diagram?: string;
+  locate?:Flashcard['locate'];
   action?: "create" | "enrich_existing";
   targetCardId?: string | null;
   cardType?: import("./types").FlashcardType;
@@ -310,7 +311,7 @@ export async function addFlashcards(
       id: uid("fc"),
       front: cleanFront,
       exam:getExam(),
-      diagram:c.diagram,
+      diagram:c.diagram,locate:c.locate,
       back: isCloze ? cleanBack : cleanBack,
       cardType: isCloze ? "cloze" : "qa",
       ...(pearl ? { mechanismPearl: pearl, context: pearl } : {}),

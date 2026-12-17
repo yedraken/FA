@@ -1,4 +1,5 @@
 "use client";
+import {locatedDiagram} from "@/lib/media/living"
 import {Suggestion} from "@/components/Plan";
 import Link from "next/link";
 import { useRef, useState, useEffect } from "react";
@@ -144,6 +145,7 @@ export default function QuickStudy() {
         <>
       {!includeAll && <Suggestion place="quick"/>}
       <label className="block text-sm"><input type="checkbox" checked={includeAll} disabled={busy} onChange={e=>include(e.target.checked)}/> Include all exams and unassigned cards</label>
+          <Link href="/recall/" className={btn.primary}>Quick Recall · One card at a time</Link>
           <p>
             Review due cards, revisit misses and practise clinical decisions.
             Works from your saved material.
@@ -227,7 +229,7 @@ export default function QuickStudy() {
             }}
           >
             {t.image?.startsWith("data:image/") && (
-              <img src={t.image} alt="Find the missing label" />
+              <img src={session.shown&&t.locate?locatedDiagram(t.locate,t.image):t.image} alt="Find the missing label" />
             )}
             <Markdown
               text={

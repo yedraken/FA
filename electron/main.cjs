@@ -21,6 +21,20 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // from "FA Step 1 QBank" to "Medical Question Bank (MQB)".
 app.setPath("userData", path.join(app.getPath("appData"), "FA Step 1 QBank"));
 
+let recallWindow;
+function showRecall(){
+ if(recallWindow && !recallWindow.isDestroyed()){
+   if(recallWindow.isMinimized())recallWindow.restore();
+   recallWindow.focus();
+   return;
+ }
+ recallWindow = new BrowserWindow({
+   title:"Quick Recall", width:540, height:800, minWidth:360, minHeight:500, autoHideMenuBar:true,
+   webPreferences:{contextIsolation:true, sandbox:true, nodeIntegration:false, preload:path.join(__dirname,"preload.cjs")}
+ });
+ recallWindow.webContents.setWindowOpenHandler(()=>({action:"deny"}));
+ recallWindow.loadURL("app://local/recall/");
+}
 function createWindow() {
   const win = new BrowserWindow({
     width: 1440,
@@ -194,7 +208,7 @@ app.whenReady().then(() => {
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
-      { label: "File", submenu: [{ role: "quit" }] },
+      { label: "File", submenu: [{label:"Quick Recall",accelerator:"CmdOrCtrl+Shift+Q",click:showRecall},{type:"separator"}, { role: "quit" }] },
       { label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
       { label: "View", submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { role: "togglefullscreen" }] },
     ]),

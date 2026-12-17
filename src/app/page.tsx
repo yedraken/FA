@@ -1,5 +1,6 @@
 "use client";
 
+import {prefetchRecall} from '@/lib/recallPack'
 import {loadStudy,planStudy} from "@/lib/planner";
 import {focusHref,actions,type Topic} from "@/lib/planner";
 import Link from "next/link";
@@ -64,6 +65,7 @@ export default function Dashboard() {
       setDue(scoped.cards.filter((c) => !c.suspended && c.due <= Date.now()).length);
       setPdfCount(pdfs.length);
       setMediaCount(media.length);
+      prefetchRecall(scoped,exam);
     })();
   }, [exam]);
 
@@ -176,6 +178,7 @@ export default function Dashboard() {
             <p className="break-words text-sm text-teal-50">{smartAction.hint}</p>
             <div className="flex flex-wrap gap-2 pt-1">
               <Link className="inline-flex min-h-11 max-w-full items-center rounded-xl bg-teal-200 px-4 text-sm font-bold text-slate-950" href={smartAction.href}><span className="truncate">{smartAction.label}</span></Link>
+              <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/recall/">Quick Recall · Start now</Link>
               <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/quick/">Quick Study · 1–10 min</Link>
             </div>
             <div className="flex flex-wrap gap-4 text-sm font-medium text-teal-50">

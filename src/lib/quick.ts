@@ -25,6 +25,7 @@ export function buildQueue(
     front: string;
     back: string;
     image?: string;
+    locate?:Flashcard['locate'];
     card?: SrsCard;
     q?: Question;
     wardId?: string;
@@ -54,7 +55,7 @@ export function buildQueue(
           [f.back, f.mechanismPearl, f.distractorContrast]
             .filter(Boolean)
             .join("\n\n") || f.front,
-        image: f.diagram,
+        image: f.diagram, locate:f.locate,
         card: c,
       });
   }
