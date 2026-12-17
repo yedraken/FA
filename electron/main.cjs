@@ -190,6 +190,34 @@ app.whenReady().then(() => {
     return fileSyncBridge.writeSyncTargetAtomic(req || {});
   });
 
+  ipcMain.handle("fa:file-sync-read-open", async (_event, target) => {
+    return fileSyncBridge.openSyncReadStream(target || {});
+  });
+
+  ipcMain.handle("fa:file-sync-read-chunk", async (_event, req) => {
+    return fileSyncBridge.readSyncStreamChunk(req || {});
+  });
+
+  ipcMain.handle("fa:file-sync-read-close", async (_event, req) => {
+    return fileSyncBridge.closeSyncReadStream(req || {});
+  });
+
+  ipcMain.handle("fa:file-sync-write-open", async (_event, target) => {
+    return fileSyncBridge.beginSyncWriteStream(target || {});
+  });
+
+  ipcMain.handle("fa:file-sync-write-chunk", async (_event, req) => {
+    return fileSyncBridge.writeSyncStreamChunk(req || {});
+  });
+
+  ipcMain.handle("fa:file-sync-write-commit", async (_event, req) => {
+    return fileSyncBridge.commitSyncWriteStream(req || {});
+  });
+
+  ipcMain.handle("fa:file-sync-write-abort", async (_event, req) => {
+    return fileSyncBridge.abortSyncWriteStream(req || {});
+  });
+
   ipcMain.handle("fa:file-sync-pdf-list", async (_event, target) => {
     return fileSyncBridge.listFolderPdfs(target || {});
   });

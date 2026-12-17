@@ -168,8 +168,8 @@ export function buildMarkdown(questions: Question[]): string {
     .join("\n\n---\n\n");
 }
 
-export function downloadText(filename: string, text: string, mime = "text/plain"): void {
-  const blob = new Blob([text], { type: `${mime};charset=utf-8` });
+export function downloadBlob(filename: string, blob: Blob): void {
+  const mime = blob.type || "application/octet-stream";
   // Android WebView often ignores <a download> on blob: URLs — prefer the native Share sheet when supported.
   if (runtimeName() === "android-app" && typeof navigator !== "undefined" && typeof navigator.share === "function") {
     try {
@@ -191,5 +191,10 @@ export function downloadText(filename: string, text: string, mime = "text/plain"
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export function downloadText(filename: string, text: string, mime = "text/plain"): void {
+  const blob = new Blob([text], { type: `${mime};charset=utf-8` });
+  downloadBlob(filename, blob);
 }

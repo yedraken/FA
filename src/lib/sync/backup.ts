@@ -2,7 +2,23 @@
 // for USMLE Studio. Keeps bulky PDF blobs separate from lightweight study data so low-storage
 // mobile devices can sync all questions, progress, notes, flashcards, and figures without PDFs.
 
-import { clearStores, deletePdfDoc, getAll, listPdfDocs, PDF_STORES, putMany, putOne, STUDY_STORES, type StoreName } from "../db/qbankDb";
+import {
+  clearStores,
+  deletePdfDoc,
+  forEachBatchByKeys,
+  getAll,
+  getAllKeys,
+  getOne,
+  getRecordMetaMap,
+  listPdfDocs,
+  measureStoreBytes,
+  PDF_STORES,
+  putManyChunked,
+  putOne,
+  STUDY_STORES,
+  type StoreName,
+} from "../db/qbankDb";
+import { isLowMemoryDevice } from "../util/device";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 import { saveSyncedPdfManifestCache } from "../pdf/pdfIdentity";
 import type {
@@ -84,6 +100,10 @@ export interface FileSyncPrefs {
   lastSavedAt?: number;
   lastChecksum?: string;
   lastMtimeMs?: number;
+  /** Last known sync file byte size (used for Android stat pre-checks & background-safety thresholds) */
+  lastFileSize?: number;
+  /** True when Stage 1 Study Core finished but Stage 2 heavy figures/media was paused or interrupted */
+  partialMediaSync?: boolean;
   lastSummary?: string;
 }
 
@@ -130,6 +150,8 @@ export function loadSyncPrefs(): SyncPrefs {
             lastSavedAt: typeof rawFs.lastSavedAt === "number" ? rawFs.lastSavedAt : undefined,
             lastChecksum: typeof rawFs.lastChecksum === "string" ? rawFs.lastChecksum : undefined,
             lastMtimeMs: typeof rawFs.lastMtimeMs === "number" ? rawFs.lastMtimeMs : undefined,
+            lastFileSize: typeof rawFs.lastFileSize === "number" ? rawFs.lastFileSize : undefined,
+            partialMediaSync: rawFs.partialMediaSync === true ? true : undefined,
             lastSummary: typeof rawFs.lastSummary === "string" ? rawFs.lastSummary : undefined,
           }
         : undefined;
@@ -493,9 +515,8 @@ export interface StorageBreakdown {
   };
 }
 
-export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): Promise<StudySnapshot> {
-  const includeMedia = opts?.includeMedia !== false;
-  const [blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, pdfHighlights, tutorThreads, assets, media, pdfDocs, wardEncounters, ddxSchemas, clinicalChains] =
+export async function collectCoreSnapshot(opts?: { includeMediaFlag?: boolean }): Promise<StudySnapshot> {
+  const [blocks, questions, sessions, sources, cards, reviewLogs, notes, flashcards, pdfHighlights, tutorThreads, pdfDocs, wardEncounters, ddxSchemas, clinicalChains] =
     await Promise.all([
       getAll("blocks"),
       getAll("questions"),
@@ -507,8 +528,6 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
       getAll("flashcards"),
       getAll("pdfHighlights"),
       getAll("tutorThreads"),
-      getAll("assets"),
-      includeMedia ? getAll("media") : Promise.resolve([] as MediaItem[]),
       listPdfDocs(),
       getAll("wardEncounters"),
       getAll("ddxSchemas"),
@@ -519,7 +538,7 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
     app: BACKUP_APP_ID,
     version: BACKUP_VERSION,
     exportedAt: Date.now(),
-    includesMedia: includeMedia,
+    includesMedia: opts?.includeMediaFlag !== false,
     blocks,
     questions,
     sessions,
@@ -530,8 +549,8 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
     flashcards,
     pdfHighlights,
     tutorThreads,
-    assets,
-    media,
+    assets: [],
+    media: [],
     wardEncounters,
     ddxSchemas,
     clinicalChains,
@@ -551,85 +570,401 @@ export async function collectLocalSnapshot(opts?: { includeMedia?: boolean }): P
   };
 }
 
+export async function collectLocalSnapshot(opts?: { includeMedia?: boolean; includeAssets?: boolean }): Promise<StudySnapshot> {
+  const includeMedia = opts?.includeMedia !== false;
+  const includeAssets = opts?.includeAssets !== false;
+  const core = await collectCoreSnapshot({ includeMediaFlag: includeMedia });
+  const [assets, media] = await Promise.all([
+    includeAssets ? getAll("assets") : Promise.resolve([] as Asset[]),
+    includeMedia ? getAll("media") : Promise.resolve([] as MediaItem[]),
+  ]);
+
+  return {
+    ...core,
+    assets,
+    media,
+  };
+}
+
+/**
+ * Measures storage footprint WITHOUT loading all 500 MB of image dataUrls into RAM.
+ * Uses IndexedDB cursors for `media` and `assets` so opening /sync on Android stays < 5 MB RAM.
+ */
 export async function measureLocalStorage(): Promise<StorageBreakdown> {
-  const snap = await collectLocalSnapshot({ includeMedia: true });
-  const mediaBytes = snap.media.reduce((s, m) => s + (m.dataUrl?.length ?? 0), 0) + snap.assets.reduce((s, a) => s + (a.dataUrl?.length ?? 0), 0);
-  const coreOnly = { ...snap, media: [], assets: [] };
-  const coreBytes = new TextEncoder().encode(JSON.stringify(coreOnly)).length;
-  const pdfBytes = snap.pdfManifest.reduce((s, p) => s + (p.size || 0), 0);
+  const [core, mediaStats, assetStats] = await Promise.all([
+    collectCoreSnapshot({ includeMediaFlag: false }),
+    measureStoreBytes("media"),
+    measureStoreBytes("assets"),
+  ]);
+  const mediaBytes = mediaStats.bytes + assetStats.bytes;
+  const coreBytes = new TextEncoder().encode(JSON.stringify(core)).length;
+  const pdfBytes = core.pdfManifest.reduce((s, p) => s + (p.size || 0), 0);
   return {
     coreBytes,
     mediaBytes,
     pdfBytes,
     counts: {
-      blocks: snap.blocks.length,
-      questions: snap.questions.length,
-      sessions: snap.sessions.length,
-      cards: snap.cards.length,
-      notes: snap.notes.length,
-      flashcards: snap.flashcards.length,
-      media: snap.media.length,
-      pdfs: snap.pdfManifest.length,
+      blocks: core.blocks.length,
+      questions: core.questions.length,
+      sessions: core.sessions.length,
+      cards: core.cards.length,
+      notes: core.notes.length,
+      flashcards: core.flashcards.length,
+      media: mediaStats.count,
+      pdfs: core.pdfManifest.length,
     },
   };
 }
 
-export async function writeSnapshotToLocalDb(snapshot: StudySnapshot): Promise<void> {
-  await Promise.all([
-    putMany("blocks", snapshot.blocks),
-    putMany("questions", snapshot.questions),
-    putMany("sessions", snapshot.sessions),
-    putMany("sources", snapshot.sources),
-    putMany("cards", snapshot.cards),
-    putMany("reviewLogs", snapshot.reviewLogs),
-    putMany("notes", snapshot.notes),
-    putMany("flashcards", snapshot.flashcards),
-    putMany("pdfHighlights", snapshot.pdfHighlights ?? []),
-    putMany("tutorThreads", snapshot.tutorThreads),
-    putMany("assets", snapshot.assets),
-    putMany("media", snapshot.media),
-    putMany("wardEncounters", snapshot.wardEncounters ?? []),
-    putMany("ddxSchemas", snapshot.ddxSchemas ?? []),
-    putMany("clinicalChains", snapshot.clinicalChains ?? []),
-  ]);
+export async function reconcilePdfManifestToLocalDocs(pdfManifest: PdfManifestEntry[] | undefined): Promise<void> {
+  if (!pdfManifest?.length) return;
+  saveSyncedPdfManifestCache(pdfManifest);
+  try {
+    // Use listPdfDocs() first so we never load bulky PDF binary blobs just to check metadata.
+    const localMetaDocs = await listPdfDocs();
+    for (const localDoc of localMetaDocs) {
+      const remoteMeta = pdfManifest.find(
+        (m) =>
+          m.id === localDoc.id ||
+          (m.fingerprint && localDoc.fingerprint && m.fingerprint === localDoc.fingerprint) ||
+          (m.size === localDoc.size && m.pageCount === localDoc.pageCount),
+      );
+      if (!remoteMeta) continue;
+      const localTs = localDoc.updatedAt ?? localDoc.addedAt;
+      const remoteTs = remoteMeta.updatedAt ?? remoteMeta.addedAt;
+      const needsMetaSync =
+        remoteTs > localTs ||
+        (!localDoc.outline?.length && !!remoteMeta.outline?.length) ||
+        (!localDoc.lastPage && !!remoteMeta.lastPage);
+      if (!needsMetaSync) continue;
+      const fullDoc = await getOne("pdfDocs", localDoc.id);
+      if (!fullDoc) continue;
+      await putOne("pdfDocs", {
+        ...fullDoc,
+        name: remoteTs > localTs && remoteMeta.name ? remoteMeta.name : fullDoc.name,
+        pageOffset: remoteTs > localTs ? remoteMeta.pageOffset : fullDoc.pageOffset,
+        category: remoteTs > localTs ? (remoteMeta.category ?? fullDoc.category) : fullDoc.category,
+        lastPage: remoteTs > localTs ? (remoteMeta.lastPage ?? fullDoc.lastPage) : (fullDoc.lastPage ?? remoteMeta.lastPage),
+        outline: remoteTs > localTs && remoteMeta.outline?.length ? remoteMeta.outline : (fullDoc.outline?.length ? fullDoc.outline : remoteMeta.outline),
+        outlineVersion: remoteTs > localTs && remoteMeta.outline?.length ? remoteMeta.outlineVersion : (fullDoc.outline?.length ? fullDoc.outlineVersion : remoteMeta.outlineVersion),
+        fingerprint: fullDoc.fingerprint ?? remoteMeta.fingerprint,
+        updatedAt: Math.max(localTs, remoteTs),
+      });
+    }
+  } catch {
+    /* non-fatal if pdfDocs isn't available in test mocks */
+  }
+}
 
-  // Cache synced PDF manifest so future local imports of the same PDF reuse its canonical docId & metadata
-  if (snapshot.pdfManifest?.length) {
-    saveSyncedPdfManifestCache(snapshot.pdfManifest);
-    // Also reconcile metadata (name, pageOffset, outline, lastPage, category) onto any already-present local PDFs
-    try {
-      const localDocs = await getAll("pdfDocs");
-      for (const localDoc of localDocs) {
-        const remoteMeta = snapshot.pdfManifest.find(
-          (m) =>
-            m.id === localDoc.id ||
-            (m.fingerprint && localDoc.fingerprint && m.fingerprint === localDoc.fingerprint) ||
-            (m.size === localDoc.size && m.pageCount === localDoc.pageCount),
-        );
-        if (!remoteMeta) continue;
-        const localTs = localDoc.updatedAt ?? localDoc.addedAt;
-        const remoteTs = remoteMeta.updatedAt ?? remoteMeta.addedAt;
-        const needsMetaSync =
-          remoteTs > localTs ||
-          (!localDoc.outline?.length && !!remoteMeta.outline?.length) ||
-          (!localDoc.lastPage && !!remoteMeta.lastPage);
-        if (!needsMetaSync) continue;
-        await putOne("pdfDocs", {
-          ...localDoc,
-          name: remoteTs > localTs && remoteMeta.name ? remoteMeta.name : localDoc.name,
-          pageOffset: remoteTs > localTs ? remoteMeta.pageOffset : localDoc.pageOffset,
-          category: remoteTs > localTs ? (remoteMeta.category ?? localDoc.category) : localDoc.category,
-          lastPage: remoteTs > localTs ? (remoteMeta.lastPage ?? localDoc.lastPage) : (localDoc.lastPage ?? remoteMeta.lastPage),
-          outline: remoteTs > localTs && remoteMeta.outline?.length ? remoteMeta.outline : (localDoc.outline?.length ? localDoc.outline : remoteMeta.outline),
-          outlineVersion: remoteTs > localTs && remoteMeta.outline?.length ? remoteMeta.outlineVersion : (localDoc.outline?.length ? localDoc.outlineVersion : remoteMeta.outlineVersion),
-          fingerprint: localDoc.fingerprint ?? remoteMeta.fingerprint,
-          updatedAt: Math.max(localTs, remoteTs),
-        });
-      }
-    } catch {
-      /* non-fatal if pdfDocs isn't available in test mocks */
+export async function writeSnapshotToLocalDb(
+  snapshot: StudySnapshot,
+  opts?: { onStatus?: (msg: string) => void; skipHeavy?: boolean },
+): Promise<void> {
+  const lowMem = isLowMemoryDevice();
+  const coreChunk = lowMem ? 35 : 80;
+  const heavyChunk = lowMem ? 5 : 15;
+  const maxHeavyBytes = lowMem ? 1.5 * 1024 * 1024 : 4 * 1024 * 1024;
+  const yieldMs = lowMem ? 12 : 2;
+
+  // Write stores sequentially in small byte-budgeted batches so Android WebView never OOMs
+  // from 15 parallel giant IndexedDB transactions.
+  await putManyChunked("blocks", snapshot.blocks, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("questions", snapshot.questions, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("sessions", snapshot.sessions, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("sources", snapshot.sources, { chunkSize: lowMem ? 15 : 40, yieldMs });
+  await putManyChunked("cards", snapshot.cards, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("reviewLogs", snapshot.reviewLogs, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("notes", snapshot.notes, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("flashcards", snapshot.flashcards, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("pdfHighlights", snapshot.pdfHighlights ?? [], { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("tutorThreads", snapshot.tutorThreads, { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("wardEncounters", snapshot.wardEncounters ?? [], { chunkSize: lowMem ? 15 : 40, yieldMs });
+  await putManyChunked("ddxSchemas", snapshot.ddxSchemas ?? [], { chunkSize: coreChunk, yieldMs });
+  await putManyChunked("clinicalChains", snapshot.clinicalChains ?? [], { chunkSize: coreChunk, yieldMs });
+
+  if (!opts?.skipHeavy) {
+    if (snapshot.assets.length) {
+      await putManyChunked("assets", snapshot.assets, {
+        chunkSize: heavyChunk,
+        maxChunkBytes: maxHeavyBytes,
+        yieldMs,
+        onProgress: (done, total) => opts?.onStatus?.(`Saving question figures (${done}/${total})…`),
+      });
+    }
+    if (snapshot.media.length) {
+      await putManyChunked("media", snapshot.media, {
+        chunkSize: heavyChunk,
+        maxChunkBytes: maxHeavyBytes,
+        yieldMs,
+        onProgress: (done, total) => opts?.onStatus?.(`Saving Media Reservoir (${done}/${total})…`),
+      });
     }
   }
+
+  await reconcilePdfManifestToLocalDocs(snapshot.pdfManifest);
+}
+
+/**
+ * Exports local study data as a JSON `Blob` built from ~1 MB string chunks via IndexedDB cursors.
+ * Never calls `JSON.stringify()` on a 500 MB snapshot (avoids V8 512 MB max string length & Android OOM).
+ */
+export async function exportSnapshotToBlob(opts?: {
+  includeMedia?: boolean;
+  onStatus?: (msg: string) => void;
+  /** Optional hook to append preserved remote media items (used when includeMedia is OFF during Drive merge) */
+  appendExtraMedia?: (emitItemJson: (json: string) => void) => Promise<void>;
+}): Promise<{ blob: Blob; counts: { questions: number; blocks: number; media: number; assets: number } }> {
+  const includeMedia = opts?.includeMedia !== false;
+  opts?.onStatus?.("Collecting Study Core…");
+  const core = await collectCoreSnapshot({ includeMediaFlag: includeMedia });
+  const chunks: string[] = [];
+  let buf: string[] = [];
+  let bufLen = 0;
+  const CHUNK_LIMIT = 1024 * 1024;
+
+  const flush = () => {
+    if (!buf.length) return;
+    chunks.push(buf.join(""));
+    buf = [];
+    bufLen = 0;
+  };
+  const push = (s: string) => {
+    buf.push(s);
+    bufLen += s.length;
+    if (bufLen >= CHUNK_LIMIT) flush();
+  };
+  const pushArray = (key: string, arr: unknown[] | undefined) => {
+    push(`"${key}":[`);
+    const list = arr ?? [];
+    for (let i = 0; i < list.length; i++) {
+      if (i > 0) push(",");
+      push(JSON.stringify(list[i]));
+    }
+    push("]");
+  };
+
+  push(
+    `{"app":${JSON.stringify(BACKUP_APP_ID)},"version":${BACKUP_VERSION},"exportedAt":${core.exportedAt},"includesMedia":${includeMedia || Boolean(opts?.appendExtraMedia) ? "true" : "false"},`,
+  );
+  pushArray("blocks", core.blocks);
+  push(",");
+  pushArray("questions", core.questions);
+  push(",");
+  pushArray("sessions", core.sessions);
+  push(",");
+  pushArray("sources", core.sources);
+  push(",");
+  pushArray("cards", core.cards);
+  push(",");
+  pushArray("reviewLogs", core.reviewLogs);
+  push(",");
+  pushArray("notes", core.notes);
+  push(",");
+  pushArray("flashcards", core.flashcards);
+  push(",");
+  pushArray("pdfHighlights", core.pdfHighlights);
+  push(",");
+  pushArray("tutorThreads", core.tutorThreads);
+  push(",");
+
+  // Stream assets via key batches
+  const assetKeys = (await getAllKeys("assets")).sort();
+  push(`"assets":[`);
+  let assetFirst = true;
+  await forEachBatchByKeys(
+    "assets",
+    assetKeys,
+    isLowMemoryDevice() ? 6 : 16,
+    (batch, done, total) => {
+      for (const item of batch) {
+        if (!assetFirst) push(",");
+        assetFirst = false;
+        push(JSON.stringify(item));
+      }
+      if (total > 0) opts?.onStatus?.(`Packaging question figures (${done}/${total})…`);
+    },
+    isLowMemoryDevice() ? 8 : 0,
+  );
+  push("],");
+
+  // Stream media via key batches
+  const mediaKeys = includeMedia ? (await getAllKeys("media")).sort() : [];
+  push(`"media":[`);
+  let mediaFirst = true;
+  if (includeMedia && mediaKeys.length) {
+    await forEachBatchByKeys(
+      "media",
+      mediaKeys,
+      isLowMemoryDevice() ? 6 : 16,
+      (batch, done, total) => {
+        for (const item of batch) {
+          if (!mediaFirst) push(",");
+          mediaFirst = false;
+          push(JSON.stringify(item));
+        }
+        if (total > 0) opts?.onStatus?.(`Packaging Media Reservoir (${done}/${total})…`);
+      },
+      isLowMemoryDevice() ? 8 : 0,
+    );
+  }
+  if (opts?.appendExtraMedia) {
+    await opts.appendExtraMedia((itemJson) => {
+      if (!mediaFirst) push(",");
+      mediaFirst = false;
+      push(itemJson);
+    });
+  }
+  push("],");
+
+  pushArray("wardEncounters", core.wardEncounters);
+  push(",");
+  pushArray("ddxSchemas", core.ddxSchemas);
+  push(",");
+  pushArray("clinicalChains", core.clinicalChains);
+  push(",");
+  pushArray("pdfManifest", core.pdfManifest);
+  push("}");
+  flush();
+
+  return {
+    blob: new Blob(chunks, { type: "application/json;charset=utf-8" }),
+    counts: {
+      questions: core.questions.length,
+      blocks: core.blocks.length,
+      media: mediaKeys.length,
+      assets: assetKeys.length,
+    },
+  };
+}
+
+/**
+ * Streams a `.json` or `.mqb.json` backup `Blob` (even 500 MB+) into IndexedDB in staggered chunks
+ * without calling `file.text()` or `JSON.parse()` on the whole file.
+ */
+export async function importSnapshotFromBlob(
+  file: Blob,
+  mode: "merge" | "replace" = "merge",
+  opts?: { includeMedia?: boolean; onStatus?: (msg: string) => void; signal?: AbortSignal },
+): Promise<{ summary: MergeSummary }> {
+  const { streamParseSyncBlob } = await import("./streamJson");
+  const includeMedia = opts?.includeMedia !== false;
+  const lowMem = isLowMemoryDevice();
+  const yieldMs = lowMem ? 15 : 2;
+
+  const remoteCore: StudySnapshot = {
+    app: BACKUP_APP_ID,
+    version: BACKUP_VERSION,
+    exportedAt: Date.now(),
+    includesMedia: includeMedia,
+    blocks: [],
+    questions: [],
+    sessions: [],
+    sources: [],
+    cards: [],
+    reviewLogs: [],
+    notes: [],
+    flashcards: [],
+    pdfHighlights: [],
+    tutorThreads: [],
+    assets: [],
+    media: [],
+    wardEncounters: [],
+    ddxSchemas: [],
+    clinicalChains: [],
+    pdfManifest: [],
+  };
+
+  // Pre-scan local asset & media timestamps via cursor (zero dataUrls in RAM!) so merge skips duplicates
+  const [localAssetMeta, localMediaMeta] =
+    mode === "merge"
+      ? await Promise.all([getRecordMetaMap("assets"), includeMedia ? getRecordMetaMap("media") : Promise.resolve(new Map())])
+      : [new Map<string, { createdAt: number; bytes: number }>(), new Map<string, { createdAt: number; bytes: number }>()];
+
+  let addedAssets = 0;
+  let addedMedia = 0;
+
+  opts?.onStatus?.(`Streaming backup (${formatBytes(file.size)})…`);
+  const meta = await streamParseSyncBlob(file, {
+    signal: opts?.signal,
+    shouldParseStore: (store) => (store === "media" ? includeMedia : true),
+    batchTargetBytes: lowMem ? 1024 * 1024 : 2 * 1024 * 1024,
+    maxBatchItems: lowMem ? 8 : 32,
+    onProgress: (done, total) => {
+      if (total > 2 * 1024 * 1024) {
+        const pct = Math.min(99, Math.round((done / total) * 100));
+        opts?.onStatus?.(`Streaming backup… ${pct}% (${formatBytes(done)} / ${formatBytes(total)})`);
+      }
+    },
+    onBatch: async (store, items) => {
+      if (store === "assets") {
+        const toWrite: Asset[] = [];
+        for (const raw of items as Asset[]) {
+          if (!raw?.id) continue;
+          const existing = localAssetMeta.get(raw.id);
+          if (mode === "replace" || !existing || (raw.createdAt ?? 0) > existing.createdAt) {
+            toWrite.push(raw);
+            localAssetMeta.set(raw.id, { createdAt: raw.createdAt ?? 0, bytes: raw.dataUrl?.length ?? 0 });
+            if (!existing) addedAssets++;
+          }
+        }
+        if (toWrite.length) {
+          await putManyChunked("assets", toWrite, { chunkSize: lowMem ? 5 : 12, yieldMs });
+        }
+        return;
+      }
+      if (store === "media") {
+        if (!includeMedia) return;
+        const toWrite: MediaItem[] = [];
+        for (const raw of items as MediaItem[]) {
+          if (!raw?.id) continue;
+          const existing = localMediaMeta.get(raw.id);
+          if (mode === "replace" || !existing || (raw.createdAt ?? 0) > existing.createdAt) {
+            toWrite.push(raw);
+            localMediaMeta.set(raw.id, { createdAt: raw.createdAt ?? 0, bytes: raw.dataUrl?.length ?? 0 });
+            if (!existing) addedMedia++;
+          }
+        }
+        if (toWrite.length) {
+          await putManyChunked("media", toWrite, { chunkSize: lowMem ? 5 : 12, yieldMs });
+        }
+        return;
+      }
+      const target = remoteCore[store] as unknown[];
+      if (Array.isArray(target)) {
+        for (const it of items) target.push(it);
+      }
+    },
+  });
+
+  if (meta.version) remoteCore.version = meta.version;
+  if (meta.exportedAt) remoteCore.exportedAt = meta.exportedAt;
+
+  opts?.onStatus?.("Applying Study Core to local database…");
+  if (mode === "replace") {
+    await writeSnapshotToLocalDb(remoteCore, { skipHeavy: true, onStatus: opts?.onStatus });
+    return {
+      summary: {
+        addedQuestions: remoteCore.questions.length,
+        addedBlocks: remoteCore.blocks.length,
+        mergedSessions: remoteCore.sessions.length,
+        addedCards: remoteCore.cards.length,
+        addedNotes: remoteCore.notes.length,
+        addedFlashcards: remoteCore.flashcards.length,
+        addedHighlights: remoteCore.pdfHighlights?.length ?? 0,
+        addedMedia: addedMedia + addedAssets,
+      },
+    };
+  }
+
+  const localCore = await collectCoreSnapshot({ includeMediaFlag: includeMedia });
+  const { merged, summary } = mergeStudySnapshots(localCore, remoteCore);
+  await writeSnapshotToLocalDb(merged, { skipHeavy: true, onStatus: opts?.onStatus });
+  return {
+    summary: {
+      ...summary,
+      addedMedia: addedMedia,
+    },
+  };
 }
 
 export async function importStudySnapshot(

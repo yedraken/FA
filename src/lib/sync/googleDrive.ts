@@ -7,10 +7,9 @@ import { getOne, putOne } from "../db/qbankDb";
 import { indexPdf } from "../pdf/pdfLibrary";
 import type { PdfDoc } from "../types";
 import {
-  collectLocalSnapshot,
-  mergeStudySnapshots,
-  parseStudySnapshot,
-  writeSnapshotToLocalDb,
+  collectCoreSnapshot,
+  exportSnapshotToBlob,
+  importSnapshotFromBlob,
   type MergeSummary,
   type PdfManifestEntry,
   type StudySnapshot,
@@ -312,12 +311,17 @@ export async function uploadDriveJson(
   existingFileId?: string,
 ): Promise<DriveFileMeta> {
   const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
-  return uploadMultipart(token, folderId, name, "application/json", blob, existingFileId);
+  return uploadResumableBlob(token, folderId, name, "application/json", blob, existingFileId);
 }
 
 export async function downloadDriveJson<T>(token: string, fileId: string): Promise<T> {
   const res = await driveFetch(token, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`);
   return (await res.json()) as T;
+}
+
+export async function downloadDriveBlob(token: string, fileId: string): Promise<Blob> {
+  const res = await driveFetch(token, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`);
+  return res.blob();
 }
 
 export async function deleteDriveFile(token: string, fileId: string): Promise<void> {
@@ -398,9 +402,7 @@ export async function syncStudyCoreWithDrive(
 }> {
   opts.onStatus?.("Checking USMLE Studio Sync folder on Google Drive…");
   const state = await inspectDriveSyncState(token);
-  const local = await collectLocalSnapshot({ includeMedia: opts.includeMedia });
 
-  let finalSnap: StudySnapshot = local;
   let summary: MergeSummary = {
     addedQuestions: 0,
     addedBlocks: 0,
@@ -414,37 +416,61 @@ export async function syncStudyCoreWithDrive(
   if (opts.direction === "pull") {
     if (!state.coreFile) throw new Error("No study backup found on Google Drive yet. Push from another device first.");
     opts.onStatus?.("Downloading study data from Google Drive…");
-    const remote = parseStudySnapshot(await downloadDriveJson<unknown>(token, state.coreFile.id));
-    const remoteToApply = opts.includeMedia ? remote : { ...remote, media: [] };
-    const mergedRes = mergeStudySnapshots(local, remoteToApply);
-    finalSnap = mergedRes.merged;
-    summary = mergedRes.summary;
-    opts.onStatus?.("Applying merged study data locally…");
-    await writeSnapshotToLocalDb(finalSnap);
+    const remoteBlob = await downloadDriveBlob(token, state.coreFile.id);
+    const res = await importSnapshotFromBlob(remoteBlob, "merge", {
+      includeMedia: opts.includeMedia,
+      onStatus: opts.onStatus,
+    });
+    summary = res.summary;
   } else if (opts.direction === "push") {
+    const { blob } = await exportSnapshotToBlob({ includeMedia: opts.includeMedia, onStatus: opts.onStatus });
     opts.onStatus?.("Uploading local study data to Google Drive…");
-    state.coreFile = await uploadDriveJson(token, state.folderId, CORE_FILENAME, local, state.coreFile?.id);
+    state.coreFile = await uploadResumableBlob(token, state.folderId, CORE_FILENAME, "application/json", blob, state.coreFile?.id);
   } else {
-    // Smart bidirectional merge
+    // Smart bidirectional merge (streaming + resumable so 500 MB+ libraries never OOM or hit 5 MB multipart limit)
+    let remoteBlob: Blob | null = null;
     if (state.coreFile) {
       opts.onStatus?.("Downloading remote study data for smart merge…");
-      const remote = parseStudySnapshot(await downloadDriveJson<unknown>(token, state.coreFile.id));
-      const remoteForLocal = opts.includeMedia ? remote : { ...remote, media: [] };
-      const mergedForLocal = mergeStudySnapshots(local, remoteForLocal);
-      summary = mergedForLocal.summary;
-      opts.onStatus?.("Saving merged progress to this device…");
-      await writeSnapshotToLocalDb(mergedForLocal.merged);
-
-      // Preserve remote Media Reservoir on Drive even if this low-storage phone skipped downloading media
-      finalSnap = opts.includeMedia ? mergedForLocal.merged : mergeStudySnapshots(local, remote).merged;
+      remoteBlob = await downloadDriveBlob(token, state.coreFile.id);
+      const res = await importSnapshotFromBlob(remoteBlob, "merge", {
+        includeMedia: opts.includeMedia,
+        onStatus: opts.onStatus,
+      });
+      summary = res.summary;
     }
+
+    // Build upload blob in ~1 MB chunks; when includeMedia is OFF on a lite phone, preserve remote media items safely
+    let uploadBlob: Blob;
+    if (!opts.includeMedia && remoteBlob && remoteBlob.size > 0) {
+      const { streamParseSyncBlob } = await import("./streamJson");
+      const remoteRef = remoteBlob;
+      const { blob } = await exportSnapshotToBlob({
+        includeMedia: false,
+        onStatus: opts.onStatus,
+        appendExtraMedia: async (emitItemJson) => {
+          await streamParseSyncBlob(remoteRef, {
+            shouldParseStore: (store) => store === "media",
+            batchTargetBytes: 1024 * 1024,
+            maxBatchItems: 8,
+            onBatch: (_store, items) => {
+              for (const it of items) emitItemJson(JSON.stringify(it));
+            },
+          });
+        },
+      });
+      uploadBlob = blob;
+    } else {
+      const { blob } = await exportSnapshotToBlob({ includeMedia: true, onStatus: opts.onStatus });
+      uploadBlob = blob;
+    }
+
     opts.onStatus?.("Uploading merged study data to Google Drive…");
-    state.coreFile = await uploadDriveJson(token, state.folderId, CORE_FILENAME, finalSnap, state.coreFile?.id);
+    state.coreFile = await uploadResumableBlob(token, state.folderId, CORE_FILENAME, "application/json", uploadBlob, state.coreFile?.id);
   }
 
-  // Refresh cloud PDF list using latest manifest
-  const refreshed = await inspectDriveSyncState(token, finalSnap.pdfManifest);
-  return { state: refreshed, snapshot: finalSnap, summary };
+  const finalCore = await collectCoreSnapshot({ includeMediaFlag: opts.includeMedia });
+  const refreshed = await inspectDriveSyncState(token, finalCore.pdfManifest);
+  return { state: refreshed, snapshot: finalCore, summary };
 }
 
 /**

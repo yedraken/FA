@@ -185,6 +185,159 @@ export async function putMany<S extends StoreName>(store: S, values: StoreMap[S]
   });
 }
 
+function estimateRecordBytes(v: unknown): number {
+  if (!v || typeof v !== "object") return 256;
+  const o = v as { dataUrl?: unknown; text?: unknown; stem?: unknown };
+  let bytes = 512;
+  if (typeof o.dataUrl === "string") bytes += o.dataUrl.length;
+  if (typeof o.text === "string") bytes += o.text.length;
+  if (typeof o.stem === "string") bytes += o.stem.length;
+  return bytes;
+}
+
+function yieldEventLoop(ms = 0): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Writes records to IndexedDB in small, byte-budgeted transactions with yields between chunks.
+ * Prevents Android WebView OOM / WAL spikes when saving hundreds of MB of figures or questions.
+ */
+export async function putManyChunked<S extends StoreName>(
+  store: S,
+  values: StoreMap[S][],
+  opts?: {
+    chunkSize?: number;
+    maxChunkBytes?: number;
+    yieldMs?: number;
+    onProgress?: (done: number, total: number) => void;
+  },
+): Promise<void> {
+  if (!values.length) return;
+  const maxItems = Math.max(1, opts?.chunkSize ?? (store === "media" || store === "assets" ? 8 : 50));
+  const maxBytes = Math.max(256 * 1024, opts?.maxChunkBytes ?? 2 * 1024 * 1024);
+  const yieldMs = Math.max(0, opts?.yieldMs ?? 4);
+  const total = values.length;
+
+  let i = 0;
+  while (i < total) {
+    const batch: StoreMap[S][] = [];
+    let batchBytes = 0;
+    while (i < total && batch.length < maxItems) {
+      const item = values[i];
+      const sz = estimateRecordBytes(item);
+      if (batch.length > 0 && batchBytes + sz > maxBytes) break;
+      batch.push(item);
+      batchBytes += sz;
+      i++;
+    }
+    await putMany(store, batch);
+    opts?.onProgress?.(i, total);
+    if (i < total) {
+      await yieldEventLoop(yieldMs);
+    }
+  }
+}
+
+/** Returns only primary keys for a store (tiny memory footprint even for 500 MB media stores). */
+export async function getAllKeys<S extends StoreName>(store: S): Promise<string[]> {
+  return tx(store, "readonly", (os) => promisify(os.getAllKeys() as IDBRequest<string[]>));
+}
+
+/** Fetches a small batch of records by key inside a single readonly transaction. */
+export async function getManyByKeys<S extends StoreName>(store: S, keys: string[]): Promise<StoreMap[S][]> {
+  if (!keys.length) return [];
+  const rows = await tx(store, "readonly", (os) =>
+    Promise.all(keys.map((k) => promisify(os.get(k) as IDBRequest<StoreMap[S] | undefined>))),
+  );
+  const out: StoreMap[S][] = [];
+  for (const r of rows) {
+    if (r !== undefined) out.push(r as StoreMap[S]);
+  }
+  return out;
+}
+
+/**
+ * Streams a store in small key batches so callers (checksum, chunked export/write) never hold
+ * the full 500 MB store in RAM at once.
+ */
+export async function forEachBatchByKeys<S extends StoreName>(
+  store: S,
+  keys: string[],
+  batchSize: number,
+  visitor: (batch: StoreMap[S][], done: number, total: number) => Promise<void> | void,
+  yieldMs = 0,
+): Promise<void> {
+  const step = Math.max(1, batchSize);
+  const total = keys.length;
+  for (let i = 0; i < total; i += step) {
+    const slice = keys.slice(i, i + step);
+    const batch = await getManyByKeys(store, slice);
+    await visitor(batch, Math.min(i + slice.length, total), total);
+    if (i + step < total) {
+      await yieldEventLoop(yieldMs);
+    }
+  }
+}
+
+/** Measures record count & total dataUrl bytes using a streaming cursor (never loads whole store into RAM). */
+export async function measureStoreBytes(store: "media" | "assets"): Promise<{ count: number; bytes: number }> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(store, "readonly");
+    const os = t.objectStore(store);
+    let count = 0;
+    let bytes = 0;
+    const req = os.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      count++;
+      const val = cursor.value as { dataUrl?: unknown } | undefined;
+      if (val && typeof val.dataUrl === "string") {
+        bytes += val.dataUrl.length;
+      }
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+    t.oncomplete = () => resolve({ count, bytes });
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error ?? new Error("Cursor measurement aborted"));
+  });
+}
+
+/**
+ * Scans `media` or `assets` via cursor and returns ONLY `{ id -> { createdAt, bytes } }`,
+ * dropping every `dataUrl` immediately so Android never OOMs while checking what is already local.
+ */
+export async function getRecordMetaMap(
+  store: "media" | "assets",
+): Promise<Map<string, { createdAt: number; bytes: number }>> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(store, "readonly");
+    const os = t.objectStore(store);
+    const map = new Map<string, { createdAt: number; bytes: number }>();
+    const req = os.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      const val = cursor.value as { id?: string; createdAt?: number; dataUrl?: string } | undefined;
+      if (val && typeof val.id === "string") {
+        map.set(val.id, {
+          createdAt: typeof val.createdAt === "number" ? val.createdAt : 0,
+          bytes: typeof val.dataUrl === "string" ? val.dataUrl.length : 0,
+        });
+      }
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+    t.oncomplete = () => resolve(map);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error ?? new Error("Cursor metadata scan aborted"));
+  });
+}
+
 export async function deleteOne(store: StoreName, key: string): Promise<void> {
   await tx(store, "readwrite", (os) => {
     os.delete(key);

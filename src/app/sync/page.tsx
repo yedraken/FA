@@ -6,17 +6,16 @@ import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { listPdfDocs } from "@/lib/db/qbankDb";
-import { downloadText } from "@/lib/export/anki";
+import { downloadBlob } from "@/lib/export/anki";
 import { clearPdfPageCache } from "@/lib/pdf/pdfLibrary";
 import { closePdf } from "@/lib/pdf/pdfProcessor";
 import {
-  collectLocalSnapshot,
   DEFAULT_SYNC_PREFS,
+  exportSnapshotToBlob,
   formatBytes,
-  importStudySnapshot,
+  importSnapshotFromBlob,
   loadSyncPrefs,
   measureLocalStorage,
-  parseStudySnapshot,
   removeLocalPdfKeepMetadata,
   resetLocalAppData,
   saveSyncPrefs,
@@ -513,12 +512,12 @@ export default function SyncPage() {
     setMsg(null);
     setBusy("Preparing local backup…");
     try {
-      const snap = await collectLocalSnapshot({ includeMedia: exportMedia });
+      const { blob, counts } = await exportSnapshotToBlob({ includeMedia: exportMedia, onStatus: setBusy });
       const stamp = new Date().toISOString().slice(0, 10);
       const name = `usmle-studio-backup-${exportMedia ? "full" : "lite"}-${stamp}.json`;
-      downloadText(name, JSON.stringify(snap), "application/json");
+      downloadBlob(name, blob);
       setMsg(
-        `Exported ${snap.questions.length} question(s), ${snap.blocks.length} block(s), and ${snap.media.length} Reservoir figure(s) (PDFs excluded to keep the file compact).`,
+        `Exported ${counts.questions} question(s), ${counts.blocks} block(s), and ${counts.media} Reservoir figure(s) (${formatBytes(blob.size)}, PDFs excluded).`,
       );
     } catch (e) {
       setErr((e as Error).message);
@@ -530,10 +529,12 @@ export default function SyncPage() {
   const restoreOfflineJson = async (file: File) => {
     setErr(null);
     setMsg(null);
-    setBusy("Restoring backup…");
+    setBusy(`Streaming backup (${formatBytes(file.size)})…`);
     try {
-      const parsed = parseStudySnapshot(JSON.parse(await file.text()));
-      const { summary } = await importStudySnapshot(parsed, restoreMode);
+      const { summary } = await importSnapshotFromBlob(file, restoreMode, {
+        includeMedia: prefs.includeMediaInCore,
+        onStatus: setBusy,
+      });
       await refreshLocal();
       window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
       window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
@@ -561,9 +562,9 @@ export default function SyncPage() {
     setErr(null);
     setBusy("Creating backup before reset…");
     try {
-      const snap = await collectLocalSnapshot({ includeMedia: true });
+      const { blob } = await exportSnapshotToBlob({ includeMedia: true, onStatus: setBusy });
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadText(`usmle-studio-pre-reset-backup-${stamp}.json`, JSON.stringify(snap), "application/json");
+      downloadBlob(`usmle-studio-pre-reset-backup-${stamp}.json`, blob);
       setResetBackupDone(true);
     } catch (e) {
       setErr((e as Error).message);

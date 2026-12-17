@@ -4,9 +4,15 @@ import { useEffect, useState } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { NOTES_CHANGED_EVENT } from "@/lib/notes";
 import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
-import { loadSyncPrefs } from "@/lib/sync/backup";
+import { formatBytes, loadSyncPrefs } from "@/lib/sync/backup";
 import { formatFileSyncSummary } from "@/lib/sync/fileSync";
-import { detectFileSyncPlatform, runFileSyncRound } from "@/lib/sync/fileSyncAdapter";
+import {
+  detectFileSyncPlatform,
+  LARGE_MOBILE_SYNC_BYTES,
+  runFileSyncRound,
+  statLinkedSyncFile,
+} from "@/lib/sync/fileSyncAdapter";
+import { isLowMemoryDevice } from "@/lib/util/device";
 
 export const FILE_SYNC_UPDATED_EVENT = "fa-qbank:file-sync-updated";
 
@@ -14,8 +20,9 @@ export const FILE_SYNC_UPDATED_EVENT = "fa-qbank:file-sync-updated";
  * Background watcher for Simple File / Folder Sync:
  * - On Electron Desktop: performs cheap fs.stat polling on the user's chosen interval (default 30s)
  *   plus window-focus sync. Never re-reads unchanged files.
- * - On Web / Android SAF: never aggressively polls every 5s (prevents Google Drive download lag);
- *   only checks gently on window focus if enabled and permission is already granted.
+ * - On Android / low-memory devices: NEVER silently reads or rewrites a 20 MB+ (e.g. 500 MB) sync file
+ *   in the background on every app focus or flashcard review (prevents crashes & battery drain). Instead
+ *   uses zero-byte `statSyncFile` on focus to notify when an update is ready for progressive sync.
  */
 export function FileSyncWatcher() {
   const [toast, setToast] = useState<string | null>(null);
@@ -24,24 +31,53 @@ export function FileSyncWatcher() {
     const platform = detectFileSyncPlatform();
     if (platform === "universal_manual") return;
 
+    const isMobile = platform === "capacitor_saf" || isLowMemoryDevice();
     let timer: ReturnType<typeof setInterval> | null = null;
     let localPushTimer: ReturnType<typeof setTimeout> | null = null;
     let toastTimer: ReturnType<typeof setTimeout> | null = null;
     let lastFocusRun = 0;
+    let lastLargeNoticeMtime = 0;
     let suppressingSelfEvents = false;
 
     const showToast = (msg: string) => {
       setToast(msg);
       if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => setToast(null), 4200);
+      toastTimer = setTimeout(() => setToast(null), 5000);
     };
 
-    const triggerSync = async (backgroundCheckOnlyIfChanged: boolean) => {
+    const triggerSync = async (backgroundCheckOnlyIfChanged: boolean, reason: "poll" | "focus" | "local") => {
       const fs = loadSyncPrefs().fileSync;
       if (!fs?.targetPath || !fs.autoSync) return;
+
+      // On Android / low-memory phones, protect against background crashes on large (>20 MB) sync files!
+      if (isMobile) {
+        const knownSize = fs.lastFileSize ?? 0;
+        if (fs.partialMediaSync) {
+          if (reason === "focus") {
+            showToast("Media sync paused — open Backup & Sync to resume progressively.");
+          }
+          return;
+        }
+        // Check zero-byte stat when available so we detect large files even on the first round
+        const st = await statLinkedSyncFile().catch(() => null);
+        const effectiveSize = Math.max(knownSize, st?.size ?? 0);
+        if (effectiveSize >= LARGE_MOBILE_SYNC_BYTES) {
+          if (
+            reason === "focus" &&
+            st?.exists &&
+            ((fs.lastMtimeMs && st.mtimeMs > fs.lastMtimeMs) || (fs.lastFileSize && st.size !== fs.lastFileSize)) &&
+            st.mtimeMs !== lastLargeNoticeMtime
+          ) {
+            lastLargeNoticeMtime = st.mtimeMs;
+            showToast(`Sync update ready (${formatBytes(effectiveSize)}) — open Backup & Sync to sync progressively.`);
+          }
+          return;
+        }
+      }
+
       try {
         const res = await runFileSyncRound({
-          backgroundCheckOnlyIfChanged,
+          backgroundCheckOnlyIfChanged: backgroundCheckOnlyIfChanged || isMobile,
           interactive: false,
         });
         if (res.summary.pulledRemote) {
@@ -70,11 +106,15 @@ export function FileSyncWatcher() {
       if (suppressingSelfEvents) return;
       const fs = loadSyncPrefs().fileSync;
       if (!fs?.targetPath || !fs.autoSync) return;
+      // Never auto-rewrite a 20 MB+ sync file on Android after every single card review or note keystroke
+      if (isMobile && ((fs.lastFileSize ?? 0) >= LARGE_MOBILE_SYNC_BYTES || fs.partialMediaSync)) {
+        return;
+      }
       if (localPushTimer) clearTimeout(localPushTimer);
       localPushTimer = setTimeout(() => {
         localPushTimer = null;
-        void triggerSync(false);
-      }, 2500);
+        void triggerSync(false, "local");
+      }, isMobile ? 10_000 : 2500);
     };
 
     const schedule = () => {
@@ -87,7 +127,7 @@ export function FileSyncWatcher() {
       // Only run interval stat-polling on Electron desktop (cheap fs.stat, zero lag on Android)
       if (platform === "electron" && fs.pollSeconds > 0) {
         timer = setInterval(() => {
-          void triggerSync(true);
+          void triggerSync(true, "poll");
         }, fs.pollSeconds * 1000);
       }
     };
@@ -97,9 +137,9 @@ export function FileSyncWatcher() {
       const fs = loadSyncPrefs().fileSync;
       if (!fs?.targetPath || !fs.autoSync || !fs.syncOnFocus) return;
       const now = Date.now();
-      if (now - lastFocusRun < 10_000) return; // debounce rapid tab switches
+      if (now - lastFocusRun < (isMobile ? 25_000 : 10_000)) return;
       lastFocusRun = now;
-      void triggerSync(false);
+      void triggerSync(isMobile, "focus");
     };
 
     schedule();

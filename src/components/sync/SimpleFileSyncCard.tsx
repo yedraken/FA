@@ -1,23 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { FILE_SYNC_UPDATED_EVENT } from "@/components/sync/FileSyncWatcher";
 import { btn, card, inputBase } from "@/components/ui/buttons";
-import { downloadText } from "@/lib/export/anki";
+import { downloadBlob } from "@/lib/export/anki";
 import { NOTES_CHANGED_EVENT } from "@/lib/notes";
 import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
-import { loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs, type SyncPrefs } from "@/lib/sync/backup";
-import { DEFAULT_SYNC_FILENAME } from "@/lib/sync/fileSync";
+import { formatBytes, loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs, type SyncPrefs } from "@/lib/sync/backup";
+import { DEFAULT_SYNC_FILENAME, type SyncProgress } from "@/lib/sync/fileSync";
 import {
   checkWebHandlePermission,
   detectFileSyncPlatform,
+  LARGE_MOBILE_SYNC_BYTES,
   linkSyncTarget,
-  mergeUploadedSyncFile,
+  mergeUploadedSyncBlob,
   runFileSyncRound,
   unlinkSyncTarget,
   type FileSyncPlatform,
 } from "@/lib/sync/fileSyncAdapter";
+import { isLowMemoryDevice } from "@/lib/util/device";
 
 interface Props {
   prefs: SyncPrefs;
@@ -27,10 +29,10 @@ interface Props {
 }
 
 const PLATFORM_LABELS: Record<FileSyncPlatform, string> = {
-  electron: "Desktop Native (Atomic Write + Fast Stat)",
-  capacitor_saf: "Android Persistent File Link (SAF)",
-  web_fsa: "Browser File System Access",
-  universal_manual: "Universal 1-Tap File Picker",
+  electron: "Desktop Native (Streaming Atomic Sync)",
+  capacitor_saf: "Android Persistent Link (Progressive Streaming)",
+  web_fsa: "Browser File System Access (Streaming)",
+  universal_manual: "Universal 1-Tap Streaming Picker",
 };
 
 function notifyAllStudyStores(): void {
@@ -43,8 +45,14 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
   const [platform, setPlatform] = useState<FileSyncPlatform>("universal_manual");
   const [webPerm, setWebPerm] = useState<"granted" | "prompt" | "missing">("granted");
   const [busy, setBusy] = useState<string | null>(null);
+  const [progress, setProgress] = useState<SyncProgress | null>(null);
+  const [pausing, setPausing] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fsPrefs = prefs.fileSync;
+  const isMobileLarge =
+    (platform === "capacitor_saf" || isLowMemoryDevice()) &&
+    (fsPrefs?.lastFileSize ?? 0) >= LARGE_MOBILE_SYNC_BYTES;
 
   const refreshPermission = useCallback(async (plat: FileSyncPlatform) => {
     if (plat === "web_fsa") {
@@ -76,8 +84,18 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
     window.dispatchEvent(new Event(FILE_SYNC_UPDATED_EVENT));
   };
 
+  const handlePauseMedia = () => {
+    if (!abortRef.current) return;
+    setPausing(true);
+    abortRef.current.abort();
+  };
+
   const handleLink = async (kind: "folder" | "file" | "create_file") => {
     setBusy(kind === "folder" ? "Choose a sync folder…" : "Choose a .mqb.json sync file…");
+    setProgress(null);
+    setPausing(false);
+    const ac = new AbortController();
+    abortRef.current = ac;
     try {
       const linked = await linkSyncTarget(kind);
       if (!linked) return;
@@ -85,32 +103,73 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
       onPrefsChanged(latest);
       await refreshPermission(platform);
 
-      // Immediately run the initial sync round so both devices converge right away
-      setBusy("Running initial sync round…");
-      const res = await runFileSyncRound({ interactive: true, onStatus: setBusy });
+      // Immediately run the initial progressive sync round so Study Core arrives right away
+      setBusy("Starting progressive sync…");
+      const res = await runFileSyncRound({
+        interactive: true,
+        signal: ac.signal,
+        onStatus: setBusy,
+        onProgress: setProgress,
+        onCoreSynced: () => {
+          notifyAllStudyStores();
+          void onDataChanged();
+        },
+      });
       onPrefsChanged(loadSyncPrefs());
       await onDataChanged();
       if (res.summary.pulledRemote) notifyAllStudyStores();
       onBanner("msg", `Linked "${linked.targetName}" — ${res.message}.`);
     } catch (e) {
-      onBanner("err", (e as Error).message);
+      if ((e as { name?: string })?.name === "AbortError") {
+        onBanner("msg", "Sync paused cleanly. Study Core changes saved so far are preserved.");
+      } else {
+        onBanner("err", (e as Error).message);
+      }
     } finally {
+      abortRef.current = null;
+      setPausing(false);
+      setProgress(null);
       setBusy(null);
     }
   };
 
   const handleSyncNow = async () => {
-    setBusy("Syncing with linked file…");
+    setBusy("Starting progressive sync…");
+    setProgress({ stage: "checking", label: "Scanning linked sync file…", percent: 5 });
+    setPausing(false);
+    const ac = new AbortController();
+    abortRef.current = ac;
     try {
-      const res = await runFileSyncRound({ interactive: true, onStatus: setBusy });
+      const res = await runFileSyncRound({
+        interactive: true,
+        signal: ac.signal,
+        onStatus: setBusy,
+        onProgress: setProgress,
+        onCoreSynced: () => {
+          notifyAllStudyStores();
+          void onDataChanged();
+        },
+      });
       onPrefsChanged(loadSyncPrefs());
       await refreshPermission(platform);
       await onDataChanged();
       if (res.summary.pulledRemote) notifyAllStudyStores();
-      onBanner("msg", `File sync complete — ${res.message}.`);
+      onBanner(
+        "msg",
+        res.summary.paused
+          ? `Paused cleanly — ${res.message}. Tap Resume Media Sync anytime to pull the remaining figures.`
+          : `File sync complete — ${res.message}.`,
+      );
     } catch (e) {
-      onBanner("err", (e as Error).message);
+      if ((e as { name?: string })?.name === "AbortError") {
+        onBanner("msg", "Sync paused cleanly.");
+      } else {
+        onBanner("err", (e as Error).message);
+      }
     } finally {
+      abortRef.current = null;
+      setPausing(false);
+      setProgress(null);
       setBusy(null);
     }
   };
@@ -123,22 +182,42 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
   };
 
   const handleUniversalPick = async (file: File) => {
-    setBusy(`Merging ${file.name}…`);
+    setBusy(`Streaming ${file.name} (${formatBytes(file.size)})…`);
+    setProgress({ stage: "checking", label: `Streaming ${file.name}…`, percent: 5 });
+    const ac = new AbortController();
+    abortRef.current = ac;
     try {
-      const text = await file.text();
-      const res = await mergeUploadedSyncFile(text, prefs.includeMediaInCore);
+      const res = await mergeUploadedSyncBlob(file, prefs.includeMediaInCore, {
+        signal: ac.signal,
+        onStatus: setBusy,
+        onProgress: setProgress,
+        onCoreSynced: () => {
+          notifyAllStudyStores();
+          void onDataChanged();
+        },
+      });
       await onDataChanged();
       if (res.summary.pulledRemote) notifyAllStudyStores();
-      // Save updated merged file back so the user can drop it into Drive/OneDrive/Syncthing
-      const outName = file.name.endsWith(".json") ? file.name : DEFAULT_SYNC_FILENAME;
-      downloadText(outName, res.mergedJson, "application/json;charset=utf-8");
-      onBanner(
-        "msg",
-        `Merged ${file.name} (${res.message}) and saved updated "${outName}" — replace it in your cloud folder if you made local changes.`,
-      );
+      if (res.mergedBlob) {
+        const outName = file.name.endsWith(".json") ? file.name : DEFAULT_SYNC_FILENAME;
+        downloadBlob(outName, res.mergedBlob);
+        onBanner(
+          "msg",
+          `Merged ${file.name} (${res.message}) and saved updated "${outName}" — replace it in your cloud folder if you made local changes.`,
+        );
+      } else {
+        onBanner("msg", `Merged ${file.name} (${res.message}) — remote file already had all changes.`);
+      }
     } catch (e) {
-      onBanner("err", (e as Error).message);
+      if ((e as { name?: string })?.name === "AbortError") {
+        onBanner("msg", "Sync paused cleanly.");
+      } else {
+        onBanner("err", (e as Error).message);
+      }
     } finally {
+      abortRef.current = null;
+      setPausing(false);
+      setProgress(null);
       setBusy(null);
     }
   };
@@ -152,14 +231,14 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">Simple File / Folder Sync</h2>
             <span className="rounded-full bg-app-good-soft px-2.5 py-0.5 text-[11px] font-semibold text-app-good">
-              Recommended · Zero OAuth
+              Recommended · Progressive Streaming
             </span>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-app-muted">
             Link one <code className="rounded bg-app-bg px-1 py-0.5">.mqb.json</code> file or a plain folder inside{" "}
             <strong>OneDrive</strong>, <strong>Google Drive for Desktop</strong>, <strong>Dropbox</strong>,{" "}
-            <strong>iCloud</strong>, or <strong>Syncthing</strong>. MQB only reads and writes that local file (1 atomic
-            write per round) — no Google Cloud Console or OAuth sign-in required.
+            <strong>iCloud</strong>, or <strong>Syncthing</strong>. Large libraries (even 500 MB+) stream progressively:
+            Study Core syncs first in seconds, then only missing figures &amp; images pull in small memory-safe batches.
           </p>
         </div>
         <span className="self-start rounded-full border border-app-border bg-app-bg px-2.5 py-1 text-[11px] font-medium text-app-muted sm:shrink-0">
@@ -168,9 +247,31 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
       </div>
 
       {busy && (
-        <div className="flex items-center gap-2 rounded-xl border border-app-accent/40 bg-app-accent-soft px-3.5 py-2 text-xs font-medium text-app-accent">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-app-accent" />
-          <span>{busy}</span>
+        <div className="space-y-2 rounded-xl border border-app-accent/40 bg-app-accent-soft px-3.5 py-2.5 text-xs font-medium text-app-accent">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-app-accent" />
+              <span className="truncate">{progress?.label || busy}</span>
+            </div>
+            {progress?.canPause && (
+              <button
+                type="button"
+                className="shrink-0 rounded-md border border-app-accent/40 bg-app-surface px-2 py-0.5 text-[11px] font-semibold text-app-text hover:bg-app-bg disabled:opacity-60"
+                disabled={pausing}
+                onClick={handlePauseMedia}
+              >
+                {pausing ? "Pausing after batch…" : "Pause Media Sync"}
+              </button>
+            )}
+          </div>
+          {typeof progress?.percent === "number" && (
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-app-accent/20">
+              <div
+                className="h-full rounded-full bg-app-accent transition-all duration-200"
+                style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -185,6 +286,11 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
                 <span className="break-all text-sm font-semibold text-app-text">
                   {fsPrefs.targetName || DEFAULT_SYNC_FILENAME}
                 </span>
+                {fsPrefs.lastFileSize ? (
+                  <span className="rounded bg-app-surface px-2 py-0.5 text-[11px] font-medium text-app-muted">
+                    {formatBytes(fsPrefs.lastFileSize)}
+                  </span>
+                ) : null}
               </div>
               {platform === "electron" && (
                 <div className="mt-1 break-all font-mono text-[11px] text-app-muted">
@@ -200,7 +306,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
                     {fsPrefs.lastSummary ? ` · ${fsPrefs.lastSummary}` : ""}
                   </span>
                 ) : (
-                  <span>Linked — click Sync Now to run your first round.</span>
+                  <span>Linked — click Sync Now to run your first progressive sync.</span>
                 )}
               </div>
             </div>
@@ -208,6 +314,27 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
               Unlink
             </button>
           </div>
+
+          {fsPrefs.partialMediaSync && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-app-amber/40 bg-app-amber-soft/60 px-3 py-2 text-xs">
+              <span className="min-w-0 flex-1 text-app-text">
+                <strong>Study Core is up to date</strong> — remaining figures &amp; Media Reservoir batches were paused.
+                Tap <strong>Resume Media Sync</strong> whenever you&apos;re ready to continue pulling the rest.
+              </span>
+              <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void handleSyncNow()}>
+                Resume Media Sync
+              </button>
+            </div>
+          )}
+
+          {isMobileLarge && !fsPrefs.partialMediaSync && (
+            <div className="rounded-lg border border-app-accent/30 bg-app-accent-soft/40 px-3 py-2 text-xs text-app-text">
+              <strong>Large sync protection active ({formatBytes(fsPrefs.lastFileSize ?? 0)}):</strong> On Android, silent
+              background rewrites are automatically paused for files over 20 MB so studying never lags or crashes. Tap{" "}
+              <strong>Sync Now</strong> when ready — only missing figures are pulled, and unchanged pulls skip rewriting
+              the file.
+            </div>
+          )}
 
           {platform === "web_fsa" && webPerm !== "granted" && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-app-amber/40 bg-app-amber-soft/60 px-3 py-2 text-xs">
@@ -237,7 +364,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
 
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void handleSyncNow()}>
-              Sync Now (1-Round Merge)
+              {fsPrefs.partialMediaSync ? "Resume Progressive Sync" : "Sync Now (Progressive)"}
             </button>
             <button
               type="button"
@@ -266,7 +393,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
                 disabled={!fsPrefs.autoSync}
                 onChange={(e) => updateFileSyncPrefs({ syncOnFocus: e.target.checked })}
               />
-              Sync on app focus
+              {isMobileLarge ? "Notify on app focus (0-byte check)" : "Sync on app focus"}
             </label>
             {platform === "electron" ? (
               <label className="flex min-w-0 max-w-full items-center gap-1.5 text-app-muted">
@@ -286,7 +413,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
               </label>
             ) : (
               <span className="text-[11px] text-app-muted">
-                Smart on-demand sync — never polls Drive every 5s (zero mobile lag).
+                Constant-memory streaming — large files never crash Android or poll in the background.
               </span>
             )}
           </div>
@@ -324,8 +451,8 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
               <p className="text-xs leading-relaxed text-app-muted">
                 On this browser/WebView, pick your <code className="rounded bg-app-surface px-1 py-0.5">.mqb.json</code>{" "}
                 file from <strong>Google Drive</strong>, <strong>OneDrive</strong>, <strong>Dropbox</strong>, or{" "}
-                <strong>Syncthing</strong>. MQB will merge both devices&apos; changes (including deletions) and save the
-                updated <code className="rounded bg-app-surface px-1 py-0.5">.mqb.json</code> back in one step.
+                <strong>Syncthing</strong>. MQB streams even 500 MB+ files in small chunks, merges both devices&apos;
+                changes, and saves the updated <code className="rounded bg-app-surface px-1 py-0.5">.mqb.json</code> back.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <label className={`${btn.primary} inline-block cursor-pointer`}>
@@ -355,29 +482,26 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
 
       <details className="text-xs text-app-muted">
         <summary className="cursor-pointer font-medium text-app-text">
-          How Simple File Sync works (and how it avoids lag &amp; collisions)
+          How Progressive Streaming Sync handles 500 MB+ libraries without crashing
         </summary>
         <ul className="mt-2 list-disc space-y-1 pl-5 leading-relaxed">
           <li>
-            <strong>1 atomic write per sync round:</strong> All local changes (blocks, questions, exam answers, FSRS
-            reviews, notes, flashcards, Ward cases, and optional figures) merge in memory and write once via temp-file +
-            rename — never rewriting the whole file 20 times.
+            <strong>Stage 1 — Study Core first:</strong> Blocks, questions, exam answers, FSRS cards, notes,
+            flashcards, highlights, and Ward cases merge &amp; save in seconds so you can study immediately.
           </li>
           <li>
-            <strong>Zero-churn checksum check:</strong> If nothing changed on either device, MQB skips writing the file
-            so OneDrive/Google Drive/Syncthing stay quiet.
+            <strong>Stage 2 — Staggered, resumable media batches:</strong> Figures &amp; Media Reservoir items stream
+            in ~1.2 MB chunks on a native background I/O thread, skipping images already on your phone and supporting
+            Pause / Resume cleanly.
           </li>
           <li>
-            <strong>Deletion propagation (tombstones):</strong> Items deleted on one device cleanly remove on other
-            devices, while a newer edit on another device still wins.
+            <strong>Stage 3 — Zero-churn push:</strong> If you only pulled updates on your phone, MQB skips rewriting
+            the 500 MB file completely. If you turned off &ldquo;Include Media Reservoir&rdquo; on a phone, remote
+            images are preserved straight disk-to-disk without ever entering WebView memory.
           </li>
           <li>
-            <strong>Conflicted-copy folding (Folder mode):</strong> If two devices save simultaneously and your cloud
-            app creates a conflict copy, MQB automatically merges it back in and cleans up the duplicate.
-          </li>
-          <li>
-            <strong>Battery &amp; Android friendly:</strong> Desktop uses a cheap file timestamp (<code>stat</code>)
-            check; Android/Web never re-downloads Drive every 5 seconds.
+            <strong>Deletion propagation &amp; conflict folding:</strong> Tombstones propagate deletions safely while
+            newer edits win, and Folder mode folds cloud conflicted copies automatically.
           </li>
         </ul>
       </details>

@@ -404,6 +404,159 @@ async function deleteFolderPdf(req) {
   return { ok: true };
 }
 
+// ---------- Streaming Chunked Read / Write Sessions (for 500 MB+ sync files) ----------
+
+const readStreams = new Map();
+const writeStreams = new Map();
+
+async function openSyncReadStream(target) {
+  const { dir, filePath, baseName } = resolveSyncFilePath(target);
+  const conflictFiles = target.mode === "folder" ? await listConflictFiles(dir, baseName) : [];
+  const targetFilePath =
+    target.conflictName && typeof target.conflictName === "string" && isConflictFilename(target.conflictName, baseName)
+      ? path.join(dir, target.conflictName)
+      : filePath;
+
+  let st;
+  try {
+    st = await fs.promises.stat(targetFilePath);
+  } catch (e) {
+    if (e && e.code === "ENOENT") {
+      return {
+        exists: false,
+        sessionId: null,
+        filePath: targetFilePath,
+        name: path.basename(targetFilePath),
+        mtimeMs: 0,
+        size: 0,
+        conflictFiles,
+      };
+    }
+    throw e;
+  }
+
+  const fh = await fs.promises.open(targetFilePath, "r");
+  const sessionId = `er_${crypto.randomBytes(8).toString("hex")}`;
+  readStreams.set(sessionId, { fh, position: 0, size: st.size });
+  return {
+    exists: true,
+    sessionId,
+    filePath: targetFilePath,
+    name: path.basename(targetFilePath),
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    conflictFiles,
+  };
+}
+
+async function readSyncStreamChunk(req) {
+  const { sessionId, maxBytes } = req || {};
+  const entry = readStreams.get(sessionId);
+  if (!entry) throw new Error("Read stream session not found.");
+  const chunkLen = Math.max(64 * 1024, Math.min(8 * 1024 * 1024, Number(maxBytes) || 2 * 1024 * 1024));
+  const buf = Buffer.allocUnsafe(Math.min(chunkLen, Math.max(1, entry.size - entry.position)));
+  const { bytesRead } = await entry.fh.read(buf, 0, buf.length, entry.position);
+  entry.position += bytesRead;
+  const done = bytesRead === 0 || entry.position >= entry.size;
+  return {
+    bytes: new Uint8Array(buf.buffer, buf.byteOffset, bytesRead),
+    bytesRead,
+    position: entry.position,
+    totalSize: entry.size,
+    done,
+  };
+}
+
+async function closeSyncReadStream(req) {
+  const { sessionId } = req || {};
+  const entry = readStreams.get(sessionId);
+  if (!entry) return { ok: true };
+  readStreams.delete(sessionId);
+  await entry.fh.close().catch(() => {});
+  return { ok: true };
+}
+
+async function beginSyncWriteStream(target) {
+  const { dir, filePath, baseName } = resolveSyncFilePath(target);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const rand = crypto.randomBytes(6).toString("hex");
+  const tmpPath = path.join(dir, `.${baseName}.tmp.${process.pid}.${rand}`);
+  const fh = await fs.promises.open(tmpPath, "w");
+  const sessionId = `ew_${crypto.randomBytes(8).toString("hex")}`;
+  writeStreams.set(sessionId, {
+    fh,
+    dir,
+    filePath,
+    baseName,
+    tmpPath,
+    mode: target.mode,
+    bytesWritten: 0,
+  });
+  return { sessionId };
+}
+
+async function writeSyncStreamChunk(req) {
+  const { sessionId, chunk } = req || {};
+  const entry = writeStreams.get(sessionId);
+  if (!entry) throw new Error("Write stream session not found.");
+  if (typeof chunk !== "string") throw new Error("Chunk must be a UTF-8 string.");
+  const buf = Buffer.from(chunk, "utf8");
+  let offset = 0;
+  while (offset < buf.length) {
+    const { bytesWritten } = await entry.fh.write(buf, offset, buf.length - offset);
+    offset += bytesWritten;
+    entry.bytesWritten += bytesWritten;
+  }
+  return { bytesWritten: entry.bytesWritten };
+}
+
+async function commitSyncWriteStream(req) {
+  const { sessionId, resolvedConflictNames } = req || {};
+  const entry = writeStreams.get(sessionId);
+  if (!entry) throw new Error("Write stream session not found.");
+  writeStreams.delete(sessionId);
+  try {
+    await entry.fh.close();
+    await renameWithRetry(entry.tmpPath, entry.filePath);
+  } catch (e) {
+    await entry.fh.close().catch(() => {});
+    await fs.promises.unlink(entry.tmpPath).catch(() => {});
+    throw e;
+  }
+
+  const cleanedConflicts = [];
+  if (entry.mode === "folder" && Array.isArray(resolvedConflictNames)) {
+    for (const cname of resolvedConflictNames) {
+      if (typeof cname !== "string" || !isConflictFilename(cname, entry.baseName)) continue;
+      try {
+        await fs.promises.unlink(path.join(entry.dir, cname));
+        cleanedConflicts.push(cname);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  const st = await fs.promises.stat(entry.filePath);
+  return {
+    filePath: entry.filePath,
+    name: entry.baseName,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    cleanedConflicts,
+  };
+}
+
+async function abortSyncWriteStream(req) {
+  const { sessionId } = req || {};
+  const entry = writeStreams.get(sessionId);
+  if (!entry) return { ok: true };
+  writeStreams.delete(sessionId);
+  await entry.fh.close().catch(() => {});
+  await fs.promises.unlink(entry.tmpPath).catch(() => {});
+  return { ok: true };
+}
+
 module.exports = {
   DEFAULT_SYNC_FILENAME,
   isConflictFilename,
@@ -411,6 +564,13 @@ module.exports = {
   statSyncTarget,
   readSyncTarget,
   writeSyncTargetAtomic,
+  openSyncReadStream,
+  readSyncStreamChunk,
+  closeSyncReadStream,
+  beginSyncWriteStream,
+  writeSyncStreamChunk,
+  commitSyncWriteStream,
+  abortSyncWriteStream,
   pickSyncTarget,
   listFolderPdfs,
   writeFolderPdf,

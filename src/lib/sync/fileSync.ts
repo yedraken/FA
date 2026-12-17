@@ -60,6 +60,23 @@ export interface FileSyncRoundSummary extends MergeSummary {
   pulledRemote: boolean;
   pushedFile: boolean;
   skippedUnchanged: boolean;
+  /** True when the user paused progressive Stage 2 media sync mid-way (Stage 1 Study Core & finished batches are safely saved). */
+  paused?: boolean;
+  /** Number of heavy figure/media batches remaining when paused. */
+  remainingMediaBatches?: number;
+}
+
+export type SyncProgressStage = "checking" | "core" | "assets" | "media" | "writing" | "done";
+
+export interface SyncProgress {
+  stage: SyncProgressStage;
+  label: string;
+  percent?: number;
+  doneBatches?: number;
+  totalBatches?: number;
+  doneBytes?: number;
+  totalBytes?: number;
+  canPause?: boolean;
 }
 
 export function getOrCreateDeviceId(): string {
@@ -79,18 +96,41 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
+/**
+ * Streaming 64-bit FNV-1a-style hex hasher that produces the EXACT same digest as `hashString()`
+ * without ever concatenating a 500 MB string in memory.
+ */
+export class IncrementalHasher {
+  private h1 = 0x811c9dc5;
+  private h2 = 0x01000193;
+  private pos = 0;
+
+  update(input: string): this {
+    let h1 = this.h1;
+    let h2 = this.h2;
+    let pos = this.pos;
+    for (let i = 0; i < input.length; i++) {
+      const c = input.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c ^ (pos & 0xff);
+      h2 = Math.imul(h2, 0x85ebca6b);
+      pos++;
+    }
+    this.h1 = h1;
+    this.h2 = h2;
+    this.pos = pos;
+    return this;
+  }
+
+  digest(): string {
+    return `${(this.h1 >>> 0).toString(16).padStart(8, "0")}${(this.h2 >>> 0).toString(16).padStart(8, "0")}`;
+  }
+}
+
 /** Fast deterministic 64-bit FNV-1a-style hex checksum (stable across platforms, zero async crypto needed). */
 export function hashString(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  for (let i = 0; i < input.length; i++) {
-    const c = input.charCodeAt(i);
-    h1 ^= c;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= c ^ (i & 0xff);
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+  return new IncrementalHasher().update(input).digest();
 }
 
 function stableSortById<T extends { id?: string; blockId?: string; questionId?: string }>(arr: T[] | undefined): T[] {
@@ -102,7 +142,7 @@ function stableSortById<T extends { id?: string; blockId?: string; questionId?: 
   });
 }
 
-function canonicalTombstones(tombstones: SyncTombstones): SyncTombstones {
+export function canonicalTombstones(tombstones: SyncTombstones): SyncTombstones {
   const out: SyncTombstones = {};
   for (const store of TOMBSTONE_STORES) {
     const rec = tombstones[store];
@@ -115,28 +155,101 @@ function canonicalTombstones(tombstones: SyncTombstones): SyncTombstones {
   return out;
 }
 
-/** Computes a stable content checksum ignoring volatile `exportedAt`/`savedAt` timestamps. */
+function hashCanonicalArray(
+  hasher: IncrementalHasher,
+  key: string,
+  items: { id?: string; blockId?: string; questionId?: string }[] | undefined,
+  leadingComma: boolean,
+): void {
+  if (leadingComma) hasher.update(",");
+  hasher.update(`"${key}":[`);
+  const sorted = stableSortById(items);
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0) hasher.update(",");
+    hasher.update(JSON.stringify(sorted[i]));
+  }
+  hasher.update("]");
+}
+
+/**
+ * Computes a stable content checksum ignoring volatile `exportedAt`/`savedAt` timestamps.
+ * Uses IncrementalHasher item-by-item so 500 MB+ snapshots never allocate a single giant JSON string.
+ */
 export function computeSyncChecksum(snapshot: StudySnapshot, tombstones: SyncTombstones = {}): string {
-  const canonical = {
-    blocks: stableSortById(snapshot.blocks),
-    questions: stableSortById(snapshot.questions),
-    sessions: stableSortById(snapshot.sessions),
-    sources: stableSortById(snapshot.sources),
-    cards: stableSortById(snapshot.cards),
-    reviewLogs: stableSortById(snapshot.reviewLogs),
-    notes: stableSortById(snapshot.notes),
-    flashcards: stableSortById(snapshot.flashcards),
-    pdfHighlights: stableSortById(snapshot.pdfHighlights),
-    tutorThreads: stableSortById(snapshot.tutorThreads),
-    assets: stableSortById(snapshot.assets),
-    media: stableSortById(snapshot.media),
-    wardEncounters: stableSortById(snapshot.wardEncounters),
-    ddxSchemas: stableSortById(snapshot.ddxSchemas),
-    clinicalChains: stableSortById(snapshot.clinicalChains),
-    pdfManifest: stableSortById(snapshot.pdfManifest),
-    tombstones: canonicalTombstones(tombstones),
-  };
-  return hashString(JSON.stringify(canonical));
+  const h = new IncrementalHasher();
+  h.update("{");
+  hashCanonicalArray(h, "blocks", snapshot.blocks, false);
+  hashCanonicalArray(h, "questions", snapshot.questions, true);
+  hashCanonicalArray(h, "sessions", snapshot.sessions, true);
+  hashCanonicalArray(h, "sources", snapshot.sources, true);
+  hashCanonicalArray(h, "cards", snapshot.cards, true);
+  hashCanonicalArray(h, "reviewLogs", snapshot.reviewLogs, true);
+  hashCanonicalArray(h, "notes", snapshot.notes, true);
+  hashCanonicalArray(h, "flashcards", snapshot.flashcards, true);
+  hashCanonicalArray(h, "pdfHighlights", snapshot.pdfHighlights, true);
+  hashCanonicalArray(h, "tutorThreads", snapshot.tutorThreads, true);
+  hashCanonicalArray(h, "assets", snapshot.assets, true);
+  hashCanonicalArray(h, "media", snapshot.media, true);
+  hashCanonicalArray(h, "wardEncounters", snapshot.wardEncounters, true);
+  hashCanonicalArray(h, "ddxSchemas", snapshot.ddxSchemas, true);
+  hashCanonicalArray(h, "clinicalChains", snapshot.clinicalChains, true);
+  hashCanonicalArray(h, "pdfManifest", snapshot.pdfManifest, true);
+  h.update(',"tombstones":');
+  h.update(JSON.stringify(canonicalTombstones(tombstones)));
+  h.update("}");
+  return h.digest();
+}
+
+/**
+ * Async streaming checksum that matches `computeSyncChecksum()` bit-for-bit without requiring
+ * all `assets` or `media` records in RAM simultaneously (streams them in ID-sorted order).
+ */
+export async function computeStreamingSyncChecksum(input: {
+  core: Omit<StudySnapshot, "assets" | "media">;
+  streamSortedAssets: (onItemJson: (json: string) => void) => Promise<void>;
+  streamSortedMedia: (onItemJson: (json: string) => void) => Promise<void>;
+  tombstones?: SyncTombstones;
+}): Promise<string> {
+  const h = new IncrementalHasher();
+  const c = input.core;
+  h.update("{");
+  hashCanonicalArray(h, "blocks", c.blocks, false);
+  hashCanonicalArray(h, "questions", c.questions, true);
+  hashCanonicalArray(h, "sessions", c.sessions, true);
+  hashCanonicalArray(h, "sources", c.sources, true);
+  hashCanonicalArray(h, "cards", c.cards, true);
+  hashCanonicalArray(h, "reviewLogs", c.reviewLogs, true);
+  hashCanonicalArray(h, "notes", c.notes, true);
+  hashCanonicalArray(h, "flashcards", c.flashcards, true);
+  hashCanonicalArray(h, "pdfHighlights", c.pdfHighlights, true);
+  hashCanonicalArray(h, "tutorThreads", c.tutorThreads, true);
+
+  h.update(',"assets":[');
+  let firstAsset = true;
+  await input.streamSortedAssets((itemJson) => {
+    if (!firstAsset) h.update(",");
+    firstAsset = false;
+    h.update(itemJson);
+  });
+  h.update("]");
+
+  h.update(',"media":[');
+  let firstMedia = true;
+  await input.streamSortedMedia((itemJson) => {
+    if (!firstMedia) h.update(",");
+    firstMedia = false;
+    h.update(itemJson);
+  });
+  h.update("]");
+
+  hashCanonicalArray(h, "wardEncounters", c.wardEncounters, true);
+  hashCanonicalArray(h, "ddxSchemas", c.ddxSchemas, true);
+  hashCanonicalArray(h, "clinicalChains", c.clinicalChains, true);
+  hashCanonicalArray(h, "pdfManifest", c.pdfManifest, true);
+  h.update(',"tombstones":');
+  h.update(JSON.stringify(canonicalTombstones(input.tombstones ?? {})));
+  h.update("}");
+  return h.digest();
 }
 
 export function buildSyncEnvelope(
@@ -238,13 +351,41 @@ export function detectLocalDeletions(
   local: StudySnapshot,
   baseline: SyncedIdBaseline | null,
   now = Date.now(),
+  opts?: { includeMedia?: boolean },
 ): SyncTombstones {
   if (!baseline) return {};
+  const includeMedia = opts?.includeMedia ?? local.includesMedia !== false;
   const tombs: SyncTombstones = {};
   for (const store of TOMBSTONE_STORES) {
+    if (store === "media" && !includeMedia) continue;
     const prevIds = baseline[store];
     if (!prevIds?.length) continue;
     const currentSet = new Set(((local[store] ?? []) as { id: string }[]).map((x) => x.id));
+    for (const id of prevIds) {
+      if (!currentSet.has(id)) {
+        if (!tombs[store]) tombs[store] = {};
+        tombs[store]![id] = now;
+      }
+    }
+  }
+  return tombs;
+}
+
+/** Lightweight deletion detector using pre-scanned ID sets (avoids loading heavy media dataUrls). */
+export function detectLocalDeletionsFromIdSets(
+  currentIdsByStore: Partial<Record<TombstoneStore, Set<string>>>,
+  baseline: SyncedIdBaseline | null,
+  now = Date.now(),
+  opts?: { includeMedia?: boolean },
+): SyncTombstones {
+  if (!baseline) return {};
+  const includeMedia = opts?.includeMedia !== false;
+  const tombs: SyncTombstones = {};
+  for (const store of TOMBSTONE_STORES) {
+    if (store === "media" && !includeMedia) continue;
+    const prevIds = baseline[store];
+    const currentSet = currentIdsByStore[store];
+    if (!prevIds?.length || !currentSet) continue;
     for (const id of prevIds) {
       if (!currentSet.has(id)) {
         if (!tombs[store]) tombs[store] = {};
@@ -345,8 +486,8 @@ export function computeFileSyncMerge(input: {
   const now = input.now ?? Date.now();
   const conflicts = input.conflicts ?? [];
 
-  // Detect local deletions vs previous sync baseline
-  const localTombs = detectLocalDeletions(input.local, input.baseline, now);
+  // Detect local deletions vs previous sync baseline (never tombstone media when includeMedia is OFF!)
+  const localTombs = detectLocalDeletions(input.local, input.baseline, now, { includeMedia: input.includeMedia });
   const allTombs = mergeTombstones(
     [localTombs, input.remote?.tombstones ?? {}, ...conflicts.map((c) => c.tombstones)],
     now,
@@ -435,7 +576,7 @@ export async function collectForFileSync(includeMedia: boolean): Promise<StudySn
 }
 
 export function formatFileSyncSummary(s: FileSyncRoundSummary): string {
-  if (s.skippedUnchanged) return "Already up to date";
+  if (s.skippedUnchanged && !s.paused) return "Already up to date";
   const parts: string[] = [];
   if (s.addedQuestions) parts.push(`+${s.addedQuestions} Q(s)`);
   if (s.addedBlocks) parts.push(`+${s.addedBlocks} block(s)`);
@@ -446,6 +587,10 @@ export function formatFileSyncSummary(s: FileSyncRoundSummary): string {
   if (s.addedMedia) parts.push(`+${s.addedMedia} figure(s)`);
   if (s.deletedLocally) parts.push(`-${s.deletedLocally} deleted`);
   if (s.conflictsFolded) parts.push(`${s.conflictsFolded} conflict copy folded`);
+  if (s.paused) {
+    const left = s.remainingMediaBatches ? ` (${s.remainingMediaBatches} media batch${s.remainingMediaBatches === 1 ? "" : "es"} left)` : "";
+    parts.push(`Study Core synced · media paused${left}`);
+  }
   if (!parts.length) return s.pushedFile ? "Saved local changes to sync file" : "Up to date";
   return parts.join(" · ");
 }

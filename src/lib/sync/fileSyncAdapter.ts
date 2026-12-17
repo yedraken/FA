@@ -8,21 +8,34 @@ import {
   clearIdBaseline,
   collectForFileSync,
   computeFileSyncMerge,
+  computeStreamingSyncChecksum,
   DEFAULT_SYNC_FILENAME,
+  detectLocalDeletionsFromIdSets,
   extractIdBaseline,
   formatFileSyncSummary,
   loadIdBaseline,
   parseSyncFileText,
   saveIdBaseline,
+  TOMBSTONE_STORES,
   type FileSyncRoundSummary,
   type MqbSyncFile,
+  type SyncProgress,
+  type TombstoneStore,
 } from "./fileSync";
-import { loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs } from "./backup";
+import { collectCoreSnapshot, loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs } from "./backup";
+import {
+  runAndroidProgressiveSync,
+  runChunkedStreamSync,
+  type AndroidStreamingPlugin,
+  type ProgressiveSyncOutcome,
+  type StreamableSyncSource,
+} from "./progressiveSync";
 
-import { getAll, getOne, listPdfDocs, putOne } from "../db/qbankDb";
+import { forEachBatchByKeys, getAll, getAllKeys, getOne, listPdfDocs, measureStoreBytes, putOne } from "../db/qbankDb";
 import { indexPdf } from "../pdf/pdfLibrary";
 import { computePdfFingerprint, loadSyncedPdfManifestCache, matchCanonicalPdfIdentity } from "../pdf/pdfIdentity";
-import type { PdfDoc } from "../types";
+import type { Asset, MediaItem, PdfDoc } from "../types";
+import { isLowMemoryDevice } from "../util/device";
 
 export type FileSyncPlatform = "electron" | "web_fsa" | "capacitor_saf" | "universal_manual";
 
@@ -85,6 +98,33 @@ interface NativeFileSyncBridge {
     size: number;
     cleanedConflicts: string[];
   }>;
+  fileSyncReadOpen?: (target: { mode: "file" | "folder"; targetPath: string; conflictName?: string }) => Promise<{
+    exists: boolean;
+    sessionId: string | null;
+    filePath: string;
+    name: string;
+    mtimeMs: number;
+    size: number;
+    conflictFiles: string[];
+  }>;
+  fileSyncReadChunk?: (req: { sessionId: string; maxBytes?: number }) => Promise<{
+    bytes: Uint8Array;
+    bytesRead: number;
+    position: number;
+    totalSize: number;
+    done: boolean;
+  }>;
+  fileSyncReadClose?: (req: { sessionId: string }) => Promise<{ ok: boolean }>;
+  fileSyncWriteOpen?: (target: { mode: "file" | "folder"; targetPath: string }) => Promise<{ sessionId: string }>;
+  fileSyncWriteChunk?: (req: { sessionId: string; chunk: string }) => Promise<{ bytesWritten: number }>;
+  fileSyncWriteCommit?: (req: { sessionId: string; resolvedConflictNames?: string[] }) => Promise<{
+    filePath: string;
+    name: string;
+    mtimeMs: number;
+    size: number;
+    cleanedConflicts: string[];
+  }>;
+  fileSyncWriteAbort?: (req: { sessionId: string }) => Promise<{ ok: boolean }>;
   fileSyncPdfList?: (target: { mode: "file" | "folder"; targetPath: string }) => Promise<FolderPdfItem[]>;
   fileSyncPdfWrite?: (req: {
     mode: "file" | "folder";
@@ -109,7 +149,7 @@ interface NativeFileSyncBridge {
   }) => Promise<{ ok: boolean }>;
 }
 
-interface CapacitorSafPlugin {
+interface CapacitorSafPlugin extends Partial<AndroidStreamingPlugin> {
   pickSyncFile?: () => Promise<{ uri: string; name: string } | null>;
   readSyncFile?: (opts: { uri: string }) => Promise<{ text: string; exists: boolean; mtimeMs?: number; size?: number }>;
   writeSyncFile?: (opts: { uri: string; text: string }) => Promise<{ mtimeMs?: number; size?: number }>;
@@ -443,12 +483,202 @@ export async function unlinkSyncTarget(): Promise<void> {
   saveSyncPrefs(next);
 }
 
-// ---------- Single-Round Sync Execution ----------
+// ---------- Single-Round & Progressive Streaming Sync Execution ----------
+
+/** Threshold above which Android/mobile background auto-sync defers to explicit progressive sync. */
+export const LARGE_MOBILE_SYNC_BYTES = 20 * 1024 * 1024;
+/** File/local byte threshold above which Desktop/Web switches to chunked streaming sync automatically. */
+export const STREAMING_SYNC_THRESHOLD_BYTES = 12 * 1024 * 1024;
+
+export interface LinkedFileStat {
+  exists: boolean;
+  size: number;
+  mtimeMs: number;
+  conflictCount: number;
+}
+
+/**
+ * Zero-byte metadata check for the linked sync file on Electron, Android SAF, or Web FSA.
+ * Lets background watchers detect changes without reading a 500 MB file into memory.
+ */
+export async function statLinkedSyncFile(): Promise<LinkedFileStat | null> {
+  const fsPrefs = loadSyncPrefs().fileSync;
+  if (!fsPrefs?.targetPath) return null;
+  const platform = detectFileSyncPlatform();
+
+  if (platform === "electron") {
+    const bridge = getNativeBridge();
+    if (!bridge?.fileSyncStat) return null;
+    const st = await bridge.fileSyncStat({ mode: fsPrefs.mode, targetPath: fsPrefs.targetPath });
+    return { exists: st.exists, size: st.size, mtimeMs: st.mtimeMs, conflictCount: st.conflictFiles.length };
+  }
+
+  if (platform === "capacitor_saf") {
+    const saf = getCapacitorSaf();
+    if (!saf?.statSyncFile) return null;
+    const st = await saf.statSyncFile({ uri: fsPrefs.targetPath });
+    return { exists: st.exists, size: st.size || 0, mtimeMs: st.mtimeMs || 0, conflictCount: 0 };
+  }
+
+  if (platform === "web_fsa") {
+    const handle = await loadWebHandle();
+    if (!handle) return null;
+    const perm = await checkWebHandlePermission(false);
+    if (perm !== "granted") return null;
+    try {
+      const fh =
+        handle.kind === "directory"
+          ? await handle.getFileHandle(DEFAULT_SYNC_FILENAME, { create: false })
+          : handle;
+      const f = await fh.getFile();
+      return { exists: true, size: f.size, mtimeMs: f.lastModified, conflictCount: 0 };
+    } catch (e) {
+      if ((e as { name?: string })?.name === "NotFoundError") {
+        return { exists: false, size: 0, mtimeMs: 0, conflictCount: 0 };
+      }
+      return null;
+    }
+  }
+
+  return null;
+}
+
+function makeBlobChunkSource(file: File | Blob, mtimeMs: number): StreamableSyncSource {
+  return {
+    size: file.size,
+    mtimeMs,
+    openChunks: async function* () {
+      const sliceBytes = isLowMemoryDevice() ? 1024 * 1024 : 2 * 1024 * 1024;
+      const decoder = new TextDecoder("utf-8");
+      let offset = 0;
+      while (offset < file.size) {
+        const end = Math.min(file.size, offset + sliceBytes);
+        const buf = await file.slice(offset, end).arrayBuffer();
+        offset = end;
+        yield { text: decoder.decode(buf, { stream: offset < file.size }), bytesRead: offset };
+      }
+      const tail = decoder.decode();
+      if (tail) yield { text: tail, bytesRead: file.size };
+    },
+  };
+}
+
+function makeElectronChunkSource(
+  bridge: NativeFileSyncBridge,
+  target: { mode: "file" | "folder"; targetPath: string; conflictName?: string },
+  size: number,
+  mtimeMs: number,
+): StreamableSyncSource {
+  return {
+    size,
+    mtimeMs,
+    openChunks: async function* () {
+      const opened = await bridge.fileSyncReadOpen!(target);
+      if (!opened.exists || !opened.sessionId) return;
+      const sessionId = opened.sessionId;
+      const decoder = new TextDecoder("utf-8");
+      try {
+        while (true) {
+          const chunk = await bridge.fileSyncReadChunk!({ sessionId, maxBytes: 2 * 1024 * 1024 });
+          if (chunk.bytesRead > 0) {
+            yield { text: decoder.decode(chunk.bytes, { stream: !chunk.done }), bytesRead: chunk.position };
+          }
+          if (chunk.done) break;
+        }
+        const tail = decoder.decode();
+        if (tail) yield { text: tail, bytesRead: opened.size };
+      } finally {
+        await bridge.fileSyncReadClose!({ sessionId }).catch(() => {});
+      }
+    },
+  };
+}
+
+async function computeQuickLocalChecksumStreaming(
+  includeMedia: boolean,
+  targetKey: string,
+): Promise<string> {
+  const [core, assetKeys, mediaKeys] = await Promise.all([
+    collectCoreSnapshot({ includeMediaFlag: includeMedia }),
+    getAllKeys("assets"),
+    includeMedia ? getAllKeys("media") : Promise.resolve([] as string[]),
+  ]);
+  const baseline = loadIdBaseline(targetKey);
+  const idSets: Partial<Record<TombstoneStore, Set<string>>> = {};
+  for (const store of TOMBSTONE_STORES) {
+    if (store === "media") idSets.media = new Set(mediaKeys);
+    else idSets[store] = new Set(((core[store] ?? []) as { id: string }[]).map((x) => x.id));
+  }
+  const localTombs = detectLocalDeletionsFromIdSets(idSets, baseline, Date.now(), { includeMedia });
+  assetKeys.sort();
+  mediaKeys.sort();
+  return computeStreamingSyncChecksum({
+    core,
+    tombstones: localTombs,
+    streamSortedAssets: async (onJson) => {
+      await forEachBatchByKeys("assets", assetKeys, 8, (batch) => {
+        for (const item of batch as Asset[]) onJson(JSON.stringify(item));
+      });
+    },
+    streamSortedMedia: async (onJson) => {
+      if (!includeMedia) return;
+      await forEachBatchByKeys("media", mediaKeys, 8, (batch) => {
+        for (const item of batch as MediaItem[]) onJson(JSON.stringify(item));
+      });
+    },
+  });
+}
+
+function finalizeProgressiveResult(
+  fsPrefs: FileSyncPrefs,
+  targetKey: string,
+  outcome: ProgressiveSyncOutcome,
+): { summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string } {
+  saveIdBaseline(targetKey, outcome.baseline);
+  const counts = outcome.counts;
+  const baseSummary = formatFileSyncSummary(outcome.summary);
+  const summaryText = `${baseSummary} (${counts.blocks} blocks · ${counts.questions} Qs · ${counts.notes} notes${counts.highlights ? ` · ${counts.highlights} highlights` : ""})`;
+  const updatedFsPrefs: FileSyncPrefs = {
+    ...fsPrefs,
+    lastSyncAt: Date.now(),
+    lastSavedAt: outcome.savedAt,
+    lastChecksum: outcome.summary.paused ? fsPrefs.lastChecksum : outcome.checksum || fsPrefs.lastChecksum,
+    lastMtimeMs: outcome.mtimeMs || fsPrefs.lastMtimeMs,
+    lastFileSize: outcome.fileSize || fsPrefs.lastFileSize,
+    partialMediaSync: outcome.summary.paused ? true : undefined,
+    lastSummary: summaryText,
+  };
+  saveSyncPrefs({ ...loadSyncPrefs(), fileSync: updatedFsPrefs });
+  return { summary: outcome.summary, prefs: updatedFsPrefs, message: summaryText };
+}
+
+function emptySkippedResult(fsPrefs: FileSyncPrefs): { summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string } {
+  return {
+    summary: {
+      addedQuestions: 0,
+      addedBlocks: 0,
+      mergedSessions: 0,
+      addedCards: 0,
+      addedNotes: 0,
+      addedFlashcards: 0,
+      addedMedia: 0,
+      deletedLocally: 0,
+      conflictsFolded: 0,
+      pulledRemote: false,
+      pushedFile: false,
+      skippedUnchanged: true,
+    },
+    prefs: fsPrefs,
+    message: "Already up to date",
+  };
+}
 
 let activeSyncPromise: Promise<{ summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string }> | null = null;
 
 /**
  * Runs ONE complete Pull → Merge → Local Apply → Atomic Push round against the linked file or folder.
+ * Automatically uses 3-stage progressive streaming on Android SAF and for large (12 MB+ / 500 MB+)
+ * sync files on Desktop and Web so memory stays bounded and Android never crashes.
  * Coalesces concurrent calls so background focus/poll events never overlap.
  */
 export async function runFileSyncRound(opts?: {
@@ -457,6 +687,11 @@ export async function runFileSyncRound(opts?: {
   /** Request browser permission prompt if needed (set false in background watchers) */
   interactive?: boolean;
   onStatus?: (msg: string) => void;
+  onProgress?: (p: SyncProgress) => void;
+  /** Fires immediately after Stage 1 Study Core saves to IndexedDB (before heavy media finishes) */
+  onCoreSynced?: () => void;
+  /** AbortSignal to cleanly pause Stage 2 media sync without losing Stage 1 or completed batches */
+  signal?: AbortSignal;
 }): Promise<{ summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string }> {
   if (activeSyncPromise) return activeSyncPromise;
   activeSyncPromise = executeFileSyncRound(opts).finally(() => {
@@ -469,6 +704,9 @@ async function executeFileSyncRound(opts?: {
   backgroundCheckOnlyIfChanged?: boolean;
   interactive?: boolean;
   onStatus?: (msg: string) => void;
+  onProgress?: (p: SyncProgress) => void;
+  onCoreSynced?: () => void;
+  signal?: AbortSignal;
 }): Promise<{ summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string }> {
   const prefs = loadSyncPrefs();
   const fsPrefs = prefs.fileSync;
@@ -478,59 +716,119 @@ async function executeFileSyncRound(opts?: {
   const platform = detectFileSyncPlatform();
   const includeMedia = prefs.includeMediaInCore;
   const targetKey = fsPrefs.targetPath;
+  const streamThreshold = isLowMemoryDevice() ? 2 * 1024 * 1024 : STREAMING_SYNC_THRESHOLD_BYTES;
 
-  let rawText: string | null = null;
-  let remoteMtimeMs = 0;
-  let rawConflicts: { name: string; text: string }[] = [];
-  let webHandle: FsaHandle | null = null;
+  // ---------- 1. Native Android SAF Streaming Path (ALWAYS progressive, constant memory!) ----------
+  if (platform === "capacitor_saf") {
+    const saf = getCapacitorSaf()!;
+    if (saf.openReadSession && saf.readSessionBatch && saf.closeReadSession && saf.beginWriteSession && saf.writeSessionChunk && saf.commitWriteSession && saf.abortWriteSession) {
+      if (opts?.backgroundCheckOnlyIfChanged && !fsPrefs.partialMediaSync && saf.statSyncFile && fsPrefs.lastMtimeMs) {
+        const st = await saf.statSyncFile({ uri: fsPrefs.targetPath }).catch(() => null);
+        if (st?.exists && st.mtimeMs === fsPrefs.lastMtimeMs && (!fsPrefs.lastFileSize || st.size === fsPrefs.lastFileSize)) {
+          if (fsPrefs.lastChecksum) {
+            const quickChecksum = await computeQuickLocalChecksumStreaming(includeMedia, targetKey);
+            if (quickChecksum === fsPrefs.lastChecksum) {
+              return emptySkippedResult(fsPrefs);
+            }
+          }
+        }
+      }
 
+      const outcome = await runAndroidProgressiveSync({
+        plugin: saf as AndroidStreamingPlugin,
+        uri: fsPrefs.targetPath,
+        includeMedia,
+        baseline: loadIdBaseline(targetKey),
+        signal: opts?.signal,
+        onStatus: opts?.onStatus,
+        onProgress: opts?.onProgress,
+        onCoreSynced: opts?.onCoreSynced,
+      });
+      return finalizeProgressiveResult(fsPrefs, targetKey, outcome);
+    }
+  }
+
+  // ---------- 2. Electron Desktop (auto-switches to streaming IPC for large files > 12 MB) ----------
   if (platform === "electron") {
     const bridge = getNativeBridge()!;
-    if (opts?.backgroundCheckOnlyIfChanged && fsPrefs.lastMtimeMs) {
-      const st = await bridge.fileSyncStat!({ mode: fsPrefs.mode, targetPath: fsPrefs.targetPath });
-      if (st.exists && st.mtimeMs === fsPrefs.lastMtimeMs && st.conflictFiles.length === 0) {
-        // Remote file hasn't changed on disk — check if local study data changed
-        const localQuick = await collectForFileSync(includeMedia);
-        const baseline = loadIdBaseline(targetKey);
-        const quickMerge = computeFileSyncMerge({
-          local: localQuick,
-          remote: null,
-          baseline,
-          includeMedia,
-        });
-        if (fsPrefs.lastChecksum && quickMerge.envelopeToWrite.checksum === fsPrefs.lastChecksum) {
-          return {
-            summary: {
-              addedQuestions: 0,
-              addedBlocks: 0,
-              mergedSessions: 0,
-              addedCards: 0,
-              addedNotes: 0,
-              addedFlashcards: 0,
-              addedMedia: 0,
-              deletedLocally: 0,
-              conflictsFolded: 0,
-              pulledRemote: false,
-              pushedFile: false,
-              skippedUnchanged: true,
-            },
-            prefs: fsPrefs,
-            message: "Already up to date",
-          };
+    const st = await bridge.fileSyncStat!({ mode: fsPrefs.mode, targetPath: fsPrefs.targetPath });
+
+    if (
+      opts?.backgroundCheckOnlyIfChanged &&
+      !fsPrefs.partialMediaSync &&
+      fsPrefs.lastMtimeMs &&
+      st.exists &&
+      st.mtimeMs === fsPrefs.lastMtimeMs &&
+      st.conflictFiles.length === 0
+    ) {
+      if (fsPrefs.lastChecksum) {
+        const quickChecksum = await computeQuickLocalChecksumStreaming(includeMedia, targetKey);
+        if (quickChecksum === fsPrefs.lastChecksum) {
+          return emptySkippedResult(fsPrefs);
         }
       }
     }
-    opts?.onStatus?.("Reading sync file…");
-    const readRes = await bridge.fileSyncRead!({ mode: fsPrefs.mode, targetPath: fsPrefs.targetPath });
-    rawText = readRes.exists ? readRes.text : null;
-    remoteMtimeMs = readRes.mtimeMs || 0;
-    rawConflicts = readRes.conflicts || [];
-  } else if (platform === "capacitor_saf") {
-    opts?.onStatus?.("Reading linked Android sync file…");
-    const readRes = await getCapacitorSaf()!.readSyncFile!({ uri: fsPrefs.targetPath });
-    rawText = readRes.exists && readRes.text?.trim() ? readRes.text : null;
-    remoteMtimeMs = readRes.mtimeMs || 0;
-  } else if (platform === "web_fsa") {
+
+    const [localMediaStats, localAssetStats] = await Promise.all([
+      measureStoreBytes("media"),
+      measureStoreBytes("assets"),
+    ]);
+    const estimatedLocalHeavy = localMediaStats.bytes + localAssetStats.bytes;
+    const useStreamingElectron =
+      Boolean(bridge.fileSyncReadOpen && bridge.fileSyncReadChunk && bridge.fileSyncReadClose && bridge.fileSyncWriteOpen && bridge.fileSyncWriteChunk && bridge.fileSyncWriteCommit && bridge.fileSyncWriteAbort) &&
+      (st.size >= streamThreshold || estimatedLocalHeavy >= streamThreshold);
+
+    if (useStreamingElectron) {
+      const target = { mode: fsPrefs.mode, targetPath: fsPrefs.targetPath };
+      const primarySource = st.exists ? makeElectronChunkSource(bridge, target, st.size, st.mtimeMs) : null;
+      const conflictSources = st.conflictFiles.map((cname) => ({
+        name: cname,
+        source: makeElectronChunkSource(bridge, { ...target, conflictName: cname }, st.size || 1, st.mtimeMs),
+      }));
+
+      let activeWriteSessionId: string | null = null;
+
+      const outcome = await runChunkedStreamSync({
+        primary: primarySource,
+        conflicts: conflictSources,
+        includeMedia,
+        baseline: loadIdBaseline(targetKey),
+        signal: opts?.signal,
+        onStatus: opts?.onStatus,
+        onProgress: opts?.onProgress,
+        onCoreSynced: opts?.onCoreSynced,
+        openSink: async (resolvedNames) => {
+          const opened = await bridge.fileSyncWriteOpen!(target);
+          activeWriteSessionId = opened.sessionId;
+          return {
+            writeChunk: async (chunk) => {
+              await bridge.fileSyncWriteChunk!({ sessionId: opened.sessionId, chunk });
+            },
+            commit: async () => {
+              const wr = await bridge.fileSyncWriteCommit!({
+                sessionId: opened.sessionId,
+                resolvedConflictNames: resolvedNames,
+              });
+              activeWriteSessionId = null;
+              return { size: wr.size, mtimeMs: wr.mtimeMs };
+            },
+            abort: async () => {
+              if (activeWriteSessionId) {
+                const id = activeWriteSessionId;
+                activeWriteSessionId = null;
+                await bridge.fileSyncWriteAbort!({ sessionId: id });
+              }
+            },
+          };
+        },
+      });
+      return finalizeProgressiveResult(fsPrefs, targetKey, outcome);
+    }
+  }
+
+  // ---------- 3. Web File System Access (auto-switches to streaming Blob/Writable for large files) ----------
+  let webHandle: FsaHandle | null = null;
+  if (platform === "web_fsa") {
     webHandle = await loadWebHandle();
     if (!webHandle) {
       throw new Error("Browser file link was cleared — please re-link your sync file or folder.");
@@ -539,6 +837,126 @@ async function executeFileSyncRound(opts?: {
     if (perm !== "granted") {
       throw new Error("Browser needs permission to access your sync file — click Grant Permission & Sync.");
     }
+
+    let primaryFile: File | null = null;
+    try {
+      const fh =
+        webHandle.kind === "directory"
+          ? await webHandle.getFileHandle(DEFAULT_SYNC_FILENAME, { create: false })
+          : webHandle;
+      primaryFile = await fh.getFile();
+    } catch (e) {
+      if ((e as { name?: string })?.name !== "NotFoundError" || webHandle.kind !== "directory") {
+        // Fall through to standard retry reader below so stale disk errors get proper retry handling
+        primaryFile = null;
+      }
+    }
+
+    const [localMediaStats, localAssetStats] = await Promise.all([
+      measureStoreBytes("media"),
+      measureStoreBytes("assets"),
+    ]);
+    const estimatedLocalHeavy = localMediaStats.bytes + localAssetStats.bytes;
+
+    if ((primaryFile && primaryFile.size >= streamThreshold) || estimatedLocalHeavy >= streamThreshold) {
+      const handleRef = webHandle;
+      const conflictSources: { name: string; source: StreamableSyncSource }[] = [];
+      if (handleRef.kind === "directory") {
+        for await (const [name, entry] of handleRef.entries()) {
+          if (entry.kind === "file" && isWebConflictName(name, DEFAULT_SYNC_FILENAME)) {
+            try {
+              const cf = await entry.getFile();
+              if (cf.size > 0) {
+                conflictSources.push({ name, source: makeBlobChunkSource(cf, cf.lastModified) });
+              }
+            } catch {
+              /* skip unreadable conflict */
+            }
+          }
+        }
+      }
+
+      const outcome = await runChunkedStreamSync({
+        primary: primaryFile ? makeBlobChunkSource(primaryFile, primaryFile.lastModified) : null,
+        conflicts: conflictSources,
+        includeMedia,
+        baseline: loadIdBaseline(targetKey),
+        signal: opts?.signal,
+        onStatus: opts?.onStatus,
+        onProgress: opts?.onProgress,
+        onCoreSynced: opts?.onCoreSynced,
+        openSink: async () => {
+          let lastErr: unknown = null;
+          for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+            try {
+              const fh =
+                handleRef.kind === "directory"
+                  ? await handleRef.getFileHandle(DEFAULT_SYNC_FILENAME, { create: true })
+                  : handleRef;
+              const writable = await fh.createWritable({ keepExistingData: false });
+              return {
+                writeChunk: async (chunk) => {
+                  await writable.write(chunk);
+                },
+                commit: async () => {
+                  await writable.close();
+                  const updated = await fh.getFile();
+                  return { size: updated.size, mtimeMs: updated.lastModified };
+                },
+                abort: async () => {
+                  await writable.abort?.().catch(() => {});
+                },
+              };
+            } catch (e) {
+              lastErr = e;
+              if (isStaleDiskStateError(e) && attempt < RETRY_DELAYS_MS.length) {
+                await waitMs(RETRY_DELAYS_MS[attempt]);
+                continue;
+              }
+              break;
+            }
+          }
+          if (isStaleDiskStateError(lastErr)) {
+            throw new Error(
+              handleRef.kind !== "directory"
+                ? "Could not save because your cloud app replaced this file on disk. Switch to Link Sync Folder (recommended), or click Change File to re-select it."
+                : "Your cloud app briefly locked the sync file while saving. Wait 2 seconds and click Sync Now again.",
+            );
+          }
+          throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "Could not open sync file for writing."));
+        },
+      });
+
+      if (outcome.summary.pushedFile && handleRef.kind === "directory") {
+        for (const cname of outcome.resolvedConflictNames) {
+          await handleRef.removeEntry(cname).catch(() => {});
+        }
+      }
+      return finalizeProgressiveResult(fsPrefs, targetKey, outcome);
+    }
+  }
+
+  // ---------- 4. Compact Fast Path (small files < 12 MB on Electron/Web, or legacy Android APK) ----------
+  let rawText: string | null = null;
+  let remoteMtimeMs = 0;
+  let remoteFileSize = 0;
+  let rawConflicts: { name: string; text: string }[] = [];
+
+  if (platform === "electron") {
+    const bridge = getNativeBridge()!;
+    opts?.onStatus?.("Reading sync file…");
+    const readRes = await bridge.fileSyncRead!({ mode: fsPrefs.mode, targetPath: fsPrefs.targetPath });
+    rawText = readRes.exists ? readRes.text : null;
+    remoteMtimeMs = readRes.mtimeMs || 0;
+    remoteFileSize = readRes.size || 0;
+    rawConflicts = readRes.conflicts || [];
+  } else if (platform === "capacitor_saf") {
+    opts?.onStatus?.("Reading linked Android sync file…");
+    const readRes = await getCapacitorSaf()!.readSyncFile!({ uri: fsPrefs.targetPath });
+    rawText = readRes.exists && readRes.text?.trim() ? readRes.text : null;
+    remoteMtimeMs = readRes.mtimeMs || 0;
+    remoteFileSize = readRes.size || 0;
+  } else if (platform === "web_fsa" && webHandle) {
     opts?.onStatus?.("Reading linked browser file…");
     if (webHandle.kind === "directory") {
       const dir = webHandle;
@@ -548,8 +966,8 @@ async function executeFileSyncRound(opts?: {
       );
       rawText = readRes.text;
       remoteMtimeMs = readRes.lastModified;
+      remoteFileSize = rawText ? rawText.length : 0;
 
-      // Scan folder for cloud conflicted copies
       for await (const [name, entry] of dir.entries()) {
         if (entry.kind === "file" && isWebConflictName(name, DEFAULT_SYNC_FILENAME)) {
           try {
@@ -571,12 +989,12 @@ async function executeFileSyncRound(opts?: {
       });
       rawText = readRes.text;
       remoteMtimeMs = readRes.lastModified;
+      remoteFileSize = rawText ? rawText.length : 0;
     }
   } else {
     throw new Error("Use the 1-Tap File Sync workflow on this browser.");
   }
 
-  // Parse remote + any conflict copies cleanly
   let remoteEnvelope: MqbSyncFile | null = null;
   if (rawText && rawText.trim()) {
     remoteEnvelope = parseSyncFileText(rawText);
@@ -592,7 +1010,6 @@ async function executeFileSyncRound(opts?: {
     }
   }
 
-  // Fast short-circuit: if remote savedAt & checksum match our last sync AND no conflicts AND local matches checksum, done!
   opts?.onStatus?.("Merging study data…");
   const local = await collectForFileSync(includeMedia);
   const baseline = loadIdBaseline(targetKey);
@@ -608,12 +1025,15 @@ async function executeFileSyncRound(opts?: {
   if (res.needsLocalWrite) {
     opts?.onStatus?.("Updating local database…");
     await applyFileSyncResultToLocalDb(res.mergedForLocal, res.deletedIdsByStore);
+    opts?.onCoreSynced?.();
   }
 
   let nextMtimeMs = remoteMtimeMs;
+  let nextSize = remoteFileSize;
   if (res.needsFileWrite) {
     opts?.onStatus?.("Writing unified sync file atomically…");
     const payloadText = JSON.stringify(res.envelopeToWrite);
+    nextSize = payloadText.length;
     if (platform === "electron") {
       const wr = await getNativeBridge()!.fileSyncWrite!({
         mode: fsPrefs.mode,
@@ -622,12 +1042,14 @@ async function executeFileSyncRound(opts?: {
         resolvedConflictNames,
       });
       nextMtimeMs = wr.mtimeMs;
+      nextSize = wr.size;
     } else if (platform === "capacitor_saf") {
       const wr = await getCapacitorSaf()!.writeSyncFile!({
         uri: fsPrefs.targetPath,
         text: payloadText,
       });
       nextMtimeMs = wr.mtimeMs || Date.now();
+      nextSize = wr.size || nextSize;
     } else if (platform === "web_fsa" && webHandle) {
       const handleRef = webHandle;
       const wr = await writeWebFileWithRetry(
@@ -639,6 +1061,7 @@ async function executeFileSyncRound(opts?: {
         { isSingleFileHandle: handleRef.kind !== "directory" },
       );
       nextMtimeMs = wr.lastModified;
+      nextSize = wr.size;
       if (handleRef.kind === "directory") {
         for (const cname of resolvedConflictNames) {
           await handleRef.removeEntry(cname).catch(() => {});
@@ -647,8 +1070,11 @@ async function executeFileSyncRound(opts?: {
     }
   }
 
-  // Update sync baseline & prefs
-  saveIdBaseline(targetKey, extractIdBaseline(res.mergedForLocal));
+  const nextBaseline = extractIdBaseline(res.mergedForLocal);
+  if (!includeMedia && baseline?.media?.length) {
+    nextBaseline.media = baseline.media;
+  }
+  saveIdBaseline(targetKey, nextBaseline);
   const counts: SyncedSnapshotCounts = {
     blocks: res.mergedForLocal.blocks.length,
     questions: res.mergedForLocal.questions.length,
@@ -665,6 +1091,8 @@ async function executeFileSyncRound(opts?: {
     lastSavedAt: res.envelopeToWrite.savedAt,
     lastChecksum: res.envelopeToWrite.checksum,
     lastMtimeMs: nextMtimeMs || fsPrefs.lastMtimeMs,
+    lastFileSize: nextSize || fsPrefs.lastFileSize,
+    partialMediaSync: undefined,
     lastSummary: summaryText,
   };
   saveSyncPrefs({ ...loadSyncPrefs(), fileSync: updatedFsPrefs });
@@ -673,9 +1101,54 @@ async function executeFileSyncRound(opts?: {
 }
 
 /**
- * Universal 1-Tap File Sync for Android WebView / Safari / Firefox (browsers without File System Access API):
- * Reads a user-selected `.mqb.json` (e.g. from Android Google Drive / OneDrive / Syncthing document picker),
- * merges it with local IndexedDB, applies tombstones, and returns the unified JSON string ready to save/share back.
+ * Streaming Universal 1-Tap File Sync for Android WebView / Safari / Firefox:
+ * Streams even 500 MB+ `.mqb.json` files via Blob slices and produces a chunked `Blob`
+ * without ever calling `file.text()` or `JSON.stringify(500MB)`.
+ */
+export async function mergeUploadedSyncBlob(
+  file: Blob,
+  includeMedia: boolean,
+  opts?: {
+    onStatus?: (msg: string) => void;
+    onProgress?: (p: SyncProgress) => void;
+    onCoreSynced?: () => void;
+    signal?: AbortSignal;
+  },
+): Promise<{ mergedBlob: Blob | null; summary: FileSyncRoundSummary; message: string }> {
+  const targetKey = "universal:manual";
+  const chunks: string[] = [];
+  let totalBytes = 0;
+
+  const outcome = await runChunkedStreamSync({
+    primary: file.size > 0 ? makeBlobChunkSource(file, Date.now()) : null,
+    includeMedia,
+    baseline: loadIdBaseline(targetKey),
+    signal: opts?.signal,
+    onStatus: opts?.onStatus,
+    onProgress: opts?.onProgress,
+    onCoreSynced: opts?.onCoreSynced,
+    openSink: async () => ({
+      writeChunk: async (chunk) => {
+        chunks.push(chunk);
+        totalBytes += chunk.length;
+      },
+      commit: async () => ({ size: totalBytes, mtimeMs: Date.now() }),
+      abort: async () => {
+        chunks.length = 0;
+      },
+    }),
+  });
+
+  saveIdBaseline(targetKey, outcome.baseline);
+  return {
+    mergedBlob: outcome.summary.pushedFile ? new Blob(chunks, { type: "application/json;charset=utf-8" }) : null,
+    summary: outcome.summary,
+    message: formatFileSyncSummary(outcome.summary),
+  };
+}
+
+/**
+ * Legacy string-based Universal 1-Tap File Sync kept for backwards compatibility & small files.
  */
 export async function mergeUploadedSyncFile(
   fileText: string,
@@ -689,7 +1162,11 @@ export async function mergeUploadedSyncFile(
   if (res.needsLocalWrite) {
     await applyFileSyncResultToLocalDb(res.mergedForLocal, res.deletedIdsByStore);
   }
-  saveIdBaseline(targetKey, extractIdBaseline(res.mergedForLocal));
+  const nextBaseline = extractIdBaseline(res.mergedForLocal);
+  if (!includeMedia && baseline?.media?.length) {
+    nextBaseline.media = baseline.media;
+  }
+  saveIdBaseline(targetKey, nextBaseline);
   return {
     mergedJson: JSON.stringify(res.envelopeToWrite),
     summary: res.summary,

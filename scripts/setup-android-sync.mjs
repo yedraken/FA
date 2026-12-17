@@ -59,6 +59,10 @@ if (!xml.includes("android.intent.action.TTS_SERVICE")) {
   xml=xml.includes("</queries>")?xml.replace("</queries>",intent+"</queries>"):xml.replace("</manifest>","<queries>"+intent+"</queries></manifest>");
   fs.writeFileSync(manifest,xml);
 }
+if (!xml.includes("android:largeHeap=")) {
+  xml = xml.replace("<application", '<application android:largeHeap="true"');
+  fs.writeFileSync(manifest, xml);
+}
 if (!xml.includes(".RecallWidget")) {
   if (!xml.includes("</application>")) throw Error("Missing Android application");
   fs.writeFileSync(manifest, xml.replace("</application>", `
