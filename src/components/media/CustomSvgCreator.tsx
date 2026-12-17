@@ -44,7 +44,8 @@ import { findLocalFirstAidContext, referenceFromDataUrl, referenceFromMedia } fr
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
 
-const ENGINE_KEY = "fa-qbank:svg-engine";
+import {drawingMode, type DrawingChoice} from "@/lib/media/drawingIntent";
+const ENGINE_KEY = "fa-qbank:svg-drawing-choice-v2";
 
 /** Sanitized + auto-repaired SVG source (falls back to the input if it can't be read yet). */
 function cleanSvg(src: string): string {
@@ -129,11 +130,6 @@ const ARCHETYPE_LABELS: Record<DiagramArchetype, string> = {
   composite: "Graph + Schematic",
 };
 
-/**
- * AI Custom SVG Diagram studio. Default "Faithful" engine: the AI reads / plans the diagram as structured parts and
- * the app draws them (text always fits, arrows land on their boxes), then a checker compares the drawing with the
- * reference and fixes the differences. Results can be corrected in plain words or label by label.
- */
 export function CustomSvgCreator({
   initialPrompt = "",
   initialTitle = "",
@@ -171,16 +167,16 @@ export function CustomSvgCreator({
   const [refFilter, setRefFilter] = useState("");
   const [uploadedRef, setUploadedRef] = useState<{ dataUrl: string; title: string } | null>(null);
   const [style,styleSet]=useState<"Faithful"|"Simplified"|"Explanatory">("Simplified")
- const [structural,structureSet]=useState(false)
+ const [choice,setChoice]=useState<DrawingChoice>("auto")
  const [localLiving,changeLiving]=useState<Living>()
  const living=compact?localLiving:shared.living
  const setLiving=(value?:Living)=>compact?changeLiving(value):updateSvgCreatorSession({living:value})
  const [library,librarySet]=useState<MediaItem[]>([])
- const [sequence,useSequence]=useState(false)
+
   const [localReaction,changeLocal]=useState<CustomSvgResult["reaction"]>()
   const reaction=compact?localReaction:shared.reaction
   const setReaction=(r:CustomSvgResult["reaction"])=>compact?changeLocal(r):updateSvgCreatorSession({reaction:r})
-  const [engine, setEngine] = useState<SvgEngine>("structured");
+
   const [archetype, setArchetype] = useState<"" | DiagramArchetype>("");
   const [groundLocalPdf, setGroundLocalPdf] = useState(true);
   const [verify, setVerify] = useState(false);
@@ -277,7 +273,7 @@ export function CustomSvgCreator({
       .catch(() => {});
     try {
       const saved = localStorage.getItem(ENGINE_KEY);
-      if (saved === "structured" || saved === "freeform") setEngine(saved);
+      if (saved === "structured" || saved === "freeform" || saved === "living" || saved === "reaction") setChoice(saved);
     } catch {
       /* no storage */
     }
@@ -295,8 +291,13 @@ export function CustomSvgCreator({
   const hasRef = !!uploadedRef || !!selectedRef;
   const canSee = activeVision();
 
-  const pickEngine = (e: SvgEngine) => {
-    setEngine(e);
+  const mode = drawingMode(prompt, choice, hasRef);
+  const structural = mode === "living";
+  const sequence = mode === "reaction";
+  const engine: SvgEngine = mode === "freeform" ? "freeform" : "structured";
+  const pickEngine = (e: DrawingChoice) => {
+    setChoice(e);
+    setArchetype("");
     try {
       localStorage.setItem(ENGINE_KEY, e);
     } catch {
@@ -368,7 +369,7 @@ export function CustomSvgCreator({
       const res = await generateCustomMedicalSvg(p, {
         system,
         referenceImage: reference ?? undefined,
-        archetype: !reference && archetype ? archetype : undefined,
+        archetype: !structural && !reference && archetype ? archetype : undefined,
         sourceContext: sourceContext ?? undefined,
         engine,reactionMap:sequence,structure:structural?style:undefined,examples:structural?library.flatMap(m=>{try{return [parseLiving(m.living)]}catch{return []}}):[],
         verify:verify || undefined,
@@ -564,7 +565,7 @@ export function CustomSvgCreator({
         setSystem(t.system);setTags(t.tags.join(", "));setTitle(t.name+(v===-1?" · Custom":t.variants?" · Case "+String.fromCharCode(65+v):""))
         setPrompt(t.name);setErr(null);setIssues([]);setSavedMsg(null);setCheckNote(null)
         setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null)
-        useSequence(!!result.reaction);setFixText("");setShowCode(false);editTemplate(true);showResult(result)
+        setChoice(result.reaction ? "reaction" : "auto");setFixText("");setShowCode(false);editTemplate(true);showResult(result)
         requestAnimationFrame(()=>preview.current?.scrollIntoView({block:"start"}))
       }}/>}
       <details open={(!editingTemplate && (!!svg||hasRef||compact||!!initialPrompt))||busy} className="space-y-3">
@@ -687,14 +688,15 @@ export function CustomSvgCreator({
           </label>
           <label className="block">
             <span className="mb-1 block font-medium">Drawing engine</span>
-            <select className={input} value={structural?"living":sequence?"reaction":engine} onChange={(e) => {structureSet(e.target.value==="living");useSequence(e.target.value==="reaction");if(!["living","reaction"].includes(e.target.value))pickEngine(e.target.value as SvgEngine)}} aria-label="Drawing engine">
-              <option value="structured">Faithful (recommended)</option>
+            <select className={input} value={choice} onChange={e=>pickEngine(e.target.value as DrawingChoice)} aria-label="Drawing engine">
+              <option value="auto">Auto · {structural ? "Anatomy & structures" : hasRef ? "Copy reference" : "Diagram layout"}</option>
+              <option value="structured">Faithful · diagrams & flowcharts</option>
               <option value="living">Anatomy &amp; structures · interactive</option>
               <option value="reaction">Biochemistry · Reaction map</option>
               <option value="freeform">Freehand (AI writes the SVG)</option>
             </select>
           </label>
-          {structural&&<div className="space-y-2"><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
+          {structural&&<div className="space-y-2"><p role="status">Drawing a spatial illustration with editable parts.</p><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
  <p>Use a reference to guide landmarks. Save approved plans to reuse their geometry during visual review.</p>
  {!!library.length&&<select aria-label="Open saved structure" value="" className={input} onChange={e=>{const item=library.find(x=>x.id===e.target.value);if(!item)return;try{const living=parseLiving(item.living);setTitle(item.title);setSystem(item.system);setActiveRefUrl(null);showResult({...freeformResult(renderLiving(living)),living,engine:'structured'})}catch(err){setErr(String(err))}}}><option value="">Reopen a saved structure…</option>{library.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select>}</div>}
           {sequence&&<p>Read one pathway or cycle into editable steps. Use Faithful for branches and membrane diagrams.</p>}
@@ -728,7 +730,7 @@ export function CustomSvgCreator({
           </label>
           <div className="flex gap-1.5">
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
-              {busy ? "Working…" : sequence?"Build reaction map":hasRef ? "Copy reference" : "Generate SVG Diagram"}
+              {busy ? "Working…" : sequence?"Build reaction map":structural?"Draw anatomy & structures":hasRef ? "Copy reference" : "Generate SVG Diagram"}
             </button>
             {busy ? (
               <button type="button" className={btn.ghost} onClick={() => getAbortCtrl()?.abort()}>
@@ -773,7 +775,7 @@ export function CustomSvgCreator({
             <b className="min-w-0 break-words text-sm">{title||"Diagram preview"}</b>
             <button type="button" className={btn.secondary} disabled={busy} onClick={()=>{
               if(!savedMsg && !window.confirm("Discard this unsaved diagram and return to the library?"))return
-              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);useSequence(false);setLiving(undefined);structureSet(false);editTemplate(false);setShowCode(false)
+              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);pickEngine("auto");setLiving(undefined);editTemplate(false);setShowCode(false)
               if(!compact)resetSvgCreatorSession()
             }}>← Diagram library</button>
           </div>

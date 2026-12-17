@@ -11,6 +11,7 @@
 // Classic engine ("freeform"): the model writes the SVG itself (kept for artistic one-offs).
 // Every result passes the XSS sanitizer before it is shown or saved.
 
+import {drawingMode,assertIllustration} from "./drawingIntent";
 import {economy} from "../ai/economy";
 import { activeAiConfig, hasKey, imageAiConfig, loadAiSettings } from "../ai/client";
 import { callJson, callText, modelSupportsVision, ProviderError } from "../ai/providers";
@@ -1072,15 +1073,21 @@ export async function generateCustomMedicalSvg(
   const ref = opts?.referenceImage && canSee ? opts.referenceImage : undefined;
   const sourceContext = !ref ? opts?.sourceContext : undefined;
   if (opts?.referenceImage && !canSee) status("No model here can read images — drawing from your text instead of the reference.");
-  if(opts?.structure){
+  const structure = opts?.structure ?? (
+    !opts?.engine && !opts?.archetype && !opts?.reactionMap &&
+    drawingMode(topicPrompt, "auto", !!ref) === "living" ? "Simplified" : undefined
+  );
+  if(structure){
+ opts ??= {};
  if(opts.referenceImage&&!ref)throw Error("Select an image reader to trace this reference.")
  status("Mapping boundaries, connections and teaching points…")
  const cfg=ref?diagramVisionConfig()!:activeAiConfig()
- const system="Plan a single editable medical illustration. Return only JSON {title,parts:[{id,name,form,layer,parent,relation,target,points,width,endWidth,count,fact,cue,prediction,outcome,uncertain}]}. 1–24 parts, unique short IDs. form "+forms.join('/')+"; layer "+layers.join('/')+"; relation "+relations.join('/')+". Use empty strings for absent parent/target. Points are 2–64 [x,y] control landmarks, both axes 0–1000 from top left, LOCAL to parent's bounding box if parent set. Containers precede children. Closed contours/layers/sections/insets need 4+ ordered perimeter landmarks. Tubes use smooth centerlines with width and endWidth 2–140. Repeat places count tapered marks normal to the path. Use relation along with repeat and a target for marks following its path, or surrounds with layer and a target contour for an enclosing layer. Use traverses for a path passing through a compartment. A branch starts at nearest target landmark, continues starts at target end, inhibits ends on target. Draw annotations as connected paths. Avoid crossings. Never draw text or legend. Each named object may include one short factual explanation and a standalone recall question whose answer is its name. Optionally include a prediction question about a change to that part and its supported outcome. Never invent facts or include the answer in the cue. With a source use only supported details. Flag uncertain structures, omit unsupported facts. Faithful traces source landmarks. Simplified preserves topology with fewer details. Explanatory reorganizes for clarity."
- const prompt=[opts.structure,topicPrompt,sourceContext?.excerpt,ref?vocabularyNote(ref):'',ref?.vectorGeometry?formatVectorGeometry(ref.vectorGeometry):'',formatPositionedLabels(ref?.positionedLabels)].join("\n")
+ const system="Draw the physical subject as one coherent spatial illustration. For a short anatomy request choose a revealing anatomical view (usually a cutaway for an organ). Fill the canvas with the recognizable silhouette and actual internal structures in their relative positions. Use curved outlines with enough landmarks to capture asymmetry, nested regions, continuous tubes and branching paths. Each part must depict a physical feature, never a box standing for a term. No flowcharts, columns, text panels, clinical lists, legends or unrelated physiology. Omit interventions and inhibition unless explicitly requested. For a supplied reference preserve its view and spatial proportions. Return only JSON {title,parts:[{id,name,form,layer,parent,relation,target,points,width,endWidth,count,fact,cue,prediction,outcome,uncertain}]}. 1–24 parts, unique short IDs. form "+forms.join('/')+"; layer "+layers.join('/')+"; relation "+relations.join('/')+". Use empty strings for absent parent/target. Points are 2–64 [x,y] control landmarks, both axes 0–1000 from top left, LOCAL to parent's bounding box if parent set. Containers precede children. Closed contours/layers/sections/insets need 4+ ordered perimeter landmarks. Tubes use smooth centerlines with width and endWidth 2–140. Repeat places count tapered marks normal to the path. Use relation along with repeat and a target for marks following its path, or surrounds with layer and a target contour for an enclosing layer. Use traverses for a path passing through a compartment. A branch starts at nearest target landmark, continues starts at target end, inhibits ends on target. Draw annotations as connected paths. Avoid crossings. Never draw text or legend. Each named object may include one short factual explanation and a standalone recall question whose answer is its name. Optionally include a prediction question about a change to that part and its supported outcome. Never invent facts or include the answer in the cue. With a source use only supported details. Flag uncertain structures, omit unsupported facts. Faithful traces source landmarks. Simplified preserves topology with fewer details. Explanatory reorganizes for clarity."
+ const prompt=[structure,topicPrompt,sourceContext?.excerpt,ref?vocabularyNote(ref):'',ref?.vectorGeometry?formatVectorGeometry(ref.vectorGeometry):'',formatPositionedLabels(ref?.positionedLabels)].join("\n")
  const raw=await callJson<Living>(cfg,{system,prompt,label:"svg:structure",signal:opts.signal,maxTokens:6500,...(ref?{images:[visionImageForRef(ref)]}:{})})
  const read=(r:unknown)=>({...parseLiving(r),source:ref?.title||sourceContext?.label||'Generated from topic',aspect:ref?.width&&ref.height?Math.max(.35,Math.min(3,ref.width/ref.height)):1})
  let living=read(raw)
+ assertIllustration(living)
  const warnings:string[]=[]
  const example=opts.examples?.map(s=>({s,score:living.parts.filter(p=>s.parts.some(q=>q.form===p.form&&q.relation===p.relation)).length/Math.max(s.parts.length,living.parts.length)})).sort((a,b)=>b.score-a.score)[0]
  if(opts.verify&&canSee){
@@ -1096,6 +1103,7 @@ export async function generateCustomMedicalSvg(
  const same=candidate.parts.length===living.parts.length&&candidate.parts.every(p=>living.parts.some(q=>p.id===q.id&&p.name===q.name&&p.target===q.target&&p.parent===q.parent&&p.relation===q.relation))
  if(same){
  candidate.parts=candidate.parts.map(p=>{const q=living.parts.find(x=>x.id===p.id)!;return {...p,fact:q.fact,cue:q.cue,prediction:q.prediction,outcome:q.outcome,uncertain:q.uncertain||p.uncertain}})
+ assertIllustration(candidate)
  const after=geometry(candidate).issues,before=geometry(living).issues
  if(after.length<before.length&&after.every(x=>before.includes(x)))living=candidate
  else warnings.push("Original retained. The repair did not reduce local flags.")
