@@ -1,3 +1,4 @@
+import {takeawayInstructions,takeawaySchema} from "../../ward/takeaways";
 // Prompts for the ward clinical-reasoning engine. Every call returns strict JSON.
 
 import {economy} from "../economy";
@@ -84,7 +85,8 @@ Grade like a strong attending:
 - Plan: does the next step follow from the leading diagnosis and stability?
 Score 0–100 (40 differential, 30 problem representation, 30 plan). Feedback in markdown, ≤ 180 words, kind but exact.
 ${ACCURACY}
-Output JSON: { "score": 0, "qualifiers": ["used qualifiers"], "missingQualifiers": ["..."], "missed": ["dangerous omissions"], "feedback": "markdown" }
+${takeawayInstructions}
+Output JSON: { ${takeawaySchema}, "score": 0, "qualifiers": ["used qualifiers"], "missingQualifiers": ["..."], "missed": ["dangerous omissions"], "feedback": "markdown" }
 ${JSON_ONLY}`;
 
 export function synthesisPrompt(p: { vignette: string; answer?: string; objective?: string; schema?: SyndromeDdxSchema; attempt: { problemRepresentation: string; likely: string[]; mustNotMiss: string[]; mimics: string[]; assessmentPlan: string } }): string {

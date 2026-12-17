@@ -1286,6 +1286,7 @@ export interface GapFlashcardDraft {
   front: string;
   back: string;
   context: string;
+  evidence?: string;
   gapKind: "missed_hx" | "missed_exam" | "missed_mnm" | "mimic_contrast" | "safety_trap" | "causal_chain" | "pearl";
 }
 
@@ -1293,137 +1294,18 @@ export function buildGapFlashcards(enc: WardEncounter, deck: FlashcardDeck = "cl
   const truth = enc.truth;
   if (!truth) return [];
   const ev = enc.evaluation;
-  const audit = auditHistoryAndExamCoverage(truth, enc.turns ?? []);
-  const complaint = truth.chiefComplaint || truth.title;
+  if (Array.isArray(ev?.takeaways)) return ev.takeaways.map(({front,back,mechanismPearl,evidence})=>({
+    front,back,context:mechanismPearl,evidence,deck,tier:"key_fact",gapKind:"pearl"
+  }));
   const out: GapFlashcardDraft[] = [];
-  const seenFronts = new Set<string>();
-
-  const pushUnique = (card: GapFlashcardDraft) => {
-    const key = card.front.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    if (!key || seenFronts.has(key)) return;
-    seenFronts.add(key);
-    out.push(card);
-  };
-
-  // 1. Missed high-yield history questions (prioritize AI-identified, then deterministic audit)
-  const missedHxSource =
-    ev?.missedHistory && ev.missedHistory.length > 0
-      ? ev.missedHistory
-      : audit.history.missed
-          .filter((h) => h.highYield)
-          .slice(0, 3)
-          .map((h) => ({ topic: h.topic, answer: h.answer, why: h.discriminates || `Helps differentiate ${truth.diagnosis} from mimics.` }));
-
-  for (const mh of missedHxSource.slice(0, 2)) {
-    pushUnique({
-      tier: "discriminator",
-      deck,
-      front: `In ${complaint}, why must you ask about "${mh.topic}"?`,
-      back: `${mh.why || `Key pivot for ${truth.diagnosis}.`}\n\nCase example: "${mh.answer}"`,
-      context: `Missed Hx pivot · ${truth.diagnosis}`,
-      gapKind: "missed_hx",
-    });
+  for (const name of ev?.missedMustNotMiss ?? []) {
+    const row = truth.mimicMatrix?.find(r=>sameDiagnosis(r.diagnosis,name));
+    const sign = row?.bedsideExam?.trim();
+    if (!sign || !row?.wardTrap || sign.split(/\s+/).length>8 || sign.toLowerCase().includes(name.toLowerCase())) continue;
+    const front = `Which bedside finding should raise suspicion for ${name}?`;
+    if (front.split(/\s+/).length<30) out.push({front,back:sign,context:row.wardTrap,deck,tier:"discriminator",gapKind:"missed_mnm"});
   }
-
-  // 2. Missed high-yield exam finding
-  const missedExSource =
-    ev?.missedExam && ev.missedExam.length > 0
-      ? ev.missedExam
-      : audit.exam.missed
-          .filter((e) => e.highYield)
-          .slice(0, 2)
-          .map((e) => ({ system: e.system, finding: e.finding, why: e.discriminates || `Key bedside sign in ${truth.diagnosis}.` }));
-
-  if (missedExSource[0]) {
-    const me = missedExSource[0];
-    pushUnique({
-      tier: "discriminator",
-      deck,
-      front: `Bedside exam check in ${complaint} (${me.system}): what key sign separates ${truth.diagnosis}?`,
-      back: `${me.finding}${me.why ? ` — ${me.why}` : ""}`,
-      context: `Missed exam sign · ${truth.diagnosis}`,
-      gapKind: "missed_exam",
-    });
-  }
-
-  // 3. Missed must-not-miss diagnoses
-  for (const mnm of (ev?.missedMustNotMiss ?? []).slice(0, 2)) {
-    const row = truth.mimicMatrix?.find((r) => sameDiagnosis(r.diagnosis, mnm));
-    pushUnique({
-      tier: "discriminator",
-      deck,
-      front: `Must-not-miss in ${complaint}: how do you spot ${mnm} at the bedside?`,
-      back: row
-        ? `Hx: ${row.historyPivot} · Exam: ${row.bedsideExam} · First test: ${row.firstTest}${row.wardTrap ? ` · Trap: ${row.wardTrap}` : ""}`
-        : `Always screen for ${mnm} in ${complaint} before closing on ${truth.diagnosis}.`,
-      context: `Missed ⚑ killer · ${complaint}`,
-      gapKind: "missed_mnm",
-    });
-  }
-
-  // 4. Mimic Showdown contrast card (True Dx vs closest mimic)
-  if (truth.mimicMatrix && truth.mimicMatrix.length >= 2) {
-    const trueRow = truth.mimicMatrix.find((r) => sameDiagnosis(r.diagnosis, truth.diagnosis)) ?? truth.mimicMatrix[0];
-    const mimicRow = truth.mimicMatrix.find((r) => r !== trueRow) ?? truth.mimicMatrix[1];
-    pushUnique({
-      tier: "discriminator",
-      deck,
-      front: `${complaint}: how do you split ${trueRow.diagnosis} vs ${mimicRow.diagnosis}?`,
-      back: `${trueRow.diagnosis}: ${trueRow.historyPivot || trueRow.bedsideExam} (Test: ${trueRow.firstTest}).\n${mimicRow.diagnosis}: ${mimicRow.historyPivot || mimicRow.bedsideExam} (Test: ${mimicRow.firstTest}).`,
-      context: `Mimic showdown · ${complaint}`,
-      gapKind: "mimic_contrast",
-    });
-  }
-
-  // 5. Framing trap or safety pitfall card
-  if (ev?.safetyIssues?.length) {
-    pushUnique({
-      tier: "detail",
-      deck,
-      front: `Ward safety trap in ${truth.diagnosis}: what must you avoid?`,
-      back: ev.safetyIssues[0],
-      context: `Safety pitfall · ${truth.diagnosis}`,
-      gapKind: "safety_trap",
-    });
-  } else if (truth.modifier === "framing_trap" && truth.modifierDetail) {
-    pushUnique({
-      tier: "discriminator",
-      deck,
-      front: `Cognitive bias trap in ${complaint}: what discordant clue breaks the false anchor for ${truth.diagnosis}?`,
-      back: truth.modifierDetail,
-      context: `Framing trap · ${truth.diagnosis}`,
-      gapKind: "safety_trap",
-    });
-  }
-
-  // 6. Causal domino card
-  if (truth.seededCausalLink) {
-    const link = truth.seededCausalLink;
-    pushUnique({
-      tier: "causal_chain",
-      deck,
-      front: `Why can ${link.fromTopic} lead to ${link.toCondition}, and when do you suspect it at the bedside?`,
-      back: `${link.mechanismHop}. Trigger: ${link.wardActionTrigger}`,
-      context: `Causal domino · ${truth.diagnosis}`,
-      gapKind: "causal_chain",
-    });
-  }
-
-  // 7. Fallback to concise teaching pearls if student had < 2 gap cards
-  if (out.length < 2) {
-    for (const t of (truth.teachingPoints ?? []).slice(0, 3)) {
-      pushUnique({
-        tier: "key_fact",
-        deck,
-        front: `Ward pearl (${truth.diagnosis}): ${t.split(/[—:–]/)[0].trim()}?`,
-        back: t,
-        context: `Ward case · ${truth.diagnosis}`,
-        gapKind: "pearl",
-      });
-    }
-  }
-
-  return out.slice(0, 6);
+  return out.slice(0, 3);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -98,6 +98,7 @@ export function wardCards(e: WardEncounter) {
   const g = e.evaluation,
     t = e.truth;
   if (!g || !t) return [];
+  if(Array.isArray(g.takeaways)) return g.takeaways.map(({front,back,mechanismPearl})=>({front,back,mechanismPearl}));
   const cards: { front: string; back: string; mechanismPearl?: string }[] = [];
   const clean = (v: string) =>
     v

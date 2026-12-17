@@ -370,7 +370,22 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const illnessScript = useMemo(() => buildIllnessScript(enc), [enc]);
   const coverageAudit = useMemo(() => (done ? auditHistoryAndExamCoverage(truth, enc.turns) : null), [done, truth, enc.turns]);
   const turnSignals = useMemo(() => (done ? annotateTurnSignals(enc) : {}), [done, enc]);
-  const gapCardsPreview = useMemo(() => (done ? buildGapFlashcards(enc, deck) : []), [done, enc, deck]);
+  const [drafts,setDrafts]=useState<{id:string;cards:import("@/lib/ward/takeaways").Takeaway[]}|null>(null);
+  const [drafting,setDrafting]=useState(false);
+  const [excluded,exclude]=useState<string[]>([]);
+  const gapCardsPreview = useMemo(() => done ? buildGapFlashcards(
+    drafts?.id===enc.id && enc.evaluation ? {...enc,evaluation:{...enc.evaluation,takeaways:drafts.cards}} : enc,deck
+  ) : [],[done,enc,deck,drafts]);
+  const selectedCards=gapCardsPreview.filter(c=>!excluded.includes(c.front));
+  const draftCards=async()=>{
+    setDrafting(true);
+    try {
+      const cards=await (await import("@/lib/ward/service")).draftWardTakeaways(enc);
+      if(!cards.length) return flashToast("No supported cards passed review. Existing drafts kept.");
+      setDrafts({id:enc.id,cards});exclude([]);
+    }catch{flashToast("Could not draft cards. Check your AI settings and try again.")}
+    finally{setDrafting(false)}
+  };
 
   // Persist unsent drafts to module-level jobStore so switching tabs preserves in-progress typing
   useEffect(() => {
@@ -802,14 +817,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   };
 
   const makeCards = async () => {
-    const cards = buildGapFlashcards(enc, deck);
+    const cards = selectedCards;
     if (!cards.length) {
       flashToast("No teaching pearls to extract — use “+ Add my insight / pearl” below");
       return;
     }
     const made = await addFlashcards(
       cards.map(({ gapKind: _g, ...rest }) => rest),
-      { topic: truth.diagnosis || enc.topic, system: enc.system, questionId: enc.questionId, deck },
+      { topic: truth.diagnosis || enc.topic, system: enc.system, questionId: enc.questionId, deck, sourceType:"ward",parentSourceId:enc.id },
     );
     const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deck);
     flashToast(`Added ${made.length} gap-targeted card(s) to ${deckMeta?.label ?? "Review"}`);
@@ -2351,16 +2366,21 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 </details>
               )}
 
-              {/* Feature #5: High-Yield Gap-Targeted Flashcards */}
+              {/* Feature #5: High-Yield Case takeaways */}
               <div className="space-y-2 rounded-lg border border-app-border bg-app-bg/40 p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Gap-Targeted Flashcards ({gapCardsPreview.length} ready)</span>
                 </div>
-                {gapCardsPreview.length > 0 && (
-                  <p className="text-[11px] text-app-muted">
-                    Targets your actual missed Hx/Exam pivots, missed ⚑ killers, mimic contrasts &amp; traps from this case.
-                  </p>
-                )}
+                <button type="button" className={btn.secondary} disabled={drafting} onClick={()=>void draftCards()}>
+                  {drafting?"Drafting…":"Draft fresh takeaways with AI"}
+                </button>
+                <p className="text-xs text-app-muted">Uses your configured AI provider and this case’s feedback. Check each draft against the case before saving.</p>
+                {gapCardsPreview.map(card=><div key={card.front} className="rounded-lg border border-app-border p-3 text-sm">
+                  <label className="flex items-start gap-2 font-semibold"><input type="checkbox" checked={!excluded.includes(card.front)} onChange={ev=>exclude(ev.target.checked?excluded.filter(f=>f!==card.front):[...excluded,card.front])}/>{card.front}</label>
+                  <p className="my-1 font-bold text-app-accent">{card.back}</p>
+                  <p>{card.context}</p>
+                  {card.evidence&&<details className="mt-2 text-xs text-app-muted"><summary>Case evidence</summary>{card.evidence}</details>}
+                </div>)}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <select aria-label="Flashcard deck" value={deck} onChange={(e) => setDeck(e.target.value as FlashcardDeck)} className={`${inputBase} w-auto py-1 text-xs font-medium`}>
                     {FLASHCARD_DECKS.map((d) => (
@@ -2369,8 +2389,8 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                       </option>
                     ))}
                   </select>
-                  <button type="button" className={btn.primary} onClick={() => void makeCards()}>
-                    Make {gapCardsPreview.length} gap card{gapCardsPreview.length === 1 ? "" : "s"}
+                  <button type="button" className={btn.primary} disabled={drafting||!selectedCards.length} onClick={() => void makeCards()}>
+                    Save {selectedCards.length} card{selectedCards.length === 1 ? "" : "s"}
                   </button>
                   <button type="button" className={btn.secondary} onClick={() => void saveDebrief()}>
                     ☆ Save debrief

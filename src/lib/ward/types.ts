@@ -292,6 +292,7 @@ export interface WardCommit {
 }
 
 export interface WardEvaluation {
+  takeaways?: import("./takeaways").Takeaway[];
   score: number;
   diagnosisCorrect: boolean;
   caughtSecondary?: boolean;

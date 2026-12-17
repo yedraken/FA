@@ -1,3 +1,4 @@
+import {readTakeaways,takeawayInstructions,takeawaySchema} from "./takeaways";
 // Client AI facade for the ward engine. The helper (fast) model maps causal chains; the main model compiles truth
 // sheets, grades and writes drills; the tutor model resolves encounter turns.
 
@@ -500,7 +501,7 @@ export async function gradeWardEncounter(
       huddleHints: opts.huddleHints,
       guidelineStyle: getGuidelineStyle(),
     }),
-    maxTokens: 4800,
+    maxTokens: 6000,
     thinkingBudget: 0,
     signal: opts.signal,
     label: "ward:grade",
@@ -541,6 +542,7 @@ export async function gradeWardEncounter(
     score: Math.max(0, Math.min(100, Math.round(num(r.score)))),
     diagnosisCorrect: !!r.diagnosisCorrect,
     ...(truth.secondaryDiagnosis ? { caughtSecondary: !!r.caughtSecondary } : {}),
+    takeaways: readTakeaways(r.takeaways, truth),
     missedMustNotMiss: strs(r.missedMustNotMiss),
     efficiency: Math.max(0, Math.min(100, Math.round(num(r.efficiency)))),
     safetyIssues: strs(r.safetyIssues),
@@ -689,4 +691,14 @@ export async function requestWardReport(t:WardTruthSheet,label:string,signal:Abo
  const result=str(r.result)
  if(!result||typeof r.abnormal!=="boolean"||(gas&&!/pH\s*[:=]?\s*\d/i.test(result)))throw Error("Incomplete simulated report")
  return {result,abnormal:r.abnormal}
+}
+
+export async function draftWardTakeaways(enc:import("./types").WardEncounter){
+ if(!enc.truth||!enc.evaluation||enc.status!=="done")return []
+ const {missedHistory,missedExam,missedMustNotMiss,safetyIssues,improvements,debrief}=enc.evaluation
+ const r=await callJson<Record<string,unknown>>(activeAiConfig(),{
+ system:"You are a clinical educator. Return only JSON. "+takeawayInstructions,
+ prompt:"Return {"+takeawaySchema+"}. Quote evidence from facts only. "+JSON.stringify({facts:enc.truth,feedback:{missedHistory,missedExam,missedMustNotMiss,safetyIssues,improvements,debrief}}),
+ maxTokens:1800,thinkingBudget:0,label:"ward:takeaways"})
+ return readTakeaways(r.takeaways,enc.truth)
 }
