@@ -318,6 +318,7 @@ export default function Focus() {
       {stage === "case" && (
         <section className={card + " space-y-4 p-4"}>
           <h2 className="font-semibold">Clinical decision</h2>
+          <Link className="block text-app-accent" href="/ward/">Ward quick drills · ECG, radiology and previous decisions</Link>
           {encounter?.truth ? (
             <>
               <p>{encounter.truth.handoff || encounter.truth.chiefComplaint}</p>

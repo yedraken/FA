@@ -84,8 +84,12 @@ export function InteractiveCascadeEcg({
 
   const model = useMemo(() => buildNamedCascadeModel(cascadeId, spec.heartRate), [cascadeId, spec.heartRate]);
 
-  const boxes = useMemo(() => compute12LeadCellBoxes({ rightAndPosterior: rightPost }), [rightPost]);
+  const boxes = useMemo(() => compute12LeadCellBoxes({ rightAndPosterior: rightPost,gainMmPerMv:gain }), [rightPost,gain]);
 
+  const all:LeadName[]=["I","II","III","aVR","aVL","aVF","V1","V2","V3","V4","V5","V6"]
+  const [mode,M]=useState("Rhythm"), [chosen,choose]=useState<LeadName[]>(["II"]), [dots,mark]=useState<number[]>([]),[step,S]=useState(0)
+  const seconds=mode==="Rhythm"?spec.seconds??6:mode==="Extended"?10:5
+  const ms=dots.length===2?Math.round(Math.abs(dots[1]-dots[0])*820/774*seconds*1000):0
   const svg = useMemo(() => {
     if (layout === "12_lead") {
       return renderCascade12LeadSvg(model, {
@@ -97,17 +101,17 @@ export function InteractiveCascadeEcg({
         selectedLead: showCalipers ? selectedLead : null,
       });
     }
-    const leads: LeadName[] = spec.leads && spec.leads.length ? spec.leads : ["II", "V1"];
+    const leads:LeadName[]= mode==="12 × 1"?all:mode==="6 × 2"?all.slice(0,6):mode==="Selected"?chosen:mode==="Rhythm"?spec.leads??["II","V1"]:[chosen[0]];
     return renderCascadeRhythmStripSvg(model, {
       leads,
-      seconds: spec.seconds ?? 6,
+      seconds,
       speedMmPerSec: speed,
       gainMmPerMv: gain,
       showPaperGrid: spec.showPaperGrid !== false,
       revealQrsMarkers: allowTeachingOverlays && revealMarkers,
     });
   }, [
-    model,
+    model,mode,chosen,seconds,
     layout,
     speed,
     gain,
@@ -148,7 +152,7 @@ export function InteractiveCascadeEcg({
           </button>
           <button
             type="button"
-            onClick={() => setLayout("rhythm_strip")}
+            onClick={() => {M("Rhythm");mark([]);setLayout("rhythm_strip")}}
             className={`px-2 py-1 font-medium ${layout === "rhythm_strip" ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
           >
             Rhythm Strip
@@ -236,17 +240,30 @@ export function InteractiveCascadeEcg({
         )}
       </div>
 
+      <div className="flex flex-wrap gap-1 text-sm">
+      {["6 × 2","12 × 1","Single","Extended","Selected"].map(m=><button type="button" key={m} className={layout==="rhythm_strip"&&m===mode?btn.primary:btn.ghost} onClick={()=>{M(m);mark([]);setLayout("rhythm_strip")}}>{m}</button>)}
+      </div>
+      {layout==="rhythm_strip"&&<div className="space-y-1 text-sm">
+      {["Selected","Single","Extended"].includes(mode)&&all.map(l=><button key={l} type="button" className={(mode==="Selected"?chosen.includes(l):chosen[0]===l)?btn.primary:btn.ghost} onClick={()=>{mark([]);choose(mode!=="Selected"?[l]:chosen.includes(l)?chosen.length>1?chosen.filter(a=>a!==l):chosen:[...chosen,l])}}>{l}</button>)}
+      {mode!=="6 × 2"&&<div>Tap twice on one lead to measure · {ms>0?ms+" ms"+(step===0?" · "+Math.round(60000/ms)+" bpm if consecutive R waves":""):"Ruler ready"}
+      <div>Step {step+1}/8 · {["Mark consecutive R waves","Mark P onset and QRS onset","Compare I and aVF polarity","Mark QRS onset and end","Inspect morphology across leads","Compare ST levels with baseline","Review T waves","Write your interpretation"][step]}
+      <button type="button" className={btn.ghost} onClick={()=>{const i=(step+1)%8;S(i);mark([]);if(i===2){M("Selected");choose(["I","aVF"])}}}>Next</button></div></div>}
+      </div>}
       {/* Crisp Pink-Paper ECG Frame with Interactive Clickable Lead Overlay */}
       <div className="relative overflow-x-auto rounded-lg border border-rose-300/70 bg-white shadow-sm">
-        <div className="relative min-w-[640px]">
+        <div className={layout==="rhythm_strip"&&mode==="6 × 2"?"grid min-w-[900px] grid-cols-2":"relative min-w-[640px]"}>
           <div
-            className="[&_svg]:block [&_svg]:h-auto [&_svg]:w-full"
+            className="[&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
+            onClick={e=>{if(layout!=="rhythm_strip"||mode==="6 × 2")return
+            const b=e.currentTarget.getBoundingClientRect(),x=(e.clientX-b.left)/b.width
+            if(x*820>=38&&x*820<=812)mark(d=>d.length===1?[d[0],x]:[x])}}
             role="img"
             aria-label={
               layout === "12_lead" ? "Standard 12-lead electrocardiogram" : "Electrocardiogram rhythm strip"
             }
             dangerouslySetInnerHTML={{ __html: svg }}
           />
+          {layout==="rhythm_strip"&&(mode==="6 × 2"?<div className="[&>svg]:w-full" dangerouslySetInnerHTML={{__html:renderCascadeRhythmStripSvg(model,{leads:all.slice(6),seconds,speedMmPerSec:speed,gainMmPerMv:gain})}}/>:dots.map((x,i)=><span key={i} className="pointer-events-none absolute inset-y-0 border-l-2 border-blue-600" style={{left:x*100+"%"}}/>))}
           {layout === "12_lead" && showCalipers && (
             <div className="pointer-events-none absolute inset-0">
               {boxes.cells.map((cell) => {

@@ -1,4 +1,5 @@
 "use client";
+import {StudyViewer} from "./StudyViewer"
 import { findPdfFigures, candidateToMedia, type FigureCandidate } from "@/lib/media/pdfFigures";
 import { BOOKS, teachingMatch } from "@/lib/media/clinicalImages";
 import { mediaCatalogue } from "@/lib/db/qbankDb";
@@ -41,16 +42,7 @@ export function ImagingGuide({
       {open && (
         <div className="mt-2 space-y-3">
           {order.exhibitDataUrl?.startsWith("data:image/") && (
-            <details>
-              <summary>Inspect the image at full size</summary>
-              <div className="max-h-[65vh] overflow-auto bg-black">
-                <img
-                  className="mx-auto max-w-none"
-                  alt="Simulated bedside study"
-                  src={order.exhibitDataUrl}
-                />
-              </div>
-            </details>
+            <StudyViewer src={order.exhibitDataUrl} label={order.label} source="Illustrative study · origin unverified" read={order.studentRead}/>
           )}
           {imagingSteps(type).map(([title, hint], i) => (
             <details key={title} className="rounded border border-app-border p-2">
@@ -453,6 +445,7 @@ function Comparison({ order, diagnosis }: { order: WardOrder; diagnosis?: string
     <figure className="rounded border p-2">
       <figcaption>Related teaching example · not this patient’s scan</figcaption>
       <img loading="lazy" className="mx-auto max-h-80" src={image.dataUrl} alt={image.title} />
+      {order.studentRead&&order.exhibitDataUrl&&image.dataUrl&&image.dataUrl!==order.exhibitDataUrl&&<StudyViewer src={order.exhibitDataUrl} label={order.label} source="Illustrative study" read={order.studentRead} reference={{src:image.dataUrl,text:[image.title,image.description,image.sourceRef].join(" · ")}}/>}
       <strong>{image.title}</strong>
       <p>{image.description}</p>
       <small>{image.sourceRef}</small>

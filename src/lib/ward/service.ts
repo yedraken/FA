@@ -438,11 +438,11 @@ export async function resolveWardTurn(
   action: { kind: string; input: string },
   clockMin: number,
   signal?: AbortSignal,
-  opts?: { noisyPatient?: boolean },
+  opts?: { noisyPatient?: boolean; personality?:string },
 ): Promise<{ reply: string; revealed: string[]; safety?: string; vitalsDelta?: Partial<WardVitals> }> {
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
     system: TURN_RESOLVER_SYSTEM,
-    prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits(), opts),
+    prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits(), opts)+(action.kind==="ask"?" Maintain a "+(opts?.personality||"realistic")+" manner. Respond to repetition, reassurance and deterioration consistently.":""),
     maxTokens: 1200,
     thinkingBudget: 0,
     signal,
@@ -493,7 +493,7 @@ export async function gradeWardEncounter(
 ): Promise<WardEvaluation> {
   const opts = Array.isArray(medRecOrOpts) ? { medRec: medRecOrOpts } : (medRecOrOpts ?? {});
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
-    system: WARD_GRADER_SYSTEM,
+    system: WARD_GRADER_SYSTEM+" Also include skills as a JSON object of 0-100 scores for observed competencies only: History, Examination, Red flags, ECG, Radiology, Investigations, Differential, Management, Medication reconciliation, Escalation, Deterioration, SBAR, Communication, Avoiding premature closure. Omit unobserved skills. Include faster (one decision to recognise sooner), decisions as [{index,why,alternative,impact}] using zero based turn index for each critical decision. Do not credit senior rescue as independent escalation.",
     prompt: wardGradePrompt(truth, turns, orders, commit, {
       medRec: opts.medRec,
       preTestDdx: opts.preTestDdx,
@@ -539,6 +539,9 @@ export async function gradeWardEncounter(
     .filter((x): x is { turnIndex: number; signal: WardTurnSignal; reason?: string } => !!x);
 
   return {
+    skills:Object.fromEntries(Object.entries(r.skills||{}).filter(([k,v])=>typeof v==="number"&&v>=0&&v<=100)),
+    faster:str(r.faster),
+    decisions:Array.isArray(r.decisions)?r.decisions.filter(d=>d&&Number.isInteger(d.index)&&["why","alternative","impact"].every(k=>typeof d[k]==="string")):[],
     score: Math.max(0, Math.min(100, Math.round(num(r.score)))),
     diagnosisCorrect: !!r.diagnosisCorrect,
     ...(truth.secondaryDiagnosis ? { caughtSecondary: !!r.caughtSecondary } : {}),

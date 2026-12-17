@@ -171,6 +171,33 @@ export async function getAll<S extends StoreName>(store: S): Promise<StoreMap[S]
   return tx(store, "readonly", (os) => promisify(os.getAll() as IDBRequest<StoreMap[S][]>));
 }
 
+// Save the foreground decision and its elapsed time across the shift atomically.
+// A cursor avoids holding every completed case and all of its images in memory.
+export async function saveShiftDecision(next:WardEncounter, tick:(e:WardEncounter,minutes:number)=>WardEncounter){
+ await tx("wardEncounters","readwrite",os=>{
+  const current=os.get(next.id)
+  current.onsuccess=()=>{
+   const before=current.result as WardEncounter|undefined
+   if(before&&(before.clockMin>next.clockMin||before.turns.length>next.turns.length||before.status==="done"&&next.status!=="done")){
+     os.transaction.abort()
+     return
+   }
+   os.put(linked("wardEncounters",next))
+   if(!before||next.clockMin===before.clockMin)return
+   const cursor=os.openCursor()
+   cursor.onsuccess=()=>{
+    const row=cursor.result
+    if(!row)return
+    const other=row.value as WardEncounter
+    if(other.id!==next.id&&other.shiftId===next.shiftId&&other.truth&&other.status==="active"){
+      row.update({...tick(other,next.clockMin-before.clockMin),updatedAt:Math.max(Date.now(),other.updatedAt+1)})
+    }
+    row.continue()
+   }
+  }
+ })
+}
+
 export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]): Promise<void> {
   await tx(store, "readwrite", (os) => {
     os.put(linked(store,value));
