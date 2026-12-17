@@ -1,0 +1,124 @@
+"use client";
+import { useState } from "react";
+import { paper, quartets } from "@/lib/ward/interpretation";
+export function ReadingGuide({
+  speed,
+  gain,
+  strip,
+  pick,
+}: {
+  speed: number;
+  gain: number;
+  strip: boolean;
+  pick: (lead: "I" | "II" | "aVF" | "V1" | "V5") => void;
+}) {
+  const [step, go] = useState(0),
+    [completed, mark] = useState<number[]>([]);
+  const [boxes, count] = useState("");
+  const scale = paper(speed, gain);
+  const hints = [
+    "Check identity, symptoms, timing and calibration. Look for movement, baseline drift or misplaced leads. Compare an older tracing when available.",
+    "Measure between consecutive R peaks on the same lead. Are several intervals similar? For an irregular rhythm count QRS complexes over a known duration and multiply by 60 ÷ seconds.",
+    "Mark the R peaks first. Then march through the P waves separately. Does each P conduct, and does each QRS have a preceding P? Compare II and V1.",
+    "Look at net QRS direction in I and aVF. If I is positive and aVF negative, check II before calling left axis deviation. A single strip cannot establish frontal axis.",
+    "Inspect II and V1 for atrial activity. Follow its shape and timing through the strip. Could a P wave be buried in a T wave?",
+    "Compare V1 through V6 for R-wave progression and Q waves. Ask whether lead placement could explain an unexpected transition.",
+    "Compare T-wave direction and symmetry with neighbouring leads and the preceding QRS. Check for a change from baseline.",
+    "Look just after the T wave. Is there a separate smaller deflection? Distinguish a U wave from the next P wave before measuring QT.",
+    "From P onset to QRS onset, compare several beats. Is it constant, changing or not measurable? Do not assign a fixed PR without a clear atrial relationship.",
+    "Measure earliest QRS onset to the end of depolarisation. Compare the width and morphology across leads and beats.",
+    "Locate the J point and compare the ST segment with a stable baseline. Check contiguous leads and look for reciprocal changes. The caliper samples J + 50 ms, not the J point.",
+    "Measure QRS onset to the end of T. Avoid including a distinct U wave. State heart rate and correction method if reporting QTc.",
+  ];
+  const leads = (
+    [
+      [],
+      ["II"],
+      ["II", "V1"],
+      ["I", "aVF", "II"],
+      ["II", "V1"],
+      ["V1", "V5"],
+      ["V5"],
+      ["V5"],
+      ["II"],
+      ["V1"],
+      ["II", "V5"],
+      ["II", "V5"],
+    ] as const
+  )[step];
+  return (
+    <details className="rounded-xl border border-app-border p-3 text-sm">
+      <summary className="cursor-pointer font-semibold">
+        Read with me · Rule of Fours · {completed.length}/12
+      </summary>
+      <p className="my-2 text-xs">
+        {speed} mm/s · {gain} mm/mV · one small square = {scale.smallMs} ms horizontally and {scale.smallMv}{" "}
+        mV vertically
+      </p>
+      {quartets.map((row, r) => (
+        <div key={r} className="mb-1 grid grid-cols-4 gap-1">
+          {row.map((name, c) => {
+            const i = r * 4 + c;
+            return (
+              <button
+                type="button"
+                aria-pressed={i === step}
+                className="min-h-11 rounded-lg border border-app-border px-1 text-xs aria-pressed:bg-teal-700 aria-pressed:text-white"
+                key={name}
+                onClick={() => go(i)}
+              >
+                {completed.includes(i) ? "✓ " : ""}
+                {name}
+              </button>
+            );
+          })}
+        </div>
+      ))}
+      <p className="mt-3 font-medium">
+        {step + 1}. {quartets.flat()[step]}
+      </p>
+      <p>{hints[step]}</p>
+      {step === 1 && (
+        <label className="my-2 block">
+          Regular rhythm only · large squares per R–R{" "}
+          <input
+            aria-label="Large squares"
+            type="number"
+            inputMode="decimal"
+            step="any"
+            min="0"
+            className="w-20 rounded border bg-transparent p-2"
+            value={boxes}
+            onChange={(e) => count(e.target.value)}
+          />{" "}
+          {+boxes > 0 && (
+            <>
+              ≈ {Math.round(scale.rateFactor / +boxes)} bpm ({scale.rateFactor} ÷ {boxes})
+            </>
+          )}
+        </label>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {leads.map((l) => (
+          <button type="button" key={l} className="min-h-11 rounded border px-3" onClick={() => pick(l)}>
+            {strip ? "12-lead · " : ""}Inspect {l}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="min-h-11 rounded bg-teal-700 px-3 text-white"
+          onClick={() => {
+            mark([...new Set([...completed, step])]);
+            go((step + 1) % 12);
+          }}
+        >
+          Checked · next
+        </button>
+      </div>
+      <p className="mt-2 text-xs">
+        One-line read · rate and rhythm → axis → intervals → key changes and leads → impression and closest
+        mimic. State anything you cannot measure.
+      </p>
+    </details>
+  );
+}

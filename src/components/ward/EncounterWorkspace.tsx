@@ -15,6 +15,8 @@ import { updateWardSession, useWardSession } from "@/lib/jobs/jobStore";
 import { renderGraphSvg, svgToDataUrl } from "@/lib/media/graphEngine";
 import type { EcgSpec } from "@/lib/media/graphTypes";
 import { addFlashcards, createNote } from "@/lib/notes";
+import { ImagingGuide } from "./ImagingGuide"
+import {reportReady} from "@/lib/ward/interpretation"
 import { EcgViewerModal } from "./EcgViewerModal";
 import { FLASHCARD_DECKS, type FlashcardDeck } from "@/lib/types";
 import { setLabUnits, useLabUnits } from "@/lib/units";
@@ -728,8 +730,8 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const unreadExhibits = allOrders.filter(
     (o) => o.exhibitReadyAtMin != null && o.formalReadyAtMin != null && o.exhibitReadyAtMin <= enc.clockMin && o.formalReadyAtMin > enc.clockMin,
   );
-  const results = allOrders.filter((o) => o.readyAtMin <= enc.clockMin);
-  const pending = allOrders.filter((o) => o.readyAtMin > enc.clockMin && !unreadExhibits.some((u) => u.id === o.id));
+  const results = allOrders.filter((o) => reportReady(o,enc.clockMin,false));
+  const pending = allOrders.filter((o) => !reportReady(o,enc.clockMin,false) && !unreadExhibits.some((u) => u.id === o.id));
   const diagnosticOrders = useMemo(() => ORDER_CATALOG.filter((o) => o.category !== "Treatment" && o.category !== "Escalation"), []);
   const cats = useMemo(() => [...new Set(diagnosticOrders.map((o) => o.category))] as OrderCategory[], [diagnosticOrders]);
   const filteredOrders = orderQ.trim() ? diagnosticOrders.filter((o) => `${o.label} ${(o.aka ?? []).join(" ")}`.toLowerCase().includes(orderQ.toLowerCase())) : diagnosticOrders;
@@ -1141,6 +1143,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                     onImageLoaded={(oid, url) => void cacheExhibitImage(oid, url)}
                     onOpenEcg={setInspectEcgOrderId}
                   />
+                  <ImagingGuide order={o} released={false}/>
                   {o.studentRead ? (
                     <div className="mt-1.5 rounded bg-app-surface px-2 py-1 text-[11px]">
                       <strong>Your bedside read:</strong> {o.studentRead}
@@ -1202,6 +1205,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                       <strong>Your bedside read:</strong> {o.studentRead}
                     </div>
                   )}
+                  <ImagingGuide order={o} released/>
                   {(o.exhibitGraphSpec || o.exhibitDataUrl) && (
                     <details className="mt-1">
                       <summary className="cursor-pointer text-[10px] font-semibold text-app-accent">View bedside exhibit</summary>
@@ -2510,9 +2514,9 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
           : undefined;
         const ecgSpec = inspectOrder?.exhibitGraphSpec?.kind === "ecg" ? (inspectOrder.exhibitGraphSpec as EcgSpec) : null;
         if (!inspectOrder || !ecgSpec) return null;
-        const formalReady = done || enc.clockMin >= inspectOrder.readyAtMin;
+        const formalReady = reportReady(inspectOrder,enc.clockMin,done);
         return (
-          <EcgViewerModal
+          <EcgViewerModal key={inspectOrder.id}
             open
             onClose={() => setInspectEcgOrderId(null)}
             spec={ecgSpec}

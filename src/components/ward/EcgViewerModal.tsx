@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { btn } from "@/components/ui/buttons";
+import { ReadingGuide } from "./ReadingGuide";
+import { voltage } from "@/lib/ward/interpretation";
 import { Modal } from "@/components/ui/Modal";
 import {
   buildNamedCascadeModel,
@@ -51,12 +53,6 @@ function resolveCascadeId(spec: EcgSpec): CascadeEcgId {
   }
 }
 
-function fmtMm(mv: number): string {
-  const mm = mv * 10;
-  const rounded = Math.round(mm * 10) / 10;
-  return `${rounded >= 0 ? "+" : ""}${rounded.toFixed(1)} mm`;
-}
-
 /**
  * Interactive 12-lead & rhythm-strip ECG surface powered by the Cascade 3-D vector engine.
  * Supports speed (25/50 mm/s), gain (5/10/20 mm/mV), right/posterior leads (V4R/V8),
@@ -88,10 +84,7 @@ export function InteractiveCascadeEcg({
 
   const model = useMemo(() => buildNamedCascadeModel(cascadeId, spec.heartRate), [cascadeId, spec.heartRate]);
 
-  const boxes = useMemo(
-    () => compute12LeadCellBoxes({ rightAndPosterior: rightPost }),
-    [rightPost],
-  );
+  const boxes = useMemo(() => compute12LeadCellBoxes({ rightAndPosterior: rightPost }), [rightPost]);
 
   const svg = useMemo(() => {
     if (layout === "12_lead") {
@@ -113,7 +106,21 @@ export function InteractiveCascadeEcg({
       showPaperGrid: spec.showPaperGrid !== false,
       revealQrsMarkers: allowTeachingOverlays && revealMarkers,
     });
-  }, [model, layout, speed, gain, rightPost, spec.showPaperGrid, spec.leads, spec.seconds, allowTeachingOverlays, highlightSt, showCalipers, selectedLead, revealMarkers]);
+  }, [
+    model,
+    layout,
+    speed,
+    gain,
+    rightPost,
+    spec.showPaperGrid,
+    spec.leads,
+    spec.seconds,
+    allowTeachingOverlays,
+    highlightSt,
+    showCalipers,
+    selectedLead,
+    revealMarkers,
+  ]);
 
   const measurement = useMemo(() => {
     if (!selectedLead) return null;
@@ -127,7 +134,11 @@ export function InteractiveCascadeEcg({
     <div className="space-y-2">
       {/* Paper & Lead Controls */}
       <div className={`flex flex-wrap items-center gap-1.5 ${compactControls ? "text-[11px]" : "text-xs"}`}>
-        <div className="inline-flex overflow-hidden rounded border border-app-border" role="group" aria-label="ECG layout">
+        <div
+          className="inline-flex overflow-hidden rounded border border-app-border"
+          role="group"
+          aria-label="ECG layout"
+        >
           <button
             type="button"
             onClick={() => setLayout("12_lead")}
@@ -144,7 +155,11 @@ export function InteractiveCascadeEcg({
           </button>
         </div>
 
-        <div className="inline-flex overflow-hidden rounded border border-app-border" role="group" aria-label="Paper speed">
+        <div
+          className="inline-flex overflow-hidden rounded border border-app-border"
+          role="group"
+          aria-label="Paper speed"
+        >
           {([25, 50] as const).map((s) => (
             <button
               key={s}
@@ -158,7 +173,11 @@ export function InteractiveCascadeEcg({
           ))}
         </div>
 
-        <div className="inline-flex overflow-hidden rounded border border-app-border" role="group" aria-label="Gain">
+        <div
+          className="inline-flex overflow-hidden rounded border border-app-border"
+          role="group"
+          aria-label="Gain"
+        >
           {([5, 10, 20] as const).map((g) => (
             <button
               key={g}
@@ -223,7 +242,9 @@ export function InteractiveCascadeEcg({
           <div
             className="[&_svg]:block [&_svg]:h-auto [&_svg]:w-full"
             role="img"
-            aria-label={layout === "12_lead" ? "Standard 12-lead electrocardiogram" : "Electrocardiogram rhythm strip"}
+            aria-label={
+              layout === "12_lead" ? "Standard 12-lead electrocardiogram" : "Electrocardiogram rhythm strip"
+            }
             dangerouslySetInnerHTML={{ __html: svg }}
           />
           {layout === "12_lead" && showCalipers && (
@@ -254,6 +275,16 @@ export function InteractiveCascadeEcg({
         </div>
       </div>
 
+      <ReadingGuide
+        speed={speed}
+        gain={gain}
+        strip={layout === "rhythm_strip"}
+        pick={(lead) => {
+          setLayout("12_lead");
+          setShowCalipers(true);
+          setSelectedLead(lead);
+        }}
+      />
       {/* Objective Lead Caliper Strip (never leaks diagnosis!) */}
       {layout === "12_lead" && showCalipers && (
         <div className="rounded-lg border border-sky-500/35 bg-sky-500/[0.06] px-3 py-2 text-xs">
@@ -264,20 +295,38 @@ export function InteractiveCascadeEcg({
                 <span className="text-app-muted">— {LEAD_FACES[selectedLead]}</span>
               </div>
               <div className="flex flex-wrap gap-3 font-mono text-[11px]">
-                <span>R: <strong>{Math.round(measurement.r * 100) / 10} mm</strong></span>
-                <span>S: <strong>{Math.round(measurement.s * 100) / 10} mm</strong></span>
-                <span>ST (J+50): <strong>{fmtMm(measurement.st)}</strong></span>
-                <span>T: <strong>{fmtMm(measurement.t)}</strong></span>
-                <span>QRS: <strong>{Math.round(model.qrsd)} ms</strong></span>
-                <span>PR: <strong>{model.af ? "—" : `${Math.round(model.pr)} ms`}</strong></span>
-                <span>Axis: <strong>{axisDeg}°</strong></span>
+                <span>
+                  R: <strong>{voltage(measurement.r, gain)}</strong>
+                </span>
+                <span>
+                  S: <strong>{voltage(measurement.s, gain)}</strong>
+                </span>
+                <span>
+                  ST (J+50): <strong>{voltage(measurement.st, gain)}</strong>
+                </span>
+                <span>
+                  T: <strong>{voltage(measurement.t, gain)}</strong>
+                </span>
+                <span>
+                  QRS: <strong>{Math.round(model.qrsd)} ms</strong>
+                </span>
+                <span>
+                  PR: <strong>{model.af ? "—" : `${Math.round(model.pr)} ms`}</strong>
+                </span>
+                <span>
+                  Axis: <strong>{axisDeg}°</strong>
+                </span>
               </div>
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2 text-app-muted">
-              <span>Tap any lead box above to view its anatomical wall and objective millimetre measurements.</span>
+              <span>
+                Tap any lead box above to view its anatomical wall and objective millimetre measurements.
+              </span>
               <span className="font-mono text-[11px]">
-                QRS: <strong>{Math.round(model.qrsd)} ms</strong> · PR: <strong>{model.af ? "—" : `${Math.round(model.pr)} ms`}</strong> · Frontal Axis: <strong>{axisDeg}°</strong>
+                QRS: <strong>{Math.round(model.qrsd)} ms</strong> · PR:{" "}
+                <strong>{model.af ? "—" : `${Math.round(model.pr)} ms`}</strong> · Frontal Axis:{" "}
+                <strong>{axisDeg}°</strong>
               </span>
             </div>
           )}
@@ -321,7 +370,9 @@ export function EcgViewerModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={formalReady ? `${orderLabel} — Formal Report Available` : `${orderLabel} — Unlabelled Bedside Trace`}
+      title={
+        formalReady ? `${orderLabel} — Formal Report Available` : `${orderLabel} — Unlabelled Bedside Trace`
+      }
       width="max-w-5xl"
     >
       <div className="space-y-3">
@@ -357,30 +408,34 @@ export function EcgViewerModal({
         )}
 
         {/* Formal Cardiology Report & Variant Pearl (only once formal report unlocks!) */}
-        {formalReady && formalResult && (
+        {formalReady && (
           <div className="space-y-2 rounded-lg border border-app-border bg-app-surface p-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-app-text">Formal Cardiology Report</span>
               {meta.benign && (
                 <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-700">
-                  {meta.triageTier === "technical_trap" ? "Technical Trap — Repeat ECG" : "Benign Normal Variant"}
+                  {meta.triageTier === "technical_trap"
+                    ? "Technical Trap — Repeat ECG"
+                    : "Benign Normal Variant"}
                 </span>
               )}
             </div>
-            <p className="text-app-text">{formalResult}</p>
-            {meta.benign && meta.id !== "normal_sinus" && (
-              <div className="rounded border border-emerald-500/30 bg-emerald-500/[0.06] px-2.5 py-2 text-[11px]">
-                <div className="font-semibold text-emerald-800 dark:text-emerald-300">
-                  Why it looks abnormal but is actually fine ({meta.label}):
-                </div>
-                <p className="mt-0.5 text-app-muted">{meta.teachingSummary}</p>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-app-muted">
-                  {meta.keyClues.map((c) => (
-                    <li key={c}>{c}</li>
-                  ))}
-                </ul>
+            <p className="text-app-text">{formalResult || "No formal description supplied."}</p>
+            <div className="rounded border border-app-border bg-app-bg px-3 py-2 text-sm">
+              <div className="font-semibold text-app-text">
+                How to recognise the simulated pattern · {meta.label}
               </div>
-            )}
+              <p className="mt-0.5 text-app-muted">{meta.teachingSummary}</p>
+              {meta.mimics && <p>Compare with {meta.mimics}. Which feature separates them?</p>}
+              <p>
+                Check each clue against the trace. If the simulated report disagrees, record the discrepancy.
+              </p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-app-muted">
+                {meta.keyClues.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+            </div>
           </div>
         )}
       </div>
