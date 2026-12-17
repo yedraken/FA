@@ -15,6 +15,26 @@ export function ReadingGuide({
   const [step, go] = useState(0),
     [completed, mark] = useState<number[]>([]);
   const [boxes, count] = useState("");
+  const [observations, record] = useState<Record<number, string>>({});
+  const [finish, summary] = useState(false);
+  const prompts = [
+    "Check the paper settings and clinical question.",
+    "Count large boxes between two R peaks.",
+    "Are the gaps regular? Can you pair each P with a QRS?",
+    "Is the QRS mostly up or down in I and aVF?",
+    "Can you identify a repeating P wave?",
+    "How does the R wave change across the chest leads?",
+    "Which leads have inverted or prominent T waves?",
+    "Is there a distinct deflection after T?",
+    "Is the PR interval measurable and constant?",
+    "How many small squares wide is the QRS?",
+    "Where is the J point relative to the baseline?",
+    "Where does T end? Can you measure QT confidently?",
+  ];
+  const navigate = (i: number) => {
+    go(i);
+    summary(false);
+  };
   const scale = paper(speed, gain);
   const hints = [
     "Check identity, symptoms, timing and calibration. Look for movement, baseline drift or misplaced leads. Compare an older tracing when available.",
@@ -65,7 +85,7 @@ export function ReadingGuide({
                 aria-pressed={i === step}
                 className="min-h-11 rounded-lg border border-app-border px-1 text-xs aria-pressed:bg-teal-700 aria-pressed:text-white"
                 key={name}
-                onClick={() => go(i)}
+                onClick={() => navigate(i)}
               >
                 {completed.includes(i) ? "✓ " : ""}
                 {name}
@@ -77,7 +97,35 @@ export function ReadingGuide({
       <p className="mt-3 font-medium">
         {step + 1}. {quartets.flat()[step]}
       </p>
-      <p>{hints[step]}</p>
+      <p className="my-2 font-semibold text-app-accent">
+        Step {step + 1} of 12 · {prompts[step]}
+      </p>
+      <progress aria-label="ECG checks completed" className="w-full" max={12} value={completed.length} />
+      <details key={step}>
+        <summary className="min-h-10 cursor-pointer">How do I check this?</summary>
+        <p>{hints[step]}</p>
+      </details>
+      <input
+        className="my-2 min-h-11 w-full rounded border bg-transparent px-2"
+        aria-label="My observation"
+        placeholder="Your finding, or unsure"
+        value={observations[step] ?? ""}
+        onChange={(e) => record({ ...observations, [step]: e.target.value })}
+      />
+      {finish && (
+        <div className="rounded border p-3">
+          <b>Your draft report</b>
+          <p>
+            {quartets
+              .flat()
+              .map((name, i) => name + " – " + (observations[i] || "unchecked"))
+              .join(" · ")}
+          </p>
+          <p>
+            Return to any unchecked item above. Submit your final interpretation in the bedside read field.
+          </p>
+        </div>
+      )}
       {step === 1 && (
         <label className="my-2 block">
           Regular rhythm only · large squares per R–R{" "}
@@ -99,6 +147,11 @@ export function ReadingGuide({
         </label>
       )}
       <div className="mt-2 flex flex-wrap gap-2">
+        {step > 0 && (
+          <button type="button" onClick={() => navigate(step - 1)}>
+            ← Back
+          </button>
+        )}
         {leads.map((l) => (
           <button type="button" key={l} className="min-h-11 rounded border px-3" onClick={() => pick(l)}>
             {strip ? "12-lead · " : ""}Inspect {l}
@@ -109,10 +162,11 @@ export function ReadingGuide({
           className="min-h-11 rounded bg-teal-700 px-3 text-white"
           onClick={() => {
             mark([...new Set([...completed, step])]);
-            go((step + 1) % 12);
+            if (step === 11) summary(true);
+            else navigate(step + 1);
           }}
         >
-          Checked · next
+          {step === 11 ? "Build my report" : "Checked · next"}
         </button>
       </div>
       <p className="mt-2 text-xs">

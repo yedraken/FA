@@ -7,7 +7,19 @@ import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, Pd
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 
 const DB_NAME = "fa-step1-qbank";
-const DB_VERSION = 7;
+const DB_VERSION = 8;
+function catalogue(m:MediaItem):MediaItem{
+ const {dataUrl,...meta}=m
+ return {...meta,dataUrl:""}
+}
+export async function mediaCatalogue():Promise<MediaItem[]>{
+ const db=await openDb()
+ return promisify(db.transaction("mediaMeta").objectStore("mediaMeta").getAll())
+}
+export async function mediaCount(){
+ const db=await openDb()
+ return promisify(db.transaction("media").objectStore("media").count())
+}
 
 interface StoreMap {
   sources: Source;
@@ -107,6 +119,11 @@ function openDb(): Promise<IDBDatabase> {
         ms.createIndex("system", "system", { unique: false });
         ms.createIndex("kind", "kind", { unique: false });
       }
+      if(!db.objectStoreNames.contains("mediaMeta")){
+        const index=db.createObjectStore("mediaMeta",{keyPath:"id"})
+        const cursor=req.transaction!.objectStore("media").openCursor()
+        cursor.onsuccess=()=>{const c=cursor.result;if(c){index.put(catalogue(c.value));c.continue()}}
+      }
     };
     req.onblocked = () => {
       dbPromise = null;
@@ -134,7 +151,7 @@ async function tx<S extends StoreName, R>(
   fn: (os: IDBObjectStore) => Promise<R> | R,
 ): Promise<R> {
   const db = await openDb();
-  const t = db.transaction(store, mode);
+  const t = db.transaction(store==="media"&&mode==="readwrite"?["media","mediaMeta"]:store, mode);
   const done = new Promise<void>((resolve, reject) => {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
@@ -157,26 +174,28 @@ export async function getAll<S extends StoreName>(store: S): Promise<StoreMap[S]
 export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]): Promise<void> {
   await tx(store, "readwrite", (os) => {
     os.put(linked(store,value));
+    if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(value as MediaItem));
   });
 }
 
 export async function putMany<S extends StoreName>(store: S, values: StoreMap[S][]): Promise<void> {
   if (!values.length) return;
   await tx(store, "readwrite", (os) => {
-    for (const v of values) os.put(linked(store,v));
+    for (const v of values){os.put(linked(store,v));if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(v as MediaItem))}
   });
 }
 
 export async function deleteOne(store: StoreName, key: string): Promise<void> {
   await tx(store, "readwrite", (os) => {
     os.delete(key);
+    if(store==="media")os.transaction.objectStore("mediaMeta").delete(key);
   });
 }
 
 export async function deleteMany(store: StoreName, keys: string[]): Promise<void> {
   if (!keys.length) return;
   await tx(store, "readwrite", (os) => {
-    for (const k of keys) os.delete(k);
+    for (const k of keys){os.delete(k);if(store==="media")os.transaction.objectStore("mediaMeta").delete(k)}
   });
 }
 
@@ -284,7 +303,8 @@ export async function clearStores(stores: readonly StoreName[]): Promise<void> {
   const db = await openDb();
   const unique = Array.from(new Set(stores)).filter((s) => db.objectStoreNames.contains(s));
   if (!unique.length) return;
-  const t = db.transaction(unique, "readwrite");
+  const t = db.transaction(unique.includes("media")?[...unique,"mediaMeta"]:unique, "readwrite");
+  if(unique.includes("media"))t.objectStore("mediaMeta").clear();
   for (const s of unique) t.objectStore(s).clear();
   await new Promise<void>((resolve, reject) => {
     t.oncomplete = () => resolve();

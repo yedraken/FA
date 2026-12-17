@@ -1169,7 +1169,7 @@ export async function generateCustomMedicalSvg(
           structure: mode,
           preferences: pref,
           examples,
-          verify: false,
+          verify: !mode && !strict && audit && pass===0 && opts.engine!=="freeform",
         },
       );
       const s = result.living;
@@ -1351,7 +1351,15 @@ async function drawOnce(topicPrompt: string, opts?: GenerationOptions): Promise<
       archetype = first.archetype;
     }
     const issues: string[] = [];
-    // The shared audit compares the complete rendered candidate before any replacement.
+    // Restore the earlier targeted repair pass for mechanism charts.
+    if(opts?.verify&&canSee){
+      try{
+        const fixed=await reviewScene(scene,{reference:ref,topic:topicPrompt,sourceContext,signal:opts.signal})
+        if(fixed.applied&&auditScene(fixed.scene).issues.length<=auditScene(scene).issues.length){
+          scene=fixed.scene;issues.push(...fixed.issues)
+        }
+      }catch(error){opts.signal?.throwIfAborted();warnings.push("Targeted chart repair unavailable.")}
+    }
     return sceneResult(scene, { issues, warnings, reference: ref, archetype, groundedOn: sourceContext?.label });
   } catch (e) {
     if (opts?.signal?.aborted || !isContentFailure(e)) throw e;

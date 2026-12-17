@@ -15,6 +15,7 @@ import { updateWardSession, useWardSession } from "@/lib/jobs/jobStore";
 import { renderGraphSvg, svgToDataUrl } from "@/lib/media/graphEngine";
 import type { EcgSpec } from "@/lib/media/graphTypes";
 import { addFlashcards, createNote } from "@/lib/notes";
+import {usePatient,CourseReview} from './WardTeaching'
 import { ImagingGuide } from "./ImagingGuide"
 import {reportReady} from "@/lib/ward/interpretation"
 import { EcgViewerModal } from "./EcgViewerModal";
@@ -358,6 +359,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const logRef = useRef<HTMLDivElement>(null);
   const actionBarRef = useRef<HTMLDivElement>(null);
   const truth = enc.truth!;
+  const patient=usePatient(enc)
   const done = enc.status === "done";
 
   const busy = wardSession.busyByEncounter[enc.id] ?? null;
@@ -1205,7 +1207,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                       <strong>Your bedside read:</strong> {o.studentRead}
                     </div>
                   )}
-                  <ImagingGuide order={o} released/>
+                  <ImagingGuide order={o} released diagnosis={done?truth.diagnosis:undefined}/>
                   {(o.exhibitGraphSpec || o.exhibitDataUrl) && (
                     <details className="mt-1">
                       <summary className="cursor-pointer text-[10px] font-semibold text-app-accent">View bedside exhibit</summary>
@@ -1301,6 +1303,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
               </div>
             )}
 
+            {patient.controls}
             {enc.turns.length === 0 && !done && (
               <div className="rounded-lg border border-app-accent/30 bg-app-accent-soft/40 p-3 text-xs space-y-2">
                 <div className="font-semibold text-app-text">You&apos;re the on-call doctor — work up this patient step by step</div>
@@ -1374,7 +1377,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                       )}
                     </div>
                   )}
-                  <div className="whitespace-pre-line">{t.reply}</div>
+                  {t.kind==="ask"?patient.reply(t.reply):<div className="whitespace-pre-line">{t.reply}</div>}
                   {sig?.reason && <div className="mt-0.5 text-[11px] italic text-app-muted">↳ {sig.reason}</div>}
                   {t.safety && <div className="mt-1 rounded bg-amber-500/15 px-2 py-1 text-xs text-amber-700">⚠ {t.safety}</div>}
                 </div>
@@ -2258,7 +2261,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                 </div>
               )}
 
-              <Markdown text={enc.evaluation.debrief} />
+              <CourseReview enc={enc}/><Markdown text={enc.evaluation.debrief} />
 
               {/* Feature #6: Reusable Complaint-Specific Must-Ask History Checklist */}
               {(truth.hxFramework?.length ?? 0) > 0 && (

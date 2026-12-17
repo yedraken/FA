@@ -3,6 +3,7 @@ import {ZoomImage} from "@/components/media/ZoomImage";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import {mediaCatalogue} from "@/lib/db/qbankDb"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CropEditor } from "@/components/import/CropEditor";
 import { CustomSvgCreator } from "@/components/media/CustomSvgCreator";
@@ -43,7 +44,7 @@ import {
   defaultBlindedCaption,
   deleteMedia,
   downscaleDataUrl,
-  listMedia,
+  getMedia,
   MEDIA_KINDS,
   newMediaId,
   normalizeTags,
@@ -153,8 +154,8 @@ export default function MediaStudioPage() {
   const [savedHitIds, setSavedHitIds] = useState<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
-    const [m, pdfs] = await Promise.all([listMedia(), listPdfDocs()]);
-    setItems(m);
+    const [m, pdfs] = await Promise.all([mediaCatalogue(), listPdfDocs()]);
+    setItems(m.sort((a,b)=>b.createdAt-a.createdAt));
     setDocs(pdfs);
     setDocId((prev) => {
       if (prev && pdfs.some((d) => d.id === prev)) return prev;
@@ -263,6 +264,19 @@ export default function MediaStudioPage() {
       );
     });
   }, [items, query, kindFilter, sysFilter, needsLabelOnly]);
+  const [offset,movePage]=useState(0)
+  const [display,setDisplay]=useState<MediaItem[]>([])
+  const [loadError,failed]=useState(false)
+  const start=Math.min(offset,Math.max(0,Math.floor((filtered.length-1)/24)*24))
+  useEffect(()=>movePage(0),[query,kindFilter,sysFilter,needsLabelOnly])
+  useEffect(()=>{
+    let active=true
+    setDisplay([]);failed(false)
+    if(tab==="reservoir")void Promise.all(filtered.slice(start,start+24).map(m=>getMedia(m.id))).then(rows=>{
+      if(active)setDisplay(rows.filter((m):m is MediaItem=>!!m))
+    }).catch(()=>{if(active)failed(true)})
+    return ()=>{active=false}
+  },[tab,start,filtered])
   const needsLabelCount = useMemo(() => items.filter((m) => m.needsLabel).length, [items]);
 
   const patchCand = (key: string, fn: (c: FigureCandidate) => FigureCandidate) => setCands((cs) => cs.map((c) => (c.key === key ? fn(c) : c)));
@@ -419,12 +433,13 @@ export default function MediaStudioPage() {
     for (let i = 0; i < todo.length; i++) {
       setBulkLabel(`Labelling ${i + 1}/${todo.length}…`);
       try {
-        const small = await downscaleDataUrl(todo[i].dataUrl, 1024);
+        const full=await getMedia(todo[i].id);if(!full)continue
+        const small = await downscaleDataUrl(full.dataUrl, 1024);
         const meta = await autoTagMediaImage(small.dataUrl, { hint: todo[i].sourceRef, exam });
         const sure = meta.isMedicalFigure && meta.confidence >= LABEL_CONFIDENCE_THRESHOLD;
         if (sure) cleared++;
         await saveMedia({
-          ...todo[i],
+          ...full,
           title: meta.title,
           caption: meta.caption,
           description: meta.description || todo[i].description,
@@ -801,6 +816,10 @@ export default function MediaStudioPage() {
             </select>
           </div>
 
+          {loadError&&<p role="alert">Could not read these images.</p>}
+          {filtered.length>24&&<div className="flex items-center gap-3"><button type="button" className={btn.secondary} disabled={!start} onClick={()=>movePage(start-24)}>Previous</button>
+           {start+1}–{Math.min(start+24,filtered.length)} of {filtered.length}
+           <button type="button" className={btn.secondary} disabled={start+24>=filtered.length} onClick={()=>movePage(start+24)}>Next</button></div>}
           {loaded && filtered.length === 0 ? (
             <div className={`${card} p-10 text-center`}>
               <h2 className="text-base font-semibold">No figures in your Reservoir yet</h2>
@@ -821,7 +840,7 @@ export default function MediaStudioPage() {
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {filtered.map((m) => (
+              {display.map((m) => (
                 <article key={m.id} className={`${card} flex flex-col overflow-hidden transition hover:border-app-accent/60`}>
                   <div className="relative flex h-44 items-center justify-center bg-white p-2">
                     {/* eslint-disable-next-line @next/next/no-img-element */}

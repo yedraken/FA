@@ -34,6 +34,8 @@ import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/q
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
 import { ensureAtlasInReservoir, getBuiltInAtlasMedia, listAllMediaWithAtlas, matchBestAtlasDiagram } from "@/lib/media/atlasDiagrams";
 import { renderGraphSvg } from "@/lib/media/graphEngine";
+import {BookPicker} from "@/components/media/BookPicker"
+import {allowed,preferred,teachingMatch} from "@/lib/media/clinicalImages"
 import { getMedia, newMediaId, normalizeTags, rankReservoirMedia, saveMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { canAutoLabel } from "@/lib/media/pdfFigures";
@@ -273,7 +275,7 @@ export default function CreatePage() {
 
   // Hand-off from PDF library, Stats ("Drill weak topics"), or Media Reservoir ("Create Q").
   useEffect(() => {
-    void listAllMediaWithAtlas().then(setReservoirPool).catch(() => setReservoirPool([]));
+    void listAllMediaWithAtlas(true).then(setReservoirPool).catch(() => setReservoirPool([]));
     const sel = takeSelection();
     if (sel) {
       setTab("pdf");
@@ -790,14 +792,16 @@ export default function CreatePage() {
     let stemMedia: MediaItem | undefined;
     let explanationMedia: MediaItem | undefined;
     if (curState.settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
+      const ids=preferred()
       const candidates = rankReservoirMedia(
         { title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
-        mediaCtx.pool,
+        mediaCtx.pool.filter(m=>allowed(m,ids)),
         mediaCtx.usedIds,
         3,
       );
       if (candidates.length) log?.info(`Slot ${index + 1}: ${candidates.length} Reservoir candidate(s) — ${candidates.map((c) => c.title).join("; ")}`);
-      for (const cand of candidates) {
+      for (const meta of candidates) {
+        const cand=meta.dataUrl?meta:await getMedia(meta.id);if(!cand)continue;
         if (mediaCtx.usedIds.has(cand.id)) continue;
         if (!canAutoLabel()) {
           stemMedia = cand;
@@ -825,7 +829,11 @@ export default function CreatePage() {
         pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${stemMedia.title}”`);
       }
     }
-    if (!stemMedia && curState.settings.autoSearchOnlineImages) {
+    if(curState.settings.useReservoirImages!==false){
+      const hit=teachingMatch(mediaCtx.pool,plan.hiddenDiagnosis||fact.title,fact.fact,mediaCtx.usedIds)
+      if(hit){mediaCtx.usedIds.add(hit.id);explanationMedia=await getMedia(hit.id)}
+    }
+    if (!stemMedia && !explanationMedia && curState.settings.autoSearchOnlineImages) {
       const found = await findVerifiedOnlineImageForQuestion(
         { imageQuery: plan.imageQuery, title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
         {
@@ -1790,9 +1798,10 @@ export default function CreatePage() {
                     />
                     <span>
                       <span className="font-medium">Match Reservoir exhibits ({reservoirPool.length} saved · $0 API)</span>
-                      <span className="block text-xs text-app-muted">Attaches matching microscopy, radiology, ECG, or First Aid crops from your Reservoir.</span>
+                      <span className="block text-xs text-app-muted">Uses unlabelled exhibits in questions and labelled references in explanations.</span>
                     </span>
                   </label>
+                  <BookPicker/>
                   <label className="flex items-start gap-2">
                     <input
                       type="checkbox"

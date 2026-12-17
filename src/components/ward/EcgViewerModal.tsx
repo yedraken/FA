@@ -283,6 +283,7 @@ export function InteractiveCascadeEcg({
           setLayout("12_lead");
           setShowCalipers(true);
           setSelectedLead(lead);
+          requestAnimationFrame(()=>document.querySelector<HTMLElement>('[aria-label="Inspect lead '+lead+'"]')?.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'}));
         }}
       />
       {/* Objective Lead Caliper Strip (never leaks diagnosis!) */}

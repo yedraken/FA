@@ -37,7 +37,7 @@ if (fs.existsSync(mainActivityPath)) {
 }
 
 // Reapply after cap add/sync. Do not depend on a checked-in Android project.
-for (const file of ["RecallWidget.java", "RecallLaunch.java"]) {
+for (const file of ["RecallWidget.java", "RecallLaunch.java", "PatientSpeech.java"]) {
   fs.copyFileSync(path.join(root, "scripts", "capacitor-plugins", file), path.join(androidJavaDir, file));
 }
 const activity = fs.readFileSync(mainActivityPath, "utf8");
@@ -47,9 +47,18 @@ if (!activity.includes("registerPlugin(RecallLaunch.class)")) {
   if (activity === updated) throw Error("Could not install Quick Recall launcher");
   fs.writeFileSync(mainActivityPath, updated);
 }
+const withRecall = fs.readFileSync(mainActivityPath, "utf8");
+if (!withRecall.includes("registerPlugin(PatientSpeech.class)")) {
+  fs.writeFileSync(mainActivityPath,withRecall.replace("registerPlugin(RecallLaunch.class);","registerPlugin(RecallLaunch.class);\n        registerPlugin(PatientSpeech.class);"));
+}
 const main = path.join(root, "android/app/src/main");
 const manifest = path.join(main, "AndroidManifest.xml");
-const xml = fs.readFileSync(manifest, "utf8");
+let xml = fs.readFileSync(manifest, "utf8");
+if (!xml.includes("android.intent.action.TTS_SERVICE")) {
+  const intent='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>';
+  xml=xml.includes("</queries>")?xml.replace("</queries>",intent+"</queries>"):xml.replace("</manifest>","<queries>"+intent+"</queries></manifest>");
+  fs.writeFileSync(manifest,xml);
+}
 if (!xml.includes(".RecallWidget")) {
   if (!xml.includes("</application>")) throw Error("Missing Android application");
   fs.writeFileSync(manifest, xml.replace("</application>", `

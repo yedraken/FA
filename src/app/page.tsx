@@ -1,5 +1,6 @@
 "use client";
 
+import {mediaCount as countFigures} from "@/lib/db/qbankDb"
 import {prefetchRecall} from '@/lib/recallPack'
 import {loadStudy,planStudy} from "@/lib/planner";
 import {focusHref,actions,type Topic} from "@/lib/planner";
@@ -51,7 +52,7 @@ export default function Dashboard() {
       const [study,pdfs,media] = await Promise.all([
         loadStudy(),
         listPdfDocs(),
-        getAll("media"),
+        countFigures(),
       ]);
       const {blocks:b,sessions:s,questions:q}=study;
       const scoped=planStudy(study,exam);
@@ -64,7 +65,7 @@ export default function Dashboard() {
       setPriority(scoped.rows.find(t=>t.tries.length||t.cases.length||t.due.length));
       setDue(scoped.cards.filter((c) => !c.suspended && c.due <= Date.now()).length);
       setPdfCount(pdfs.length);
-      setMediaCount(media.length);
+      setMediaCount(media);
       prefetchRecall(scoped,exam);
     })();
   }, [exam]);

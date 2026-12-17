@@ -8,7 +8,9 @@ import { CASCADE_ECG_MAP, type CascadeEcgId } from "../media/cascadeEcg";
 import type { AcidBaseSpec, EcgPresetId, EcgSpec, GraphSpec } from "../media/graphTypes";
 import { fetchImageAsDataUrl } from "../ai/transport";
 import { searchWikimediaImages, type OnlineSearchCategory } from "../media/onlineSearch";
-import { listMedia, rankReservoirMedia } from "../media/reservoir";
+import {mediaCatalogue} from "../db/qbankDb"
+import {allowed,preferred,sameStudy} from "../media/clinicalImages"
+import { getMedia, rankReservoirMedia } from "../media/reservoir";
 import type { BedsideExhibitKind, WardOrder, WardTruthSheet } from "./types";
 
 export function detectBedsideExhibitKind(label: string): BedsideExhibitKind | null {
@@ -469,7 +471,7 @@ export async function resolveBedsideImageExhibit(
 
   // 1. Check user's local Image Reservoir first
   try {
-    const pool = await listMedia();
+    const ids=preferred();const pool=(await mediaCatalogue()).filter(m=>allowed(m,ids)&&sameStudy(m,kind));
     const targetKind = kind === "smear" ? "microbiology" : "radiology";
     const filteredPool = pool.filter((m) => m.kind === targetKind || (kind === "smear" && m.kind === "histology"));
     const ranked = rankReservoirMedia(
@@ -477,14 +479,15 @@ export async function resolveBedsideImageExhibit(
         title: `${order.label} ${truth.diagnosis}`,
         fact: order.result || truth.chiefComplaint,
         hiddenDiagnosis: truth.diagnosis,
-        testedConcept: order.label,
+        testedConcept: truth.diagnosis,
       },
       filteredPool,
       new Set(),
       1,
     );
-    if (ranked[0]?.dataUrl) {
-      return { dataUrl: ranked[0].dataUrl, attribution: "From your local Image Reservoir" };
+    const full=ranked[0]&&await getMedia(ranked[0].id)
+    if (full?.dataUrl) {
+      return { dataUrl: full.dataUrl, attribution: "From your local Image Reservoir" };
     }
   } catch {
     /* ignore IndexedDB errors in non-browser contexts */

@@ -638,8 +638,8 @@ export function isBuiltInAtlasId(id: string): boolean {
 }
 
 /** Returns user's saved Reservoir items merged with all 28 Built-In High-Yield Atlas diagrams (no duplicates). */
-export async function listAllMediaWithAtlas(): Promise<MediaItem[]> {
-  const saved = await listMedia();
+export async function listAllMediaWithAtlas(metadataOnly=false): Promise<MediaItem[]> {
+  const saved = metadataOnly?await (await import("../db/qbankDb")).mediaCatalogue():await listMedia();
   const savedIds = new Set(saved.map((m) => m.id));
   const atlasItems = BUILTIN_ATLAS.filter((e) => !savedIds.has(e.id)).map(atlasEntryToMediaItem);
   return [...saved, ...atlasItems];

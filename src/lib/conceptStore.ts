@@ -1,34 +1,20 @@
-import type {
-  Question,
-  Session,
-  ReviewLog,
-  SrsCard,
-  Flashcard,
-  Note,
-  MediaItem,
-} from "./types";
+import type { Question, Session, ReviewLog, SrsCard, Flashcard, Note, MediaItem } from "./types";
 import type { WardEncounter } from "./ward/types";
 type Resource = Question | Flashcard | Note | MediaItem | WardEncounter;
 export function conceptId(r: Resource) {
   const topic =
     "sourceFact" in r
-      ? (r.origin==="imported" && r.explanation.faFactTag) || r.sourceFact.title || r.explanation.faFactTag
+      ? (r.origin === "imported" && r.explanation.faFactTag) || r.sourceFact.title || r.explanation.faFactTag
       : ("topic" in r && r.topic) || ("title" in r && r.title) || "";
   return (
     r.conceptId ||
     (topic.trim()
-      ? "topic:" +
-        topic.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ")
+      ? "topic:" + topic.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ")
       : "id:" + r.id)
   );
 }
 export function linked<T>(store: string, v: T): T {
-  if (
-    !["questions", "notes", "wardEncounters", "flashcards", "media"].includes(
-      store,
-    )
-  )
-    return v;
+  if (!["questions", "notes", "wardEncounters", "flashcards", "media"].includes(store)) return v;
   const r = v as Resource;
   return { ...v, conceptId: conceptId(r) };
 }
@@ -42,14 +28,10 @@ export function mastery(
 ) {
   const ids = new Map(qs.map((q) => [q.id, conceptId(q)]));
   const resolve = (r: Resource) =>
-    ("questionId" in r && r.questionId && ids.get(r.questionId)) ||
-    conceptId(r);
+    ("questionId" in r && r.questionId && ids.get(r.questionId)) || conceptId(r);
   const fc = new Map(fcs.map((f) => [f.id, resolve(f)]));
   const cardIds = new Map(
-    cards.map((c) => [
-      c.id,
-      c.flashcardId ? fc.get(c.flashcardId) : ids.get(c.questionId),
-    ]),
+    cards.map((c) => [c.id, c.flashcardId ? fc.get(c.flashcardId) : ids.get(c.questionId)]),
   );
   const map = new Map<
     string,
@@ -113,33 +95,44 @@ export function mastery(
   };
 }
 export function wardCards(e: WardEncounter) {
-  const g = e.evaluation;
-  if (!g || !e.truth) return [];
-  const prompt = e.truth.handoff || e.truth.chiefComplaint;
-  const items = [
-    ...(g.missedHistory || []).map((h) => ({
-      front: prompt + " — What history about " + h.topic + " was missed?",
-      back: h.answer,
-      mechanismPearl: h.why,
-    })),
-    ...(g.missedExam || []).map((h) => ({
-      front: prompt + " — Which " + h.system + " finding was missed?",
-      back: h.finding,
-      mechanismPearl: h.why,
-    })),
-  ];
-  if (
-    !g.diagnosisCorrect ||
-    g.missedMustNotMiss.length ||
-    g.safetyIssues.length
-  )
-    items.unshift({
-      front:
-        prompt + " — What diagnosis and safety concerns should you consider?",
-      back: [e.truth.diagnosis, ...g.missedMustNotMiss, ...g.safetyIssues].join(
-        " · ",
-      ),
-      mechanismPearl: g.debrief,
-    });
-  return items.slice(0, 4);
+  const g = e.evaluation,
+    t = e.truth;
+  if (!g || !t) return [];
+  const cards: { front: string; back: string; mechanismPearl?: string }[] = [];
+  const clean = (v: string) =>
+    v
+      .replace(/[*_\x60#]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const short = (v: string, n: number) => clean(v).split(" ").length <= n && v.length < 260;
+  const topic = short(t.chiefComplaint || "", 8) && t.chiefComplaint ? t.chiefComplaint : t.diagnosis;
+  function add(front: string, back: string) {
+    front = clean(front);
+    back = clean(back);
+    if (
+      !front ||
+      !back ||
+      !short(front, 26) ||
+      !short(back, 24) ||
+      cards.some((c) => c.front === front || c.back === back) ||
+      front.toLowerCase().includes(back.toLowerCase())
+    )
+      return;
+    cards.push({ front, back });
+  }
+  if (!g.diagnosisCorrect && topic !== t.diagnosis)
+    add("In the ward case presenting with " + topic + ", what was the final diagnosis?", t.diagnosis);
+  for (const h of g.missedHistory ?? []) {
+    const why = clean(h.why || "").replace(/^(excludes?|rules? out)\s+/i, "To assess for ");
+    if (why && why !== h.answer) add("In " + topic + ", why ask about " + h.topic + "?", why);
+  }
+  for (const h of g.missedExam ?? [])
+    if (h.why && h.finding) add("In " + topic + ", what is the significance of " + h.finding + "?", h.why);
+  for (const node of t.clock ?? [])
+    if (node.ifMissed?.event && node.expectedActions?.length === 1)
+      add(
+        "In " + t.diagnosis + ", what complication could follow a delay in " + node.expectedActions[0] + "?",
+        node.ifMissed.event,
+      );
+  return cards.slice(0, 5);
 }

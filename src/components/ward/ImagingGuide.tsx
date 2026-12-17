@@ -1,6 +1,8 @@
 "use client";
 import { findPdfFigures, candidateToMedia, type FigureCandidate } from "@/lib/media/pdfFigures";
-import { listMedia, saveMedia } from "@/lib/media/reservoir";
+import { BOOKS, teachingMatch } from "@/lib/media/clinicalImages";
+import { mediaCatalogue } from "@/lib/db/qbankDb";
+import { getMedia, saveMedia } from "@/lib/media/reservoir";
 import { useState, useEffect, useRef } from "react";
 import type { WardOrder } from "@/lib/ward/types";
 import { reportKind, missingReport } from "@/lib/ward/reports";
@@ -11,7 +13,15 @@ import { activeAiConfig, hasKey } from "@/lib/ai/client";
 import { callText } from "@/lib/ai/providers";
 import { btn, input } from "@/components/ui/buttons";
 
-export function ImagingGuide({ order, released }: { order: WardOrder; released: boolean }) {
+export function ImagingGuide({
+  order,
+  released,
+  diagnosis,
+}: {
+  order: WardOrder;
+  released: boolean;
+  diagnosis?: string;
+}) {
   const [open, toggle] = useState(false);
   if (
     !["ct", "us", "cxr"].includes(order.exhibitKind ?? "") &&
@@ -56,7 +66,10 @@ export function ImagingGuide({ order, released }: { order: WardOrder; released: 
               result.
             </p>
           ) : (
-            <ReadingDesk key={order.id + order.result} order={order} />
+            <>
+              <Comparison order={order} diagnosis={diagnosis} />
+              <ReadingDesk key={order.id + order.result} order={order} />
+            </>
           )}
         </div>
       )}
@@ -348,7 +361,7 @@ function PageFigures({ doc, page }: { doc: string; page: number }) {
     const abort = new AbortController();
     controller.current = abort;
     try {
-      const found = await findPdfFigures(doc, [page], await listMedia(), note, abort.signal, {
+      const found = await findPdfFigures(doc, [page], await mediaCatalogue(), note, abort.signal, {
         includeVectorDiagrams: true,
         useAiDiagramLocator: false,
       });
@@ -405,5 +418,44 @@ function PageFigures({ doc, page }: { doc: string; page: number }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function Comparison({ order, diagnosis }: { order: WardOrder; diagnosis?: string }) {
+  const [image, set] = useState<Awaited<ReturnType<typeof getMedia>>>();
+  useEffect(() => {
+    let seq = 0;
+    async function refresh() {
+      const n = ++seq;
+      const kind =
+        order.exhibitKind ??
+        ({ "Chest X-ray": "cxr", CT: "ct", Ultrasound: "us" } as Record<string, string>)[
+          modality(order.label)
+        ];
+      if (!kind) return;
+      const pool = await mediaCatalogue();
+      const hit =
+        teachingMatch(pool, order.result || "", order.label, new Set(), kind) ??
+        (diagnosis ? teachingMatch(pool, diagnosis, order.result || "", new Set(), kind) : undefined);
+      const full = hit && (await getMedia(hit.id));
+      if (n === seq) set(full);
+    }
+    const run = () => void refresh().catch(() => {});
+    run();
+    window.addEventListener(BOOKS, run);
+    return () => {
+      seq++;
+      window.removeEventListener(BOOKS, run);
+    };
+  }, [order, diagnosis]);
+  if (!image) return null;
+  return (
+    <figure className="rounded border p-2">
+      <figcaption>Related teaching example · not this patient’s scan</figcaption>
+      <img loading="lazy" className="mx-auto max-h-80" src={image.dataUrl} alt={image.title} />
+      <strong>{image.title}</strong>
+      <p>{image.description}</p>
+      <small>{image.sourceRef}</small>
+    </figure>
   );
 }
