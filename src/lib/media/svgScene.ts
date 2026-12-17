@@ -2572,7 +2572,7 @@ export interface RenderResult {
 }
 
 /** Draws a validated scene as a standalone SVG, with deterministic obstacle-aware routing and layout audit. */
-export function renderSceneSvg(scene: DiagramScene): RenderResult {
+export function renderSceneSvg(scene: DiagramScene, fitContent = false): RenderResult {
   const warnings: string[] = [];
   const auditIssues: SceneAuditIssue[] = [];
   const W = scene.canvas.w;
@@ -2976,10 +2976,11 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
   const nodeParts = layouts.map(nodeSvg);
 
   // fit the view to everything that was drawn (shapes, labels, badges and boxes pushed past the edge)
-  let minX = 0;
-  let minY = 0;
-  let maxX = W;
-  let maxY = H;
+  const trim = fitContent && layouts.length > 0;
+  let minX = trim ? Infinity : 0;
+  let minY = trim ? Infinity : 0;
+  let maxX = trim ? -Infinity : W;
+  let maxY = trim ? -Infinity : H;
   const grow = (r: Rect) => {
     minX = Math.min(minX, r.x - 8);
     minY = Math.min(minY, r.y - 8);
@@ -2991,6 +2992,11 @@ export function renderSceneSvg(scene: DiagramScene): RenderResult {
   scene.compartments.forEach((c) => grow(rectOf(c.box)));
   shapeBounds.forEach(grow);
   for (const g of geoms.values()) for (const p of g.samples) grow({ x: p[0], y: p[1], w: 0, h: 0 });
+  if (trim) {
+    // Leave room for stroke caps, badges and compartment headings.
+    const margin = Math.max(18, (scene.fontSize ?? 16) * 1.5);
+    minX -= margin; minY -= margin; maxX += margin; maxY += margin;
+  }
   const vw = Math.ceil(maxX - minX);
   const vh = Math.ceil(maxY - minY);
 

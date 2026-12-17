@@ -1,4 +1,6 @@
 // Geometry is independent of medical vocabulary. Children live in the parent's frame.
+import { settings, type Settings } from "./diagramQuality";
+import { arrange } from "./labelLayout";
 export type Point = [number, number];
 export const forms = [
   "contour",
@@ -41,7 +43,7 @@ export type Part = {
   outcome: string;
   uncertain: boolean;
 };
-export type Living = { title: string; parts: Part[]; aspect: number; source: string };
+export type Living = { options?: Settings; title: string; parts: Part[]; aspect: number; source: string };
 const clamp = (x: number, l: number, h: number) => Math.max(l, Math.min(h, x));
 const number = (x: unknown, d: number, l: number, h: number) =>
   typeof x === "number" && Number.isFinite(x) ? clamp(x, l, h) : d;
@@ -110,6 +112,7 @@ export function parseLiving(value: unknown): Living {
   }
   return {
     parts,
+    ...(v.options ? { options: settings(v.options) } : {}),
     title: str(v.title, 120) || "Structure study",
     aspect: number(v.aspect, 1, 0.35, 3),
     source: str(v.source, 240),
@@ -274,16 +277,14 @@ export type View = {
   labels?: boolean;
   reference?: string;
   handles?: string;
+  mobile?: boolean;
 };
 export function renderLiving(s: Living, v: View = {}) {
   const { map } = geometry(s),
     width = 1000 * s.aspect;
   const parts = s.parts.filter((p) => !v.visible || v.visible.includes(p.layer));
-  const labels = v.labels !== false;
-  const pad = 155,
-    rail = labels ? 440 : 0,
-    H = Math.max(1000, labels ? parts.length * 100 : 0),
-    dy = (H - 1000) / 2;
+  const options = settings(s.options);
+  const labels = v.labels !== false && options.annotations !== "None";
   const anchor = (p: Part): Point => {
     const a = map.get(p.id)!,
       i = Math.floor(a.length / 2);
@@ -294,15 +295,39 @@ export function renderLiving(s: Living, v: View = {}) {
     }
     return mid(mid(a[i - 1], a[i]), mid(a[i], a[(i + 1) % a.length]));
   };
-  const sorted = parts.slice().sort((a, b) => anchor(a)[1] - anchor(b)[1]);
+  const points = (v.handles ? s.parts : parts).flatMap((p) => map.get(p.id)!);
+  if (!points.length || v.reference || v.handles) points.push([0, 0], [width, 1000]);
+  const pad = Math.max(44, ...parts.map((p) => Math.max(p.width, p.endWidth) + 8));
+  const axis = [0, 1].map((i) => points.map((q) => q[i]));
+  const x = Math.min(...axis[0]) - pad,
+    y = Math.min(...axis[1]) - pad;
+  const bounds = {
+    x,
+    y,
+    w: Math.max(180, Math.max(...axis[0]) + pad - x),
+    h: Math.max(180, Math.max(...axis[1]) + pad - y),
+  };
+  const annotated = options.annotations === "Essential" ? parts.slice(0, 6) : parts;
+  const layout = arrange(
+    bounds,
+    labels ? annotated.map((p) => ({ at: anchor(p), name: p.name, id: s.parts.indexOf(p) })) : [],
+    options.canvas === "Auto" && v.mobile ? "Mobile" : options.canvas,
+    escapeXml,
+  );
+  const palette =
+    options.appearance === "Minimal"
+      ? ["#293d54", "#597186", "#24455e", "#5e4666", "#873e45", "#425b70"]
+      : options.appearance === "Clinical"
+        ? ["#964e57", "#b56d49", "#245593", "#7b409b", "#b42337", "#445368"]
+        : ["#22599a", "#008477", "#7744b1", "#b51b44", "#ad4f08", "#38465d"];
+
   const body = parts
     .map((p) => {
       const a = map.get(p.id)!,
-        color =
-          v.focus === p.id
-            ? "#e34a15"
-            : ["#22599a", "#008477", "#7744b1", "#b51b44", "#ad4f08", "#38465d"][layers.indexOf(p.layer)];
+        color = v.focus === p.id ? "#e34a15" : palette[layers.indexOf(p.layer)];
       let content = draw(p, a, color);
+      if (options.appearance === "Hand-drawn")
+        content += '<g opacity=".28" transform="translate(2 -2)">' + draw(p, a, color) + "</g>";
       if (p.relation === "inhibits") {
         const { x, y, nx, ny } = sample(a, 1);
         content +=
@@ -341,42 +366,7 @@ export function renderLiving(s: Living, v: View = {}) {
       );
     })
     .join("");
-  const notes = labels
-    ? sorted
-        .map((p, i) => {
-          const [x, y] = anchor(p),
-            ty = ((i + 0.5) * H) / sorted.length - dy,
-            tx = width + 90;
-          const lines = p.name.match(/.{1,22}(?:\s|$)|.{1,22}/g) ?? [];
-          return (
-            '<g data-part="' +
-            s.parts.indexOf(p) +
-            '"><path d="M' +
-            xy([x, y]) +
-            " L" +
-            xy([tx - 24, ty]) +
-            '" stroke="#64748b" stroke-width="2" stroke-dasharray="6 5"/><circle cx="' +
-            x +
-            '" cy="' +
-            y +
-            '" r="6" fill="#334155"/>' +
-            lines
-              .map(
-                (line, j) =>
-                  '<text x="' +
-                  tx +
-                  '" y="' +
-                  (ty + 8 + (j - (lines.length - 1) / 2) * 29) +
-                  '" font-size="24" font-family="Arial" fill="#172b46">' +
-                  escapeXml(line) +
-                  "</text>",
-              )
-              .join("") +
-            "</g>"
-          );
-        })
-        .join("")
-    : "";
+  const notes = layout.markup;
   const handles =
     v.handles && map.has(v.handles)
       ? map
@@ -398,16 +388,12 @@ export function renderLiving(s: Living, v: View = {}) {
       ? '<image href="' + v.reference + '" width="' + width + '" height="1000" preserveAspectRatio="none"/>'
       : "";
   return (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-' +
-    pad +
-    " -" +
-    (pad + dy) +
-    " " +
-    (width + rail + pad * 2) +
-    " " +
-    (H + pad * 2) +
-    '" stroke-linejoin="round" stroke-linecap="round"><rect x="-155" y="-' +
-    (pad + dy) +
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' +
+    layout.viewBox +
+    '" stroke-linejoin="round" stroke-linecap="round"><rect x="' +
+    layout.viewBox.split(" ")[0] +
+    '" y="' +
+    layout.viewBox.split(" ")[1] +
     '" width="100%" height="100%" fill="white"/>' +
     bg +
     body +

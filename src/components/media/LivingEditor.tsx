@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   reposition,
   geometry,
@@ -9,6 +9,7 @@ import {
   exercises,
   type Living,
 } from "@/lib/media/living";
+import { reasons, rememberDiagram, settings, controls } from "@/lib/media/diagramQuality";
 import { addFlashcards, allFlashcards } from "@/lib/notes";
 import type { OrganSystem } from "@/lib/types";
 import { getExam } from "@/lib/exam";
@@ -26,11 +27,13 @@ const modes = [
 ];
 export function LivingEditor({
   scene,
+  topic,
   change,
   system,
   reference,
 }: {
   scene: Living;
+  topic: string;
   change: (s: Living) => void;
   system: OrganSystem;
   reference?: string | null;
@@ -49,6 +52,27 @@ export function LivingEditor({
     test = mode === "Recall" || mode === "Locate",
     exam = mode === "Exam";
   const visible = layers.filter((l) => !hidden.includes(l));
+  const [mobile, setMobile] = useState(false);
+  useEffect(() => {
+    const resize = () => setMobile(window.innerWidth < 600);
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  const [reason, report] = useState<string>(reasons[0]);
+  const options = settings(scene.options);
+  function vote(reason: string) {
+    try {
+      rememberDiagram(topic || scene.title, reason, scene);
+      note(
+        reason === "Approved"
+          ? "Saved as a preferred layout on this device."
+          : "Feedback saved locally. Generate again to apply it.",
+      );
+    } catch {
+      note("Feedback could not be saved on this device.");
+    }
+  }
   const flags = geometry(scene).issues;
   function select(i: number) {
     setIndex(i);
@@ -63,6 +87,7 @@ export function LivingEditor({
     hide(overlay ? layers.filter((l) => !["Structure", "Region", overlay].includes(l)) : []);
   }
   const svg = renderLiving(scene, {
+    mobile,
     handles: mode === "Adjust" ? part.id : undefined,
     visible: test ? layers : visible,
     labels: mode !== "Adjust" && !exam && (!test || shown),
@@ -89,6 +114,24 @@ export function LivingEditor({
   return (
     <section className="space-y-3 rounded-xl border border-app-border p-3">
       <strong>Structure lab</strong> · {scene.source}
+      {!exam && !test && (
+        <div className="flex flex-wrap gap-2">
+          {(["canvas", "annotations", "appearance"] as const).map((k) => (
+            <label key={k} className="text-xs capitalize">
+              {k}
+              <select
+                className={input}
+                value={options[k]}
+                onChange={(e) => change({ ...scene, options: { ...options, [k]: e.target.value } })}
+              >
+                {controls[k].map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {modes.map((m) => (
           <button
@@ -239,6 +282,24 @@ export function LivingEditor({
               <button className={btn.primary}>Apply corrections</button>
             </form>
           </details>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className={btn.secondary} onClick={() => vote("Approved")}>
+              Prefer this layout
+            </button>
+            <select
+              className={input}
+              value={reason}
+              aria-label="Reason for rejecting this layout"
+              onChange={(e) => report(e.target.value)}
+            >
+              {reasons.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+            <button className={btn.secondary} onClick={() => vote(reason)}>
+              Reject this layout
+            </button>
+          </div>
           <p className="text-xs">Compare with the source before saving. {flags.join(" · ")}</p>
           <button
             className={btn.primary}

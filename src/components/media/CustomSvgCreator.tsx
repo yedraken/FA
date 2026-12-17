@@ -1,6 +1,7 @@
 "use client";
 
 import {FigurePicker, LabelPractice} from "./FigurePicker";
+import {controls,defaults,bestReference,type Settings} from "@/lib/media/diagramQuality"
 import {LivingEditor} from './LivingEditor'
 import {parseLiving,renderLiving,type Living} from '@/lib/media/living'
 import {ReactionEditor} from "./ReactionEditor"
@@ -179,7 +180,9 @@ export function CustomSvgCreator({
 
   const [archetype, setArchetype] = useState<"" | DiagramArchetype>("");
   const [groundLocalPdf, setGroundLocalPdf] = useState(true);
-  const [verify, setVerify] = useState(false);
+  const [prefs,configure]=useState<Settings>(defaults)
+  const [autoRef,allowRef]=useState("")
+  const [reuse,allowReuse]=useState(false)
 
   const [localBusy, setLocalBusy] = useState(false);
   const [localStatus, setLocalStatus] = useState<string | null>(null);
@@ -293,6 +296,8 @@ export function CustomSvgCreator({
 
   const mode = drawingMode(prompt, choice, hasRef);
   const structural = mode === "living";
+  const match=useMemo(()=>structural&&!hasRef?bestReference(prompt,reservoirImgs):undefined,[structural,hasRef,prompt,reservoirImgs])
+  const suggested=autoRef===match?.id&&canSee?match:undefined
   const sequence = mode === "reaction";
   const engine: SvgEngine = mode === "freeform" ? "freeform" : "structured";
   const pickEngine = (e: DrawingChoice) => {
@@ -306,7 +311,7 @@ export function CustomSvgCreator({
   };
 
   const showResult = (res: CustomSvgResult) => {
-    setLiving(res.living);setReaction(res.reaction);setSavedMsg(null);setSvg(res.svg);
+    setCheckNote(res.reviewSummary??null);setLiving(res.living);setReaction(res.reaction);setSavedMsg(null);setSvg(res.svg);
     setDataUrl(res.dataUrl);
     setScene(res.scene ?? null);
     setResultEngine(res.engine);
@@ -355,9 +360,10 @@ export function CustomSvgCreator({
     try {
       let reference: SvgReferenceImage | null = null;
       let sourceContext: SvgSourceContext | null = null;
-      if (canSee && (uploadedRef || selectedRef)) {
+      if (canSee && (uploadedRef || selectedRef || suggested)) {
         setStatus("Preparing sharp reference (with coordinate ruler & PDF vectors)…");
-        reference = uploadedRef ? await referenceFromDataUrl(uploadedRef.dataUrl, uploadedRef.title) : await referenceFromMedia(selectedRef!);
+        reference = uploadedRef ? await referenceFromDataUrl(uploadedRef.dataUrl, uploadedRef.title) : await referenceFromMedia((selectedRef??suggested)!);
+        if(!reference)throw Error("Could not read this image. Select another reference.")
       } else if (!hasRef && groundLocalPdf) {
         setStatus("Searching your local First Aid PDFs for reference facts…");
         const found = await findLocalFirstAidContext(p, system).catch(() => null);
@@ -371,15 +377,14 @@ export function CustomSvgCreator({
         referenceImage: reference ?? undefined,
         archetype: !structural && !reference && archetype ? archetype : undefined,
         sourceContext: sourceContext ?? undefined,
-        engine,reactionMap:sequence,structure:structural?style:undefined,examples:structural?library.flatMap(m=>{try{return [parseLiving(m.living)]}catch{return []}}):[],
-        verify:verify || undefined,
+        engine,reactionMap:sequence,structure:structural?style:undefined,examples:structural&&reuse?library.flatMap(m=>{try{return [parseLiving(m.living)]}catch{return []}}):[],
+        preferences:prefs,
         signal: ctrl.signal,
         onStatus: setStatus,
       });
       showResult(res);
       setIssues(res.issues);
-      if (res.issues.length) setCheckNote(`Checks found and fixed ${res.issues.length} problem(s):`);
-      else if (!sequence && !structural && verify && canSee) setCheckNote(reference ? "Compared with the reference — no differences found." : "Checked — no problems found.");
+      setCheckNote(res.reviewSummary??null)
       if (!title.trim()) setTitle((selectedRef?.title ?? uploadedRef?.title ?? p).slice(0, 72));
       if (!compact) {
         upsertBackgroundJob({
@@ -690,14 +695,15 @@ export function CustomSvgCreator({
             <span className="mb-1 block font-medium">Drawing engine</span>
             <select className={input} value={choice} onChange={e=>pickEngine(e.target.value as DrawingChoice)} aria-label="Drawing engine">
               <option value="auto">Auto · {structural ? "Anatomy & structures" : hasRef ? "Copy reference" : "Diagram layout"}</option>
-              <option value="structured">Faithful · diagrams & flowcharts</option>
+              <option value="structured">Faithful · flowchart or mechanism</option>
               <option value="living">Anatomy &amp; structures · interactive</option>
               <option value="reaction">Biochemistry · Reaction map</option>
               <option value="freeform">Freehand (AI writes the SVG)</option>
             </select>
           </label>
+          <a className="block underline" href="/media/?tab=graphs&studio=parametric">Open graph editor</a>
           {structural&&<div className="space-y-2"><p role="status">Drawing a spatial illustration with editable parts.</p><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
- <p>Use a reference to guide landmarks. Save approved plans to reuse their geometry during visual review.</p>
+ <p>Use a reference to guide landmarks. Save approved plans to reuse their geometry in future drawings.</p>
  {!!library.length&&<select aria-label="Open saved structure" value="" className={input} onChange={e=>{const item=library.find(x=>x.id===e.target.value);if(!item)return;try{const living=parseLiving(item.living);setTitle(item.title);setSystem(item.system);setActiveRefUrl(null);showResult({...freeformResult(renderLiving(living)),living,engine:'structured'})}catch(err){setErr(String(err))}}}><option value="">Reopen a saved structure…</option>{library.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select>}</div>}
           {sequence&&<p>Read one pathway or cycle into editable steps. Use Faithful for branches and membrane diagrams.</p>}
           {!hasRef && !sequence && !structural && (
@@ -724,10 +730,22 @@ export function CustomSvgCreator({
               Ground on local First Aid PDFs
             </label>
           )}
-          <label className={sequence?"hidden":"flex items-center gap-1.5"} title="Renders the drawing, shows it to your vision model next to the reference, and fixes the differences (one extra AI call)">
-            <input type="checkbox" checked={verify && canSee} disabled={!canSee} onChange={(e) => setVerify(e.target.checked)} />
-            Always run vision check (otherwise only flagged scenes)
-          </label>
+          {match&&<label className="block rounded-lg border border-app-border p-2">
+            <input type="checkbox" disabled={!canSee} checked={!!suggested} onChange={e=>allowRef(e.target.checked?match.id:"")}/> Use matching Reservoir figure with the image reader · {match.title}
+            <img src={match.dataUrl} className="mt-1 max-h-28 max-w-full" alt="Suggested source"/>
+          </label>}
+          {!hasRef&&<a className="block underline" href="/media/?tab=online">Find an external image for the Reservoir</a>}
+          {structural&&library.length>0&&<label className="block"><input type="checkbox" checked={reuse} onChange={e=>allowReuse(e.target.checked)}/> Include geometry from saved diagrams in the AI request</label>}
+          <details className="rounded-lg border border-app-border p-2">
+          <summary className="cursor-pointer font-medium">Drawing options · {prefs.detail} · {prefs.accuracy}</summary>
+          <div className="mt-2 grid gap-2">
+          {Object.entries(controls).map(([key,values])=><label key={key} className="block">
+          <span className="capitalize">{key}</span>
+          <select className={input} value={String(prefs[key as keyof Settings])} onChange={e=>configure({...prefs,[key]:e.target.value})}>{values.map(v=><option key={v}>{v}</option>)}</select></label>)}
+          <label><input type="checkbox" checked={prefs.clinical} onChange={e=>configure({...prefs,clinical:e.target.checked})}/> Include clinical correlations</label>
+          <button type="button" className={btn.ghost} onClick={()=>configure(defaults)}>Reset drawing options</button>
+          </div></details>
+          <p className="text-app-muted">{prefs.accuracy==='Fast'?'Local checks only.':"AI review can send the drawing and source to your configured reader and retry once (up to two generation and two review passes). Verified requires visual review. Reference-guided also requires a source."}</p>
           <div className="flex gap-1.5">
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
               {busy ? "Working…" : sequence?"Build reaction map":structural?"Draw anatomy & structures":hasRef ? "Copy reference" : "Generate SVG Diagram"}
@@ -793,7 +811,8 @@ export function CustomSvgCreator({
               )}
             </div>
           )}
-          {living?<LivingEditor key={living.title} scene={living} system={system} reference={activeRefUrl} change={next=>{const xml=renderLiving(next);setLiving(next);setSvg(xml);setDataUrl('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml));setSavedMsg(null)}}/>:<div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
+          {!!warnings.length&&<details open className="rounded-lg border border-app-amber/50 p-3 text-sm"><summary>Check before studying · {warnings.length}</summary><ul className="list-disc pl-5">{warnings.map((w,i)=><li key={i}>{w}</li>)}</ul></details>}
+          {living?<LivingEditor topic={prompt} key={living.title} scene={living} system={system} reference={activeRefUrl} change={next=>{const xml=renderLiving(next);setLiving(next);setCheckNote("Edited locally. Check the revised drawing against the source.");setWarnings([]);setSvg(xml);setDataUrl('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml));setSavedMsg(null)}}/>:<div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
             {activeRefUrl && !compact && (
               <figure className="min-w-0 space-y-1">
                 <figcaption className="text-[11px] font-medium text-app-muted">Reference</figcaption>
@@ -847,7 +866,7 @@ export function CustomSvgCreator({
               {auditIssues.length > 4 ? ` · +${auditIssues.length - 4} more` : ""}
             </div>
           )}
-          {warnings.length > 0 && <p className="text-[11px] text-app-muted">{warnings.slice(0, 3).join(" ")}</p>}
+
 
           {canRefine && (
             <div className="flex flex-wrap items-center gap-2">
