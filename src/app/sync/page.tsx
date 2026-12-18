@@ -29,7 +29,7 @@ import {
   fetchDriveUser,
   inspectDriveSyncState,
   requestDriveAccessToken,
-  syncStudyCoreWithDrive,driveJournal,
+  syncStudyCoreWithDrive,driveJournal,testDriveTransfers,
   uploadSelectedPdfToDrive,
   type CloudPdfItem,
   type DriveSyncState,
@@ -268,6 +268,15 @@ export default function SyncPage() {
     if (forgetRefresh) updatePrefs({ googleRefreshToken: undefined });
     setMsg("Disconnected from Google Drive (local data untouched).");
   };
+
+  async function checkDrive(){
+    if (!token) return;
+    setErr(null);setMsg(null);setBusy("Testing Drive…");
+    try{
+      await testDriveTransfers(token,setBusy);
+      setMsg("Drive passed both transfer checks. Both downloads matched byte for byte and both temporary files were removed.");
+    }catch(e){setErr(String(e))}finally{setBusy(null)}
+  }
 
   async function runChanges(){
     if(!token)return;
@@ -902,6 +911,10 @@ export default function SyncPage() {
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2.5">
+              <div className="w-full space-y-1">
+                <button type="button" className={btn.secondary} disabled={!!busy} onClick={()=>void checkDrive()}>Test Drive transfers</button>
+                <p className="text-xs">Uploads, checks and removes two temporary files (1 KiB and 5 MiB). Uses about 10 MiB of data. Your study files stay untouched.</p>
+              </div>
               <button type="button" className={btn.secondary} disabled={!!busy} onClick={()=>void runChanges()}>Sync changes · preview</button>
               <p className="text-xs">Use Sync changes on both devices after a full merge. Keeps separate batches and image chunks on Drive. Use full merge for legacy devices and selected PDF files.</p>
               <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void runDriveSync("merge")}>

@@ -28,6 +28,7 @@ export interface DriveFileMeta {
   id: string;
   name: string;
   mimeType: string;
+  sha256Checksum?:string;
   size?: number;
   modifiedTime?: string;
 }
@@ -211,10 +212,25 @@ export async function requestDriveAccessToken(
 
 // ---------- Google Drive REST API v3 ----------
 
+const transient = (status:number)=>status===429||status>=500;
+const backoff = (attempt:number)=>new Promise(resolve=>setTimeout(resolve,500*2**attempt+Math.random()*200));
+async function retryRead(request:()=>Promise<Response>){
+  for(let attempt=0;;attempt++){
+    try{
+      const response=await request();
+      if(!transient(response.status)||attempt>=3)return response;
+      await response.body?.cancel();
+    }catch(e){if(attempt>=3)throw e}
+    await backoff(attempt);
+  }
+}
+
 async function driveFetch(token: string, url: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${token}`);
-  const res = await fetch(url, { ...init, headers });
+  const request = () => fetch(url, { ...init, headers });
+  // Retry reads only. A lost POST response may already have created a file.
+  const res = !init?.method || init.method==="GET" ? await retryRead(request) : await request();
   if (res.status === 401) {
     throw new Error("Google Drive session expired — click Connect Google Drive to sign in again.");
   }
@@ -246,6 +262,7 @@ export async function findOrCreateSyncFolder(token: string): Promise<string> {
   const listUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&spaces=drive`;
   const res = await driveFetch(token, listUrl);
   const data = (await res.json()) as { files?: { id: string; name: string }[] };
+  if ((data.files?.length??0)>1) throw Error("Multiple USMLE Studio Sync folders found in Drive. Check which copy contains your data before continuing.");
   if (data.files?.length) return data.files[0].id;
 
   const createRes = await driveFetch(token, "https://www.googleapis.com/drive/v3/files?fields=id", {
@@ -264,15 +281,19 @@ export async function listDriveSyncFiles(token: string, folderId: string): Promi
   const q = `'${folderId}' in parents and trashed=false`;
   const files:DriveFileMeta[]=[];
   let cursor="";
+  const tokens=new Set<string>();
   do {
-  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&pageSize=1000${cursor?"&pageToken="+encodeURIComponent(cursor):""}`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,sha256Checksum)&pageSize=1000${cursor?"&pageToken="+encodeURIComponent(cursor):""}`;
   const res = await driveFetch(token, url);
-  const data = (await res.json()) as { files?: { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string }[] };
+  const data = (await res.json()) as { files?: { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string;sha256Checksum?:string }[] };
   cursor=(data as {nextPageToken?:string}).nextPageToken??"";
+  if(cursor&&tokens.has(cursor))throw Error("Drive returned a repeated page. Retry before syncing.");
+  tokens.add(cursor);
   files.push(...(data.files ?? []).map((f) => ({
     id: f.id,
     name: f.name,
     mimeType: f.mimeType,
+    sha256Checksum:f.sha256Checksum,
     size: f.size ? Number(f.size) : undefined,
     modifiedTime: f.modifiedTime,
   })));
@@ -289,24 +310,32 @@ async function uploadMultipart(
   existingFileId?: string,
 ): Promise<DriveFileMeta> {
   const meta = existingFileId ? { name } : { name, parents: [folderId] };
-  const form = new FormData();
-  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json; charset=UTF-8" }));
-  form.append("file", bodyBlob, name);
+  // Drive expects RFC 2387 multipart/related with metadata first.
+  const boundary="fa_"+crypto.randomUUID().toLowerCase();
+  const form=new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+    JSON.stringify(meta),
+    `\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    bodyBlob,
+    `\r\n--${boundary}--\r\n`
+  ],{type:"multipart/related; boundary="+boundary});
   const url = existingFileId
-    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime`
-    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime`;
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,sha256Checksum`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,sha256Checksum`;
   const res = await driveFetch(token, url, {
     method: existingFileId ? "PATCH" : "POST",
+    headers:{"Content-Type":form.type},
     body: form,
   });
-  const f = (await res.json()) as { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string };
-  return {
-    id: f.id,
-    name: f.name,
-    mimeType: f.mimeType,
-    size: f.size ? Number(f.size) : undefined,
-    modifiedTime: f.modifiedTime,
-  };
+  return uploadReceipt(res,bodyBlob.size,existingFileId);
+}
+
+async function uploadReceipt(res:Response,expected:number,existing?:string):Promise<DriveFileMeta>{
+  const f=await res.json() as DriveFileMeta;
+  if(!f.id || (existing && f.id!==existing) || (f.size!=null && Number(f.size)!==expected)){
+    throw Error("Drive returned an unexpected file ID or byte count. Check the file before retrying.");
+  }
+  return {...f,size:expected};
 }
 
 export async function uploadDriveJson(
@@ -373,6 +402,7 @@ export function parseCloudPdfList(files: DriveFileMeta[], coreManifest: PdfManif
 export async function inspectDriveSyncState(token: string, manifestHint: PdfManifestEntry[] = []): Promise<DriveSyncState> {
   const folderId = await findOrCreateSyncFolder(token);
   const files = await listDriveSyncFiles(token, folderId);
+  if(files.filter(f=>f.name===CORE_FILENAME).length>1)throw Error("Multiple study snapshots found. Check your Drive folder before merging.");
   const coreFile = files.find((f) => f.name === CORE_FILENAME);
   const cloudPdfs = parseCloudPdfList(files, manifestHint);
 
@@ -466,7 +496,7 @@ export async function syncStudyCoreWithDrive(
       });
       uploadBlob = blob;
     } else {
-      const { blob } = await exportSnapshotToBlob({ includeMedia: true, onStatus: opts.onStatus });
+      const { blob } = await exportSnapshotToBlob({ includeMedia: opts.includeMedia, onStatus: opts.onStatus });
       uploadBlob = blob;
     }
 
@@ -497,8 +527,8 @@ async function uploadResumableBlob(
   }
   const meta = existingFileId ? { name } : { name, parents: [folderId] };
   const initUrl = existingFileId
-    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime`
-    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime`;
+    ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,sha256Checksum`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,sha256Checksum`;
 
   const initRes = await driveFetch(token, initUrl, {
     method: existingFileId ? "PATCH" : "POST",
@@ -510,34 +540,43 @@ async function uploadResumableBlob(
     body: JSON.stringify(meta),
   });
 
-  const uploadUrl = initRes.headers.get("Location") || initRes.headers.get("location");
-  if (!uploadUrl) {
-    // Fallback to multipart if a proxy stripped Location header
-    return uploadMultipart(token, folderId, name, mimeType, bodyBlob, existingFileId);
+  const uploadUrl = initRes.headers.get("Location");
+  if (!uploadUrl || new URL(uploadUrl).origin !== "https://www.googleapis.com") {
+    throw Error("Google Drive did not return a usable resumable upload URL. Check your connection and retry.");
   }
-
-  const putRes = await fetch(uploadUrl, {
-    method: "PUT",
-    headers: {
-      "Content-Type": mimeType,
-      "Content-Range": `bytes 0-${bodyBlob.size - 1}/${bodyBlob.size}`,
-    },
-    body: bodyBlob,
-  });
-
-  if (!putRes.ok) {
-    const errText = await putRes.text().catch(() => "");
-    throw new Error(`Google Drive PDF upload failed (${putRes.status}): ${errText.slice(0, 180) || putRes.statusText}`);
+  const size=bodyBlob.size, chunk=4*1024*1024;
+  let offset=0, probe=false, failures=0;
+  for(;;){
+    const end=Math.min(offset+chunk,size);
+    const range=probe ? `bytes */${size}` : `bytes ${offset}-${end-1}/${size}`;
+    let response:Response|undefined;
+    try{
+      response=await fetch(uploadUrl,{
+        method:"PUT",headers:{"Content-Type":mimeType,"Content-Range":range},
+        body:probe ? new Blob([]) : bodyBlob.slice(offset,end,mimeType),
+        signal:AbortSignal.timeout(120000)
+      });
+    }catch{
+      // A timeout can occur after bytes were persisted. Probe before resending.
+    }
+    if(response?.status===200||response?.status===201)return uploadReceipt(response,size,existingFileId);
+    if(response?.status===308){
+      const raw=response.headers.get("Range");
+      const match=raw?.match(/^bytes=0-(\d+)$/i);
+      if(raw&&!match)throw Error("Invalid Drive upload range.");
+      const next=match?Number(match[1])+1:0;
+      if(next<offset || next>end || next>=size)throw Error("Unexpected Drive upload offset. Reconnect and retry.");
+      if(next>offset){offset=next;failures=0;probe=false;continue}
+      if(probe){probe=false;continue}
+    }else if(response&&!transient(response.status)){
+      if(response.status===401)throw Error("Google Drive session expired. Reconnect and retry.");
+      if(response.status===404||response.status===410)throw Error("Drive upload expired. Retry to start a new transfer.");
+      throw Error("Drive upload failed (HTTP "+response.status+").");
+    }
+    if(failures>=4)throw Error("Drive upload interrupted. Retry when the connection is stable.");
+    await backoff(failures++);
+    probe=true;
   }
-
-  const f = (await putRes.json()) as { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string };
-  return {
-    id: f.id,
-    name: f.name,
-    mimeType: f.mimeType,
-    size: f.size ? Number(f.size) : bodyBlob.size,
-    modifiedTime: f.modifiedTime,
-  };
 }
 
 /** Uploads a single user-selected local PDF to Google Drive (opt-in only; uses resumable upload for >4 MB PDFs). */
@@ -582,6 +621,7 @@ export async function downloadCloudPdfToDevice(
   onStatus?.(`Downloading ${cloudPdf.name} from Google Drive…`);
   const res = await driveFetch(token, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cloudPdf.pdfFileId)}?alt=media`);
   const blob = await res.blob();
+  if(cloudPdf.size && blob.size!==cloudPdf.size)throw Error("Drive returned an incomplete PDF. Retry the download.");
   let meta: Partial<PdfManifestEntry> = {};
   if (cloudPdf.metaFileId) {
     try {
@@ -608,13 +648,22 @@ export async function downloadCloudPdfToDevice(
 }
 
 export async function driveJournal(token:string,includeMedia:boolean,status:(s:string)=>void){
- const {exchange}=await import("./journal");
+ const {exchange,digest}=await import("./journal");
  const folderId=await findOrCreateSyncFolder(token);
- const ids=new Map((await listDriveSyncFiles(token,folderId)).map(f=>[f.name,f.id]));
+ const ids=new Map<string,string>();
+ for(const f of await listDriveSyncFiles(token,folderId)){
+   const hash=f.name.match(/^fa-(?:log|part)-.*?([0-9a-f]{64})\.json$/)?.[1];
+   if(!hash)continue;
+   if(f.sha256Checksum&&f.sha256Checksum.toLowerCase()!==hash)throw Error("A Drive sync file failed its checksum. Check "+f.name+" before continuing.");
+   ids.set(f.name,f.id);
+ }
  return exchange({id:"drive:"+folderId,names:new Set(ids.keys()),
   read:async name=>(await downloadDriveBlob(token,ids.get(name)!)).text(),
   write:async(name,text)=>{
    const file=await uploadResumableBlob(token,folderId,name,"application/json",new Blob([text],{type:"application/json"}));
+   const expected=await digest(text);
+   const actual=file.sha256Checksum?.toLowerCase()??await digest(await (await downloadDriveBlob(token,file.id)).text());
+   if(expected!==actual)throw Error("Drive upload verification failed for "+name);
    ids.set(name,file.id);
   }},
   includeMedia,{onProgress:p=>status(p.label),onCoreSynced:()=>{
@@ -622,4 +671,26 @@ export async function driveJournal(token:string,includeMedia:boolean,status:(s:s
    window.dispatchEvent(new CustomEvent("fa:background",{detail:"Study data ready · finishing Drive sync"}));
    status("Study data ready · finishing media");
   }});
+}
+
+/** Only touches fresh, randomly named test files. Never reads the local library. */
+export async function testDriveTransfers(token:string,status:(s:string)=>void){
+ const folder=await findOrCreateSyncFolder(token);
+ const prefix="fa-transfer-test-"+crypto.randomUUID();
+ for(const size of [1024,5*1024*1024]){
+  const label=size===1024?"1 KiB":"5 MiB";
+  status("Testing upload · "+label);
+  const sample=new Uint8Array(size);
+  for(let i=0;i<size;i++)sample[i]=(i*31+Math.floor(i/65536))%251;
+  const name=prefix+"-"+size+".bin";
+  const file=await uploadResumableBlob(token,folder,name,"application/octet-stream",new Blob([sample]));
+  try{
+   status("Checking download · "+label);
+   const downloaded=new Uint8Array(await (await downloadDriveBlob(token,file.id)).arrayBuffer());
+   if(downloaded.length!==size||!downloaded.every((b,i)=>b===sample[i]))throw Error("Drive test failed. The downloaded bytes did not match.");
+  }finally{
+   try{await deleteDriveFile(token,file.id)}
+   catch{throw Error("Could not remove test file "+name+". Check your Drive folder.")}
+  }
+ }
 }
