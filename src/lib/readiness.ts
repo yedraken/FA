@@ -214,7 +214,7 @@ export function localOverview(points: StudyPoint[]): BigIdeasBriefData {
         id,
         title,
         relatedFactIds: ps.map((p) => p.factId || p.id),
-        corePrinciple,
+        corePrinciple: ps[0].objective || ps[0].fact || corePrinciple,
         linksTo,
       },
       check: { id, conceptTitle: title, question, quickRefresher },

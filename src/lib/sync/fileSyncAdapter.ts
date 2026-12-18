@@ -31,7 +31,8 @@ import {
   type StreamableSyncSource,
 } from "./progressiveSync";
 
-import { forEachBatchByKeys, getAll, getAllKeys, getOne, listPdfDocs, measureStoreBytes, putOne } from "../db/qbankDb";
+import { exchange } from "./journal";
+import { revision, syncState, forEachBatchByKeys, getAll, getAllKeys, getOne, listPdfDocs, measureStoreBytes, putOne } from "../db/qbankDb";
 import { indexPdf } from "../pdf/pdfLibrary";
 import { computePdfFingerprint, loadSyncedPdfManifestCache, matchCanonicalPdfIdentity } from "../pdf/pdfIdentity";
 import type { Asset, MediaItem, PdfDoc } from "../types";
@@ -63,6 +64,7 @@ export interface SyncedSnapshotCounts {
 }
 
 interface NativeFileSyncBridge {
+  journalFile?:(request:{targetPath:string;name?:string;text?:string})=>Promise<string[]|string|void>;
   fileSyncPick?: (kind: "file" | "create_file" | "folder") => Promise<{
     mode: "file" | "folder";
     targetPath: string;
@@ -694,7 +696,15 @@ export async function runFileSyncRound(opts?: {
   signal?: AbortSignal;
 }): Promise<{ summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string }> {
   if (activeSyncPromise) return activeSyncPromise;
-  activeSyncPromise = executeFileSyncRound(opts).finally(() => {
+  const report=(message:string)=>window.dispatchEvent(new CustomEvent("fa:background",{detail:message}));
+  let ready=false;
+  activeSyncPromise = executeFileSyncRound({...opts,
+    onCoreSynced:()=>{ready=true;opts?.onCoreSynced?.();report("Study data ready · finishing sync");window.dispatchEvent(new Event("fa:refresh"))},
+    onProgress:p=>{opts?.onProgress?.(p);report((ready?"Study data ready · ":"")+p.label+(p.percent==null?"":" "+p.percent+"%"))}
+  }).then(result=>{
+    if(!result.summary.skippedUnchanged)report(result.summary.paused?"Media paused":result.message);
+    return result;
+  }).catch(e=>{report("Sync incomplete · open Sync to retry");throw e}).finally(() => {
     activeSyncPromise = null;
   });
   return activeSyncPromise;
@@ -716,6 +726,18 @@ async function executeFileSyncRound(opts?: {
   const platform = detectFileSyncPlatform();
   const includeMedia = prefs.includeMediaInCore;
   const targetKey = fsPrefs.targetPath;
+  if(fsPrefs.mode==="folder"&&fsPrefs.journal){
+    const target=await linkedJournal(targetKey,opts?.interactive!==false);
+    const stats=await exchange(target,includeMedia,opts);
+    const result=emptySkippedResult(fsPrefs);
+    result.summary.skippedUnchanged=!stats.pulled&&!stats.sent;
+    result.summary.pulledRemote=!!stats.pulled;
+    result.summary.pushedFile=!!stats.sent;
+    result.message=stats.pulled+" received · "+stats.sent+" sent · "+stats.bytes+" bytes uploaded · "+stats.elapsed+" ms";
+    result.prefs={...fsPrefs,lastSyncAt:Date.now(),lastSummary:result.message};
+    if(!result.summary.skippedUnchanged)saveSyncPrefs({...loadSyncPrefs(),fileSync:result.prefs});
+    return result;
+  }
   const streamThreshold = isLowMemoryDevice() ? 2 * 1024 * 1024 : STREAMING_SYNC_THRESHOLD_BYTES;
 
   // ---------- 1. Native Android SAF Streaming Path (ALWAYS progressive, constant memory!) ----------
@@ -726,7 +748,7 @@ async function executeFileSyncRound(opts?: {
         const st = await saf.statSyncFile({ uri: fsPrefs.targetPath }).catch(() => null);
         if (st?.exists && st.mtimeMs === fsPrefs.lastMtimeMs && (!fsPrefs.lastFileSize || st.size === fsPrefs.lastFileSize)) {
           if (fsPrefs.lastChecksum) {
-            const quickChecksum = await computeQuickLocalChecksumStreaming(includeMedia, targetKey);
+            const quickChecksum = await cachedChecksum(fsPrefs,includeMedia,targetKey,st.size);
             if (quickChecksum === fsPrefs.lastChecksum) {
               return emptySkippedResult(fsPrefs);
             }
@@ -759,10 +781,10 @@ async function executeFileSyncRound(opts?: {
       fsPrefs.lastMtimeMs &&
       st.exists &&
       st.mtimeMs === fsPrefs.lastMtimeMs &&
-      st.conflictFiles.length === 0
+      st.size === fsPrefs.lastFileSize && st.conflictFiles.length === 0
     ) {
       if (fsPrefs.lastChecksum) {
-        const quickChecksum = await computeQuickLocalChecksumStreaming(includeMedia, targetKey);
+        const quickChecksum = await cachedChecksum(fsPrefs,includeMedia,targetKey,st.size);
         if (quickChecksum === fsPrefs.lastChecksum) {
           return emptySkippedResult(fsPrefs);
         }
@@ -852,6 +874,14 @@ async function executeFileSyncRound(opts?: {
       }
     }
 
+    if(opts?.backgroundCheckOnlyIfChanged && !fsPrefs.partialMediaSync && fsPrefs.lastChecksum && primaryFile &&
+      primaryFile.size===fsPrefs.lastFileSize && primaryFile.lastModified===fsPrefs.lastMtimeMs){
+      let conflict=false;
+      if(webHandle.kind==="directory")for await(const [name] of webHandle.entries()){
+       if(isWebConflictName(name,DEFAULT_SYNC_FILENAME)){conflict=true;break}
+      }
+      if(!conflict&&await cachedChecksum(fsPrefs,includeMedia,targetKey,primaryFile.size)===fsPrefs.lastChecksum)return emptySkippedResult(fsPrefs);
+    }
     const [localMediaStats, localAssetStats] = await Promise.all([
       measureStoreBytes("media"),
       measureStoreBytes("assets"),
@@ -1490,3 +1520,34 @@ export async function deleteFolderSyncedPdf(item: Pick<FolderPdfItem, "docId" | 
   }
 }
 
+
+async function linkedJournal(targetPath:string,interactive:boolean):Promise<import("./journal").JournalTarget>{
+ const native=getNativeBridge()?.journalFile;
+ if(native)return {
+  id:targetPath,names:new Set(await native({targetPath}) as string[]),
+  read:async name=>await native({targetPath,name}) as string,
+  write:async(name,text)=>{await native({targetPath,name,text})}
+ };
+ const dir=await loadWebHandle();
+ if(dir?.kind!=="directory"||await checkWebHandlePermission(interactive)!=="granted")throw Error("Grant access to your sync folder or switch back to snapshot sync.");
+ const names=new Set<string>();
+ for await(const [name] of dir.entries())names.add(name);
+ return {id:targetPath,names,
+  read:async name=>(await (await dir.getFileHandle(name)).getFile()).text(),
+  write:async(name,text)=>{
+   const sink=await(await dir.getFileHandle(name,{create:true})).createWritable();
+   try{await sink.write(text);await sink.close()}catch(e){await sink.abort?.();throw e}
+  }};
+}
+
+// Cache only a verified digest taken across a stable database revision.
+// Recheck hourly even if the remote provider preserves modification times.
+async function cachedChecksum(fs:FileSyncPrefs,media:boolean,key:string,size:number){
+ const id=JSON.stringify(["idle",key,media,fs.lastMtimeMs,size,fs.lastChecksum]);
+ const before=await revision();
+ const saved=await syncState<{revision:number;at:number}>(id);
+ if(saved&&saved.revision===before&&Date.now()-saved.at<3600000&&Date.now()>=saved.at)return fs.lastChecksum;
+ const sum=await computeQuickLocalChecksumStreaming(media,key);
+ if(sum===fs.lastChecksum&&before===await revision())await syncState(id,{revision:before,at:Date.now()});
+ return sum;
+}

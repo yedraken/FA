@@ -29,7 +29,7 @@ import {
   fetchDriveUser,
   inspectDriveSyncState,
   requestDriveAccessToken,
-  syncStudyCoreWithDrive,
+  syncStudyCoreWithDrive,driveJournal,
   uploadSelectedPdfToDrive,
   type CloudPdfItem,
   type DriveSyncState,
@@ -269,6 +269,16 @@ export default function SyncPage() {
     setMsg("Disconnected from Google Drive (local data untouched).");
   };
 
+  async function runChanges(){
+    if(!token)return;
+    setBusy("Checking Drive changes…"); setErr(null);setMsg(null);
+    try{
+      const r=await driveJournal(token,prefs.includeMediaInCore,setBusy);
+      await refreshLocal();
+      setMsg(r.pulled+" received · "+r.sent+" sent · "+formatBytes(r.bytes)+" uploaded in "+r.elapsed+" ms");
+      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+    }catch(e){setErr(String(e))}finally{setBusy(null)}
+  }
   const runDriveSync = async (direction: "merge" | "push" | "pull") => {
     if (!token) return;
     setErr(null);
@@ -892,6 +902,8 @@ export default function SyncPage() {
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2.5">
+              <button type="button" className={btn.secondary} disabled={!!busy} onClick={()=>void runChanges()}>Sync changes · preview</button>
+              <p className="text-xs">Use Sync changes on both devices after a full merge. Keeps separate batches and image chunks on Drive. Use full merge for legacy devices and selected PDF files.</p>
               <button type="button" className={btn.primary} disabled={!!busy} onClick={() => void runDriveSync("merge")}>
                 Sync Study Data Now (Smart Merge)
               </button>

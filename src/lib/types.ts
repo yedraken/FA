@@ -217,6 +217,8 @@ export interface Explanation {
 }
 
 export interface Question {
+  faTier?: string;
+  originalId?: string;
   conceptId?: string;
   id: string;
   blockId: string;
@@ -439,6 +441,7 @@ export interface BlockSection {
 }
 
 export interface Block {
+  fa?: import("./firstAid/model").Section;
   focus?: {topics:string[]; mode:string};
   readiness?: BigIdeasBriefData;
   reviewFirst?: boolean;
@@ -490,6 +493,13 @@ export const MISS_REASON_META: Record<MissReason, { label: string; short: string
 };
 
 export interface ItemState {
+  explained?: boolean;
+  hinted?: boolean;
+  tooHard?: boolean;
+  tooNiche?: boolean;
+  feedbackAt?: number;
+  rubric?: number[];
+  issue?: string;
   confidence?: "low"|"medium"|"high";
   selected?: string;
   struck: string[];

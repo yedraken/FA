@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
-import { localOverview, blockPoints } from "@/lib/readiness";
+import {Prediction} from "@/components/Prediction";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -31,7 +31,7 @@ import { sourceRefPdfHref } from "@/lib/util/sourceRef";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { getExam } from "@/lib/exam";
 import { wardHref } from "@/lib/ward/links";
-type Context = { plan: Plan; rows: Topic[]; mode: string; after?: Block };
+type Context = { blocks:Block[];plan: Plan; rows: Topic[]; mode: string; after?: Block };
 export default function Focus() {
   const router = useRouter();
   const [ctx, set] = useState<Context>(),
@@ -49,7 +49,8 @@ export default function Focus() {
       const id = params.get("after");
       const after = id ? await getOne("blocks", id) : undefined;
       const exam = after?.exam ?? ((params.get("exam") as Exam) || getExam());
-      const plan = planStudy(await loadStudy(), exam);
+      const data=await loadStudy();
+      const plan = planStudy(data, exam);
       const mode = after?.focus?.mode || params.get("mode") || "mixed";
       const first = plan.rows.find((t) => t.key === params.get("topic"));
       const rows = after?.focus
@@ -69,7 +70,7 @@ export default function Focus() {
         throw Error(
           "This topic is no longer available. Choose another priority in Stats.",
         );
-      set({ plan, rows, mode, after });
+      set({blocks:data.blocks, plan, rows, mode, after });
       move(
         after || mode === "ward"
           ? "case"
@@ -165,7 +166,7 @@ export default function Focus() {
     }
     const b: Block = {
       id: uid("focus"),
-      title: "Focused practice · " + t.title,
+      title: "Focused practice",
       exam: t.exam,
       kind: "review",
       createdAt: Date.now(),
@@ -253,7 +254,7 @@ export default function Focus() {
           );
         })}
       </ol>
-      <h1 className="break-words text-2xl font-bold">{t.title}</h1>
+      <h1 className="break-words text-2xl font-bold">{stage==="intro"?"Focused practice":t.title}</h1>
       {error && <p role="alert">{error}</p>}
       {stage === "intro" && (
         <section className={card + " space-y-4 p-4"}>
@@ -265,13 +266,15 @@ export default function Focus() {
           {mode !== "timed" &&
             rows.slice(0, 3).map((x) => {
               const source = x.qs[0];
-              const idea = localOverview(blockPoints(x.qs)).bigIdeas[0];
+              const lesson=ctx.blocks.find(b=>b.id===source?.blockId)?.readiness?.bigIdeas.find(i=>i.relatedFactIds.includes(source?.sourceFact.factId??""));
+              const idea = lesson?.corePrinciple || source?.explanation.educationalObjective || source?.sourceFact.fact;
               return source ? (
-                <details key={x.key} open={mode === "core" || mode === "mixed"}>
+                <details key={x.key} open={false}>
                   <summary className="cursor-pointer font-semibold">
-                    {x.title}
+                    Show hint · topic {rows.indexOf(x)+1}
                   </summary>
-                  {idea && <p className="my-2">{idea.corePrinciple}</p>}
+                  {idea && <p className="my-2">{idea}</p>}
+                  {x.exam==="step1"&&<Prediction q={source} docId={source.sourceFact.ref?.docId??""} page={source.sourceFact.ref?.pdfPage??1}/>}
                   <details>
                     <summary>Show source detail</summary>
                     <Markdown

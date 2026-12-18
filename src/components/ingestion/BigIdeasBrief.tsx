@@ -1,4 +1,5 @@
 "use client";
+import {LessonPrediction} from "../Prediction";
 
 import { SourceGuide } from "./BlockGuide";
 import { studyBatches, sectionsFor } from "@/lib/readiness";
@@ -338,6 +339,7 @@ export function BigIdeasBrief({
                         </span>
                       )}
                     </div>
+                    {exam==="step1"&&<LessonPrediction passage={selected.filter(f=>bi.relatedFactIds.includes(f.id)).map(f=>f.fact).join("\n")}/>}
                     <p className="text-sm leading-relaxed text-app-text/90">
                       {bi.corePrinciple}
                     </p>

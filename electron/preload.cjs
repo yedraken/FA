@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("faNative", {
   fileSyncWriteChunk: (req) => ipcRenderer.invoke("fa:file-sync-write-chunk", req),
   fileSyncWriteCommit: (req) => ipcRenderer.invoke("fa:file-sync-write-commit", req),
   fileSyncWriteAbort: (req) => ipcRenderer.invoke("fa:file-sync-write-abort", req),
+  journalFile: req => ipcRenderer.invoke("fa:journal", req),
   fileSyncPdfList: (target) => ipcRenderer.invoke("fa:file-sync-pdf-list", target),
   fileSyncPdfWrite: (req) => ipcRenderer.invoke("fa:file-sync-pdf-write", req),
   fileSyncPdfRead: (req) => ipcRenderer.invoke("fa:file-sync-pdf-read", req),

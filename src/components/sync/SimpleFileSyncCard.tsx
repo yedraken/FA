@@ -376,6 +376,13 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
             </button>
           </div>
 
+          {fsPrefs.mode==="folder"&&<div className="space-y-1 text-sm">
+            <label><input disabled={!!busy} type="checkbox" checked={!!fsPrefs.journal} onChange={e=>updateFileSyncPrefs({journal:e.target.checked})}/> Incremental folder sync · preview</label>
+            <p>Enable on each linked computer after a full merge. This writes separate change files and shared image chunks. Single-file clients keep using the last snapshot. Disable to merge a full snapshot again.</p>
+          </div>}
+          {platform==="capacitor_saf"&&<label className="block text-sm">
+            <input type="checkbox" disabled={!fsPrefs.autoSync||!fsPrefs.syncOnFocus||!!busy} checked={!!fsPrefs.backgroundLarge} onChange={e=>updateFileSyncPrefs({backgroundLarge:e.target.checked})}/> Sync changed large files in the background when I return to the app (uses data and battery)
+          </label>}
           {/* Smart Auto-Sync controls */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-app-border/70 pt-3 text-xs">
             <label className="flex items-center gap-1.5 font-medium">

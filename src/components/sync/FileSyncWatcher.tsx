@@ -29,7 +29,7 @@ export function FileSyncWatcher() {
 
   useEffect(() => {
     const platform = detectFileSyncPlatform();
-    if (platform === "universal_manual") return;
+
 
     const isMobile = platform === "capacitor_saf" || isLowMemoryDevice();
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -62,6 +62,16 @@ export function FileSyncWatcher() {
         const st = await statLinkedSyncFile().catch(() => null);
         const effectiveSize = Math.max(knownSize, st?.size ?? 0);
         if (effectiveSize >= LARGE_MOBILE_SYNC_BYTES) {
+          if(fs.backgroundLarge && reason==="focus" && st?.exists && !fs.partialMediaSync &&
+             ((fs.lastMtimeMs && st.mtimeMs>fs.lastMtimeMs)||(fs.lastFileSize&&st.size!==fs.lastFileSize))){
+            showToast("Syncing changed study data in the background…");
+            try{
+              const result=await runFileSyncRound({backgroundCheckOnlyIfChanged:true,interactive:false});
+              if(result.summary.pulledRemote)window.dispatchEvent(new Event("fa:refresh"));
+              window.dispatchEvent(new Event(FILE_SYNC_UPDATED_EVENT));
+            }catch{showToast("Background transfer paused. Open Sync to retry.")}
+            return;
+          }
           if (
             reason === "focus" &&
             st?.exists &&
@@ -139,10 +149,13 @@ export function FileSyncWatcher() {
       const now = Date.now();
       if (now - lastFocusRun < (isMobile ? 25_000 : 10_000)) return;
       lastFocusRun = now;
-      void triggerSync(isMobile, "focus");
+      void triggerSync(true, "focus");
     };
 
+    const progress=(e:Event)=>showToast((e as CustomEvent<string>).detail);
+    window.addEventListener("fa:background",progress);
     schedule();
+    if(platform!=="universal_manual")onFocusOrVisible();
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
     window.addEventListener(FILE_SYNC_UPDATED_EVENT, schedule);
@@ -155,6 +168,7 @@ export function FileSyncWatcher() {
       if (timer) clearInterval(timer);
       if (localPushTimer) clearTimeout(localPushTimer);
       if (toastTimer) clearTimeout(toastTimer);
+      window.removeEventListener("fa:background",progress);
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
       window.removeEventListener(FILE_SYNC_UPDATED_EVENT, schedule);

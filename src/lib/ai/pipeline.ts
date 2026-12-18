@@ -343,7 +343,7 @@ async function critique(
       const item = normalizeDraftItem(reviewed.item, plan.format);
       return { item: { ...item, meta: item.meta?.discipline || item.meta?.system ? item.meta : draft.meta, figureSpec: item.figureSpec ?? draft.figureSpec }, verdict: reviewed.verdict, problems };
     }
-    return { verdict: reviewed.verdict ?? "pass", problems };
+    return { verdict: reviewed.verdict, problems };
   } catch (e) {
     if (signal?.aborted || (e as Error)?.name === "AbortError") throw e;
     return {}; // Critic failure is non-fatal: keep the draft and surface its flags.
@@ -376,6 +376,9 @@ async function gate(
     criticRan = true;
     const { item, verdict, problems } = await critique(cfg, draft, plan, report.hard, signal, { proof: opts.proof });
     criticProblems = problems ?? [];
+    if (!verdict || (verdict !== "pass" && !item)) {
+      report.hard.push("Critic could not verify this question");
+    }
     if (item) {
       const candidateReport = checkItem(item, checkOpts);
       if (candidateReport.hard.length <= report.hard.length) {

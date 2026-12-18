@@ -327,7 +327,7 @@ export function pickQuestions(rows: Topic[], mode: string) {
         q.granularity,
       )
         ? 5
-        : 0) + (a ? (a.correct ? 0 : 2) : 1)
+        : 0) + (a ? (a.correct ? 0 : 1) : 2)
     );
   };
   return rows

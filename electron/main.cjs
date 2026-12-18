@@ -218,6 +218,7 @@ app.whenReady().then(() => {
     return fileSyncBridge.abortSyncWriteStream(req || {});
   });
 
+  ipcMain.handle("fa:journal", (_event, req) => fileSyncBridge.journalFile(req));
   ipcMain.handle("fa:file-sync-pdf-list", async (_event, target) => {
     return fileSyncBridge.listFolderPdfs(target || {});
   });

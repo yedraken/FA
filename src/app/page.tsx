@@ -1,4 +1,5 @@
 "use client";
+import {StudyHome} from "@/components/FirstAid";
 
 import {mediaCount as countFigures} from "@/lib/db/qbankDb"
 import {prefetchRecall} from '@/lib/recallPack'
@@ -28,7 +29,10 @@ export default function Dashboard() {
   const examAttempts = attempts ? attempts.filter((a) => examOf(a.q) === exam) : [];
   const stats: StatsSummary | null = attempts ? summarize(examAttempts, allSessions) : null;
   const demoId = exam === "msra_cps" ? MSRA_DEMO_BLOCK_ID : exam === "step2ck" ? STEP2_DEMO_BLOCK_ID : DEMO_BLOCK_ID;
+  const [syncVersion,bump]=useState(0);
+  useEffect(()=>{const reload=()=>bump(v=>v+1);window.addEventListener("fa:refresh",reload);return ()=>window.removeEventListener("fa:refresh",reload)},[]);
   const [priority,setPriority]=useState<Topic>();
+  const [recall,setRecall]=useState([0,0]);
   const [due, setDue] = useState(0);
   const [pdfCount, setPdfCount] = useState(0);
   const [mediaCount, setMediaCount] = useState(0);
@@ -63,12 +67,15 @@ export default function Dashboard() {
       setAttempts(buildAttempts(s, qm));
       setAllSessions(scoped.sessions);
       setPriority(scoped.rows.find(t=>t.tries.length||t.cases.length||t.due.length));
+      const ids=new Set(b.filter(x=>x.fa).flatMap(x=>x.questionIds));
+      const reviews=study.logs.filter(l=>ids.has(l.questionId));
+      setRecall([reviews.filter(l=>l.rating>=3).length,reviews.length]);
       setDue(scoped.cards.filter((c) => !c.suspended && c.due <= Date.now()).length);
       setPdfCount(pdfs.length);
       setMediaCount(media);
       prefetchRecall(scoped,exam);
     })();
-  }, [exam]);
+  }, [exam,syncVersion]);
 
   const updateGoal = (next: StudyGoalConfig) => {
     setGoal(next);
@@ -88,7 +95,7 @@ export default function Dashboard() {
         label: `Resume "${inProgress[0].title.slice(0, 28)}${inProgress[0].title.length > 28 ? "…" : ""}"`,
         hint: "Pick up right where you left off",
       }
-    : priority && priority.exam===exam && priority.action!=="maintain" ? {href:focusHref(priority,"mixed"),label:"Fix my weaknesses →",hint:actions[priority.action]+" · "+priority.title} : due >= 5
+    : priority && priority.exam===exam && priority.action!=="maintain" ? {href:focusHref(priority),label:"Fix my weaknesses →",hint:actions[priority.action]+" · "+priority.title} : due >= 5
       ? {
           href: "/review/",
           label: `Review ${due} Due FSRS Cards`,
@@ -153,6 +160,7 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
+      {exam==="step1"&&<StudyHome recall={recall} blocks={examBlocks} sessions={sessions} questions={qmap}/>}
       <section className="study-hero overflow-hidden rounded-2xl">
         <div className="grid grid-cols-1 gap-5 p-4 sm:p-5 md:grid-cols-[1.4fr_1fr] md:p-6">
           <div className="min-w-0 space-y-3">

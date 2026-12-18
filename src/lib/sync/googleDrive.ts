@@ -262,16 +262,22 @@ export async function findOrCreateSyncFolder(token: string): Promise<string> {
 
 export async function listDriveSyncFiles(token: string, folderId: string): Promise<DriveFileMeta[]> {
   const q = `'${folderId}' in parents and trashed=false`;
-  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,size,modifiedTime)&pageSize=200`;
+  const files:DriveFileMeta[]=[];
+  let cursor="";
+  do {
+  const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&pageSize=1000${cursor?"&pageToken="+encodeURIComponent(cursor):""}`;
   const res = await driveFetch(token, url);
   const data = (await res.json()) as { files?: { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string }[] };
-  return (data.files ?? []).map((f) => ({
+  cursor=(data as {nextPageToken?:string}).nextPageToken??"";
+  files.push(...(data.files ?? []).map((f) => ({
     id: f.id,
     name: f.name,
     mimeType: f.mimeType,
     size: f.size ? Number(f.size) : undefined,
     modifiedTime: f.modifiedTime,
-  }));
+  })));
+  }while(cursor);
+  return files;
 }
 
 async function uploadMultipart(
@@ -599,4 +605,21 @@ export async function downloadCloudPdfToDevice(
   await putOne("pdfDocs", doc);
   onStatus?.(`Indexing ${doc.name} (0/${doc.pageCount} pages)…`);
   return indexPdf(doc, (done, total) => onStatus?.(`Indexing ${doc.name} (${done}/${total} pages)…`));
+}
+
+export async function driveJournal(token:string,includeMedia:boolean,status:(s:string)=>void){
+ const {exchange}=await import("./journal");
+ const folderId=await findOrCreateSyncFolder(token);
+ const ids=new Map((await listDriveSyncFiles(token,folderId)).map(f=>[f.name,f.id]));
+ return exchange({id:"drive:"+folderId,names:new Set(ids.keys()),
+  read:async name=>(await downloadDriveBlob(token,ids.get(name)!)).text(),
+  write:async(name,text)=>{
+   const file=await uploadResumableBlob(token,folderId,name,"application/json",new Blob([text],{type:"application/json"}));
+   ids.set(name,file.id);
+  }},
+  includeMedia,{onProgress:p=>status(p.label),onCoreSynced:()=>{
+   window.dispatchEvent(new Event("fa:refresh"));
+   window.dispatchEvent(new CustomEvent("fa:background",{detail:"Study data ready · finishing Drive sync"}));
+   status("Study data ready · finishing media");
+  }});
 }

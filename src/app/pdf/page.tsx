@@ -1,4 +1,6 @@
 "use client";
+import {useExam} from "@/lib/exam";
+import {PageQuiz} from "@/components/FirstAid";
 
 import {Suggestion} from "@/components/Plan";
 import { useRouter } from "next/navigation";
@@ -72,6 +74,7 @@ type DocMeta = Omit<PdfDoc, "blob">;
 
 export default function PdfLibraryPage() {
   const router = useRouter();
+  const currentExam=useExam();
   const aiSettings = useAiSettings();
   const aiKeyed = hasKey(aiSettings);
   const [docs, setDocs] = useState<DocMeta[]>([]);
@@ -704,6 +707,7 @@ export default function PdfLibraryPage() {
         )}
       </div>
 
+      {doc&&currentExam==="step1"&&<PageQuiz key={doc.id} doc={doc} page={page}/>}
       {/* Xberg Fast PDF Engine status & configuration (PC / Local Server) */}
       <details className={`${card} px-4 py-3 text-sm`}>
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2.5">

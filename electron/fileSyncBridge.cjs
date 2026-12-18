@@ -577,3 +577,24 @@ module.exports = {
   readFolderPdf,
   deleteFolderPdf,
 };
+
+// Separate append-only namespace. Only content-addressed journal names are legal.
+async function journalFile({targetPath, name, text}) {
+  const root = path.resolve(targetPath);
+  const allowed = /^fa-(?:part|log-dev_[a-z0-9-]+-\d+)-[0-9a-f]{64}\.json$/;
+  if (name === undefined) return (await fs.promises.readdir(root)).filter(n => allowed.test(n));
+  if (!allowed.test(name) || path.basename(name) !== name) throw Error("Invalid sync object");
+  const file = path.join(root,name);
+  if (text === undefined) {
+    if (!(await fs.promises.lstat(file)).isFile()) throw Error("Invalid journal entry");
+    return fs.promises.readFile(file,"utf8");
+  }
+  const hash=crypto.createHash("sha256").update(text).digest("hex");
+  if (!name.endsWith("-"+hash+".json")) throw Error("Journal checksum mismatch");
+  const tmp=file+".tmp."+crypto.randomUUID();
+  try {
+    await fs.promises.writeFile(tmp,text,{flag:"wx"});
+    await renameWithRetry(tmp,file);
+  } finally { await fs.promises.unlink(tmp).catch(()=>{}); }
+}
+module.exports.journalFile=journalFile;

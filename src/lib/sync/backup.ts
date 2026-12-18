@@ -3,7 +3,7 @@
 // mobile devices can sync all questions, progress, notes, flashcards, and figures without PDFs.
 
 import {
-  clearStores,
+  clearStores,mergeLiveRows,
   deletePdfDoc,
   forEachBatchByKeys,
   getAll,
@@ -85,6 +85,8 @@ export interface StudySnapshot {
 }
 
 export interface FileSyncPrefs {
+  journal?:boolean;
+  backgroundLarge?:boolean;
   mode: "file" | "folder";
   /** Full filesystem path on Electron desktop, or persistent SAF URI on native Android */
   targetPath?: string;
@@ -141,6 +143,8 @@ export function loadSyncPrefs(): SyncPrefs {
       rawFs && (rawFs.mode === "file" || rawFs.mode === "folder")
         ? {
             mode: rawFs.mode,
+            journal:rawFs.journal===true,
+            backgroundLarge:rawFs.backgroundLarge===true,
             targetPath: typeof rawFs.targetPath === "string" ? rawFs.targetPath : undefined,
             targetName: typeof rawFs.targetName === "string" ? rawFs.targetName : undefined,
             autoSync: rawFs.autoSync === true,
@@ -301,6 +305,7 @@ function mergeItemState(a: ItemState, b: ItemState): ItemState {
   const bAt = b.answeredAt ?? 0;
   if (bAt > aAt) return { ...b, flagged: a.flagged || b.flagged, timeSpentMs: Math.max(a.timeSpentMs, b.timeSpentMs) };
   if (aAt > bAt) return { ...a, flagged: a.flagged || b.flagged, timeSpentMs: Math.max(a.timeSpentMs, b.timeSpentMs) };
+  if ((b.feedbackAt ?? 0) !== (a.feedbackAt ?? 0)) return (b.feedbackAt ?? 0) > (a.feedbackAt ?? 0) ? b : a;
   if (b.submitted && !a.submitted) return { ...b, flagged: a.flagged || b.flagged };
   if (a.submitted && !b.submitted) return { ...a, flagged: a.flagged || b.flagged };
   if (b.selected && !a.selected) return { ...b, flagged: a.flagged || b.flagged };
@@ -668,11 +673,11 @@ export async function writeSnapshotToLocalDb(
 
   // Write stores sequentially in small byte-budgeted batches so Android WebView never OOMs
   // from 15 parallel giant IndexedDB transactions.
-  await putManyChunked("blocks", snapshot.blocks, { chunkSize: coreChunk, yieldMs });
+  await mergeLiveRows("blocks",snapshot.blocks,mergeBlock);
   await putManyChunked("questions", snapshot.questions, { chunkSize: coreChunk, yieldMs });
-  await putManyChunked("sessions", snapshot.sessions, { chunkSize: coreChunk, yieldMs });
+  await mergeLiveRows("sessions",snapshot.sessions,mergeSession);
   await putManyChunked("sources", snapshot.sources, { chunkSize: lowMem ? 15 : 40, yieldMs });
-  await putManyChunked("cards", snapshot.cards, { chunkSize: coreChunk, yieldMs });
+  await mergeLiveRows("cards",snapshot.cards,mergeCard);
   await putManyChunked("reviewLogs", snapshot.reviewLogs, { chunkSize: coreChunk, yieldMs });
   await putManyChunked("notes", snapshot.notes, { chunkSize: coreChunk, yieldMs });
   await putManyChunked("flashcards", snapshot.flashcards, { chunkSize: coreChunk, yieldMs });

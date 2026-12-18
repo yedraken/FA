@@ -7,7 +7,7 @@ import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, Pd
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 
 const DB_NAME = "fa-step1-qbank";
-const DB_VERSION = 8;
+const DB_VERSION = 9;
 function catalogue(m:MediaItem):MediaItem{
  const {dataUrl,...meta}=m
  return {...meta,dataUrl:""}
@@ -74,6 +74,12 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
+      if (!db.objectStoreNames.contains("changes")) {
+        const changes = db.createObjectStore("changes",{keyPath:"revision",autoIncrement:true});
+        changes.createIndex("record",["store","key"]);
+        db.createObjectStore("syncState");
+        changes.add({store:"blocks",key:null,at:Date.now()});
+      }
       if (!db.objectStoreNames.contains("sources")) db.createObjectStore("sources", { keyPath: "id" });
       if (!db.objectStoreNames.contains("questions")) {
         const qs = db.createObjectStore("questions", { keyPath: "id" });
@@ -129,7 +135,7 @@ function openDb(): Promise<IDBDatabase> {
       dbPromise = null;
       reject(new Error("Database upgrade blocked by another open tab. Please close other tabs of this app and reload."));
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {req.result.onversionchange=()=>{req.result.close();dbPromise=null}; resolve(req.result)};
     req.onerror = () => {
       dbPromise = null;
       reject(req.error ?? new Error("Could not open IndexedDB"));
@@ -151,7 +157,7 @@ async function tx<S extends StoreName, R>(
   fn: (os: IDBObjectStore) => Promise<R> | R,
 ): Promise<R> {
   const db = await openDb();
-  const t = db.transaction(store==="media"&&mode==="readwrite"?["media","mediaMeta"]:store, mode);
+  const t = mode==="readwrite"?writeTransaction(db,[store]):db.transaction(store,mode);
   const done = new Promise<void>((resolve, reject) => {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
@@ -182,7 +188,7 @@ export async function saveShiftDecision(next:WardEncounter, tick:(e:WardEncounte
      os.transaction.abort()
      return
    }
-   os.put(linked("wardEncounters",next))
+   mark(os,next.id);os.put(linked("wardEncounters",next))
    if(!before||next.clockMin===before.clockMin)return
    const cursor=os.openCursor()
    cursor.onsuccess=()=>{
@@ -190,7 +196,7 @@ export async function saveShiftDecision(next:WardEncounter, tick:(e:WardEncounte
     if(!row)return
     const other=row.value as WardEncounter
     if(other.id!==next.id&&other.shiftId===next.shiftId&&other.truth&&other.status==="active"){
-      row.update({...tick(other,next.clockMin-before.clockMin),updatedAt:Math.max(Date.now(),other.updatedAt+1)})
+      mark(os,other.id);row.update({...tick(other,next.clockMin-before.clockMin),updatedAt:Math.max(Date.now(),other.updatedAt+1)})
     }
     row.continue()
    }
@@ -200,7 +206,7 @@ export async function saveShiftDecision(next:WardEncounter, tick:(e:WardEncounte
 
 export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]): Promise<void> {
   await tx(store, "readwrite", (os) => {
-    os.put(linked(store,value));
+    record(os,value);os.put(linked(store,value));
     if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(value as MediaItem));
   });
 }
@@ -208,7 +214,7 @@ export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]):
 export async function putMany<S extends StoreName>(store: S, values: StoreMap[S][]): Promise<void> {
   if (!values.length) return;
   await tx(store, "readwrite", (os) => {
-    for (const v of values){os.put(linked(store,v));if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(v as MediaItem))}
+    for (const v of values){record(os,v);os.put(linked(store,v));if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(v as MediaItem))}
   });
 }
 
@@ -367,7 +373,7 @@ export async function getRecordMetaMap(
 
 export async function deleteOne(store: StoreName, key: string): Promise<void> {
   await tx(store, "readwrite", (os) => {
-    os.delete(key);
+    mark(os,key,true);os.delete(key);
     if(store==="media")os.transaction.objectStore("mediaMeta").delete(key);
   });
 }
@@ -375,7 +381,7 @@ export async function deleteOne(store: StoreName, key: string): Promise<void> {
 export async function deleteMany(store: StoreName, keys: string[]): Promise<void> {
   if (!keys.length) return;
   await tx(store, "readwrite", (os) => {
-    for (const k of keys){os.delete(k);if(store==="media")os.transaction.objectStore("mediaMeta").delete(k)}
+    for (const k of keys){mark(os,k,true);os.delete(k);if(store==="media")os.transaction.objectStore("mediaMeta").delete(k)}
   });
 }
 
@@ -413,8 +419,8 @@ export async function listPdfDocs(): Promise<Omit<PdfDoc, "blob">[]> {
 export async function deletePdfDoc(docId: string): Promise<void> {
   const pages = await getByIndex("pdfPages", "docId", docId);
   const db = await openDb();
-  const t = db.transaction(["pdfDocs", "pdfPages"], "readwrite");
-  t.objectStore("pdfDocs").delete(docId);
+  const t = writeTransaction(db,["pdfDocs", "pdfPages"]);
+  mark(t.objectStore("pdfDocs"),docId,true);t.objectStore("pdfDocs").delete(docId);
   for (const p of pages) t.objectStore("pdfPages").delete(p.id);
   await new Promise<void>((resolve, reject) => {
     t.oncomplete = () => resolve();
@@ -440,11 +446,15 @@ export async function deleteBlock(blockId: string): Promise<void> {
     .flatMap((q) => (q.images ?? []).map((i) => i.assetId))
     .filter((id): id is string => typeof id === "string" && id.length > 0);
   const db = await openDb();
-  const t = db.transaction(["blocks", "sessions", "questions", "cards", "assets"], "readwrite");
+  const t = writeTransaction(db,["blocks", "sessions", "questions", "cards", "assets"]);
+  for(const id of assetIds) mark(t.objectStore("assets"),id,true);
+  for(const name of ["blocks","sessions"])mark(t.objectStore(name),blockId,true);
   for (const id of assetIds) t.objectStore("assets").delete(id);
   t.objectStore("blocks").delete(blockId);
   t.objectStore("sessions").delete(blockId);
   for (const id of orphanIds) {
+    mark(t.objectStore("questions"),id,true);
+    mark(t.objectStore("cards"),"card_"+id,true);
     t.objectStore("questions").delete(id);
     // A mistake card is useless once its question is gone.
     t.objectStore("cards").delete(`card_${id}`);
@@ -468,7 +478,9 @@ export async function renameBlock(blockId: string, newTitle: string): Promise<Bl
 
 export async function saveBlockWithQuestions(block: Block, questions: Question[]): Promise<void> {
   const db = await openDb();
-  const t = db.transaction(["blocks", "questions"], "readwrite");
+  const t = writeTransaction(db,["blocks", "questions"]);
+  mark(t.objectStore("blocks"),block.id);
+  for(const q of questions)mark(t.objectStore("questions"),q.id);
   t.objectStore("blocks").put(block);
   for (const q of questions) t.objectStore("questions").put(linked("questions",q));
   await new Promise<void>((resolve, reject) => {
@@ -483,9 +495,11 @@ export async function clearStores(stores: readonly StoreName[]): Promise<void> {
   const db = await openDb();
   const unique = Array.from(new Set(stores)).filter((s) => db.objectStoreNames.contains(s));
   if (!unique.length) return;
-  const t = db.transaction(unique.includes("media")?[...unique,"mediaMeta"]:unique, "readwrite");
+  const t = db.transaction([...unique,"changes","syncState",...(unique.includes("media")?["mediaMeta"]:[])],"readwrite");
+  t.objectStore("syncState").clear();
+  if(STUDY_STORES.every(name=>unique.includes(name)))t.objectStore("changes").clear();
   if(unique.includes("media"))t.objectStore("mediaMeta").clear();
-  for (const s of unique) t.objectStore(s).clear();
+  for (const s of unique) { mark(t.objectStore(s),null);t.objectStore(s).clear(); }
   await new Promise<void>((resolve, reject) => {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
@@ -497,16 +511,104 @@ export async function clearStores(stores: readonly StoreName[]): Promise<void> {
 export async function commitRecall(before:SrsCard|undefined, draft:Flashcard|undefined, card:SrsCard, log:ReviewLog){
  const db=await openDb()
  return new Promise<void>((resolve,reject)=>{
- const t=db.transaction(['flashcards','cards','reviewLogs'],'readwrite')
+ const t=writeTransaction(db,['flashcards','cards','reviewLogs'])
  t.oncomplete=()=>resolve()
  t.onabort=()=>reject(t.error??Error("Card changed in another session. Reload Quick Recall."))
  const cards=t.objectStore('cards'),req=cards.get(card.id)
  req.onsuccess=()=>{
  const old=req.result as SrsCard|undefined
  if(before?(!old||old.suspended||old.reps!==before.reps||old.due!==before.due):!!old){t.abort();return}
+ mark(cards,card.id);mark(t.objectStore("reviewLogs"),log.id);
+ if(draft)mark(t.objectStore("flashcards"),draft.id);
  if(draft)t.objectStore('flashcards').add(linked('flashcards',draft))
  cards.put(linked('cards',card))
  t.objectStore('reviewLogs').add(linked('reviewLogs',log))
  }
  })
+}
+
+// Changes commit with their records. The monotonically generated key is also the
+// idle-check token. Never mark the search index or the PDF text cache for export.
+export type Change={revision:number;store:StoreName;key:string|null;deleted?:boolean;at:number};
+function writeTransaction(db:IDBDatabase,names:StoreName[]){
+ const stores:string[]=[...names,"changes"];
+ if(names.includes("media"))stores.push("mediaMeta");
+ return db.transaction(stores,"readwrite");
+}
+function record(os:IDBObjectStore,value:unknown){
+ mark(os,(value as Record<string,string>)[os.keyPath as string]);
+}
+function mark(os:IDBObjectStore,key:string|null,deleted=false){
+ if(os.name==="pdfPages")return;
+ const changes=os.transaction.objectStore("changes");
+ // Only the latest mutation per primary key is needed, even by a device
+ // several checkpoints behind. Never remove store-wide reset markers.
+ if(key!==null){
+  const previous=changes.index("record").getKey([os.name,key]);
+  previous.onsuccess=()=>{if(previous.result!==undefined)changes.delete(previous.result)};
+ }
+ changes.add({store:os.name,key,deleted,at:Date.now()});
+}
+export async function revision(){
+ const db=await openDb();
+ const row=await promisify(db.transaction("changes").objectStore("changes").openKeyCursor(null,"prev"));
+ return Number(row?.primaryKey??0);
+}
+export async function changesSince(after:number,through:number):Promise<Change[]>{
+ if(after>=through)return [];
+ const db=await openDb();
+ return promisify(db.transaction("changes").objectStore("changes").getAll(IDBKeyRange.bound(after,through,true)));
+}
+export async function syncState<T>(key:string,value?:T):Promise<T|undefined>{
+ const db=await openDb();
+ const t=db.transaction("syncState",value===undefined?"readonly":"readwrite");
+ const os=t.objectStore("syncState");
+ if(value===undefined)return promisify(os.get(key));
+ if(value===null)os.delete(key);else os.put(value,key);
+ await new Promise<void>((resolve,reject)=>{t.oncomplete=()=>resolve();t.onabort=()=>reject(t.error)});
+}
+
+// Re-read the foreground version inside the same transaction as the incoming
+// write. A learner can continue grading while the network request is in flight.
+export async function mergeIncoming(store:StoreName,key:string,resolve:(current:unknown,latest?:Change)=>unknown){
+ const db=await openDb();
+ const t=writeTransaction(db,[store]), os=t.objectStore(store);
+ const req=os.get(key);
+ const latest=t.objectStore("changes").index("record").openCursor([store,key],"prev");
+ return new Promise<boolean>((ok,fail)=>{
+  let changed=false;
+  t.oncomplete=()=>ok(changed);
+  t.onabort=()=>fail(t.error??Error("Incoming record was invalid"));
+  latest.onsuccess=()=>{
+   try{
+    const next=resolve(req.result,latest.result?.value as Change|undefined);
+    if(next===req.result||JSON.stringify(next)===JSON.stringify(req.result))return;
+    changed=true;
+    if(next===undefined){os.delete(key);if(store==="media")t.objectStore("mediaMeta").delete(key)}
+    else{
+     if(!next||(next as Record<string,string>)[os.keyPath as string]!==key)throw Error("Record key mismatch");
+     os.put(next);
+     if(store==="media")t.objectStore("mediaMeta").put(catalogue(next as MediaItem));
+    }
+    mark(os,key,next===undefined);
+   }catch{t.abort()}
+  };
+ });
+}
+
+// Resolve each incoming value against its current version before writing, in
+// one transaction per batch, so a slow transfer cannot undo a local grade.
+export async function mergeLiveRows<S extends "sessions"|"cards"|"blocks">(store:S,rows:StoreMap[S][],choose:(a:StoreMap[S],b:StoreMap[S])=>StoreMap[S]){
+ for(let i=0;i<rows.length;i+=50){
+  await tx(store,"readwrite",os=>{
+   for(const incoming of rows.slice(i,i+50)){
+    const key=String(incoming[os.keyPath as keyof typeof incoming]);
+    const req=os.get(key);
+    req.onsuccess=()=>{
+     const next=req.result?choose(req.result,incoming):incoming;
+     if(next!==req.result){mark(os,key);os.put(next)}
+    }
+   }
+  })
+ }
 }

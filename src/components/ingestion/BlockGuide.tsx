@@ -1,4 +1,5 @@
 "use client";
+import {LessonPrediction} from "../Prediction";
 import { loadStudy, planStudy } from "@/lib/planner";
 import Link from "next/link";
 import { openSettings } from "../AppShell";
@@ -329,6 +330,7 @@ export function BlockGuide({
                       {b.confidence === "fuzzy" ? "Review first" : b.confidence}
                     </span>
                   )}
+                  {(block.exam??"step1")==="step1"&&<LessonPrediction passage={points.filter(p=>b.relatedFactIds.includes(p.factId||p.id)).map(p=>p.fact).join("\n")}/>}
                   <Markdown text={b.corePrinciple} />
                   {!block.readiness ? (
                     <>

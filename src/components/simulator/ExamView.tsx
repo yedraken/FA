@@ -1,4 +1,5 @@
 "use client";
+import {Finish,ReviewIdea} from "@/components/FirstAid";
 
 import {BlockGuide} from "../ingestion/BlockGuide";
 import {blockPoints} from "@/lib/readiness";
@@ -130,7 +131,7 @@ export function ExamView() {
           if (i >= 0 && (s.status === "completed" || sectionOfIndex(blockSections(b), i) === (s.section ?? 0))) s = { ...s, currentIndex: i };
         }
         if (!alive) return;
-        setGuide(s.mode==="tutor" && b.format!=="self_assessment" && !startQuestion &&
+        setGuide(!b.fa && s.mode==="tutor" && b.format!=="self_assessment" && !startQuestion &&
           (requestGuide || (!!b.reviewFirst && !s.readinessSeen && !Object.keys(s.items).length)) && !!(b.readiness || blockPoints(qs).length))
         setBlock(b);
         setQuestions(qs);
@@ -719,8 +720,9 @@ export function ExamView() {
 
             {block.focus?.mode==="read" && !reveal && <p className="m-3 border-l-2 px-3 text-sm">Read the lead-in first. Highlight the qualifier that changes your answer before choosing.</p>}
             {completed && block.focus && <Link className="m-3 inline-block rounded bg-ex-bar px-3 py-2 text-ex-bar-text" href={"/focus/?after="+encodeURIComponent(block.id)}>Continue to case, recall & reassessment →</Link>}
-            {session.mode==="tutor" && (block.readiness || questions.some(x=>x.sourceFact.fact || x.explanation.educationalObjective)) && <button className="mx-3 mt-3 rounded border border-ex-border px-3 py-2 text-sm font-semibold" onClick={()=>setGuide(true)}>Block Big Ideas · Review concepts</button>}
+            {(!block.fa||completed) && session.mode==="tutor" && (block.readiness || questions.some(x=>x.sourceFact.fact || x.explanation.educationalObjective)) && <button className="mx-3 mt-3 rounded border border-ex-border px-3 py-2 text-sm font-semibold" onClick={()=>setGuide(true)}>Block Big Ideas · Review concepts</button>}
             {session.mode==="tutor" && !reveal && <Primer key={q.id} q={q}/>}
+          {completed && block.fa && <Finish block={block} session={session} questions={questions}/>}
           {completed && idx === 0 && (
             <div className="mx-auto mt-4 max-w-4xl rounded-md border border-ex-border bg-ex-panel px-5 py-3 text-sm">
               <strong>{multi ? "Exam complete." : "Block complete."}</strong> Score {score.correct}/{questions.length} ({Math.round((score.correct / questions.length) * 100)}%) · {questions.length - score.answered} omitted · total time {fmtClock(totalTimeSec)}. Missed questions were added to your review deck.{" "}
@@ -808,6 +810,7 @@ export function ExamView() {
               </>
             )}
 
+            {reveal && block.fa && <ReviewIdea key={q.id} q={q} item={item} update={patch=>patchItem(q.id,s=>({...s,...patch,feedbackAt:Date.now()}))}/>}
             {reveal && (
               <ExplanationPanel
                 blockId={blockId}
