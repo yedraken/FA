@@ -15,6 +15,7 @@ import { requestWardReport,gradeWardEncounter, requestRegistrarHuddle, resolveWa
 import { getEncounter, putEncounter } from "./store";
 import type { WardCommit, WardEncounter, WardTurn } from "./types";
 
+import {checkpoint,guardNudge} from "./continuity"
 export const WARD_ENCOUNTER_UPDATED_EVENT = "fa-qbank:ward-encounter-updated";
 
 function emitWardUpdate(encounterId: string): void {
@@ -168,8 +169,8 @@ export async function runWardTurnInBackground(
   });
 
   try {
-    const res = await resolveWardTurn(cur.truth, cur.turns, { kind, input: clean }, cur.clockMin, ctrl.signal, {
-      noisyPatient: !!cur.noisyPatient,
+    const res = await resolveWardTurn(cur.truth, cur.turns.filter(t=>!t.coach), { kind, input: clean }, cur.clockMin, ctrl.signal, {
+      personality:cur.personality,noisyPatient: !!cur.noisyPatient,
     });
     const latest = (await getEncounter(encId)) ?? cur;
     const turn: WardTurn = {
@@ -186,7 +187,7 @@ export async function runWardTurnInBackground(
       updated = applyTreatmentPhysiology(updated, clean, { safety: res.safety, vitalsDelta: res.vitalsDelta });
     }
     updated = advanceClock(updated, kind === "treat" ? 10 : kind === "escalate" ? 5 : 2, true);
-    const saved = await putEncounter(updated);
+    const saved = await putEncounter(checkpoint(latest,updated));
     upsertBackgroundJob({
       id: jobId,
       kind: "ward",
@@ -276,8 +277,9 @@ export async function runRegistrarHuddleInBackground(encId: string): Promise<War
   });
 
   try {
-    const nudge = await requestRegistrarHuddle(cur.truth, cur.turns, cur.orders, cur.clockMin, ctrl.signal);
+    const proposed = await requestRegistrarHuddle(cur.truth, cur.turns.filter(t=>!t.coach), cur.orders, cur.clockMin, ctrl.signal);
     const latest = (await getEncounter(encId)) ?? cur;
+    const nudge=guardNudge(latest,proposed)
     const hint = { atMin: latest.clockMin, nudge };
     const turn: WardTurn = {
       id: uid("t"),
@@ -286,11 +288,11 @@ export async function runRegistrarHuddleInBackground(encId: string): Promise<War
       input: "Registrar Huddle (Socratic nudge)",
       reply: `Registrar: "${nudge}"`,
     };
-    const saved = await putEncounter({
+    const saved = await putEncounter(checkpoint(latest,{
       ...latest,
       huddleHints: [...(latest.huddleHints ?? []), hint],
       turns: [...latest.turns, turn],
-    });
+    }));
     upsertBackgroundJob({
       id: jobId,
       kind: "ward",
@@ -351,7 +353,7 @@ export async function gradeEncounterInBackground(
   });
 
   try {
-    const evaluation = await gradeWardEncounter(cur.truth, cur.turns, cur.orders, finalCommit, {
+    const evaluation = await gradeWardEncounter(cur.truth, cur.turns.filter(t=>!t.coach), cur.orders, finalCommit, {
       medRec: cur.medRec,
       preTestDdx: cur.preTestDdx,
       triageWarmup: cur.triageWarmup,
@@ -359,6 +361,9 @@ export async function gradeEncounterInBackground(
       signal: ctrl.signal,
     });
     const latest = (await getEncounter(encId)) ?? cur;
+    const indices=cur.turns.flatMap((t,i)=>t.coach?[]:[i])
+    for(const d of evaluation.decisions||[])d.index=indices[d.index]??-1
+    for(const d of evaluation.turnSignals||[])d.turnIndex=indices[d.turnIndex]??-1
     const saved = await putEncounter({
       ...latest,
       commit: finalCommit,

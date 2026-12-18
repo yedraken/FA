@@ -1,6 +1,8 @@
 // Ward data on this device: the built-in DDx atlas (lazy-loaded), your DDx edits/imports, cached clinical
 // bridges and encounters. Browser-only.
 
+import {saveShiftDecision} from "../db/qbankDb"
+import {checkpoint} from "./continuity"
 import { deleteOne, getAll, getByIndex, getOne, putOne } from "../db/qbankDb";
 import { DDX_ATLAS_SEED } from "../data/ddxAtlasData";
 import { expandCompact, mergeCatalog } from "./ddxCatalog";
@@ -68,7 +70,10 @@ export async function allBridges(): Promise<TopicClinicalBridge[]> {
 
 export async function putEncounter(e: WardEncounter): Promise<WardEncounter> {
   const next = { ...e, updatedAt: Date.now() };
-  await putOne("wardEncounters", next);
+  if(next.shiftId){
+    const {advanceClock}=await import("./engine")
+    await saveShiftDecision(next,(other,min)=>checkpoint(other,advanceClock(other,min)))
+  }else await putOne("wardEncounters", next);
   changed();
   return next;
 }

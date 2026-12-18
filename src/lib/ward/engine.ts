@@ -1,6 +1,8 @@
 // Encounter engine: starting a case, dynamic physiology, branched clock nodes, serial repeat-lab trends,
 // two-stage bedside visual exhibits, and home medication reconciliation. Pure functions over WardEncounter so they're testable.
 
+import {duplicate,levels} from "./continuity"
+import {allEncounters} from "./store"
 import { getOne } from "../db/qbankDb";
 import { examOf, type Exam, type FlashcardDeck, type FlashcardTier, type OrganSystem } from "../types";
 import { uid } from "../util/id";
@@ -30,6 +32,7 @@ import type {
 } from "./types";
 
 export interface StartOptions {
+  level?:string; style?:string; shiftId?:string; previousId?:string; challenge?:string;
   topic?: string;
   questionId?: string;
   ddxId?: string;
@@ -127,11 +130,18 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
   const topic = o.topic || qt?.topic || schema?.presentingProblem || link?.fromTopic || "an acute medical admission";
   const domino = modifier === "causal_domino" && !link ? curatedLinksFor(topic)[0] : link;
   const exam = o.exam ?? (q ? examOf(q) : "step1");
-  const truth = await compileWardEncounter({
+  const history=(await allEncounters()).filter(e=>e.truth)
+  const previous=history.find(e=>e.id===o.previousId)
+  const recent=history.slice(0,10)
+  const level=o.level||"FY1"
+  const personality=previous?.personality||["anxious","exhausted","talkative","embarrassed","confused if clinically consistent","health literate","poor historian","frustrated"][Math.floor(Math.random()*8)]
+  const compile=(retry=false)=>compileWardEncounter({
     mode: o.mode,
     modifier,
     topic,
-    context: [qt?.context, schema ? `Presenting problem: ${schema.presentingProblem}` : ""].filter(Boolean).join("\n") || undefined,
+    context: [o.challenge,level+" difficulty: "+["cooperative history, distinct alternatives, clear findings","realistic overlapping differentials","incomplete history, conflicting findings, time pressure","competing pathology and complex priorities"][levels.indexOf(level)],
+    "Use timed branches reflecting partial treatment, delayed responses and possible complications despite care.",
+    retry?"Change the presentation, decisive findings and management challenge substantially.":"",qt?.context, schema ? `Presenting problem: ${schema.presentingProblem}` : ""].filter(Boolean).join("\n") || undefined,
     exam,
     schema,
     link: domino,
@@ -140,9 +150,19 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
     noisyPatient: o.noisyPatient,
     signal: o.signal,
   });
+  let truth=await compile()
+  if(previous?.truth){
+    const old=previous.truth
+    if(old.age!==truth.age||old.sex!==truth.sex)throw Error("Follow-up did not preserve the patient’s identity. Please regenerate.")
+    truth={...truth,pmh:Array.from(new Set([...old.pmh,old.diagnosis,...truth.pmh])),allergies:Array.from(new Set([...old.allergies,...truth.allergies]))}
+  }
+  if(!o.previousId&&recent.some(e=>duplicate(e.truth!,truth))){
+    truth=await compile(true)
+    if(recent.some(e=>duplicate(e.truth!,truth)))throw Error("Repeated scenario. Try a different presentation.")
+  }
   const now = Date.now();
   const enc: WardEncounter = {
-    id: uid("ward"),
+    id: uid("ward"),level,style:o.style,personality,previousId:o.previousId,shiftId:o.shiftId,
     mode: o.mode,
     ...(q ? { questionId: q.id } : {}),
     topic,
@@ -808,14 +828,14 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
     const legacyKey = `clock:${node.atMin}`;
     if (node.atMin > from && node.atMin <= to && !existingTurns.some((t) => t.input === key || t.input === legacyKey)) {
       const stabilized = isPatientStabilized(enc, node);
-      const branch = node.ifStabilized || node.ifMissed ? (stabilized ? node.ifStabilized ?? node.ifMissed : node.ifMissed ?? node.ifStabilized) : undefined;
+      const branch = node.ifStabilized || node.ifMissed ? (stabilized ? node.ifStabilized : node.ifMissed) : undefined;
       const eventText = branch?.event || node.event;
       const findings = branch?.findings ?? node.findings ?? [];
       const delta = branch?.vitalsDelta ?? node.vitals;
 
       if (delta && Object.keys(delta).length > 0) {
         liveVitals = applyVitalsDelta(liveVitals, delta);
-      } else if (node.ifStabilized || node.ifMissed) {
+      } else if (branch) {
         // Gentle physiological drift reflecting trajectory if explicit vitalsDelta was omitted
         const sbp = parseSystolicBp(liveVitals.bp);
         liveVitals = stabilized
@@ -836,7 +856,7 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
       }
       vitalsLog.push(toVitalsEntry(liveVitals, node.atMin, node.label || (stabilized ? "Stabilizing" : "Deteriorating")));
 
-      const branchTag = node.ifStabilized || node.ifMissed ? (stabilized ? " [Stabilizing]" : " [⚠ Deteriorating]") : "";
+      const branchTag = branch ? (stabilized ? " [Stabilizing]" : " [⚠ Deteriorating]") : "";
       turns.push({
         id: uid("t"),
         atMin: node.atMin,
@@ -848,6 +868,17 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
     }
   });
 
+  for(const task of enc.tasks||[]){
+    if(task.due<=from||task.due>to)continue
+    const obs=[...vitalsLog].reverse().find(v=>v.atMin<=task.due)??truth.vitals
+    vitalsLog.push(toVitalsEntry(obs,task.due,task.label))
+    turns.push({id:uid("t"),kind:"system",atMin:task.due,input:task.label,reply:"Nurse · HR "+obs.hr+" · BP "+obs.bp+" · RR "+obs.rr+" · SpO₂ "+obs.spo2+"%"})
+  }
+  vitalsLog.sort((a,b)=>a.atMin-b.atMin)
+  const crisis=vitalsLog.find(v=>v.atMin>from&&computeNews2(v).risk==="high")
+  if(crisis&&!existingTurns.some(t=>t.kind==="escalate"||t.input==="Senior rescue")){
+    turns.push({id:uid("t"),kind:"system",atMin:crisis.atMin,input:"Senior rescue",reply:"Nurse · I’ve called the registrar. Registrar · I’ll lead the immediate review. Give me your SBAR and review the observation trend."})
+  }
   if (minutes > 0 && !silent) turns.unshift({ id: uid("t"), atMin: from, kind: "advance", input: `Wait ${fmtDuration(minutes)}`, reply: `Time moves on to ${fmtClock(to, enc.mode)}.` });
   turns.sort((a, b) => a.atMin - b.atMin);
   return { ...enc, clockMin: to, turns: [...existingTurns, ...turns], revealedVitals: liveVitals, vitalsLog };
@@ -857,6 +888,7 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
 export function minutesToNextEvent(enc: WardEncounter): number | null {
   const t = enc.clockMin ?? 0;
   const next = [
+    ...(enc.tasks??[]).map(x=>x.due).filter(m=>m>t),
     ...(enc.truth?.clock ?? []).map((c) => c.atMin).filter((m) => m > t),
     ...(enc.orders ?? []).map((o) => o.exhibitReadyAtMin).filter((m): m is number => m != null && m > t),
     ...(enc.orders ?? []).map((o) => o.readyAtMin).filter((m) => m > t),

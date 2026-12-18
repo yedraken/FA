@@ -570,6 +570,9 @@ function layoutPathway(
     const isInhibitor = touches.every((e) => e.type === "inhibit" || e.dashed || e.sign != null);
     if (targetsEdge || isInhibitor || touches.length <= 1) satellites.add(n.id);
   }
+  // A standalone vessel stamp puts the label below an empty tube. In a pathway
+  // its footprint can consume the whole connector. Keep named steps inside nodes.
+  nodes=nodes.map(n=>n.shape==="vessel"&&n.text?.trim()?{...n,shape:"rounded" as const}:n)
   const backbone = nodes.filter((n) => !satellites.has(n.id));
   const satNodes = nodes.filter((n) => satellites.has(n.id));
 
@@ -583,7 +586,8 @@ function layoutPathway(
   const marginX = 24;
   const compGap = 18;
   const colW = (1000 - marginX * 2 - compGap * (comps.length - 1)) / comps.length;
-  const rowStep = Math.max(92, Math.min(130, (bottomY - topY - 70) / Math.max(1, maxRank + 0.5)));
+  const tallest=Math.max(0,...backbone.map(n=>sizeForNode(n,Math.min(205,colW-40)).h))
+  const rowStep = Math.max(120,tallest+56, Math.min(148, (bottomY - topY - 70) / Math.max(1, maxRank + 0.5)));
   const finalBottom = Math.max(bottomY, topY + 60 + (maxRank + 1) * rowStep + 26);
 
   const compBounds = new Map<string, { x0: number; x1: number; cx: number }>();
@@ -620,7 +624,7 @@ function layoutPathway(
     const [cid, rStr] = key.split("::");
     const r = Number(rStr);
     const b = compBounds.get(cid)!;
-    const cy = topY + 68 + r * rowStep;
+    const cy = topY + 58 + tallest/2 + r * rowStep;
     const availW = b.x1 - b.x0 - 28;
     // Leave lateral room for docked satellites when single-column compartment
     const slotW = comps.length === 1 ? Math.min(240, availW * 0.42) : Math.min(205, availW / Math.max(1, group.length) - 12);

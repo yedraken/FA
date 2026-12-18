@@ -4,7 +4,7 @@
 // - Local First Aid PDF library grounding for prompt-only diagrams (zero extra API cost)
 
 import { cropDataUrl, type BBox } from "../import/figures";
-import { getPageTexts, getPdfDoc, inferPdfCategory, searchAllPdfs } from "../pdf/pdfLibrary";
+import { getPageTexts, getPdfDoc } from "../pdf/pdfLibrary";
 import {
   extractPositionedTextInNormalizedRect,
   extractTextInNormalizedRect,
@@ -313,69 +313,4 @@ export function buildFirstAidQuery(topic: string, system?: OrganSystem, maxTerms
     if (sysWord && !seen.has(sysWord.toLowerCase())) picked.push(sysWord);
   }
   return picked.join(" ").trim();
-}
-
-/**
- * Searches the user's locally indexed PDF library (preferring First Aid / reference textbooks over QBank PDFs)
- * and returns a clean read-only excerpt from the top 1–2 matching pages to ground diagram generation.
- */
-export async function findLocalFirstAidContext(topic: string, system?: OrganSystem): Promise<LocalFirstAidContext | null> {
-  if (typeof indexedDB === "undefined") return null;
-  const primaryQuery = buildFirstAidQuery(topic, system, 4);
-  if (!primaryQuery) return null;
-
-  try {
-    let groups = await searchAllPdfs(primaryQuery, { maxPerDoc: 4 });
-    if (!groups.length) {
-      const shorter = buildFirstAidQuery(topic, undefined, 2);
-      if (shorter && shorter !== primaryQuery) {
-        groups = await searchAllPdfs(shorter, { maxPerDoc: 4 });
-      }
-    }
-    if (!groups.length) return null;
-
-    // Prefer reference textbooks (especially First Aid) over imported QBank PDFs
-    const scored = groups
-      .map((g) => {
-        const isRef = inferPdfCategory({ id: g.docId, name: g.docName }) === "reference";
-        const isFirstAid = /first\s*aid|\bfa\b/i.test(g.docName);
-        const topScore = g.hits[0]?.score ?? 0;
-        const boost = (isRef ? 20 : 0) + (isFirstAid ? 15 : 0);
-        return { group: g, rank: topScore + boost };
-      })
-      .sort((a, b) => b.rank - a.rank);
-
-    const best = scored[0]?.group;
-    if (!best || !best.hits.length) return null;
-
-    const topHits = best.hits.slice(0, 2);
-    const pages = topHits.map((h) => h.page);
-    const printedPages = topHits.map((h) => h.printedPage);
-    const pageTexts = await getPageTexts(best.docId, pages);
-    if (!pageTexts.length) return null;
-
-    const combined = pageTexts
-      .map((pt) => {
-        const hit = topHits.find((h) => h.page === pt.page);
-        const header = `[Page ${hit?.printedPage ?? pt.page}${hit?.sectionTitle ? ` — ${hit.sectionTitle}` : ""}]`;
-        return `${header}\n${pt.text.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim()}`;
-      })
-      .join("\n\n")
-      .slice(0, 2600);
-
-    if (combined.length < 40) return null;
-
-    const shortName = best.docName.replace(/\.pdf$/i, "");
-    const pageStr = printedPages.length === 1 ? `p. ${printedPages[0]}` : `pp. ${printedPages.join(", ")}`;
-    return {
-      docId: best.docId,
-      docName: best.docName,
-      pages,
-      printedPages,
-      excerpt: combined,
-      label: `${shortName} (${pageStr})`,
-    };
-  } catch {
-    return null;
-  }
 }

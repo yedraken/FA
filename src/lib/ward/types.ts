@@ -215,6 +215,7 @@ export type WardActionKind = "ask" | "examine" | "order" | "treat" | "escalate" 
 export type WardTurnSignal = "pivot" | "rule_out" | "low_yield" | "anchoring";
 
 export interface WardTurn {
+  coach?: import("./continuity").Coaching;
   id: string;
   atMin: number;
   kind: WardActionKind;
@@ -292,6 +293,9 @@ export interface WardCommit {
 }
 
 export interface WardEvaluation {
+  skills?: Record<string,number>;
+  decisions?: import("./continuity").Review[];
+  faster?: string;
   takeaways?: import("./takeaways").Takeaway[];
   score: number;
   diagnosisCorrect: boolean;
@@ -315,6 +319,14 @@ export interface WardEvaluation {
 export type WardHxStyle = "guided" | "free_recall";
 
 export interface WardEncounter {
+  level?: string;
+  style?: string;
+  personality?: string;
+  previousId?: string;
+  shiftId?: string;
+  practice?: {skill:string;answer:string;reference:string;source:string};
+  tasks?: {due:number;label:string}[];
+  checkpoints?: Record<number,Pick<WardEncounter,"tasks"|"medRec"|"preTestDdx"|"triageWarmup"|"huddleHints"|"clockMin"|"revealedVitals"|"vitalsLog"> & {orders:Pick<WardOrder,"id"|"studentRead"|"result"|"abnormal">[]}>;
   conceptId?: string;
   id: string;
   mode: WardMode;

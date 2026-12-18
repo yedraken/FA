@@ -2790,7 +2790,7 @@ export function renderSceneSvg(scene: DiagramScene, fitContent = false): RenderR
   const edgeParts: string[] = [];
   const labelParts: string[] = [];
   const placedLabels: Rect[] = [...compLabelRects];
-  const edgeFs = Math.min(13, Math.max(9.5, median * 0.88));
+  const edgeFs = Math.min(14, Math.max(12, median * 0.94));
 
   for (const e of ordered) {
     const g = geoms.get(e.id);

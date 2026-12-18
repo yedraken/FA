@@ -1,4 +1,9 @@
 "use client";
+import {Practice} from "./WardLearning"
+import {levels,teaching,profile,checkpoint} from "@/lib/ward/continuity"
+import {advanceClock} from "@/lib/ward/engine"
+import {putEncounter} from "@/lib/ward/store"
+import {uid} from "@/lib/util/id"
 import {Suggestion} from "@/components/Plan";
 // /ward/ — encounters (start, resume, weakest-topic roulette), the DDx & causal explorer (browse, edit, import your
 // DDx lists, launch cases from any complaint or causal link) and quick drills on any topic.
@@ -49,6 +54,7 @@ export function WardHub() {
   const exam = useExam();
   const units = useLabUnits();
   const wardSession = useWardSession();
+  const [level,L]=useState("FY1"),[style,S]=useState(teaching[0]),[moving,M]=useState(false),[problem,P]=useState("")
   const [tab, setTab] = useState<HubTab>("encounters");
   const [encs, setEncs] = useState<WardEncounter[]>([]);
   const [active, setActive] = useState<WardEncounter | null>(null);
@@ -84,13 +90,13 @@ export function WardHub() {
         return;
       }
       exitingIdRef.current = null;
-      const e = await startEncounterInBackground(o);
+      const e = await startEncounterInBackground({level,style,...o});
       if (e) {
         setActive(e);
         router.replace(`/ward/?id=${encodeURIComponent(e.id)}`);
       }
     },
-    [router],
+    [router,level,style],
   );
 
   // Deep links: ?id=<encounter> or ?start=1&topic=…
@@ -198,9 +204,30 @@ export function WardHub() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startKey]);
 
-  const stats = useMemo(() => summarizeWardStats(encs), [encs]);
+  const stats = useMemo(() => summarizeWardStats(encs.filter(e=>!e.practice)), [encs]);
   const masteryRows = useMemo(() => computeComplaintMastery(encs, catalog), [encs, catalog]);
 
+  const weak=profile(encs)[0]?.skill
+  const shift=active?.shiftId||encs.find(e=>e.shiftId&&e.status==="active")?.shiftId
+  const patients=shift?encs.filter(e=>e.shiftId===shift&&e.status==="active").sort((a,b)=>a.createdAt-b.createdAt):[]
+  const previous=active?.previousId&&encs.find(e=>e.id===active.previousId)
+  async function round(){
+    M(true);P("")
+    try{
+      const fresh=await getEncounter(patients.find(e=>e.id===active?.id)?.id||patients[0].id)
+      if(fresh?.status==="active"){
+        const next=await putEncounter(checkpoint(fresh,advanceClock(fresh,5)))
+        if(active?.id===next.id)setActive(next)
+      }
+    }catch{P("Could not advance this shift. Reopen the patient and retry.")}finally{M(false)}
+  }
+  const board=<fieldset disabled={moving||patients.some(e=>wardSession.busyByEncounter[e.id])} className={card+" flex flex-wrap items-center gap-2 p-3 text-sm [&_button]:min-h-11"}>
+  <strong>On call</strong>
+  {patients.length>0&&<small>Time spent with one patient advances every active bed.</small>}
+  {patients.map((e,i)=><button className={active?.id===e.id?btn.primary:btn.ghost} key={e.id} onClick={()=>router.replace("/ward/?id="+e.id)}>Bed {i+1} · {e.truth?.chiefComplaint} · +{e.clockMin}m · NEWS2 {e.vitalsLog?.at(-1)?.news2} · {e.orders.filter(o=>o.readyAtMin>e.clockMin).length} pending {e.turns.at(-1)?.kind==="system"&&e.clockMin>0?" · Update":""}</button>)}
+  {!!patients.length&&<button className={btn.ghost} onClick={()=>void round()}>Advance all +5 min</button>}
+  <button className={btn.ghost} onClick={()=>void begin({shiftId:shift||uid("shift"),mode:"disclosure",modifier:"realistic",blindedTopic:true,topic:"Unselected acute admission"})}>{patients.length?"Admit another patient":"Start shift"}</button>
+  {problem&&<p role="alert">{problem}</p>}</fieldset>
   if (wardSession.starting)
     return (
       <div className={`${card} mx-auto max-w-xl space-y-3 p-8 text-center`} role="status">
@@ -221,20 +248,23 @@ export function WardHub() {
     );
   if (active?.truth)
     return (
-      <EncounterWorkspace
+      <div className="min-w-0 space-y-2">{active.shiftId&&board}
+      {previous&&<details className={card+" p-3"}><summary>Previous encounter · {previous.truth?.diagnosis}</summary>
+      <p>{previous.truth?.handoff}</p>{previous.orders.map(o=><p key={o.id}>{o.label} · {o.result}</p>)}
+      <p>{previous.commit?.plan}</p>{previous.turns.filter(t=>t.kind==="treat").map(t=><p key={t.id}>{t.input} · {t.reply}</p>)}</details>}
+      <EncounterWorkspace key={active.id}
         encounter={active}
         onChange={(e) => setActive(e)}
         onExit={exitToHub}
-      />
+      /></div>
     );
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
-      <Suggestion place="ward"/>
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-bold">Ward</h1>
-          <p className="text-sm text-app-muted">
+          <p className="hidden text-sm text-app-muted sm:block">
             Clinical reasoning beyond the five options: blinded chief-complaint admissions, Pre-Test DDx gating, 2-minute History-Only speed drills, and
             your own DDx atlas ({catalog.length} presenting complaints) behind every case.
           </p>
@@ -261,6 +291,13 @@ export function WardHub() {
           </div>
         </div>
       </header>
+      <Practice all={encs} reload={reload}/>
+      <div className={card+" grid grid-cols-2 gap-2 p-3 text-sm [&_select]:min-h-11 sm:grid-cols-3"}>
+      <label>Difficulty<select className={input} value={level} onChange={e=>L(e.target.value)}>{levels.map(x=><option key={x}>{x}</option>)}</select></label>
+      <label>Teaching<select className={input} value={style} onChange={e=>S(e.target.value)}>{teaching.map(x=><option key={x}>{x}</option>)}</select></label>
+      {weak&&<button className={btn.primary} onClick={()=>void begin({mode:"disclosure",modifier:"realistic",blindedTopic:true,blindSpotFocus:weak,topic:"Unfamiliar acute presentation"})}>Target weakest skill · {weak}</button>}</div>
+      {board}
+      <Suggestion place="ward"/>
       {wardSession.startError && <p className="rounded-lg bg-app-bad-soft px-3 py-2 text-sm text-app-bad">{wardSession.startError}</p>}
 
       <div className="grid gap-2 sm:grid-cols-5">

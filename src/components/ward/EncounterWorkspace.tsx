@@ -18,6 +18,10 @@ import { addFlashcards, createNote } from "@/lib/notes";
 import {usePatient,CourseReview} from './WardTeaching'
 import { ImagingGuide } from "./ImagingGuide"
 import {reportReady} from "@/lib/ward/interpretation"
+import {Team,Dictate} from "./Team"
+import {checkpoint,looping} from "@/lib/ward/continuity"
+import {DecisionReview} from "./WardLearning"
+import {StudyViewer} from "./StudyViewer"
 import { EcgViewerModal } from "./EcgViewerModal";
 import { FLASHCARD_DECKS, type FlashcardDeck } from "@/lib/types";
 import { setLabUnits, useLabUnits } from "@/lib/units";
@@ -71,7 +75,7 @@ import {
 } from "@/lib/ward/types";
 import { DdxSchemaView } from "./DdxSchemaView";
 
-type Tab = "ask" | "examine" | "order" | "treat" | "clock" | "commit";
+type Tab = "team" | "ask" | "examine" | "order" | "treat" | "clock" | "commit";
 
 const SIGNAL_BADGE: Record<WardTurnSignal, { label: string; cls: string }> = {
   pivot: { label: "★ Pivot clue", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" },
@@ -198,12 +202,12 @@ function news2BadgeClass(risk: "low" | "low-medium" | "medium" | "high"): string
 function BedsideExhibitVisual({
   order,
   truth,
-  onImageLoaded,
+  submitRead, onImageLoaded,
   onOpenEcg,
 }: {
   order: WardOrder;
   truth: NonNullable<WardEncounter["truth"]>;
-  onImageLoaded?: (orderId: string, dataUrl: string) => void;
+  submitRead?:(s:string)=>void; onImageLoaded?: (orderId: string, dataUrl: string) => void;
   onOpenEcg?: (orderId: string) => void;
 }) {
   const [imgUrl, setImgUrl] = useState<string | null>(order.exhibitDataUrl ?? null);
@@ -273,6 +277,7 @@ function BedsideExhibitVisual({
     return (
       <div className="mt-1.5 overflow-hidden rounded border border-app-border bg-black/5">
         {/* eslint-disable-next-line @next/next/no-img-element */}
+        <StudyViewer src={imgUrl} label={order.label} source="Illustrative study · origin unverified" read={order.studentRead} submit={submitRead}/>
         <img src={imgUrl} alt={`${order.label} unlabelled bedside exhibit`} className="max-h-48 w-full object-contain bg-black" />
         {attr && <div className="px-2 py-0.5 text-[10px] text-app-muted truncate">{attr}</div>}
       </div>
@@ -502,11 +507,16 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   }, [truth.seededDdxId, truth.chiefComplaint]);
 
   const save = async (next: WardEncounter) => {
+    next=checkpoint(encRef.current,next)
     encRef.current = next;
     setEnc(next);
-    const saved = await putEncounter(next);
-    encRef.current = saved;
-    onChange(saved);
+    try{
+      const saved = await putEncounter(next)
+      if(encRef.current===next){encRef.current=saved;onChange(saved)}
+    }catch{
+      if(encRef.current===next){encRef.current=encounter;setEnc(encounter)}
+      flashToast("Save failed. Reopen this encounter before continuing.")
+    }
   };
 
   const aiTurn = async (kind: "ask" | "treat" | "examine" | "escalate", inputText: string) => {
@@ -956,6 +966,14 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
         </div>
       )}
 
+      {done&&<DecisionReview e={enc} save={save}/>}
+      {!done&&!speedQuota.active&&<div className="sticky top-0 z-10 flex flex-wrap items-center gap-1 rounded-xl border border-app-border bg-app-surface p-1 text-xs shadow-sm [&_button]:min-h-11">
+      <span className="px-2">+{enc.clockMin} min · {pending.length} pending · {liveNews2?.risk}</span>
+      {[5,15,30].map(n=><button type="button" className={btn.ghost} key={n} disabled={!!busy} onClick={()=>void wait(n)}>+{n}m</button>)}
+      {nextEvent!=null?<button type="button" className={btn.primary} disabled={!!busy} onClick={()=>void wait(nextEvent)}>Next event · {fmtDuration(nextEvent)}</button>:<button type="button" className={btn.ghost} onClick={()=>jumpToTab("commit")}>No events · conclude</button>}
+      <button type="button" className={btn.ghost} onClick={()=>jumpToTab("team")}>I’m stuck / handover</button>
+      {looping(enc.turns)&&enc.style!=="Hands-off"&&<span role="status">Revisiting a decision? Review results or discuss your plan with the registrar.</span>}
+      </div>}
       {/* Interactive Clinical Workflow Strip */}
       {!done && (
         <nav className={`${card} flex flex-wrap items-center gap-1.5 px-3 py-2 text-xs`} aria-label="Encounter workflow steps">
@@ -1156,6 +1174,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   {o.exhibitCaption && <p className="mt-0.5 text-[11px] text-app-muted">{o.exhibitCaption}</p>}
                   <BedsideExhibitVisual
                     order={o}
+                    submitRead={o.studentRead?undefined:s=>void save(saveOrderStudentRead(encRef.current,o.id,s))}
                     truth={truth}
                     onImageLoaded={(oid, url) => void cacheExhibitImage(oid, url)}
                     onOpenEcg={setInspectEcgOrderId}
@@ -1418,7 +1437,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                       ["commit", "Commit & debrief"],
                     ] as [Tab, string][])
                   : ([
-                      ["ask", "Ask"],
+                      ["ask", "Ask"],["team","Registrar"],
                       ["examine", "Examine"],
                       ["order", gate.gated && !gate.unlocked ? "Order (Gated)" : "Order"],
                       ["treat", "Treat / do"],
@@ -1451,6 +1470,8 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
                   Registrar Huddle{enc.huddleHints?.length ? ` (${enc.huddleHints.length})` : ""}
                 </button>
               </div>
+              {tab==="team"&&<Team e={enc} save={save} busy={!!busy} escalate={s=>void aiTurn("escalate",s)}/>}
+              {tab==="ask"&&<Dictate set={setText}/>}
               {(tab === "ask" || tab === "treat") && (
                 <div className="space-y-2">
                   {tab === "ask" && (

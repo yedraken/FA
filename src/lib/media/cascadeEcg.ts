@@ -2813,17 +2813,24 @@ function renderTracePath(
 ): string {
   const cmds: string[] = [];
   let first = true;
-  for (let t = tStart; t <= tEnd + 0.001; t += stepMs) {
+  let previous=0,peakStep=0,low=Infinity,high=-Infinity
+  if(!(stepMs>0&&tEnd>tStart&&pxPerMs>0&&pxPerMv>0&&Number.isFinite(tEnd))) throw Error("Invalid ECG timebase")
+  for (let t = tStart; t < tEnd + stepMs; t += stepMs) {
     const tc = Math.min(t, tEnd);
     const x = x0 + (tc - tStart) * pxPerMs;
     const raw = fn(tc);
-    const clamped = Number.isFinite(raw) ? Math.max(-2.6, Math.min(2.8, raw)) : 0;
-    const y = baseY - clamped * pxPerMv;
+    if(!Number.isFinite(raw)||!Number.isFinite(x)) throw Error("Invalid ECG sample")
+    if(!first) peakStep=Math.max(peakStep,Math.abs(raw-previous))
+    previous=raw
+    const y = baseY - raw * pxPerMv;
+    low=Math.min(low,y)
+    high=Math.max(high,y)
     cmds.push(`${first ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`);
     first = false;
     if (tc >= tEnd) break;
   }
-  return `<path d="${cmds.join(" ")}" fill="none" stroke="#111827" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if(cmds.length<2||!Number.isFinite(low+high))throw Error("Incomplete ECG segment")
+  return `<path data-min="${low}" data-max="${high}" data-jump="${peakStep}" d="${cmds.join(" ")}" fill="none" stroke="#111827" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`;
 }
 
 export interface Render12LeadOptions {
@@ -2863,8 +2870,8 @@ export const RIGHT_POSTERIOR_12_LAYOUT: LeadName[][] = [
 export function compute12LeadCellBoxes(opts: Render12LeadOptions = {}): { width: number; height: number; topY: number; cells: LeadCellBox[] } {
   const width = 960;
   const topY = opts.title ? 30 : 0;
-  const rowH = 112;
-  const stripH = 104;
+  const rowH = Math.max(112, (opts.gainMmPerMv??10)*16);
+  const stripH = rowH;
   const footH = 22;
   const height = topY + rowH * 3 + stripH + footH;
   const calMargin = 34;
@@ -2897,8 +2904,8 @@ export function renderCascade12LeadSvg(
   const showGrid = opts.showPaperGrid !== false;
 
   const { width, height, topY, cells } = compute12LeadCellBoxes(opts);
-  const rowH = 112;
-  const stripH = 104;
+  const rowH = Math.max(112, (opts.gainMmPerMv??10)*16);
+  const stripH = rowH;
   const calMargin = 34;
   const colW = (width - calMargin) / 4;
   const gridH = rowH * 3 + stripH;
@@ -2936,23 +2943,23 @@ export function renderCascade12LeadSvg(
 
   // Calibration pulses for the 3 lead rows + rhythm strip row
   for (let r = 0; r < 3; r++) {
-    const baseY = topY + r * rowH + rowH * 0.62;
+    const baseY = topY + r * rowH + rowH * 0.54;
     parts.push(renderCalPulse(4, baseY, pxPerMm, gain));
   }
   const stripTopY = topY + rowH * 3;
-  const stripBaseY = stripTopY + stripH * 0.62;
+  const stripBaseY = stripTopY + stripH * 0.54;
   parts.push(renderCalPulse(4, stripBaseY, pxPerMm, gain));
 
   // Render the 12 lead cells (each column advances synchronously in time, just like a real 12-lead printer!)
   const layout = opts.rightAndPosterior ? RIGHT_POSTERIOR_12_LAYOUT : STANDARD_12_LAYOUT;
   for (let r = 0; r < 3; r++) {
     const rowY = topY + r * rowH;
-    const baseY = rowY + rowH * 0.62;
+    const baseY = rowY + rowH * 0.54;
     for (let c = 0; c < 4; c++) {
       const ld = layout[r][c];
       const cellX = calMargin + c * colW;
       const tStart = c * colDurMs;
-      const tEnd = tStart + colDurMs - 6 / pxPerMs;
+      const tEnd = tStart + colDurMs;
       const sig = buildLeadSignalFn(m, ld, track);
 
       if (opts.highlightSt) {
@@ -2975,9 +2982,15 @@ export function renderCascade12LeadSvg(
         );
       }
 
-      parts.push(renderTracePath(sig, cellX + 2, baseY, tStart, tEnd, pxPerMs, pxPerMv, speed === 50 ? 2.5 : 4, 1.4));
+      const trace=renderTracePath(sig,cellX,baseY,tStart,tEnd,pxPerMs,pxPerMv,speed===50?2.5:4,1.4);
+      parts.push(`<svg x="${cellX}" y="${rowY}" width="${colW}" height="${rowH}" viewBox="${cellX} ${rowY} ${colW} ${rowH}" overflow="hidden">${trace}</svg>`);
+      const bounds=trace.match(/data-min="([^"]+)" data-max="([^"]+)" data-jump="([^"]+)"/)
+      if(bounds&&(+bounds[1]<rowY||+bounds[2]>rowY+rowH||+bounds[3]>2)){
+        parts.push(`<text x="${cellX+colW-5}" y="${rowY+16}" text-anchor="end" font-size="11" fill="#991b1b">Check at lower gain</text>`)
+      }
+      if(c) parts.push(`<path d="M${cellX} ${baseY-9}v18" stroke="#be123c" stroke-width="2"/>`);
       parts.push(
-        `<text x="${(cellX + 6).toFixed(1)}" y="${(rowY + 17).toFixed(1)}" font-size="12" font-weight="700" fill="#1e293b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escXml(ld)}</text>`,
+        `<text x="${(cellX + 6).toFixed(1)}" y="${(rowY + 17).toFixed(1)}" paint-order="stroke" stroke="white" stroke-width="3" font-size="12" font-weight="700" fill="#1e293b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escXml(ld)}</text>`,
       );
     }
   }
@@ -3000,7 +3013,7 @@ export function renderCascade12LeadSvg(
     `<text x="12" y="${footY + 15}" font-size="11" font-weight="600" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${speed} mm/s · ${gain} mm/mV · 0.05–150 Hz · Standard 12-Lead${opts.rightAndPosterior ? " (V4R/V8)" : ""}</text>`,
   );
   parts.push(
-    `<text x="${width - 12}" y="${footY + 15}" text-anchor="end" font-size="10.5" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1 large box = ${speed === 50 ? "0.10 s" : "0.20 s"} · 0.5 mV</text>`,
+    `<text x="${width - 12}" y="${footY + 15}" text-anchor="end" font-size="10.5" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1 large box = ${speed === 50 ? "0.10 s" : "0.20 s"} · ${5/gain} mV</text>`,
   );
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">${parts.join("")}</svg>`;
@@ -3033,7 +3046,7 @@ export function renderCascadeRhythmStripSvg(
 
   const width = 820;
   const topY = opts.title ? 30 : 0;
-  const rowH = leads.length > 1 ? 124 : 180;
+  const rowH = Math.max(leads.length > 1 ? 124 : 180, Math.ceil(4.7*gain*774/(seconds*speed)));
   const gridH = rowH * leads.length;
   const footH = 22;
   const height = topY + gridH + footH;
@@ -3068,7 +3081,7 @@ export function renderCascadeRhythmStripSvg(
 
   leads.forEach((ld, idx) => {
     const y0 = topY + idx * rowH;
-    const baseY = y0 + rowH * 0.62;
+    const baseY = y0 + rowH * 0.54;
     if (idx > 0) {
       parts.push(`<line x1="0" y1="${y0}" x2="${width}" y2="${y0}" stroke="#e11d48" stroke-opacity="0.4" stroke-width="1"/>`);
     }
