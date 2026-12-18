@@ -1,3 +1,4 @@
+import {detailFrame,intersection,nearestOnPath,samples,closedForm} from "./spatialRepair"
 // Geometry is independent of medical vocabulary. Children live in the parent's frame.
 import { settings, type Settings } from "./diagramQuality";
 import { arrange } from "./labelLayout";
@@ -6,7 +7,7 @@ export const forms = [
   "contour",
   "tube",
   "layer",
-  "branch",
+  "branch","plexus","fenestrated","epithelium",
   "repeat",
   "taper",
   "membrane",
@@ -58,8 +59,8 @@ const pick = <T extends string>(a: readonly T[], x: unknown) => a.find((v) => v 
 export function parseLiving(value: unknown): Living {
   if (!value || typeof value !== "object") throw Error("Missing structure plan");
   const v = value as Record<string, unknown>;
-  if (!Array.isArray(v.parts) || !v.parts.length || v.parts.length > 24)
-    throw Error("Use 1–24 structures per panel.");
+  if (!Array.isArray(v.parts) || !v.parts.length || v.parts.length > 64)
+    throw Error("Use 1–64 structures per panel.");
   const ids = new Set<string>();
   const parts = v.parts.map((raw): Part => {
     const r = raw as Record<string, unknown>,
@@ -130,7 +131,18 @@ const xy = (p: Point) => p.map((x) => +x.toFixed(2)).join(",");
 export function geometry(s: Living) {
   const map = new Map<string, Point[]>(),
     issues: string[] = [];
-  for (const p of s.parts) {
+  const byId=new Map(s.parts.map(p=>[p.id,p]))
+  const panels=s.parts.filter(p=>p.form==="inset"&&p.relation==="magnifies"&&!p.parent)
+  const visiting=new Set<string>()
+  function resolve(p:Part):void{
+    if(map.has(p.id))return
+    if(visiting.has(p.id)){issues.push("Circular dependency · "+p.name);return}
+    visiting.add(p.id)
+    for(const id of [p.parent,p.target]){
+      const dependency=byId.get(id)
+      if(dependency)resolve(dependency)
+    }
+    visiting.delete(p.id)
     const box = map.get(p.parent);
     const scale = (v: number, i: number) => {
       if (!box) return v * (i ? 1 : s.aspect);
@@ -142,16 +154,13 @@ export function geometry(s: Living) {
     if (p.uncertain) issues.push("Verify · " + p.name);
     if (["branches", "continues", "attaches", "inhibits", "magnifies"].includes(p.relation) && !p.target)
       issues.push("Missing connection · " + p.name);
-    map.set(p.id, pts);
-  }
-  for (const p of s.parts) {
+    const panel=panels.indexOf(p)
+    map.set(p.id,panel<0?pts:detailFrame(panel,s.aspect));
     const t = map.get(p.target),
       a = map.get(p.id)!;
     if (t) {
-      const nearest = (q: Point) =>
-        t.reduce((best, x) =>
-          Math.hypot(q[0] - x[0], q[1] - x[1]) < Math.hypot(q[0] - best[0], q[1] - best[1]) ? x : best,
-        );
+      const closed=closedForm(byId.get(p.target)!)
+      const nearest = (q: Point)=>nearestOnPath(q,samples(t,closed),closed)
       if (p.relation === "continues") a[0] = t[t.length - 1];
       if (["branches", "attaches"].includes(p.relation)) a[0] = nearest(a[0]);
       if (p.relation === "inhibits") a[a.length - 1] = nearest(a[a.length - 1]);
@@ -175,18 +184,7 @@ export function geometry(s: Living) {
       );
     }
     if (["contour", "section", "layer", "inset"].includes(p.form)) {
-      const cross = ([x, y]: Point, [u, v]: Point, [a, b]: Point) => (u - x) * (b - y) - (v - y) * (a - x);
-      const edges = map.get(p.id)!;
-      if (
-        edges.some((q, i) =>
-          edges.some((r, j) => {
-            if (j <= i + 1 || (i === 0 && j === edges.length - 1)) return false;
-            const u = edges[(i + 1) % edges.length],
-              v = edges[(j + 1) % edges.length];
-            return cross(q, u, r) * cross(q, u, v) < 0 && cross(r, v, q) * cross(r, v, u) < 0;
-          }),
-        )
-      )
+      if(intersection(map.get(p.id)!)||intersection(samples(map.get(p.id)!,true)))
         issues.push("Crossed boundary · " + p.name);
     }
     const b = map.get(p.parent);
@@ -204,6 +202,7 @@ export function geometry(s: Living) {
     )
       issues.push("Check containment · " + p.name);
   }
+  s.parts.forEach(resolve)
   return { map, issues };
 }
 function path(a: Point[], closed = false) {
@@ -235,6 +234,30 @@ function draw(p: Part, a: Point[], color: string) {
     '" fill="' +
     fill +
     '" fill-opacity=".24"/>';
+  if(p.form==="plexus"){
+    // Parallel beds branch from a common inlet and rejoin at the outlet.
+    const count=Math.max(2,Math.min(p.count,8))
+    return Array.from({length:count},(_,i)=>{
+      const offset=(i/(count-1)-.5)*p.width
+      const track=Array.from({length:33},(_,j):Point=>{
+        const t=j/32,{x,y,nx,ny}=sample(a,t)
+        const bend=Math.sin(Math.PI*t)*(offset+p.width*.07*Math.sin(t*Math.PI*6+i))
+        return [x+nx*bend,y+ny*bend]
+      })
+      return stroke(path(track),Math.max(2,p.width/(count*3)))
+    }).join("")
+  }
+  if(p.form==="epithelium"||p.form==="fenestrated"){
+    return Array.from({length:p.count},(_,i)=>{
+      const gap=p.form==="epithelium"?.025:.14
+      const start=sample(a,(i+gap)/p.count),end=sample(a,(i+1-gap)/p.count)
+      const shift=(q:typeof start,w:number):Point=>[q.x+q.nx*w,q.y+q.ny*w]
+      const w=p.width/2
+      const outline=[shift(start,-w),shift(end,-w),shift(end,w),shift(start,w)]
+      const centre=sample(a,(i+.5)/p.count)
+      return stroke("M"+outline.map(xy).join(" L")+" Z",2,color)+(p.form==="epithelium"?`<circle cx="${centre.x}" cy="${centre.y}" r="${Math.min(7,w*.35)}" fill="${color}"/>`:"")
+    }).join("")
+  }
   if (p.form === "repeat")
     return Array.from({ length: p.count }, (_, i) => {
       const { x, y, nx, ny } = sample(a, (i + 0.5) / p.count),
@@ -260,6 +283,7 @@ function draw(p: Part, a: Point[], color: string) {
       p.width * 0.56 +
       '"/>'
     );
+  if(p.form==="inset"&&p.relation==="magnifies")return stroke("M"+a.map(xy).join(" L")+"Z",4)
   if (["contour", "section", "inset"].includes(p.form)) return stroke(path(a, true), 4, color);
   if (p.width === p.endWidth && p.form !== "taper") return stroke(path(a), p.width);
   const side = (sign: number) =>
@@ -344,7 +368,7 @@ export function renderLiving(s: Living, v: View = {}) {
           '<path fill="none" stroke="' +
           color +
           '" stroke-width="3" stroke-dasharray="8 6" d="M' +
-          xy(map.get(p.target)![0]) +
+          xy(anchor(s.parts.find(q=>q.id===p.target)!)) +
           " L" +
           xy(a[0]) +
           '"/>';

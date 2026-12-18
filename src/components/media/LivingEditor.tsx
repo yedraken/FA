@@ -30,8 +30,9 @@ export function LivingEditor({
   topic,
   change,
   system,
-  reference,
+  reference, draft,
 }: {
+  draft?:boolean;
   scene: Living;
   topic: string;
   change: (s: Living) => void;
@@ -133,7 +134,7 @@ export function LivingEditor({
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        {modes.map((m) => (
+        {modes.filter(m=>!draft||["Adjust","Explore","Learn"].includes(m)).map((m) => (
           <button
             key={m}
             aria-pressed={mode === m}
@@ -283,7 +284,7 @@ export function LivingEditor({
             </form>
           </details>
           <div className="flex flex-wrap items-center gap-2">
-            <button className={btn.secondary} onClick={() => vote("Approved")}>
+            <button className={btn.secondary} disabled={draft} onClick={() => vote("Approved")}>
               Prefer this layout
             </button>
             <select
@@ -303,7 +304,7 @@ export function LivingEditor({
           <p className="text-xs">Compare with the source before saving. {flags.join(" · ")}</p>
           <button
             className={btn.primary}
-            disabled={busy || flags.some((x) => !x.startsWith("Verify"))}
+            disabled={draft || busy || flags.some((x) => !x.startsWith("Verify"))}
             onClick={save}
           >
             Approve and add recall cards

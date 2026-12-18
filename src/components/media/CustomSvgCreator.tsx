@@ -1,5 +1,7 @@
 "use client";
 
+import {renalRequest,renalPlate} from "@/lib/media/renalIllustration"
+import {reviewAnatomy,recheckDrawing} from "@/lib/media/customSvgAi"
 import {BookPlate} from "./BookPlate"
 import {FigurePicker, LabelPractice} from "./FigurePicker";
 import {controls,defaults,bestReference,type Settings} from "@/lib/media/diagramQuality"
@@ -298,7 +300,11 @@ export function CustomSvgCreator({
   const hasRef = !!uploadedRef || !!selectedRef;
   const canSee = activeVision();
 
-  const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&kidneyRequest(prompt)
+  const [localDraft,markDraft]=useState(false)
+  const draft=compact?localDraft:!!shared.draft
+  const setDraft=(draft:boolean)=>compact?markDraft(draft):updateSvgCreatorSession({draft})
+  const renal=renalRequest(prompt)
+  const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&(renal||kidneyRequest(prompt))
   const requested=choice==="auto"&&prefs.view!=="Auto"?prompt+" "+prefs.view+" anatomy":prompt
   const mode = drawingMode(requested, choice, hasRef);
   const structural = mode === "living";
@@ -314,6 +320,8 @@ export function CustomSvgCreator({
   };
 
   const showResult = (res: CustomSvgResult) => {
+    if(res.draft!==undefined)setDraft(res.draft)
+
     setCheckNote(res.reviewSummary??null);setLiving(res.living);setReaction(res.reaction);setSavedMsg(null);setSvg(res.svg);
     setDataUrl(res.dataUrl);
     setScene(res.scene ?? null);
@@ -340,15 +348,17 @@ export function CustomSvgCreator({
     if (!title.trim()) setTitle(name);
   };
 
-  const runGenerate = async () => {
+  const [repairPart,selectPart]=useState("")
+  const [prior,previous]=useState<CustomSvgResult>()
+  const runGenerate = async (repair=false) => {
     const p = prompt.trim() || (hasRef ? "Recreate this diagram exactly." : "");
     if (!p) return;
     if(refMediaId&&selectedRef?.id!==refMediaId){setErr("Reference still loading. Wait or choose a different figure.");return}
-    if(plate&&!suggested){
-     setSystem("Renal" as OrganSystem)
-     const svg=kidneyPlate()
-     setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setErr(null);setIssues([]);setTitle("Kidney · coronal section");setShowCode(false);setUsedArchetype(null);setGroundedOn(null)
-     showResult({svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:"Built-in kidney plate · no AI call"})
+    if(!repair&&plate&&!suggested){
+     previous(undefined);setSystem("Renal")
+     const svg=renal?renalPlate():kidneyPlate()
+     setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setErr(null);setIssues([]);setTitle(renal?"Glomerulus · renal corpuscle and filtration barrier":"Kidney · coronal section");setShowCode(false);setUsedArchetype(null);setGroundedOn(null)
+     showResult({draft:false,svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:renal?"Two-scale glomerulus · schematic · no AI call":"Built-in kidney plate · no AI call"})
      return
     }
     if (!hasKey()) {
@@ -369,7 +379,8 @@ export function CustomSvgCreator({
     try {
       let reference: SvgReferenceImage | null = null;
       let sourceContext: SvgSourceContext | null = null;
-      if (canSee && (uploadedRef || selectedRef || suggested)) {
+      if(repair){reference=activeRef;sourceContext=activeSourceContext}
+      else if (canSee && (uploadedRef || selectedRef || suggested)) {
         setStatus("Preparing sharp reference (with coordinate ruler & PDF vectors)…");
         reference = uploadedRef ? await referenceFromDataUrl(uploadedRef.dataUrl, uploadedRef.title) : await referenceFromMedia((selectedRef??suggested)!);
         if(!reference)throw Error("Could not read this image. Select another reference.")
@@ -381,12 +392,15 @@ export function CustomSvgCreator({
        if(!excerpt)throw Error("No indexed passage. Enter a PDF page or select a cropped image.")
        sourceContext={label:selected.name+" · PDF "+pages.join(", "),excerpt}
       }
-      const res = await generateCustomMedicalSvg(p, {
+      const selected=living?.parts.find(x=>x.id===repairPart)
+      if(repair&&(!selected||!living))throw Error("Choose a structure first.")
+      const res = await generateCustomMedicalSvg(repair?p+"\nCorrect "+selected!.name+" only. "+fixText:p, {
+        ...(repair?{previous:living,repairIds:new Set([repairPart])}:{}),
         system,
         referenceImage: reference ?? undefined,
         archetype: !structural && !reference && archetype ? archetype : undefined,
         sourceContext: sourceContext ?? undefined,
-        engine,reactionMap:sequence,structure:structural?style:undefined,examples:structural&&reuse?library.flatMap(m=>{try{return [parseLiving(m.living)]}catch{return []}}):[],
+        engine,reactionMap:!repair&&sequence,structure:repair||structural?style:undefined,examples:structural&&reuse?library.flatMap(m=>{try{return [parseLiving(m.living)]}catch{return []}}):[],
         preferences:prefs,
         signal: ctrl.signal,
         onStatus: setStatus,
@@ -397,7 +411,9 @@ export function CustomSvgCreator({
       setActiveSourceContext(sourceContext);
       setUsedArchetype(res.archetype??null)
       setGroundedOn(res.groundedOn??reference?.title??null)
-      showResult(res);
+      previous(repair&&svg&&dataUrl?{svg,dataUrl,living,engine:"structured",warnings,issues,draft,reviewSummary:checkNote??undefined}:undefined)
+      if(repair)setFixText("")
+      showResult({...res,draft:!!res.draft});
       setIssues(res.issues);
       setCheckNote(res.reviewSummary??null)
       setTitle((res.living?.title||p).slice(0, 90));
@@ -444,6 +460,20 @@ export function CustomSvgCreator({
     try {
       const reference = activeRef ?? undefined;
       const sourceContext = activeSourceContext ?? undefined;
+      if(living){
+        const checked=await reviewAnatomy(living,prompt,reference,sourceContext,ctrl.signal)
+        ctrl.signal.throwIfAborted()
+        showResult(checked)
+        setIssues(checked.issues)
+        return
+      }
+      if(draft&&svg){
+        const result=scene?sceneResult(scene,{reference}):freeformResult(cleanSvg(svg),{reference})
+        const checked=await recheckDrawing(result,prompt,reference,sourceContext,ctrl.signal)
+        ctrl.signal.throwIfAborted()
+        showResult({...checked,reaction})
+        return
+      }
       const r = scene
         ? await reviewScene(scene, { reference, topic: prompt, sourceContext, signal: ctrl.signal }).then((x) => ({
             ...x,
@@ -540,7 +570,7 @@ export function CustomSvgCreator({
   const canRefine = !!svg && (!!scene || resultEngine === "freeform");
 
   const handleSave = async (andAttach = false) => {
-    if (!svg) return;
+    if (!svg||draft) return;
     setErr(null);
     try {
       const saved = await saveCustomSvgToReservoir({
@@ -586,7 +616,7 @@ export function CustomSvgCreator({
         setSystem(t.system);setTags(t.tags.join(", "));setTitle(t.name+(v===-1?" · Custom":t.variants?" · Case "+String.fromCharCode(65+v):""))
         setPrompt(t.name);setErr(null);setIssues([]);setSavedMsg(null);setCheckNote(null)
         setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null)
-        setChoice(result.reaction ? "reaction" : "auto");setFixText("");setShowCode(false);editTemplate(true);showResult(result)
+        previous(undefined);setDraft(false);setChoice(result.reaction ? "reaction" : "auto");setFixText("");setShowCode(false);editTemplate(true);showResult(result)
         requestAnimationFrame(()=>preview.current?.scrollIntoView({block:"start"}))
       }}/>}
       <details open={(!editingTemplate && (!!svg||hasRef||compact||!!initialPrompt))||busy} className="space-y-3">
@@ -718,7 +748,7 @@ export function CustomSvgCreator({
             </select>
           </label>
           <a className="block underline" href="/media/?tab=graphs&studio=parametric">Open graph editor</a>
-          {plate&&!suggested?<p>Hand-drawn kidney plate · choose Anatomy &amp; structures to generate a different view.</p>:structural&&<div className="space-y-2"><p role="status">Drawing a spatial illustration with editable parts.</p><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
+          {plate&&!suggested?<p>{renal?"Two linked views of the renal corpuscle and filtration barrier":"Hand-drawn kidney plate"} · choose Anatomy &amp; structures to generate a different view.</p>:structural&&<div className="space-y-2"><p role="status">Drawing a spatial illustration with editable parts.</p><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
  <p>Use a reference to guide landmarks. Save approved plans to reuse their geometry in future drawings.</p>
  {!!library.length&&<select aria-label="Open saved structure" value="" className={input} onChange={e=>{const item=library.find(x=>x.id===e.target.value);if(!item)return;try{const living=parseLiving(item.living);setTitle(item.title);setSystem(item.system);setActiveRefUrl(null);showResult({...freeformResult(renderLiving(living)),living,engine:'structured'})}catch(err){setErr(String(err))}}}><option value="">Reopen a saved structure…</option>{library.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select>}</div>}
           {sequence&&<p>Read one pathway or cycle into editable steps. Use Faithful for branches and membrane diagrams.</p>}
@@ -760,7 +790,7 @@ export function CustomSvgCreator({
           <p className="text-app-muted">{prefs.accuracy==='Fast'?'Local checks only.':"AI review can send the drawing and source to your configured reader and retry once (up to two generation and two review passes). Verified requires visual review. Reference-guided also requires a source."}</p>
           <div className="flex gap-1.5">
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
-              {busy ? "Working…" : plate&&!suggested?"Draw built-in kidney":sequence?"Build reaction map":structural?"Draw anatomy & structures":hasRef ? "Copy reference" : "Generate SVG Diagram"}
+              {busy ? "Working…" : plate&&!suggested?(renal?"Draw glomerulus":"Draw built-in kidney"):sequence?"Build reaction map":structural?"Draw anatomy & structures":hasRef ? "Copy reference" : "Generate SVG Diagram"}
             </button>
             {busy ? (
               <button type="button" className={btn.ghost} onClick={() => getAbortCtrl()?.abort()}>
@@ -774,7 +804,7 @@ export function CustomSvgCreator({
                 onClick={() => {
                   setUploadedRef(null);
                   setRefMediaId("");
-                  pickEngine("auto");chooseBook("");pageSet("");allowRef("");setLiving(undefined);setReaction(undefined);setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null);editTemplate(false);
+                  setDraft(false);pickEngine("auto");chooseBook("");pageSet("");allowRef("");setLiving(undefined);setReaction(undefined);setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null);editTemplate(false);
                   if (compact) {
                     setPrompt("");
                     setTitle("");
@@ -806,7 +836,7 @@ export function CustomSvgCreator({
             <b className="min-w-0 break-words text-sm">{title||"Diagram preview"}</b>
             <button type="button" className={btn.secondary} disabled={busy} onClick={()=>{
               if(!savedMsg && !window.confirm("Discard this unsaved diagram and return to the library?"))return
-              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);pickEngine("auto");setLiving(undefined);editTemplate(false);setShowCode(false)
+              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);setDraft(false);pickEngine("auto");setLiving(undefined);editTemplate(false);setShowCode(false)
               if(!compact)resetSvgCreatorSession()
             }}>← Diagram library</button>
           </div>
@@ -824,8 +854,18 @@ export function CustomSvgCreator({
               )}
             </div>
           )}
+          {draft&&<div role="status" className="rounded-lg border border-amber-500 p-3 text-sm"><b>Draft · review required</b><p>Inspect and edit before studying. Saving to the Reservoir and creating cards are paused.</p>
+          <button type="button" className={btn.secondary} disabled={busy} onClick={()=>void runCheckAgain()}>Check edited drawing</button>
+          <a className="ml-2 underline" href={dataUrl} download="unreviewed-draft.svg">Download draft</a></div>}
           {!!warnings.length&&<details className="rounded-lg border border-app-amber/50 p-3 text-sm"><summary>Check before studying · {warnings.length}</summary><ul className="list-disc pl-5">{warnings.map((w,i)=><li key={i}>{w}</li>)}</ul></details>}
-          {living?<LivingEditor topic={prompt} key={living.title} scene={living} system={system} reference={activeRefUrl} change={next=>{const xml=renderLiving(next);setLiving(next);setCheckNote("Edited locally. Check the revised drawing against the source.");setWarnings([]);setSvg(xml);setDataUrl('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml));setSavedMsg(null)}}/>:<div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
+          {living&&<details className="rounded-xl border border-app-border p-3 text-sm">
+          <summary className="cursor-pointer py-2 font-semibold">Repair one structure</summary>
+          <p>Only the selected part can change. Connected structures follow their anchors.</p>
+          <select aria-label="Structure to repair" value={repairPart} onChange={e=>selectPart(e.target.value)} className={input}><option value="">Choose a part</option>{living.parts.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          <textarea className={input} placeholder="What needs correcting?" value={fixText} onChange={e=>setFixText(e.target.value)}/>
+          <button type="button" disabled={busy||!repairPart||!fixText.trim()} className={btn.primary} onClick={()=>void runGenerate(true)}>Repair selected part</button>
+          {prior&&<button type="button" disabled={busy} className={btn.ghost} onClick={()=>{showResult(prior);setIssues(prior.issues);previous(undefined)}}>Undo repair</button>}</details>}
+          {living?<LivingEditor draft={draft} topic={prompt} key={living.title+String(draft)} scene={living} system={system} reference={activeRefUrl} change={next=>{const xml=renderLiving(next);setLiving(next);setCheckNote("Edited locally. Check the revised drawing against the source.");if(!draft)setWarnings([]);setSvg(xml);setDataUrl('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml));setSavedMsg(null)}}/>:<div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
             {activeRefUrl && !compact && (
               <figure className="min-w-0 space-y-1">
                 <figcaption className="text-[11px] font-medium text-app-muted">Reference</figcaption>
@@ -847,7 +887,7 @@ export function CustomSvgCreator({
 
           }
           {reaction&&!busy&&!showCode&&<ReactionEditor spec={reaction} change={r=>showResult({...freeformResult(renderGraphSvg(r)),reaction:r})}/>}
-          {!busy && !showCode && <LabelPractice key={svg} svg={svg} title={title||"Diagram"} system={system} save={async masked=>{
+          {!draft && !busy && !showCode && <LabelPractice key={svg} svg={svg} title={title||"Diagram"} system={system} save={async masked=>{
             const saved=await saveCustomSvgToReservoir({svg:masked,title:(title||"Diagram")+" · Masked",description:"Label identification exercise",system,tags:tags.split(",").map(t=>t.trim()).filter(Boolean),usage:"exhibit"})
             onSaved?.(saved)
           }}/>}
@@ -920,21 +960,21 @@ export function CustomSvgCreator({
 
           <div className="flex flex-wrap items-center gap-2">
             {onAttach ? (
-              <button type="button" className={btn.primary} onClick={() => void handleSave(true)}>
+              <button type="button" className={btn.primary} disabled={draft||busy} onClick={() => void handleSave(true)}>
                 {attachLabel}
               </button>
             ) : (
-              <button type="button" className={btn.primary} onClick={() => void handleSave(false)}>
+              <button type="button" className={btn.primary} disabled={draft||busy} onClick={() => void handleSave(false)}>
                 Save to Media Reservoir
               </button>
             )}
             {onAttach && (
-              <button type="button" className={btn.secondary} onClick={() => void handleSave(false)}>
+              <button type="button" className={btn.secondary} disabled={draft||busy} onClick={() => void handleSave(false)}>
                 Save to Reservoir only
               </button>
             )}
             <button type="button" className={btn.secondary} disabled={busy} onClick={() => void runGenerate()}>
-              {plate&&!suggested?"Restore kidney plate":"↻ Regenerate with AI"}
+              {plate&&!suggested?(renal?"Restore glomerulus":"Restore kidney plate"):"↻ Regenerate with AI"}
             </button>
             <button type="button" className={btn.ghost} onClick={() => setShowCode((v) => !v)}>
               {showCode ? "Hide SVG code" : "Edit SVG code"}
