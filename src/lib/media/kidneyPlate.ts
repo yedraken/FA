@@ -1,7 +1,7 @@
 // Original coronal teaching plate. Labels and geometry are separate SVG elements.
 export function kidneyRequest(s: string) {
-  return /^(?:(?:please |draw |show |me |the |a |human |gross |labelled |labeled |normal |internal |cross section of |anatomy of )*)(?:kidneys?|renal)(?: anatomy| cross section| structure| diagram| cutaway)?[.!?]*$/i.test(
-    s.trim().replace(/[-\s]+/g, " "),
+  return /^(?:(?:please |draw |show |me |the |a |human |gross |labelled |labeled |normal |internal |coronal section of |cross section of |anatomy of )*)(?:kidneys?|renal)(?: anatomy| cross section| structure| diagram| cutaway| coronal(?: section| view| cut)?)?[.!?]*$/i.test(
+    s.trim().replace(/[-·:–—\s]+/g, " "),
   );
 }
 export function kidneyPlate() {

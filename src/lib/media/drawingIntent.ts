@@ -36,6 +36,7 @@ export function drawingMode(prompt: string, choice: DrawingChoice = "auto", hasR
     )
   )
     return "living";
+  if (/\b(axial|cross sectional|ct scan|mri|radiograph|chest x ray|ultrasound|x ray|gross anatomy|renal cortex|cut surface|anatomic landmarks)\b/.test(text)) return "living";
   return "structured";
 }
 

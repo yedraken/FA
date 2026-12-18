@@ -1,5 +1,6 @@
 "use client";
 
+import {BookPlate} from "./BookPlate"
 import {FigurePicker, LabelPractice} from "./FigurePicker";
 import {controls,defaults,bestReference,type Settings} from "@/lib/media/diagramQuality"
 import {kidneyRequest,kidneyPlate} from "@/lib/media/kidneyPlate"
@@ -45,12 +46,12 @@ import {mediaCatalogue} from "@/lib/db/qbankDb"
 import { getMedia } from "@/lib/media/reservoir";
 import { type DiagramArchetype } from "@/lib/media/svgAutoLayout";
 import { applySceneOps, EDGE_TYPES, type DiagramScene, type EdgeType, type SceneAuditIssue, type SceneOp } from "@/lib/media/svgScene";
-import { findLocalFirstAidContext, referenceFromDataUrl, referenceFromMedia } from "@/lib/media/svgReference";
+import { referenceFromDataUrl, referenceFromMedia } from "@/lib/media/svgReference";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 import { ORGAN_SYSTEMS, type MediaItem, type OrganSystem } from "@/lib/types";
 
 import {drawingMode, type DrawingChoice} from "@/lib/media/drawingIntent";
-const ENGINE_KEY = "fa-qbank:svg-drawing-choice-v2";
+
 
 /** Sanitized + auto-repaired SVG source (falls back to the input if it can't be read yet). */
 function cleanSvg(src: string): string {
@@ -187,7 +188,7 @@ export function CustomSvgCreator({
   const [book,chooseBook]=useState("")
   const [bookPage,pageSet]=useState("")
   useEffect(()=>{void listPdfDocs().then(booksSet).catch(()=>{})},[])
-  const [groundLocalPdf, setGroundLocalPdf] = useState(true);
+
   const [prefs,configure]=useState<Settings>(defaults)
   const [autoRef,allowRef]=useState("")
   const [reuse,allowReuse]=useState(false)
@@ -282,12 +283,6 @@ export function CustomSvgCreator({
       .then(all=>{librarySet(all.filter(m=>m.living));return all})
       .then((all) => setReservoirImgs(all.filter(m=>m.origin!=="generated_graph")))
       .catch(() => {});
-    try {
-      const saved = localStorage.getItem(ENGINE_KEY);
-      if (saved === "structured" || saved === "freeform" || saved === "living" || saved === "reaction") setChoice(saved);
-    } catch {
-      /* no storage */
-    }
   }, []);
 
   const [selectedRef,showRef]=useState<MediaItem|null>(null)
@@ -303,23 +298,19 @@ export function CustomSvgCreator({
   const hasRef = !!uploadedRef || !!selectedRef;
   const canSee = activeVision();
 
-  const plate=choice==='auto'&&!hasRef&&!book&&kidneyRequest(prompt)
-  const mode = drawingMode(prompt, choice, hasRef);
+  const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&kidneyRequest(prompt)
+  const requested=choice==="auto"&&prefs.view!=="Auto"?prompt+" "+prefs.view+" anatomy":prompt
+  const mode = drawingMode(requested, choice, hasRef);
   const structural = mode === "living";
   const candidate=useMemo(()=>structural&&!hasRef?bestReference(prompt,reservoirImgs):undefined,[structural,hasRef,prompt,reservoirImgs])
   const [match,updateMatch]=useState<MediaItem>()
   useEffect(()=>{let active=true;updateMatch(undefined);const timer=setTimeout(()=>{if(candidate)void getMedia(candidate.id).then(m=>{if(active)updateMatch(m)}).catch(()=>{})},300);return ()=>{active=false;clearTimeout(timer)}},[candidate])
-  const suggested=autoRef===match?.id&&canSee?match:undefined
+  const suggested=!book&&autoRef===match?.id&&canSee?match:undefined
   const sequence = mode === "reaction";
   const engine: SvgEngine = mode === "freeform" ? "freeform" : "structured";
   const pickEngine = (e: DrawingChoice) => {
     setChoice(e);
     setArchetype("");
-    try {
-      localStorage.setItem(ENGINE_KEY, e);
-    } catch {
-      /* no storage */
-    }
   };
 
   const showResult = (res: CustomSvgResult) => {
@@ -354,6 +345,7 @@ export function CustomSvgCreator({
     if (!p) return;
     if(refMediaId&&selectedRef?.id!==refMediaId){setErr("Reference still loading. Wait or choose a different figure.");return}
     if(plate&&!suggested){
+     setSystem("Renal" as OrganSystem)
      const svg=kidneyPlate()
      setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setErr(null);setIssues([]);setTitle("Kidney · coronal section");setShowCode(false);setUsedArchetype(null);setGroundedOn(null)
      showResult({svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:"Built-in kidney plate · no AI call"})
@@ -363,7 +355,7 @@ export function CustomSvgCreator({
       openSettings();
       return;
     }
-    if((sequence||structural) && hasRef && !canSee){setErr("Select an image reader in Settings first.");return}
+    if(hasRef && !canSee){setErr("Select an image reader in Settings first.");return}
     getAbortCtrl()?.abort();
     const ctrl = new AbortController();
     setAbortCtrl(ctrl);
@@ -374,8 +366,6 @@ export function CustomSvgCreator({
     setIssues([]);
     setCheckNote(null);
     setStatus("Planning diagram…");
-    setGroundedOn(null);
-    setUsedArchetype(null);
     try {
       let reference: SvgReferenceImage | null = null;
       let sourceContext: SvgSourceContext | null = null;
@@ -390,14 +380,7 @@ export function CustomSvgCreator({
        const excerpt=(await getPageTexts(book,pages)).map(h=>h.text).join("\n").trim().slice(0,3200)
        if(!excerpt)throw Error("No indexed passage. Enter a PDF page or select a cropped image.")
        sourceContext={label:selected.name+" · PDF "+pages.join(", "),excerpt}
-      } else if (!hasRef && groundLocalPdf) {
-        setStatus("Searching your local First Aid PDFs for reference facts…");
-        const found = await findLocalFirstAidContext(p, system).catch(() => null);
-        if (found) sourceContext = { label: found.label, excerpt: found.excerpt };
       }
-      setActiveRef(reference);
-      setActiveRefUrl(reference ? `data:${reference.mimeType};base64,${reference.base64}` : null);
-      setActiveSourceContext(sourceContext);
       const res = await generateCustomMedicalSvg(p, {
         system,
         referenceImage: reference ?? undefined,
@@ -408,16 +391,22 @@ export function CustomSvgCreator({
         signal: ctrl.signal,
         onStatus: setStatus,
       });
+      ctrl.signal.throwIfAborted()
+      setActiveRef(reference);
+      setActiveRefUrl(reference ? `data:${reference.mimeType};base64,${reference.base64}` : null);
+      setActiveSourceContext(sourceContext);
+      setUsedArchetype(res.archetype??null)
+      setGroundedOn(res.groundedOn??reference?.title??null)
       showResult(res);
       setIssues(res.issues);
       setCheckNote(res.reviewSummary??null)
-      if (!title.trim()) setTitle((selectedRef?.title ?? uploadedRef?.title ?? p).slice(0, 72));
+      setTitle((res.living?.title||p).slice(0, 90));
       if (!compact) {
         upsertBackgroundJob({
           id: "svg:create",
           kind: "svg",
           title: jobTitle,
-          detail: "Diagram ready",
+          detail: res.warnings.length?"Diagram needs review":"Diagram ready",
           status: "done",
           href: "/media/?tab=graphs&studio=custom_svg",
         });
@@ -592,6 +581,7 @@ export function CustomSvgCreator({
         <h3 className={compact ? "text-sm font-semibold" : "text-base font-semibold"}>Medical SVG studio</h3>
         <p className="mt-1 text-xs text-app-muted">Browse exam figures, redraw a reference or describe a new diagram. Edit and practise labels locally.</p>
       </div>
+      <BookPlate topic={prompt} drawing={dataUrl||undefined} terms={living?.parts.map(p=>p.name)??scene?.nodes.map(n=>n.text)??textRuns.map(t=>t.text)}/>
       {!svg && !busy && !hasRef && <FigurePicker compact={compact} load={(t,result,v)=>{
         setSystem(t.system);setTags(t.tags.join(", "));setTitle(t.name+(v===-1?" · Custom":t.variants?" · Case "+String.fromCharCode(65+v):""))
         setPrompt(t.name);setErr(null);setIssues([]);setSavedMsg(null);setCheckNote(null)
@@ -613,7 +603,7 @@ export function CustomSvgCreator({
                 onClick={() => {
                   setUploadedRef(null);
                   setRefMediaId("");
-                  setArchetype("");
+                  pickEngine("auto");
                   setPrompt(p.prompt);
                   setTitle(p.label);
                   setSystem(p.system);
@@ -698,7 +688,7 @@ export function CustomSvgCreator({
           <textarea
             className={`${input} ${compact ? "min-h-20 text-xs" : "min-h-24 text-sm"}`}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => {setPrompt(e.target.value);setArchetype("");allowRef("")}}
             placeholder={
               hasRef
                 ? "e.g. Recreate this diagram exactly"
@@ -750,14 +740,8 @@ export function CustomSvgCreator({
               </select>
             </label>
           )}
-          {!hasRef&&<><label>Reference textbook<select className={input} value={book} onChange={e=>{chooseBook(e.target.value);pageSet("");allowRef("")}}><option value="">Automatic</option>{books.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
-          {book&&<label>PDF page (optional)<input className={input} type="number" min={1} value={bookPage} onChange={e=>pageSet(e.target.value)}/>Uses page text. Select a Reservoir crop above to copy an illustration.</label>}</>}
-          {!hasRef && !book && (
-            <label className="flex items-center gap-1.5" title="Search your indexed First Aid / textbook PDFs for the topic and anchor enzymes, cofactors, and pearls to your book">
-              <input type="checkbox" checked={groundLocalPdf} onChange={(e) => setGroundLocalPdf(e.target.checked)} />
-              Ground on local First Aid PDFs
-            </label>
-          )}
+          {!hasRef&&<><label>AI reference · indexed text<select className={input} value={book} onChange={e=>{chooseBook(e.target.value);pageSet("");allowRef("")}}><option value="">No excerpt</option>{books.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+          {book&&<label>PDF page (optional)<input className={input} type="number" min={1} value={bookPage} onChange={e=>pageSet(e.target.value)}/>Uses page text with your configured AI. For images and local-only study use the textbook viewer above.</label>}</>}
           {!book&&match&&<label className="block rounded-lg border border-app-border p-2">
             <input type="checkbox" disabled={!canSee} checked={!!suggested} onChange={e=>allowRef(e.target.checked?match.id:"")}/> Use matching Reservoir figure with the image reader · {match.title}
             <img src={match.dataUrl} className="mt-1 max-h-28 max-w-full" alt="Suggested source"/>
@@ -790,6 +774,7 @@ export function CustomSvgCreator({
                 onClick={() => {
                   setUploadedRef(null);
                   setRefMediaId("");
+                  pickEngine("auto");chooseBook("");pageSet("");allowRef("");setLiving(undefined);setReaction(undefined);setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null);editTemplate(false);
                   if (compact) {
                     setPrompt("");
                     setTitle("");
@@ -829,7 +814,7 @@ export function CustomSvgCreator({
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {groundedOn && (
                 <span className="rounded-full border border-app-good/30 bg-app-good-soft px-2.5 py-0.5 font-medium text-app-good">
-                  Grounded on {groundedOn}
+                  Source supplied · {groundedOn}
                 </span>
               )}
               {usedArchetype && (
@@ -839,7 +824,7 @@ export function CustomSvgCreator({
               )}
             </div>
           )}
-          {!!warnings.length&&<details open className="rounded-lg border border-app-amber/50 p-3 text-sm"><summary>Check before studying · {warnings.length}</summary><ul className="list-disc pl-5">{warnings.map((w,i)=><li key={i}>{w}</li>)}</ul></details>}
+          {!!warnings.length&&<details className="rounded-lg border border-app-amber/50 p-3 text-sm"><summary>Check before studying · {warnings.length}</summary><ul className="list-disc pl-5">{warnings.map((w,i)=><li key={i}>{w}</li>)}</ul></details>}
           {living?<LivingEditor topic={prompt} key={living.title} scene={living} system={system} reference={activeRefUrl} change={next=>{const xml=renderLiving(next);setLiving(next);setCheckNote("Edited locally. Check the revised drawing against the source.");setWarnings([]);setSvg(xml);setDataUrl('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml));setSavedMsg(null)}}/>:<div className={activeRefUrl && !compact ? "grid gap-2 lg:grid-cols-2" : ""}>
             {activeRefUrl && !compact && (
               <figure className="min-w-0 space-y-1">
@@ -855,7 +840,7 @@ export function CustomSvgCreator({
               <div className="relative overflow-auto rounded-lg border border-app-border bg-white p-2 shadow-sm">
                 <ZoomImage src={dataUrl} title={title||"Diagram"}/>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={dataUrl} alt={title || "Generated medical SVG"} className="mx-auto max-h-[540px] w-full max-w-[900px] object-contain" />
+                <img src={dataUrl} alt={title || "Generated medical SVG"} className="mx-auto h-auto w-full object-contain" />
               </div>
             </figure>
           </div>
@@ -949,7 +934,7 @@ export function CustomSvgCreator({
               </button>
             )}
             <button type="button" className={btn.secondary} disabled={busy} onClick={() => void runGenerate()}>
-              ↻ Regenerate with AI
+              {plate&&!suggested?"Restore kidney plate":"↻ Regenerate with AI"}
             </button>
             <button type="button" className={btn.ghost} onClick={() => setShowCode((v) => !v)}>
               {showCode ? "Hide SVG code" : "Edit SVG code"}
