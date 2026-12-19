@@ -1,4 +1,5 @@
 /** Viewer column: page navigation, zoom, highlighter, the page canvas with the study drawer, the full-screen reader and the page text. */
+import { useState } from "react";
 import { ExpandedPdfReader } from "./ExpandedPdfReader";
 import { PageTextPanel } from "./PageTextPanel";
 import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
@@ -56,13 +57,15 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
     searchForText,
     tutorRequest,
     progress,
+    pinchZoom,
   } = r;
+  const [toolsOpen, setToolsOpen] = useState(false);
   return (
-    <div ref={viewerRef} className="min-w-0 space-y-3">
+    <div ref={viewerRef} className="order-1 min-w-0 space-y-3 lg:order-none">
       <div className={`${card} flex flex-wrap items-center gap-2 px-3 py-2 text-sm`}>
         <button
           type="button"
-          className={`hidden lg:inline-flex ${btn.ghost}`}
+          className={`${btn.ghost} max-lg:hidden`}
           onClick={() => setHideSidebar((v) => !v)}
           title={hideSidebar ? "Show chapters & search sidebar" : "Hide sidebar for wider reading"}
         >
@@ -92,23 +95,6 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
         <button className={btn.ghost} onClick={() => goto(page + 1)} disabled={page >= total} aria-label="Next page">
           ▶
         </button>
-        <form
-          className="flex items-center gap-1 sm:ml-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const n = Number(jump);
-            if (n > 0) goto(jumpPrinted && offset ? n - offset : n);
-            setJump("");
-          }}
-        >
-          <input className={`${inputBase} w-16 py-1 sm:w-20`} inputMode="numeric" placeholder="Go to" value={jump} onChange={(e) => setJump(e.target.value)} />
-          {offset !== 0 && (
-            <select className={`${inputBase} w-auto py-1`} value={jumpPrinted ? "fa" : "pdf"} onChange={(e) => setJumpPrinted(e.target.value === "fa")}>
-              <option value="fa">FA page</option>
-              <option value="pdf">PDF page</option>
-            </select>
-          )}
-        </form>
 
         {/* Zoom Controls */}
         <div className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-bg text-xs">
@@ -150,91 +136,119 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
         >
           Expand
         </button>
+        {/* Phones: navigation, zoom and Expand stay in view; the rest opens from "Tools" */}
+        <button
+          type="button"
+          className={`${toolsOpen ? btn.primary : btn.secondary} sm:hidden`}
+          onClick={() => setToolsOpen((v) => !v)}
+          aria-expanded={toolsOpen}
+        >
+          Tools
+        </button>
+        <div className={`${toolsOpen ? "flex" : "hidden"} w-full flex-wrap items-center gap-2 sm:contents`}>
+          <form
+            className="flex items-center gap-1 sm:ml-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const n = Number(jump);
+              if (n > 0) goto(jumpPrinted && offset ? n - offset : n);
+              setJump("");
+            }}
+          >
+            <input className={`${inputBase} w-16 py-1 sm:w-20`} inputMode="numeric" placeholder="Go to" value={jump} onChange={(e) => setJump(e.target.value)} />
+            {offset !== 0 && (
+              <select className={`${inputBase} w-auto py-1`} value={jumpPrinted ? "fa" : "pdf"} onChange={(e) => setJumpPrinted(e.target.value === "fa")}>
+                <option value="fa">FA page</option>
+                <option value="pdf">PDF page</option>
+              </select>
+            )}
+          </form>
 
-        {/* Highlighter Color Bar */}
-        <div className="inline-flex items-center gap-1 rounded-lg border border-app-border bg-app-bg px-2 py-1 text-xs" title="Select a color, then drag across any passage on the page to highlight">
-          <span className="text-[11px] font-medium text-app-muted">Highlight:</span>
-          {PDF_HIGHLIGHT_COLORS.map((c) => {
-            const active = highlightColor === c.id;
-            return (
+          {/* Highlighter Color Bar */}
+          <div className="inline-flex items-center gap-1 rounded-lg border border-app-border bg-app-bg px-2 py-1 text-xs" title="Select a color, then drag across any passage on the page to highlight">
+            <span className="text-[11px] font-medium text-app-muted">Highlight:</span>
+            {PDF_HIGHLIGHT_COLORS.map((c) => {
+              const active = highlightColor === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setHighlightColor((cur) => (cur === c.id ? null : c.id))}
+                  className={`h-4 w-4 min-h-0 rounded-full border transition pointer-coarse:h-6 pointer-coarse:w-6 ${
+                    active ? "scale-110 ring-2 ring-app-accent ring-offset-1" : "border-black/20 opacity-75 hover:opacity-100"
+                  }`}
+                  style={{ backgroundColor: c.swatch }}
+                  title={`${c.label}${active ? " (active — click to turn off)" : ""}`}
+                  aria-label={`Highlight ${c.label}`}
+                  aria-pressed={active}
+                />
+              );
+            })}
+            {highlightColor && (
               <button
-                key={c.id}
                 type="button"
-                onClick={() => setHighlightColor((cur) => (cur === c.id ? null : c.id))}
-                className={`h-4 w-4 rounded-full border transition ${
-                  active ? "scale-110 ring-2 ring-app-accent ring-offset-1" : "border-black/20 opacity-75 hover:opacity-100"
-                }`}
-                style={{ backgroundColor: c.swatch }}
-                title={`${c.label}${active ? " (active — click to turn off)" : ""}`}
-                aria-label={`Highlight ${c.label}`}
-                aria-pressed={active}
-              />
-            );
-          })}
-          {highlightColor && (
+                onClick={() => setHighlightColor(null)}
+                className="ml-0.5 text-[11px] text-app-muted hover:text-app-text"
+                title="Turn off highlighter"
+              >
+                Off
+              </button>
+            )}
+          </div>
+
+          <span className="flex-1" />
+          <button
+            type="button"
+            className={studyDrawer === "notes" ? btn.primary : btn.secondary}
+            onClick={() => setStudyDrawer((cur) => (cur === "notes" ? null : "notes"))}
+          >
+            Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : totalDocNotes > 0 ? ` · ${totalDocNotes}` : ""}
+          </button>
+          <button
+            type="button"
+            className={studyDrawer === "highlights" ? btn.primary : btn.secondary}
+            onClick={() => setStudyDrawer((cur) => (cur === "highlights" ? null : "highlights"))}
+          >
+            Highlights{pageHighlights.length > 0 ? ` (${pageHighlights.length})` : docHighlights.length > 0 ? ` · ${docHighlights.length}` : ""}
+          </button>
+          <button
+            type="button"
+            className={studyDrawer === "tutor" ? btn.primary : btn.secondary}
+            onClick={() => setStudyDrawer((cur) => (cur === "tutor" ? null : "tutor"))}
+          >
+            Socratic Tutor
+          </button>
+          <label className="flex items-center gap-1.5 text-xs sm:text-sm">
+            <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
+            Select
+          </label>
+          <button type="button" className={btn.secondary} onClick={() => sendToCreate([page])}>
+            Generate Qs
+          </button>
+          {docHighlights.length > 0 && (
             <button
               type="button"
-              onClick={() => setHighlightColor(null)}
-              className="ml-0.5 text-[11px] text-app-muted hover:text-app-text"
-              title="Turn off highlighter"
+              className={btn.secondary}
+              onClick={() => sendHighlightsToCreate("all")}
+              title="Build a question block strictly from your highlighted passages in this PDF"
             >
-              Off
+              Qs from Highlights ({docHighlights.length})
             </button>
           )}
+          {docId && (
+            <button
+              type="button"
+              className={btn.ghost}
+              onClick={() => router.push(`/media/?tab=crop&doc=${encodeURIComponent(docId)}&page=${page}`)}
+            >
+              Crop figure
+            </button>
+          )}
+          <button type="button" className={btn.ghost} onClick={() => setShowText((v) => !v)}>
+            {showText ? "Hide text" : "Show text"}
+            {pageRec && (pageRec.needsCheck || pageQualityOf(pageRec).quality !== "good") && <span className="ml-1 text-app-amber" title="This page's text needs attention">!</span>}
+          </button>
         </div>
-
-        <span className="flex-1" />
-        <button
-          type="button"
-          className={studyDrawer === "notes" ? btn.primary : btn.secondary}
-          onClick={() => setStudyDrawer((cur) => (cur === "notes" ? null : "notes"))}
-        >
-          Notes{currentPageNoteCount > 0 ? ` (${currentPageNoteCount})` : totalDocNotes > 0 ? ` · ${totalDocNotes}` : ""}
-        </button>
-        <button
-          type="button"
-          className={studyDrawer === "highlights" ? btn.primary : btn.secondary}
-          onClick={() => setStudyDrawer((cur) => (cur === "highlights" ? null : "highlights"))}
-        >
-          Highlights{pageHighlights.length > 0 ? ` (${pageHighlights.length})` : docHighlights.length > 0 ? ` · ${docHighlights.length}` : ""}
-        </button>
-        <button
-          type="button"
-          className={studyDrawer === "tutor" ? btn.primary : btn.secondary}
-          onClick={() => setStudyDrawer((cur) => (cur === "tutor" ? null : "tutor"))}
-        >
-          Socratic Tutor
-        </button>
-        <label className="flex items-center gap-1.5 text-xs sm:text-sm">
-          <input type="checkbox" checked={selected.includes(page)} onChange={() => toggleSel(page)} />
-          Select
-        </label>
-        <button type="button" className={btn.secondary} onClick={() => sendToCreate([page])}>
-          Generate Qs
-        </button>
-        {docHighlights.length > 0 && (
-          <button
-            type="button"
-            className={btn.secondary}
-            onClick={() => sendHighlightsToCreate("all")}
-            title="Build a question block strictly from your highlighted passages in this PDF"
-          >
-            Qs from Highlights ({docHighlights.length})
-          </button>
-        )}
-        {docId && (
-          <button
-            type="button"
-            className={btn.ghost}
-            onClick={() => router.push(`/media/?tab=crop&doc=${encodeURIComponent(docId)}&page=${page}`)}
-          >
-            Crop figure
-          </button>
-        )}
-        <button type="button" className={btn.ghost} onClick={() => setShowText((v) => !v)}>
-          {showText ? "Hide text" : "Show text"}
-          {pageRec && (pageRec.needsCheck || pageQualityOf(pageRec).quality !== "good") && <span className="ml-1 text-app-amber" title="This page's text needs attention">!</span>}
-        </button>
       </div>
 
       {highlightColor && (
@@ -310,6 +324,7 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
                   onAskTutor={askTutorAbout}
                   textLayer
                   prefetch={[page + 1, page - 1]}
+                  onPinchZoom={pinchZoom}
                   onSelectHighlight={(hl) => {
                     setSelectedHighlightId(hl.id);
                     setStudyDrawer("highlights");

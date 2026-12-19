@@ -96,7 +96,8 @@ export function ExamView() {
 
   // ---------- Load ----------
   useEffect(() => {
-    setTheme(readPref<ExamTheme>(THEME_KEY, "prometric"));
+    // Until you pick an exam theme, it follows the app's light/dark appearance
+    setTheme(readPref<ExamTheme>(THEME_KEY, readPref<string>("fa-qbank:studio-theme", "light") === "dark" ? "uworld-dark" : "prometric"));
     setFontSize(readPref<number>(FONT_KEY, 16));
   }, []);
 

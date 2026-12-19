@@ -68,7 +68,9 @@ export default function Focus() {
       if (!alive) return;
       if (!rows.length)
         throw Error(
-          "This topic is no longer available. Choose another priority in Stats.",
+          params.get("topic")
+            ? "This topic is no longer available. Choose another priority in Stats."
+            : "Choose a topic to practise from your priorities in Stats.",
         );
       set({blocks:data.blocks, plan, rows, mode, after });
       move(
@@ -80,18 +82,22 @@ export default function Focus() {
       );
     }
     void init().catch((e) => {
-      if (alive) fail(String(e));
+      if (alive) fail(e instanceof Error ? e.message : String(e));
     });
     return () => {
       alive = false;
     };
   }, []);
   if (!ctx)
-    return (
-      <p>
-        {error || "Preparing your practice…"}{" "}
-        <Link href="/stats/">Back to Stats</Link>
-      </p>
+    return error ? (
+      <div className={`${card} mx-auto mt-6 max-w-md space-y-3 p-5 text-center`} role="alert">
+        <p className="text-sm">{error}</p>
+        <Link href="/stats/" className={btn.primary}>
+          Back to Stats
+        </Link>
+      </div>
+    ) : (
+      <p className="mt-6 text-center text-sm text-app-muted">Preparing your practice…</p>
     );
   const { plan, rows, mode, after } = ctx;
   const t = rows[0];

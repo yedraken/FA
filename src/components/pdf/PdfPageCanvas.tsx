@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { extractTextInNormalizedRect, findNormalizedTextBoxes, getRenderedPage, loadPdfJs } from "@/lib/pdf/pdfProcessor";
 import { PDF_HIGHLIGHT_COLORS, type PdfHighlight, type PdfHighlightColor, type PdfHighlightRect } from "@/lib/types";
@@ -16,6 +16,15 @@ const ZOOM_SETTLE_MS = 220;
 const PREFETCH_DELAY_MS = 150;
 
 type Box = { x: number; y: number; w: number; h: number };
+
+/** The nearest ancestor that scrolls along an axis (null = the window). */
+function scrollerFor(el: HTMLElement, axis: "x" | "y"): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p)[axis === "x" ? "overflowX" : "overflowY"];
+    if ((o === "auto" || o === "scroll") && (axis === "x" ? p.scrollWidth > p.clientWidth : p.scrollHeight > p.clientHeight)) return p;
+  }
+  return null;
+}
 
 /** Turns a text selection into page-relative (0..1) rectangles, one per line. */
 function selectionRects(range: Range, page: DOMRect): Box[] {
@@ -66,6 +75,7 @@ export function PdfPageCanvas({
   onAskTutor,
   textLayer = false,
   prefetch = [],
+  onPinchZoom,
   lazy = true,
   className = "",
 }: {
@@ -87,6 +97,11 @@ export function PdfPageCanvas({
   textLayer?: boolean;
   /** Pages to draw in the background (e.g. the next and previous page) */
   prefetch?: number[];
+  /**
+   * Two-finger pinch on the page: the ratio to the size when the pinch began. The parent turns it into a new width;
+   * the page stretches at once and redraws sharp when you stop, keeping the spot between your fingers in place.
+   */
+  onPinchZoom?: (ratio: number, phase: "start" | "move" | "end") => void;
   lazy?: boolean;
   className?: string;
 }) {
@@ -99,7 +114,7 @@ export function PdfPageCanvas({
   const [failed, setFailed] = useState<string | null>(null);
   const [drag, setDrag] = useState<{ startX: number; startY: number; curX: number; curY: number } | null>(null);
   const [boxes, setBoxes] = useState<{ key: string; list: Box[] }>({ key: "", list: [] });
-  const [sel, setSel] = useState<{ text: string; rects: Box[]; x: number; y: number } | null>(null);
+  const [sel, setSel] = useState<{ text: string; rects: Box[]; x: number; y: number; top: number } | null>(null);
   const hlKey = highlight.join("\u0000");
   const prefetchKey = prefetch.join(",");
 
@@ -175,6 +190,66 @@ export function PdfPageCanvas({
   const aspect = shown ? shown.baseH / shown.baseW : 1.3;
   const scaleFactor = shown ? width / shown.baseW : 1;
 
+  // Pinch to zoom (touch events: reliable for two fingers, and work where the app disables browser zoom)
+  const pinchRef = useRef<{ dist: number; fx: number; fy: number; midX: number; midY: number } | null>(null);
+  const onPinchRef = useRef(onPinchZoom);
+  useEffect(() => {
+    onPinchRef.current = onPinchZoom;
+  });
+  const canPinch = !!onPinchZoom;
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || !canPinch) return;
+    const spread = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const middle = (t: TouchList) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      const r = el.getBoundingClientRect();
+      const m = middle(e.touches);
+      pinchRef.current = { dist: Math.max(1, spread(e.touches)), fx: (m.x - r.left) / r.width, fy: (m.y - r.top) / r.height, midX: m.x, midY: m.y };
+      document.getSelection()?.removeAllRanges();
+      onPinchRef.current?.(1, "start");
+    };
+    const onMove = (e: TouchEvent) => {
+      const p = pinchRef.current;
+      if (!p || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      const m = middle(e.touches);
+      p.midX = m.x;
+      p.midY = m.y;
+      onPinchRef.current?.(spread(e.touches) / p.dist, "move");
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (!pinchRef.current || e.touches.length >= 2) return;
+      pinchRef.current = null;
+      onPinchRef.current?.(1, "end");
+    };
+    el.addEventListener("touchstart", onStart, { passive: true });
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", onEnd);
+    el.addEventListener("touchcancel", onEnd);
+    return () => {
+      el.removeEventListener("touchstart", onStart);
+      el.removeEventListener("touchmove", onMove);
+      el.removeEventListener("touchend", onEnd);
+      el.removeEventListener("touchcancel", onEnd);
+    };
+  }, [canPinch]);
+  // While pinching, scroll so the spot that was between your fingers stays there as the page grows or shrinks
+  useLayoutEffect(() => {
+    const p = pinchRef.current;
+    const el = wrapRef.current;
+    if (!p || !el) return;
+    const r = el.getBoundingClientRect();
+    const dx = r.left + p.fx * r.width - p.midX;
+    const dy = r.top + p.fy * r.height - p.midY;
+    const sx = scrollerFor(el, "x");
+    const sy = scrollerFor(el, "y");
+    if (sx) sx.scrollLeft += dx;
+    if (sy) sy.scrollTop += dy;
+    else window.scrollBy(0, dy);
+  }, [width]);
+
   // Search-hit boxes for the page on screen (fractions of the page, so they follow zoom)
   useEffect(() => {
     if (shownPage === null || !hlKey) return;
@@ -231,7 +306,7 @@ export function PdfPageCanvas({
       const rects = text.length >= 2 ? selectionRects(range, wrap.getBoundingClientRect()) : [];
       if (!rects.length) return setSel(null);
       const last = rects[rects.length - 1];
-      setSel({ text, rects, x: last.x + last.w, y: last.y + last.h });
+      setSel({ text, rects, x: last.x + last.w, y: last.y + last.h, top: Math.min(...rects.map((r) => r.y)) });
     };
     document.addEventListener("selectionchange", onSelectionChange);
     return () => document.removeEventListener("selectionchange", onSelectionChange);
@@ -333,11 +408,18 @@ export function PdfPageCanvas({
     : null;
   const failedHere = failed === `${page}:${renderW}`;
   const selActions = textLayer && sel && current && !activeHighlightColor;
+  // Room above the selection for the action bubble (~40px)?
+  const selAbove = !!sel && sel.top * width * aspect > 44;
+  // Keep the whole bubble (about 250px wide) on the page: near the selection's end, but never past either edge
+  const SEL_HALF = 128;
+  const selLeft = sel ? (width < SEL_HALF * 2 + 8 ? width / 2 : Math.min(Math.max(sel.x * width, SEL_HALF + 4), width - SEL_HALF - 4)) : 0;
 
   return (
     <div
       ref={wrapRef}
-      className={`relative overflow-hidden bg-white ${textLayer ? "" : "select-none"} ${activeHighlightColor ? "cursor-crosshair touch-none" : ""} ${className}`}
+      className={`relative overflow-hidden bg-white ${textLayer ? "" : "select-none"} ${
+        activeHighlightColor ? "cursor-crosshair touch-none" : onPinchZoom ? "touch-pan-x touch-pan-y" : ""
+      } ${className}`}
       style={{ width, height: Math.round(width * aspect) }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -386,7 +468,7 @@ export function PdfPageCanvas({
                 backgroundColor: palette.fill,
                 borderColor: isSelected ? palette.border : "transparent",
               }}
-              className={`absolute z-[3] rounded-[2px] border mix-blend-multiply transition ${isSelected ? "ring-2 ring-app-accent/60" : "hover:border-black/30"}`}
+              className={`absolute z-[3] min-h-0 min-w-0 rounded-[2px] border mix-blend-multiply transition ${isSelected ? "ring-2 ring-app-accent/60" : "hover:border-black/30"}`}
               aria-label={`Highlight: ${hl.text.slice(0, 60)}`}
             />
           ));
@@ -422,8 +504,11 @@ export function PdfPageCanvas({
           data-sel-actions="true"
           role="toolbar"
           aria-label="Selected text"
-          className="absolute z-[5] flex -translate-x-1/2 gap-0.5 whitespace-nowrap rounded-lg border border-app-border bg-app-surface p-0.5 text-xs shadow-lg"
-          style={{ left: `${Math.min(85, Math.max(15, sel.x * 100))}%`, top: `calc(${Math.min(92, sel.y * 100)}% + 6px)` }}
+          className={`absolute z-[5] flex -translate-x-1/2 gap-0.5 whitespace-nowrap rounded-lg border border-app-border bg-app-surface p-0.5 text-xs shadow-lg ${
+            selAbove ? "-translate-y-full" : ""
+          }`}
+          // Above the selection so it doesn't cover the next line; below it when the selection is at the top of the page
+          style={{ left: selLeft, top: selAbove ? `calc(${sel.top * 100}% - 6px)` : `calc(${Math.min(92, sel.y * 100)}% + 6px)` }}
           onMouseDown={(e) => e.preventDefault()}
         >
           {onCreateHighlight && (

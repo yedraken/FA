@@ -366,8 +366,8 @@ export default function LibraryPage() {
                     ) : (
                       <div className="flex items-center gap-2">
                         <span className="truncate font-medium">{b.title}</span>
-                        <span className="rounded bg-app-bg px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-app-muted">{b.kind}</span>
-                        <span className="rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">{EXAM_LABELS[examOf(b)]}</span>
+                        <span className="shrink-0 whitespace-nowrap rounded bg-app-bg px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-app-muted">{b.kind}</span>
+                        <span className="shrink-0 whitespace-nowrap rounded bg-app-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-accent">{EXAM_LABELS[examOf(b)]}</span>
                       </div>
                     )}
                     <div className="text-xs text-app-muted">

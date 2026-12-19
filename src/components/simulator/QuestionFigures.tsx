@@ -41,6 +41,8 @@ export function QuestionFigures({
   const [open, setOpen] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [reasonFor, setReasonFor] = useState<string | null>(null);
+  // Fixing a figure (rate, swap, move, remove) is tucked behind "Figure options" so it doesn't crowd the question
+  const [curateFor, setCurateFor] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -90,48 +92,67 @@ export function QuestionFigures({
     if (!editable || (!onSwap && !onTogglePlacement && !onRemove && !onFeedback && !onCompare)) return null;
     const inExplanation = (im.placement ?? "stem") === "explanation";
     const asking = reasonFor === im.id;
+    const curating = curateFor === im.id;
+    const canCurate = !!(onFeedback || onSwap || onTogglePlacement || onRemove);
     return (
       <div className="mt-1.5 border-t border-gray-200 px-1 pt-1.5 text-xs font-medium">
         <div className="flex flex-wrap items-center gap-1.5">
-          {onFeedback && (
-            <>
-              <button type="button" className={chip} onClick={() => onFeedback(im.id, "good")} title="Good match: prefer this figure for this concept" aria-label="Good match">
-                ✓<span className="ml-1">Good match</span>
-              </button>
-              <button
-                type="button"
-                className={chip}
-                aria-expanded={asking}
-                onClick={() => setReasonFor(asking ? null : im.id)}
-                title="Report a problem with this figure"
-                aria-label="Report a problem with this figure"
-              >
-                ✕<span className="ml-1">Wrong…</span>
-              </button>
-            </>
-          )}
-          {onSwap && (
-            <button type="button" onClick={() => onSwap(im.id)} className={chip}>
-              ⇄ Swap
-            </button>
-          )}
-          {onTogglePlacement && (
-            <button type="button" onClick={() => onTogglePlacement(im.id)} className={chip}>
-              {inExplanation ? "Move to stem" : "Move to explanation"}
-            </button>
-          )}
           {onCompare && !im.graphSpec && urls[im.id] && (
             <button type="button" onClick={() => onCompare(im.id)} className={chip} title="Compare with a normal reference side by side">
               ◫ Compare normal
             </button>
           )}
-          {onRemove && (
-            <button type="button" onClick={() => onRemove(im.id)} className="ml-auto inline-flex min-h-9 items-center rounded px-2 py-1 text-red-600 hover:bg-red-50">
-              Remove
+          {canCurate && (
+            <button
+              type="button"
+              className="ml-auto inline-flex min-h-9 items-center rounded px-2 py-1 text-gray-500 hover:text-blue-700"
+              aria-expanded={curating}
+              onClick={() => {
+                setCurateFor(curating ? null : im.id);
+                setReasonFor(null);
+              }}
+            >
+              {curating ? "Done" : "Figure options…"}
             </button>
           )}
         </div>
-        {asking && onFeedback && (
+        {curating && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {onFeedback && (
+              <>
+                <button type="button" className={chip} onClick={() => onFeedback(im.id, "good")} title="Good match: prefer this figure for this concept" aria-label="Good match">
+                  ✓<span className="ml-1">Good match</span>
+                </button>
+                <button
+                  type="button"
+                  className={chip}
+                  aria-expanded={asking}
+                  onClick={() => setReasonFor(asking ? null : im.id)}
+                  title="Report a problem with this figure"
+                  aria-label="Report a problem with this figure"
+                >
+                  ✕<span className="ml-1">Wrong…</span>
+                </button>
+              </>
+            )}
+            {onSwap && (
+              <button type="button" onClick={() => onSwap(im.id)} className={chip}>
+                ⇄ Swap
+              </button>
+            )}
+            {onTogglePlacement && (
+              <button type="button" onClick={() => onTogglePlacement(im.id)} className={chip}>
+                {inExplanation ? "Move to stem" : "Move to explanation"}
+              </button>
+            )}
+            {onRemove && (
+              <button type="button" onClick={() => onRemove(im.id)} className="ml-auto inline-flex min-h-9 items-center rounded px-2 py-1 text-red-600 hover:bg-red-50">
+                Remove
+              </button>
+            )}
+          </div>
+        )}
+        {curating && asking && onFeedback && (
           <div role="group" aria-label="What is wrong with this figure?" className="mt-1.5 grid gap-1 sm:grid-cols-2">
             {IMAGE_FEEDBACK_REASONS.map((r) => (
               <button

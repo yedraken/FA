@@ -5,6 +5,8 @@
    [data-exam-theme] on its root: prometric | uworld-light | uworld-dark. */
 
 :root {
+  /* Native controls (checkboxes, selects, scrollbars) follow the app's appearance */
+  color-scheme: light;
   --app-bg: #f7f8fa;
   --app-surface: #ffffff;
   --app-sidebar: #f1f4f8;
@@ -36,6 +38,7 @@
 }
 
 [data-studio-theme="dark"] {
+  color-scheme: dark;
   --app-bg: #0f141b;
   --app-surface: #171f2b;
   --app-sidebar: #131922;
@@ -60,6 +63,7 @@
 }
 
 [data-exam-theme="prometric"] {
+  color-scheme: light;
   --ex-bar: #2c4f7c;
   --ex-bar-text: #ffffff;
   --ex-nav: #e3e9f1;
@@ -74,6 +78,7 @@
 }
 
 [data-exam-theme="uworld-light"] {
+  color-scheme: light;
   --ex-bar: #1e3d64;
   --ex-bar-text: #ffffff;
   --ex-nav: #f2f4f7;
@@ -88,6 +93,7 @@
 }
 
 [data-exam-theme="uworld-dark"] {
+  color-scheme: dark;
   --ex-bar: #10161f;
   --ex-bar-text: #e8edf3;
   --ex-nav: #171e28;

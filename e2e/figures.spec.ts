@@ -98,6 +98,7 @@ test("figure feedback, removal, replacement fallback and normal comparison", asy
   await expect(dialog).toBeHidden();
 
   // Report the film as the wrong concept: removed now, remembered for this concept.
+  await dcmFigure.getByRole("button", { name: "Figure options…" }).click();
   await dcmFigure.getByRole("button", { name: "Report a problem with this figure" }).click();
   await page.getByRole("button", { name: /Wrong topic or mechanism/ }).first().click();
   await expect(page.getByRole("status").filter({ hasText: "Figure removed" })).toBeVisible();

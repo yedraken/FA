@@ -22,9 +22,11 @@ import { Modal } from "@/components/ui/Modal";
 import { btn } from "@/components/ui/buttons";
 import { deletePdfDoc } from "@/lib/db/qbankDb";
 import { closePdf } from "@/lib/pdf/pdfProcessor";
+import { useIsMobile } from "@/lib/util/useIsMobile";
 
 export default function PdfLibraryPage() {
   const r = usePdfReader();
+  const mobile = useIsMobile();
   const {
     confirmDel,
     currentExam,
@@ -44,12 +46,13 @@ export default function PdfLibraryPage() {
     xbergNotice,
   } = r;
   return (
-    <div className="space-y-5">
+    // On phones the page comes before the document details (and the sidebar, see PdfSidebar/PdfViewer)
+    <div className="flex flex-col gap-5">
       <Suggestion place="pdf"/>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">PDF study workspace</h1>
-          <p className="mt-1 text-sm text-app-muted">Browse chapters &amp; topics, understand pages with the Socratic Tutor, take page-linked notes &amp; flashcards, and send sections straight to the question generator.</p>
+          <p className="mt-1 hidden text-sm text-app-muted sm:block">Browse chapters &amp; topics, understand pages with the Socratic Tutor, take page-linked notes &amp; flashcards, and send sections straight to the question generator.</p>
         </div>
         {docs.length > 0 && (
           <PdfDocChooser
@@ -70,10 +73,18 @@ export default function PdfLibraryPage() {
       {doc && currentExam === "step1" && (
         <PageQuiz key={doc.id} doc={doc} page={page} suggestedStart={progress.suggestedQuiz.start} readSinceQuiz={progress.readSinceQuiz.length} />
       )}
-      {/* Xberg Fast PDF Engine status & configuration (PC / Local Server) */}
-      <XbergEnginePanel r={r} />
+      {/* Xberg Fast PDF Engine status & configuration (PC / Local Server only) */}
+      {!mobile && (
+        <div className="order-3 lg:order-none">
+          <XbergEnginePanel r={r} />
+        </div>
+      )}
 
-      {folderPdfReady && <FolderPdfsPanel r={r} />}
+      {folderPdfReady && (
+        <div className="order-3 lg:order-none">
+          <FolderPdfsPanel r={r} />
+        </div>
+      )}
 
       {xbergNotice && <p className="rounded-xl border border-app-good/30 bg-app-good-soft px-4 py-2 text-sm text-app-good">✓ {xbergNotice}</p>}
 
@@ -88,9 +99,11 @@ export default function PdfLibraryPage() {
 
       {doc && (
         <>
-          <PdfDocToolbar r={r} doc={doc} />
+          <div className="order-2 lg:order-none">
+            <PdfDocToolbar r={r} doc={doc} />
+          </div>
 
-          <div className={`grid gap-5 ${hideSidebar ? "grid-cols-1" : "lg:grid-cols-[360px_1fr]"}`}>
+          <div className={`order-1 grid gap-5 lg:order-none ${hideSidebar ? "grid-cols-1" : "lg:grid-cols-[360px_1fr]"}`}>
             {/* Chapters/Topics + Search + Selection */}
             <PdfSidebar r={r} doc={doc} />
 

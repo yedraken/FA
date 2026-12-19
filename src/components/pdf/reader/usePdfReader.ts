@@ -35,6 +35,8 @@ import { useReadingProgress } from "./useReadingProgress";
 
 export type DocMeta = Omit<PdfDoc, "blob">;
 
+const PDF_ZOOM_KEY = "fa-qbank:pdf-zoom";
+
 export function usePdfReader() {
   const router = useRouter();
   const currentExam=useExam();
@@ -64,6 +66,27 @@ export function usePdfReader() {
   const [pdfZoom, setPdfZoom] = useState(1);
   const [hideSidebar, setHideSidebar] = useState(false);
   const [pageAspect, setPageAspect] = useState(0.77);
+  // Pinch-to-zoom starts from the zoom when the fingers went down
+  const zoomRef = useRef(pdfZoom);
+  const pinchBase = useRef(1);
+  useEffect(() => {
+    zoomRef.current = pdfZoom;
+  }, [pdfZoom]);
+  const pinchZoom = useCallback((ratio: number, phase: "start" | "move" | "end") => {
+    if (phase === "start") pinchBase.current = zoomRef.current;
+    else if (phase === "move") setPdfZoom(Math.max(0.25, Math.min(2.5, Math.round(pinchBase.current * ratio * 100) / 100)));
+  }, []);
+  // Remember the zoom on this device
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(PDF_ZOOM_KEY, String(pdfZoom));
+      } catch {
+        /* ignore */
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [pdfZoom]);
   /** Text picked on the page to ask the tutor about (the id makes each request distinct) */
   const [tutorRequest, setTutorRequest] = useState<{ id: number; text: string } | null>(null);
 
@@ -103,6 +126,12 @@ export function usePdfReader() {
   useEffect(() => {
     void (async () => {
       const d = await refresh();
+      try {
+        const z = Number(localStorage.getItem(PDF_ZOOM_KEY));
+        if (z >= 0.25 && z <= 2.5) setPdfZoom(z);
+      } catch {
+        /* ignore */
+      }
       const params = new URLSearchParams(window.location.search);
       const want = params.get("doc");
       const p = Number(params.get("page"));
@@ -350,6 +379,7 @@ export function usePdfReader() {
     setHideSidebar,
     pageAspect,
     tutorRequest,
+    pinchZoom,
     searchForText,
     askTutorAbout,
     ...xberg,

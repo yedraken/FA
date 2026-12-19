@@ -26,6 +26,12 @@ function textPdf(pages: string[]): Buffer {
   return Buffer.from(out, "latin1");
 }
 
+/** Phones keep navigation and zoom in view and put the other viewer tools behind "Tools". */
+async function openViewerTools(page: import("@playwright/test").Page) {
+  const tools = page.getByRole("button", { name: "Tools", exact: true }).first();
+  if ((await tools.isVisible()) && (await tools.getAttribute("aria-expanded")) !== "true") await tools.click();
+}
+
 // Open a PDF, move between pages, read the page text, search and select, and use the full-screen reader.
 test("pdf reader navigation, page text, search, selection and full-screen view", async ({ page }) => {
   await page.goto("/pdf/");
@@ -41,7 +47,8 @@ test("pdf reader navigation, page text, search, selection and full-screen view",
   await page.getByRole("button", { name: "Next page" }).click();
   await expect(page.getByText(/PDF p\. 2 \/ 3/)).toBeVisible();
 
-  // Page text follows the current page.
+  // Page text follows the current page. (On phones the extra viewer tools open from "Tools".)
+  await openViewerTools(page);
   await page.getByRole("button", { name: "Show text" }).click();
   await expect(page.locator("pre", { hasText: "Renal physiology and the nephron" })).toBeVisible();
   await page.getByRole("button", { name: "Next page" }).click();

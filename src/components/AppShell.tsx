@@ -357,7 +357,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <button
                       type="button"
                       onClick={() => dismissBackgroundJob(job.id)}
-                      className="shrink-0 px-1 text-current opacity-70 hover:opacity-100"
+                      className="-my-1 inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded px-1 text-current opacity-70 hover:opacity-100"
                       aria-label={`Dismiss ${job.title}`}
                     >
                       ×
@@ -459,7 +459,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </span>
                 )}
                 {job.status !== "running" && (
-                  <button type="button" className="px-1 text-app-muted" onClick={() => dismissBackgroundJob(job.id)} aria-label="Dismiss">
+                  <button type="button" className="-my-1.5 inline-flex min-h-8 min-w-8 items-center justify-center rounded text-app-muted" onClick={() => dismissBackgroundJob(job.id)} aria-label="Dismiss">
                     ×
                   </button>
                 )}

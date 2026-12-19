@@ -27,3 +27,11 @@ export function memoryBudget(): MemoryBudget {
     ? { openPdfs: 1, pageChunk: 8, pagePictureMaxSide: 2000, maxPdfBytes: 250 * 1024 * 1024 }
     : { openPdfs: 3, pageChunk: 24, pagePictureMaxSide: 2600, maxPdfBytes: 400 * 1024 * 1024 };
 }
+
+/** The Android app or a phone/tablet browser (where PC-only features such as a local Xberg engine can't run). */
+export function isMobileDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }).Capacitor;
+  if (cap?.isNativePlatform?.() || cap?.getPlatform?.() === "android") return true;
+  return /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+}

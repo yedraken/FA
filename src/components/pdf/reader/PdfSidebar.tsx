@@ -17,7 +17,7 @@ export function PdfSidebar({ r, doc }: { r: PdfReader; doc: DocMeta }) {
     submitted,
   } = r;
   return (
-    <div className={`min-w-0 space-y-4 ${hideSidebar ? "hidden" : ""}`}>
+    <div className={`order-2 min-w-0 space-y-4 lg:order-none ${hideSidebar ? "hidden" : ""}`}>
       <div className={`${card} p-4`}>
         {/* 2-tab sidebar switcher */}
         <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-app-bg p-1 text-xs font-semibold">
