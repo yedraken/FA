@@ -14,14 +14,13 @@ The GitHub Action **Build apps** (`.github/workflows/build-apps.yml`) builds bot
    - **Android:** copy the `.apk` to your phone and open it. Allow "Install unknown apps" for your file manager or browser when asked.
 3. To publish a GitHub Release with both files attached, push a tag: `git tag v0.2.0 && git push --tags`.
 
-**Keep the same Android signing key so updates keep your data.** Without the secrets below, each build is signed with a throwaway debug key. Android then refuses to install a new build over the old one, and uninstalling first deletes the app's data. Make a backup first: Library → *Back up everything*. To sign every build with one permanent key, create a keystore once:
+**Keep the same Android signing key so updates keep your data.** Without the secrets below, each build is signed with a throwaway debug key (the build log shows an "Android signing" warning). Android then refuses to install a new build over the old one, and uninstalling first deletes the app's data. Make a backup first: Library → *Back up everything*. Then, once, on your computer (needs a JDK for `keytool`; add `--set-secrets` to store the four secrets with the GitHub CLI):
 
 ```bash
-keytool -genkeypair -v -keystore qbank.keystore -alias qbank -keyalg RSA -keysize 2048 -validity 10000
-base64 -w0 qbank.keystore   # (macOS: base64 -i qbank.keystore)
+node scripts/create-android-keystore.mjs --set-secrets
 ```
 
-Then add four repository secrets under **Settings → Secrets and variables → Actions**: `ANDROID_KEYSTORE_BASE64` (the base64 output), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`qbank`) and `ANDROID_KEY_PASSWORD`. Keep the keystore file somewhere safe and out of the repo.
+The key is saved in `~/.mqb-android-signing/`, outside the repo; back that folder up. Without `gh`, add the four secrets by hand under **Settings → Secrets and variables → Actions**: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`mqb`) and `ANDROID_KEY_PASSWORD` (the script prints where each value is). Switching from the debug key to the permanent one needs one last uninstall; after that, updates install in place.
 
 **Web version (optional):** enable **Settings → Pages → Source: GitHub Actions**, then run the **Deploy web version** workflow. The app is then served at `https://<you>.github.io/<repo>/` and works on any device, including iPhone.
 

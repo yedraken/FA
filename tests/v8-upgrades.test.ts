@@ -20,7 +20,7 @@ function makeQ(id: string, title: string, system: Question["system"], exam: Ques
     format: "vignette",
     granularity: "big_concept",
     system,
-    yieldTag: "Pathology",
+    yieldTag: "Pathophys",
     stem: "Clinical vignette",
     leadIn: "What is the most likely diagnosis?",
     choices: [

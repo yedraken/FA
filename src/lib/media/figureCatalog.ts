@@ -5,6 +5,7 @@ import { renderGraphSvg } from "./graphEngine";
 import { examFigures, renderExamFigure } from "./examFigures";
 import { GOLDEN_EXAMPLES } from "./svgGoldenExamples";
 import { layoutMedicalSpec } from "./svgAutoLayout";
+import { ORGAN_PLATES, renderOrganPlate } from "./organPlates";
 import {
   freeformResult,
   sceneResult,
@@ -21,6 +22,8 @@ export interface Template {
   lesson?: (typeof mechanisms)[number];
   teaching?: string;
   variants?: string[];
+  /** Show variant names on the picker buttons (organ plate states) instead of hidden "Case A/B" answers */
+  variantNames?: boolean;
   prompt?: string;
   input?: import("./examFigures").FigureInput;
   build: (variant: number, values?: number[]) => CustomSvgResult;
@@ -82,6 +85,16 @@ export const catalog: Template[] = [
       freeformResult(
         a.graphSpec ? renderGraphSvg(a.graphSpec) : a.renderSvg!(),
       ),
+  })),
+  ...ORGAN_PLATES.map((p): Template => ({
+    name: `${p.organ}: normal and disease plates`,
+    group: "Organ plates",
+    system: p.system,
+    tags: [...p.tags, ...p.states.flatMap((st) => st.tags)],
+    variants: p.states.map((st) => st.name),
+    variantNames: true,
+    teaching: "Labelled schematic with the normal organ and named diseases. Switch states to compare, or open the mechanism viewer in Media for step-by-step changes.",
+    build: (v) => freeformResult(renderOrganPlate(p.id, (p.states[v] ?? p.states[0]).id)),
   })),
   ...GRAPH_PRESETS.map((g): Template => ({
     name: g.label,

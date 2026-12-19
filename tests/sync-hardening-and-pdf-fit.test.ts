@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import type { Block, Question } from "../src/lib/types";
 
 import {
   BACKUP_APP_ID,
@@ -84,7 +85,7 @@ describe("Web File System Access stale-disk-state resilience", () => {
               arrayBuffer: async () => new ArrayBuffer(0),
               lastModified: 1700000123456,
               size: 11,
-            };
+            } as unknown as File;
           },
           createWritable: async () => {
             throw new Error("not used");
@@ -155,9 +156,9 @@ describe("Web File System Access stale-disk-state resilience", () => {
             arrayBuffer: async () => new ArrayBuffer(0),
             lastModified: 1700000999000,
             size: written.length,
-          }),
+          }) as unknown as File,
           createWritable: async () => ({
-            write: async (data: string | Blob | ArrayBuffer) => {
+            write: async (data: string | Blob | Uint8Array) => {
               if (cur === 1) throw staleErr;
               written = String(data);
             },
@@ -210,20 +211,20 @@ describe("Multi-device notes, questions, blocks, and highlights bidirectional me
       sourceFact: { title: "Loop Diuretics", fact: "Inhibit NKCC2 in thick ascending limb" },
       qualityFlags: [],
       tags: ["renal", "loop-diuretics"],
-    };
+    } as unknown as Question;
 
     const devA = emptySnapshot({
       blocks: [
         {
           id: "blk1",
-          name: "Renal High-Yield (Renamed)",
+          title: "Renal High-Yield (Renamed)",
           createdAt: 1000,
           updatedAt: 5000,
           mode: "tutor",
           timed: false,
           secondsPerQ: 90,
           questionIds: ["q1"],
-        },
+        } as unknown as Block,
       ],
       questions: [
         {
@@ -252,7 +253,7 @@ describe("Multi-device notes, questions, blocks, and highlights bidirectional me
           starred: true,
           tags: ["renal", "diuretics"],
           flashcardIds: ["fc2"],
-          sourceRef: { docId: "pdf_a", docName: "First Aid.pdf", page: 42, pdfPage: 42 },
+          sourceRef: { docId: "pdf_a", docName: "First Aid.pdf", pdfPage: 42 },
           createdAt: 1000,
           updatedAt: 6000,
         },
@@ -276,24 +277,24 @@ describe("Multi-device notes, questions, blocks, and highlights bidirectional me
       blocks: [
         {
           id: "blk1",
-          name: "Renal Old Name",
+          title: "Renal Old Name",
           createdAt: 1000,
           updatedAt: 2000,
           mode: "tutor",
           timed: false,
           secondsPerQ: 90,
           questionIds: ["q1"],
-        },
+        } as unknown as Block,
         {
           id: "blk2",
-          name: "Cardio Block from Device B",
+          title: "Cardio Block from Device B",
           createdAt: 3000,
           updatedAt: 3000,
           mode: "exam",
           timed: true,
           secondsPerQ: 90,
           questionIds: ["q2"],
-        },
+        } as unknown as Block,
       ],
       questions: [
         baseQ1,
@@ -315,7 +316,7 @@ describe("Multi-device notes, questions, blocks, and highlights bidirectional me
           starred: false,
           tags: ["pharmacology"],
           flashcardIds: ["fc3"],
-          sourceRef: { docId: "pdf_b", docName: "First Aid.pdf", docFingerprint: "fp_abc123", page: 42, pdfPage: 42 },
+          sourceRef: { docId: "pdf_b", docName: "First Aid.pdf", docFingerprint: "fp_abc123", pdfPage: 42 },
           createdAt: 1000,
           updatedAt: 3000,
         },
@@ -360,7 +361,7 @@ describe("Multi-device notes, questions, blocks, and highlights bidirectional me
     assert.equal(mergedN2.sourceRef?.docFingerprint, "fp_abc123");
 
     const mergedBlk1 = direct.merged.blocks.find((b) => b.id === "blk1")!;
-    assert.equal(mergedBlk1.name, "Renal High-Yield (Renamed)");
+    assert.equal(mergedBlk1.title, "Renal High-Yield (Renamed)");
 
     const mergedQ1 = direct.merged.questions.find((q) => q.id === "q1")!;
     assert.equal(mergedQ1.stem, "Quick-edited sharper stem on Device A");

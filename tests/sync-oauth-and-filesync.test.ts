@@ -138,7 +138,7 @@ describe("Google Desktop OAuth 2.0 Loopback + PKCE", () => {
 describe("Simple File / Folder Sync Engine & Electron Atomic Bridge", () => {
   it("skips rewriting when checksum matches remote and no changes occurred", () => {
     const snap = emptySnapshot({
-      notes: [{ id: "n1", title: "DKA", body: "Anion gap", tags: [], createdAt: 100, updatedAt: 200 }],
+      notes: [{ id: "n1", title: "DKA", text: "Anion gap", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 200 }],
     });
     const remote = buildSyncEnvelope(snap, {}, { savedAt: 500, deviceId: "dev_a" });
     const baseline = extractIdBaseline(snap);
@@ -157,9 +157,9 @@ describe("Simple File / Folder Sync Engine & Electron Atomic Bridge", () => {
   });
 
   it("propagates deletions via tombstones while allowing newer edits on another device to survive", () => {
-    const n1 = { id: "n1", title: "Delete me", body: "Old", tags: [], createdAt: 100, updatedAt: 200 };
-    const n2Old = { id: "n2", title: "Edited remotely", body: "v1", tags: [], createdAt: 100, updatedAt: 200 };
-    const n2Newer = { id: "n2", title: "Edited remotely", body: "v2 edited after delete", tags: [], createdAt: 100, updatedAt: 5000 };
+    const n1 = { id: "n1", title: "Delete me", text: "Old", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 200 };
+    const n2Old = { id: "n2", title: "Edited remotely", text: "v1", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 200 };
+    const n2Newer = { id: "n2", title: "Edited remotely", text: "v2 edited after delete", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 5000 };
 
     // Previous synced state had both n1 and n2
     const baseline = extractIdBaseline(emptySnapshot({ notes: [n1, n2Old] }));
@@ -181,22 +181,22 @@ describe("Simple File / Folder Sync Engine & Electron Atomic Bridge", () => {
       res.mergedForLocal.notes.map((n) => n.id),
       ["n2"],
     );
-    assert.equal(res.mergedForLocal.notes[0].body, "v2 edited after delete");
+    assert.equal(res.mergedForLocal.notes[0].text, "v2 edited after delete");
     assert.equal(res.envelopeToWrite.tombstones.notes?.["n1"], 1000);
   });
 
   it("folds cloud conflicted copies cleanly in a single atomic merge round", () => {
     const local = emptySnapshot({
-      notes: [{ id: "n_local", title: "Local", body: "From laptop", tags: [], createdAt: 100, updatedAt: 100 }],
+      notes: [{ id: "n_local", title: "Local", text: "From laptop", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 100 }],
     });
     const primary = buildSyncEnvelope(
       emptySnapshot({
-        notes: [{ id: "n_primary", title: "Primary", body: "From desktop", tags: [], createdAt: 100, updatedAt: 100 }],
+        notes: [{ id: "n_primary", title: "Primary", text: "From desktop", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 100 }],
       }),
     );
     const conflict = buildSyncEnvelope(
       emptySnapshot({
-        notes: [{ id: "n_conflict", title: "Conflict", body: "From phone", tags: [], createdAt: 100, updatedAt: 100 }],
+        notes: [{ id: "n_conflict", title: "Conflict", text: "From phone", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 100 }],
       }),
     );
 
@@ -218,7 +218,7 @@ describe("Simple File / Folder Sync Engine & Electron Atomic Bridge", () => {
 
   it("parses legacy plain MQB StudySnapshot JSON backups as sync envelopes", () => {
     const legacy = emptySnapshot({
-      notes: [{ id: "n_legacy", title: "Legacy", body: "Hello", tags: [], createdAt: 100, updatedAt: 100 }],
+      notes: [{ id: "n_legacy", title: "Legacy", text: "Hello", tags: [], flashcardIds: [], source: "user" as const, starred: false, createdAt: 100, updatedAt: 100 }],
     });
     const parsed = parseSyncFileText(JSON.stringify(legacy));
     assert.equal(parsed.format, "mqb-sync-v1");

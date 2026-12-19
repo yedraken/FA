@@ -796,6 +796,7 @@ export async function findVerifiedOnlineImageForQuestion(
             correctText: input.correctText,
           },
           signal,
+          { source: "online" },
         );
         if (signal?.aborted) return null;
         visionChecked = true;

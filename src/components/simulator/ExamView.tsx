@@ -23,6 +23,7 @@ import { UncuedGate, setUncued, uncuedEnabled } from "@/components/ward/UncuedGa
 import type { WardPersona } from "@/lib/ward/types";
 import { VisualLookupDrawer } from "@/components/simulator/VisualLookupDrawer";
 import { CompareView, type CompareSubject } from "@/components/media/CompareView";
+import { MechanismPrompt } from "@/components/simulator/MechanismPrompt";
 import { applyImageFeedback, figureConceptKey, findAndAttachReplacement } from "@/lib/media/imageActions";
 import { isBlockedByFeedback } from "@/lib/media/imageFeedback";
 import { getBuiltInAtlasMedia as atlasMediaById } from "@/lib/media/atlasDiagrams";
@@ -479,7 +480,7 @@ export function ExamView() {
     if (!im) return;
     if (im.mediaId) {
       const m = (await getOne("media", im.mediaId).catch(() => undefined)) ?? atlasMediaById(im.mediaId);
-      if (m?.dataUrl) setCompareSubject({ title: im.caption || m.title, dataUrl: m.dataUrl, kind: m.kind, system: m.system, tags: m.tags, mediaId: m.id });
+      if (m?.dataUrl) setCompareSubject({ title: im.caption || m.title, matchText: [m.title, m.description].filter(Boolean).join(" "), dataUrl: m.dataUrl, kind: m.kind, system: m.system, tags: m.tags, mediaId: m.id });
     } else if (im.assetId) {
       const a = await getOne("assets", im.assetId).catch(() => undefined);
       if (a?.dataUrl) setCompareSubject({ title: im.caption || "Exhibit", dataUrl: a.dataUrl, system: q?.system });
@@ -883,6 +884,7 @@ export function ExamView() {
             )}
 
             {reveal && block.fa && <ReviewIdea key={q.id} q={q} item={item} update={patch=>patchItem(q.id,s=>({...s,...patch,feedbackAt:Date.now()}))}/>}
+            {reveal && <MechanismPrompt key={`mech-${q.id}`} q={q} />}
             {reveal && (
               <ExplanationPanel
                 blockId={blockId}

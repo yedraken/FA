@@ -6,11 +6,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { getMedia } from "@/lib/media/reservoir";
 import { listAllMediaWithAtlas, getBuiltInAtlasMedia } from "@/lib/media/atlasDiagrams";
-import { normalCounterparts } from "@/lib/media/compare";
+import { normalCounterparts, normalReferenceTitle, normalSearchCategory, normalSearchQuery } from "@/lib/media/compare";
+import { cacheOnlineImageToReservoir, searchOnlineMedicalImages, type OnlineImageHit } from "@/lib/media/onlineSearch";
+import { WipeCompare } from "@/components/media/WipeCompare";
 import type { MediaItem } from "@/lib/types";
 
 export interface CompareSubject {
   title: string;
+  /** Matching only (never shown): the figure's own title and description behind its caption */
+  matchText?: string;
   dataUrl: string;
   kind?: MediaItem["kind"];
   system?: MediaItem["system"];
@@ -23,9 +27,42 @@ export function CompareView({ subject, onClose }: { subject: CompareSubject; onC
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [normalUrl, setNormalUrl] = useState<string>("");
   const [mode, setMode] = useState<"side" | "wipe">("side");
-  const [wipe, setWipe] = useState(50);
   const [zoom, setZoom] = useState(1);
   const [query, setQuery] = useState("");
+  // Open-licence normals found online (Wikimedia Commons, Wellcome, NIH Open-i), cached to the Reservoir on use.
+  const [online, setOnline] = useState<{ busy: boolean; hits: OnlineImageHit[]; note?: string; q?: string } | null>(null);
+  const [saving, setSaving] = useState<string | null>(null);
+
+  const searchOnline = async () => {
+    const q = (query.trim() ? `normal ${query.trim()}` : normalSearchQuery(subject)).replace(/^normal normal\b/i, "normal");
+    setOnline({ busy: true, hits: [], q });
+    try {
+      const r = await searchOnlineMedicalImages(q, normalSearchCategory(subject.kind));
+      setOnline({ busy: false, hits: r.hits.slice(0, 12), note: r.note, q });
+    } catch (e) {
+      setOnline({ busy: false, hits: [], note: (e as Error).message || "Online search failed", q });
+    }
+  };
+
+  const pickOnline = async (hit: OnlineImageHit) => {
+    setSaving(hit.id);
+    try {
+      const saved = await cacheOnlineImageToReservoir(hit, {
+        title: normalReferenceTitle(hit.title),
+        kind: subject.kind,
+        system: subject.system,
+        tags: ["normal", "reference", ...(online?.q ?? "").split(/\s+/).filter((w) => w.length > 2)],
+      });
+      setPool((prev) => [saved, ...(prev ?? []).filter((m) => m.id !== saved.id)]);
+      setQuery("");
+      setPickedId(saved.id);
+      setOnline(null);
+    } catch (e) {
+      setOnline((o) => (o ? { ...o, note: `Couldn't download that image (${(e as Error).message}). Try another.` } : o));
+    } finally {
+      setSaving(null);
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -123,7 +160,49 @@ export function CompareView({ subject, onClose }: { subject: CompareSubject; onC
           className="min-h-9 w-full rounded border border-white/20 bg-slate-900 px-2 text-white placeholder:text-white/40 sm:w-40"
           aria-label="Search normal references"
         />
+        <button
+          type="button"
+          className="min-h-9 rounded border border-white/20 px-3 hover:bg-white/10 disabled:opacity-50"
+          disabled={online?.busy}
+          onClick={() => void searchOnline()}
+          title="Wikimedia Commons, Wellcome Collection and NIH Open-i"
+        >
+          {online?.busy ? "Searching…" : "Find open-licence normals online"}
+        </button>
       </div>
+
+      {online && !online.busy && (
+        <div className="border-b border-white/10 px-2 py-2 text-xs" aria-label="Online normal references">
+          <div className="mb-1.5 flex items-center gap-2">
+            <span className="text-white/70">
+              {online.hits.length ? `Open-licence results for “${online.q}” · choose one to save it to your Reservoir` : online.note || "No results."}
+            </span>
+            <button type="button" className="ml-auto min-h-8 rounded px-2 hover:bg-white/10" onClick={() => setOnline(null)}>
+              Hide
+            </button>
+          </div>
+          {online.hits.length > 0 && (
+            <div className="thin-scroll flex gap-2 overflow-x-auto pb-1">
+              {online.hits.map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  disabled={!!saving}
+                  onClick={() => void pickOnline(h)}
+                  className="w-32 shrink-0 rounded border border-white/15 bg-slate-900 p-1 text-left hover:border-amber-400 disabled:opacity-60"
+                  title={`${h.title} · ${h.license || h.attribution}`}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={h.thumbUrl || h.fullUrl} alt={h.title} className="h-20 w-full rounded bg-white object-contain" loading="lazy" referrerPolicy="no-referrer" />
+                  <span className="mt-1 line-clamp-2 block text-[11px] leading-tight">{saving === h.id ? "Saving…" : h.title}</span>
+                  <span className="block truncate text-[10px] text-white/50">{h.license || h.source}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {online.hits.length > 0 && online.note && <p className="mt-1 text-amber-300">{online.note}</p>}
+        </div>
+      )}
 
       {mode === "side" ? (
         <div className="grid min-h-0 flex-1 grid-rows-2 gap-px bg-white/10 md:grid-cols-2 md:grid-rows-1">
@@ -131,27 +210,7 @@ export function CompareView({ subject, onClose }: { subject: CompareSubject; onC
           <Pane label="Disease" caption={subject.title} url={subject.dataUrl} style={imgStyle} />
         </div>
       ) : (
-        <div className="relative min-h-0 flex-1 overflow-auto">
-          <div className="relative mx-auto" style={{ width: `${zoom * 100}%`, maxWidth: zoom > 1 ? "none" : "64rem" }}>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={subject.dataUrl} alt={subject.title} className="block w-full bg-white" />
-            {normalUrl && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={normalUrl}
-                alt={picked?.title ?? "Normal reference"}
-                className="absolute inset-0 block h-full w-full bg-white object-contain"
-                style={{ clipPath: `inset(0 ${100 - wipe}% 0 0)` }}
-              />
-            )}
-            <div className="pointer-events-none absolute inset-y-0 w-0.5 bg-amber-400" style={{ left: `${wipe}%` }} />
-            <span className="absolute left-2 top-2 rounded bg-black/70 px-2 py-0.5 text-xs">Normal</span>
-            <span className="absolute right-2 top-2 rounded bg-black/70 px-2 py-0.5 text-xs">Disease</span>
-          </div>
-          <div className="sticky bottom-0 bg-slate-950/90 px-3 py-2">
-            <input type="range" min={0} max={100} value={wipe} onChange={(e) => setWipe(Number(e.target.value))} className="w-full" aria-label="Wipe position" />
-          </div>
-        </div>
+        <WipeCompare base={subject.dataUrl} overlay={normalUrl} baseAlt={subject.title} overlayAlt={picked?.title ?? "Normal reference"} zoom={zoom} />
       )}
     </div>
   );

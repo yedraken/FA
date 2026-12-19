@@ -4,10 +4,11 @@ import {Suggestion} from "@/components/Plan";
 import {economy} from "@/lib/ai/economy";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { assignDifficultyTiers, difficultyPlan, tiers, tierNames } from "@/lib/ai/difficulty";
 import { IMAGE_PRESETS, applyImagePreset, detectImagePreset } from "@/lib/media/imagePresets";
+import { ImageCheckStats } from "@/components/media/ImageCheckStats";
 import {depthMix} from "@/lib/readiness";
 import { BigIdeasBrief,applyBigIdeasToFacts } from "@/components/ingestion/BigIdeasBrief";
 import { FactSelector } from "@/components/ingestion/FactSelector";
@@ -29,16 +30,20 @@ import { directBlueprint, extract as runExtract, extractionChunkSize, topicPlan,
 import { slotFact } from "@/lib/ai/schemas";
 import { STEP2_DISCIPLINES, TASK_MIX_PRESETS, TASK_SHORT } from "@/lib/data/step2Blueprint";
 import { useExam } from "@/lib/exam";
-import { addBusyObserver, aiParallelism, getParallelOverride, PROVIDERS, type ImagePart } from "@/lib/ai/providers";
+import { addBusyObserver, aiParallelism, getParallelOverride, type ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
-import { getAll, getQuestions, putOne, saveBlockWithQuestions, updateOne } from "@/lib/db/qbankDb";
+import { getQuestions, putOne, saveBlockWithQuestions, updateOne } from "@/lib/db/qbankDb";
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
 import { getBuiltInAtlasMedia, listAllMediaWithAtlas } from "@/lib/media/atlasDiagrams";
 import { renderGraphSvg } from "@/lib/media/graphEngine";
 import {BookPicker} from "@/components/media/BookPicker"
 import {allowed,preferred} from "@/lib/media/clinicalImages"
-import { getMedia, newMediaId, normalizeTags, rankReservoirMedia, saveMedia, triageImageForQuestion, defaultBlindedCaption } from "@/lib/media/reservoir";
+import { bumpFigureProgress, figureProgressText, pickVerifiedFigure, withFigure, type FigureProgress, type FigureTarget } from "@/lib/media/figurePicker";
+import { embeddingConfig, embeddingRerank, getEmbeddingRerank } from "@/lib/media/embeddings";
+import { figureText } from "@/lib/media/semantic";
+import { runCreateSlots, writeCreateSlot, type CreateRun } from "@/lib/jobs/createRunner";
+import { getMedia, newMediaId, normalizeTags, saveMedia, triageImageForQuestion } from "@/lib/media/reservoir";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 
 import { buildSourceTextFromHighlights, listHighlightsForDoc } from "@/lib/pdf/pdfHighlights";
@@ -50,7 +55,6 @@ import {loadStudy,planStudy} from "@/lib/planner";
 import {
   CONCEPT_PROGRESSION_OPTIONS,
   EXAM_LABELS,
-  examOf,
   examOfKind,
   type BigIdeasBriefData,
   type Block,
@@ -63,7 +67,6 @@ import {
   type MediaItem,
   type PdfHighlightColor,
   type Question,
-  type QuestionImage,
   type Source,
   type TaskMixPreset,
 } from "@/lib/types";
@@ -778,11 +781,10 @@ export default function CreatePage() {
   // ---------- Stages 2–4 ----------
 
   type MediaContext = { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> };
-  type PickFigure = (plan: BlueprintPlan, question?: Question) => Promise<MediaItem | undefined>;
 
   // Without a completed question only explicit image-interpretation practice is eligible.
   const pickMedia = async (
-    plan: BlueprintPlan, index: number, signal: AbortSignal, ctx: MediaContext, question?: Question,
+    plan: BlueprintPlan, index: number, signal: AbortSignal, ctx: MediaContext, question?: Question, onChecked?: () => void,
   ): Promise<MediaItem | undefined> => {
     const { facts, settings } = getCreateState();
     const fact = slotFact(plan, facts);
@@ -793,266 +795,145 @@ export default function CreatePage() {
       stem: question?.stem, leadIn: question?.leadIn,
       correctText: question?.choices.find(c => c.id === question.correctChoiceId)?.text,
     };
-    const eligible = (m: MediaItem) => !ctx.usedIds.has(m.id) && (!m.sourceRef || !ctx.usedRefs.has(m.sourceRef));
-    const clinical = (m: MediaItem) => ["histology", "radiology", "ecg", "pathology", "dermatology", "microbiology"].includes(m.kind);
-    const accept = (m: MediaItem, caption?: string) => {
-      ctx.usedIds.add(m.id);
-      if (m.sourceRef) ctx.usedRefs.add(m.sourceRef);
-      const title = question ? "Explanation: " + m.title : m.title;
-      setSlots(prev => prev.map((x, i) => i === index ? { ...x, mediaTitle: title } : x));
-      return { ...m, caption: question ? caption || m.title : defaultBlindedCaption(m.kind) };
-    };
-    if (settings.useReservoirImages !== false) {
-      const books = preferred();
-      const candidates = rankReservoirMedia({ ...target, includeTeaching: !!question },
-        ctx.pool.filter(m => eligible(m) && allowed(m, books) && (!!question || clinical(m))), ctx.usedIds, 3);
-      for (const meta of candidates) {
-        if (signal.aborted) return;
-        const m = meta.dataUrl ? meta : await getMedia(meta.id);
-        if (!m?.dataUrl || !eligible(m)) continue;
-        const v = await triageImageForQuestion(m.dataUrl, m.title, target, signal).catch(() => null);
-        if (signal.aborted) return;
-        if (v && eligible(m) && (question ? v.placement !== "reject" : v.placement === "stem")) {
-          return accept(m, v.blindedCaption);
-        }
-        pushLog(`Slot ${index + 1}: skipped ${m.title} — ${v?.reason || "verification unavailable"}`);
-      }
-    }
-    if (settings.autoSearchOnlineImages && question && !signal.aborted) {
-      const found = await findVerifiedOnlineImageForQuestion({ ...target, imageQuery: plan.imageQuery }, {
-        existingPool: ctx.pool, usedMediaIds: ctx.usedIds, usedRefs: ctx.usedRefs,
-        preferStem: false, verifyWithVision: true, signal,
-      });
-      if (found?.visionChecked && !signal.aborted && !ctx.usedIds.has(found.media.id)) {
-        if (!ctx.pool.some(m => m.id === found.media.id)) {
-          ctx.pool.unshift(found.media);
-          setReservoirPool(prev => prev.some(m => m.id === found.media.id) ? prev : [found.media, ...prev]);
-        }
-        return accept(found.media, found.media.caption);
-      }
-    }
-  };
-
-  /**
-   * Finds a Vision-verified explanation figure for a saved question in the background and merges it into the stored
-   * question atomically (so an explanation landing at the same moment is never overwritten). Progress is kept in
-   * the create session, so it survives switching tabs, and mirrored in the app-wide background jobs list.
-   */
-  const attachFigureInBackground = (plan: BlueprintPlan, index: number, q: Question, pickFigure: PickFigure, signal: AbortSignal) => {
-    const bump = (d: { total?: number; done?: number; attached?: number }) => {
-      updateCreateState((p) => {
-        const cur = p.figureProgress ?? { total: 0, done: 0, attached: 0 };
-        return { ...p, figureProgress: { total: cur.total + (d.total ?? 0), done: cur.done + (d.done ?? 0), attached: cur.attached + (d.attached ?? 0) } };
-      });
-      const fp = getCreateState().figureProgress;
-      if (fp)
-        upsertBackgroundJob({
-          id: "create:figures",
-          kind: "create",
-          title: "Verified explanation figures",
-          detail: fp.done < fp.total ? `Checking ${fp.done}/${fp.total} · ${fp.attached} attached` : `${fp.attached} of ${fp.total} questions got a verified figure`,
-          status: fp.done < fp.total ? "running" : "done",
-          href: "/create/",
-          done: fp.done,
-          total: fp.total,
-        });
-    };
-    bump({ total: 1 });
-    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, figure: "searching" } : x)));
-    void (async () => {
-      let attached = false;
-      try {
-        const m = await pickFigure(plan, q);
-        if (!m || signal.aborted) return;
-        const figure: QuestionImage = {
-          id: uid("fig"),
-          mediaId: m.id,
-          ...(m.graphSpec ? { graphSpec: m.graphSpec } : {}),
-          caption: m.caption || m.title,
-          attribution: m.attribution,
-          sourceRef: m.sourceRef,
-          placement: "explanation",
-        };
-        const next = await updateOne("questions", q.id, (cur) =>
-          !cur || cur.images?.some((im) => im.mediaId === m.id) ? undefined : { ...cur, images: [...(cur.images ?? []), figure] },
-        );
-        if (next) {
-          attached = true;
-          setGeneratedMap((prev) => ({ ...prev, [next.id]: next }));
-          // Open exam screens merge question updates from this event (same path as background explanations).
-          window.dispatchEvent(new CustomEvent(EXPLANATION_READY_EVENT, { detail: next }));
-          genLogRef.current?.info(`Slot ${index + 1}: verified explanation figure “${m.title}” attached in the background`);
-        }
-      } catch (e) {
-        if (!signal.aborted) genLogRef.current?.warn(`Slot ${index + 1}: figure lookup failed (${(e as Error).message}); the question stays text-only`);
-      } finally {
-        if (signal.aborted) {
-          // A cancelled or restarted run must not count towards the next run's progress.
-          upsertBackgroundJob({ id: "create:figures", kind: "create", title: "Verified explanation figures", detail: "Stopped", status: "done", href: "/create/" });
-        } else {
-          bump({ done: 1, attached: attached ? 1 : 0 });
-          setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, figure: attached ? "attached" : "none" } : x)));
-        }
-      }
-    })();
-  };
-
-  /**
-   * Question first: the writer plans inline and writes only the playable item, the gate checks it (the critic
-   * answers with a small patch), it's saved right away, and its explanation is queued for the background writer.
-   * Linked sets (drug ads / abstracts) are still written whole.
-   */
-  const writeSlot = async (
-    plan: BlueprintPlan,
-    index: number,
-    signal: AbortSignal,
-    pickFigure?: PickFigure,
-    avoidBlock?: string,
-  ) => {
-    const rt = getCreateRuntime();
-    const curState = getCreateState();
-    const log = genLogRef.current;
-    const fact = slotFact(plan, curState.facts);
-    if (!fact) {
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "error", error: "Fact no longer exists" } : x)));
-      return;
-    }
-    let attachedMedia = rt.slotMedia.get(index);
-    // Explanation figures are found after the question is saved (never holding a writer slot).
-    let figurePlan: BlueprintPlan | undefined;
-    if (!attachedMedia && pickFigure && curState.settings.imagePractice && plan.format === "vignette") {
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "media" } : x)));
-      attachedMedia = await pickFigure(plan);
-      if (attachedMedia) rt.slotMedia.set(index, attachedMedia);
-      if (signal.aborted) return;
-    }
-
-    setSlots((prev) =>
-      prev.map((x, i) =>
-        i === index
+    const books = preferred();
+    const embedding = getEmbeddingRerank() ? embeddingConfig() : null;
+    const picked = await pickVerifiedFigure(
+      { ...target, imageQuery: plan.imageQuery },
+      ctx,
+      {
+        placement: question ? "explanation" : "stem",
+        useReservoir: settings.useReservoirImages !== false,
+        searchOnline: !!settings.autoSearchOnlineImages,
+        allow: (m) => allowed(m, books),
+      },
+      {
+        loadMedia: (id) => getMedia(id),
+        triage: (dataUrl, title, t, sig) => triageImageForQuestion(dataUrl, title, t, sig, { source: "create" }),
+        searchOnline: (t, c, sig) =>
+          findVerifiedOnlineImageForQuestion(t, {
+            existingPool: c.pool, usedMediaIds: c.usedIds, usedRefs: c.usedRefs,
+            preferStem: false, verifyWithVision: true, signal: sig,
+          }),
+        log: (msg) => pushLog(`Slot ${index + 1}: ${msg}`),
+        ...(embedding
           ? {
-              ...x,
-              plan,
-              state: "writing",
-              error: undefined,
-              mediaTitle: attachedMedia?.title ?? x.mediaTitle,
-              statusNote: undefined,
+              rerank: (t: FigureTarget, shortlist: MediaItem[], sig: AbortSignal) =>
+                embeddingRerank([t.hiddenDiagnosis, t.testedConcept, t.title, t.fact].filter(Boolean).join(" · "), shortlist, figureText, { cfg: embedding, signal: sig }),
             }
-          : x,
-      ),
+          : {}),
+        onVerdict: (m, v, ok) => {
+          onChecked?.();
+          if (ok && v) pushLog(`Slot ${index + 1}: accepted ${m.title} (${v.placement}${typeof v.total === "number" ? `, ${v.total}/100` : ""})`);
+        },
+      },
+      signal,
     );
-    const t0 = Date.now();
-    try {
-      const onStatus = (m: string) => {
-        pushLog(`Slot ${index + 1}: ${m}`);
-        setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: m } : x)));
-      };
-      let qs: Question[];
-      let repaired = false;
-      if (plan.format === "abstract") {
-        const r = await writeOne(plan, fact, curState.settings.llmReview, { attachedMedia, allowGraphs: curState.settings.generateGraphs !== false, avoidBlock, signal, onStatus });
-        qs = r.questions.map((x) => ({ ...x, blockId: getCreateState().block!.id }));
-        repaired = r.repaired;
-        log?.info(`Slot ${index + 1}: linked set of ${qs.length} question(s) written (with explanations)`);
-      } else {
-        const c = await writeCoreItem(activeAiConfig(), plan, fact, {
-          llmReview: curState.settings.llmReview,
-          attachedMedia,
-          allowGraphs: curState.settings.generateGraphs !== false,
-          avoidBlock,
-          signal,
-          onStatus,
-        });
-        qs = [{ ...c.question, blockId: getCreateState().block!.id }];
-        repaired = c.gate.repaired;
-        const q = qs[0];
-        figurePlan = c.plan;
-        log?.info(
-          `Slot ${index + 1}: question ready in ${((Date.now() - t0) / 1000).toFixed(1)}s — tests “${c.plan.testedConcept}” (hidden: ${c.plan.hiddenDiagnosis || "—"}), ${q.choices.length} options, key ${q.correctChoiceId}${attachedMedia ? `, exhibit “${attachedMedia.title}”` : q.images?.length ? ", generated graph" : ""}`,
-          [
-            `style ${plan.style} · format ${plan.format}${plan.angle ? ` · angle: ${plan.angle}` : ""}${plan.patientHint ? ` · patient hint: ${plan.patientHint}` : ""}`,
-            `forbidden words: ${c.plan.forbiddenBuzzwords.join(", ") || "—"}`,
-            c.gate.criticRan ? `critic: ${c.gate.repaired ? "fixed it" : "passed it"}${c.gate.criticProblems.length ? ` — ${c.gate.criticProblems.join("; ")}` : ""}` : "critic: not needed",
-            q.qualityFlags.length ? `flags: ${q.qualityFlags.join(" | ")}` : "flags: none",
-          ].join("\n"),
-        );
-        if (q.qualityFlags.some((f) => f.startsWith("⚠"))) log?.warn(`Slot ${index + 1}: still has problems after the critic — ${q.qualityFlags.filter((f) => f.startsWith("⚠")).join(" ")}`);
-      }
-      // Auto-save any AI-generated parametric SVG graph into the Media Reservoir (deduplicated) for future reuse
-      if (!attachedMedia && qs.length > 0 && curState.settings.generateGraphs !== false) {
-        const genFig = qs[0].images?.find((im) => im.graphSpec && !im.mediaId);
-        if (genFig?.graphSpec) {
-          const gSpec = genFig.graphSpec;
-          const gTitle = (gSpec.title || gSpec.caption || `${fact.title} (${gSpec.kind})`).slice(0, 110);
-          const dup = reservoirPool.find((m) => m.graphSpec?.kind === gSpec.kind && m.title.toLowerCase() === gTitle.toLowerCase());
-          if (!dup) {
-            try {
-              const savedGraph = await saveMedia({
-                id: newMediaId(),
-                title: gTitle,
-                caption: gSpec.caption || gSpec.title || "Quantitative exhibit",
-                description: `${fact.title} — auto-generated ${gSpec.kind} vector exhibit`,
-                kind: gSpec.kind === "ecg" ? "ecg" : gSpec.kind === "membrane_transport" || gSpec.kind === "metabolic_cycle" || gSpec.kind === "feedback_axis" ? "diagram" : "graph",
-                system: qs[0].system,
-                tags: normalizeTags([gSpec.kind, ...fact.title.split(/\s+/), qs[0].system]),
-                origin: "generated_graph",
-                sourceRef: "Auto-generated during block creation",
-                dataUrl: svgToDataUrl(renderGraphSvg(gSpec)),
-                width: 640,
-                height: 420,
-                graphSpec: gSpec,
-                createdAt: Date.now(),
-              });
-              setReservoirPool((prev) => [savedGraph, ...prev]);
-              genFig.mediaId = savedGraph.id;
-              log?.info(`Slot ${index + 1}: auto-saved generated SVG (${gSpec.kind}) to Media Reservoir`);
-            } catch {
-              /* non-fatal */
-            }
-          }
-        }
-      }
-
-      if (signal.aborted) return;
-      const block = getCreateState().block!;
-      const nextBlock: Block = { ...block, questionIds: [...block.questionIds, ...qs.map((q) => q.id)] };
-      updateCreateState({ block: nextBlock });
-      await saveBlockWithQuestions(nextBlock, qs);
-      const pending = qs.filter((q) => q.explanationStatus === "pending").map((q) => q.id);
-      if (pending.length && !economy())
-        enqueueExplanations(pending, log, {
-          firstAid: curState.settings.faExplanationFigures !== false,
-          online: !!curState.settings.onlineExplanationImages,
-        });
-      if (pickFigure && figurePlan && !attachedMedia && qs.length === 1 && !qs[0].images?.length && imageAiConfig() && !signal.aborted)
-        attachFigureInBackground(figurePlan, index, qs[0], pickFigure, signal);
-      setGeneratedMap((prev) => {
-        const next = { ...prev };
-        for (const q of qs) next[q.id] = q;
-        return next;
-      });
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "done", questionIds: qs.map((q) => q.id), repaired, statusNote: undefined } : x)));
-      const after = getCreateState();
-      const readyNow = after.slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
-      upsertBackgroundJob({
-        id: "create",
-        kind: "create",
-        title: `Generating ${nextBlock.title}`,
-        detail: `${readyNow}/${after.slots.length} Qs ready…`,
-        status: "running",
-        href: "/create/",
-        done: readyNow,
-        total: after.slots.length,
-      });
-      pushLog(`Slot ${index + 1}: ready (${fact.title.slice(0, 48)})`);
-    } catch (e) {
-      if (signal.aborted || (e as Error).name === "AbortError") return;
-      const msg = (e as Error).message;
-      pushLog(`Slot ${index + 1} failed: ${msg}`);
-      log?.error(`Slot ${index + 1} failed: ${msg}`);
-      setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "error", error: msg, statusNote: undefined } : x)));
-    }
+    if (!picked || signal.aborted) return;
+    if (picked.via === "online") setReservoirPool(prev => prev.some(m => m.id === picked.media.id) ? prev : [picked.media, ...prev]);
+    const title = question ? "Explanation: " + picked.media.title : picked.media.title;
+    setSlots(prev => prev.map((x, i) => i === index ? { ...x, mediaTitle: title } : x));
+    return { ...picked.media, caption: picked.caption };
   };
+
+  /** Verified explanation figures found in the background: session progress plus the app-wide job entry. */
+  const bumpFigures = (d: Partial<FigureProgress>) => {
+    updateCreateState((p) => ({ ...p, figureProgress: bumpFigureProgress(p.figureProgress, d) }));
+    const fp = getCreateState().figureProgress;
+    if (fp)
+      upsertBackgroundJob({
+        id: "create:figures",
+        kind: "create",
+        title: "Verified explanation figures",
+        detail: figureProgressText(fp),
+        status: fp.done < fp.total ? "running" : "done",
+        href: "/create/",
+        done: fp.done,
+        total: fp.total,
+      });
+  };
+
+  /**
+   * The run itself lives in lib/jobs/createRunner.ts; this wires it to the AI writers, the database and the create
+   * session store (so progress survives switching tabs). Figure lookups need the run's media context.
+   */
+  const makeRun = (mediaCtx?: MediaContext): CreateRun => ({
+    deps: {
+      writeCore: (plan, fact, o) => writeCoreItem(activeAiConfig(), plan, fact, o),
+      writeLinked: (plan, fact, o) => writeOne(plan, fact, o.llmReview, o),
+      saveBlock: (b, qs) => saveBlockWithQuestions(b, qs),
+      enqueueExplanations: (ids) => {
+        if (economy()) return;
+        const s = getCreateState().settings;
+        enqueueExplanations(ids, genLogRef.current, { firstAid: s.faExplanationFigures !== false, online: !!s.onlineExplanationImages });
+      },
+      saveGeneratedGraph: async (gSpec, fact, q) => {
+        const gTitle = (gSpec.title || gSpec.caption || `${fact.title} (${gSpec.kind})`).slice(0, 110);
+        if (reservoirPool.some((m) => m.graphSpec?.kind === gSpec.kind && m.title.toLowerCase() === gTitle.toLowerCase())) return undefined;
+        const savedGraph = await saveMedia({
+          id: newMediaId(),
+          title: gTitle,
+          caption: gSpec.caption || gSpec.title || "Quantitative exhibit",
+          description: `${fact.title} — auto-generated ${gSpec.kind} vector exhibit`,
+          kind: gSpec.kind === "ecg" ? "ecg" : gSpec.kind === "membrane_transport" || gSpec.kind === "metabolic_cycle" || gSpec.kind === "feedback_axis" ? "diagram" : "graph",
+          system: q.system,
+          tags: normalizeTags([gSpec.kind, ...fact.title.split(/\s+/), q.system]),
+          origin: "generated_graph",
+          sourceRef: "Auto-generated during block creation",
+          dataUrl: svgToDataUrl(renderGraphSvg(gSpec)),
+          width: 640,
+          height: 420,
+          graphSpec: gSpec,
+          createdAt: Date.now(),
+        });
+        setReservoirPool((prev) => [savedGraph, ...prev]);
+        return savedGraph.id;
+      },
+      ...(mediaCtx ? { pickFigure: (index: number, plan: BlueprintPlan, question: Question | undefined, signal: AbortSignal, onChecked?: () => void) => pickMedia(plan, index, signal, mediaCtx, question, onChecked) } : {}),
+      attachFigure: async (questionId, figure) => {
+        const next = await updateOne("questions", questionId, (cur) => withFigure(cur, figure));
+        // Open exam screens merge question updates from this event (same path as background explanations).
+        if (next) window.dispatchEvent(new CustomEvent(EXPLANATION_READY_EVENT, { detail: next }));
+        return next;
+      },
+      figuresAvailable: () => !!imageAiConfig(),
+      subscribeBusy: addBusyObserver,
+    },
+    events: {
+      slot: (index, patch) => setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, ...patch } : x))),
+      activity: pushLog,
+      questions: (qs) =>
+        setGeneratedMap((prev) => {
+          const next = { ...prev };
+          for (const q of qs) next[q.id] = q;
+          return next;
+        }),
+      saved: (block) => {
+        const after = getCreateState();
+        const readyNow = after.slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
+        upsertBackgroundJob({
+          id: "create",
+          kind: "create",
+          title: `Generating ${block.title}`,
+          detail: `${readyNow}/${after.slots.length} Qs ready…`,
+          status: "running",
+          href: "/create/",
+          done: readyNow,
+          total: after.slots.length,
+        });
+      },
+      figureProgress: bumpFigures,
+      figuresStopped: () => upsertBackgroundJob({ id: "create:figures", kind: "create", title: "Verified explanation figures", detail: "Stopped", status: "done", href: "/create/" }),
+    },
+    getBlock: () => getCreateState().block!,
+    setBlock: (b) => updateCreateState({ block: b }),
+    getFact: (plan) => slotFact(plan, getCreateState().facts),
+    // Read per slot, as before: a retry uses the settings of the moment.
+    get settings() {
+      return getCreateState().settings;
+    },
+    slotMedia: getCreateRuntime().slotMedia,
+    log: genLogRef.current,
+  });
 
   const generate = async () => {
     const rt = getCreateRuntime();
@@ -1148,44 +1029,9 @@ export default function CreatePage() {
 
     setSlots(plans.map((plan, idx) => ({ plan, state: "queued", mediaTitle: mediaMap.get(idx)?.title })));
 
-    // Small semaphore helper whose limit can be lowered while running
-    const limiter = (initial: number) => {
-      const state = { max: initial };
-      let active = 0;
-      const q: (() => void)[] = [];
-      const next = () => {
-        while (active < state.max && q.length) q.shift()!();
-      };
-      const run = <T,>(fn: () => Promise<T>): Promise<T> =>
-        new Promise<T>((resolve, reject) => {
-          q.push(() => {
-            active++;
-            fn()
-              .then(resolve, reject)
-              .finally(() => {
-                active--;
-                next();
-              });
-          });
-          next();
-        });
-      return Object.assign(run, { state });
-    };
-    const runWriter = limiter(MAX_WRITERS);
-    const offBusy = addBusyObserver((e) => {
-      if (!e.label.startsWith("gen:") || runWriter.state.max <= 1) return;
-      runWriter.state.max = 1;
-      log.warn(`${e.provider} says it's busy — writing 1 question at a time from now on`);
-      pushLog(`${e.provider} is busy — dropping to 1 question at a time`);
-    });
     const failedExplBefore = explanationQueueStats().failed;
     setExplanationCap(1);
-    const runMedia = limiter(2);
-    const figurePicker = (index: number): PickFigure | undefined =>
-      runSettings.useReservoirImages !== false || runSettings.autoSearchOnlineImages
-        ? (plan, question) => runMedia(() => pickMedia(plan, index, ctrl.signal, mediaCtx, question))
-            .catch(() => { log.warn("Image lookup failed. Keeping the question text-only."); return undefined; })
-        : undefined;
+    const run = makeRun(mediaCtx);
 
     try {
       setPhase("writing");
@@ -1196,11 +1042,12 @@ export default function CreatePage() {
       });
       if (avoidBlock) log.info("Anti-repetition memory loaded from existing QBank to keep vignettes fresh.");
       pushLog(`Writing ${plans.length} question(s), ${MAX_WRITERS} at a time — explanations follow in the background…`);
-      await Promise.all(
-        plans.map((plan, idx) =>
-          runWriter(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, figurePicker(idx), avoidBlock))),
-        ),
-      );
+      await runCreateSlots(run, plans, {
+        maxWriters: MAX_WRITERS,
+        signal: ctrl.signal,
+        avoidBlock,
+        figures: runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages,
+      });
       const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
       const failedN = getCreateState().slots.filter((s) => s.state === "error").length;
       if (!ctrl.signal.aborted) {
@@ -1218,7 +1065,6 @@ export default function CreatePage() {
         });
       }
       setPhase("done");
-      offBusy();
       setExplanationCap(null);
       if (!ctrl.signal.aborted) {
         await explanationsDrained();
@@ -1228,7 +1074,6 @@ export default function CreatePage() {
         log.end("done", `${finalReady} question(s) in ${((Date.now() - now) / 1000).toFixed(1)}s including explanations${runFailed ? ` · ${runFailed} explanation(s) failed (they retry when you open the question)` : ""}`);
       } else log.end("cancelled");
     } catch (e) {
-      offBusy();
       setExplanationCap(null);
       if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
         const msg = (e as Error).message;
@@ -1245,7 +1090,7 @@ export default function CreatePage() {
   const retry = async (i: number) => {
     const ctrl = new AbortController();
     getCreateRuntime().abortCtrl = ctrl;
-    await writeSlot(getCreateState().slots[i].plan, i, ctrl.signal);
+    await writeCreateSlot(makeRun(), getCreateState().slots[i].plan, i, ctrl.signal);
   };
 
   const retryFailed = async () => {
@@ -1255,7 +1100,8 @@ export default function CreatePage() {
     const ctrl = new AbortController();
     getCreateRuntime().abortCtrl = ctrl;
     setPhase("writing");
-    await mapLimit(failedIdx, Math.max(1, Math.min(3, aiParallelism(activeAiConfig().provider))), (idx) => writeSlot(getCreateState().slots[idx].plan, idx, ctrl.signal));
+    const run = makeRun();
+    await mapLimit(failedIdx, Math.max(1, Math.min(3, aiParallelism(activeAiConfig().provider))), (idx) => writeCreateSlot(run, getCreateState().slots[idx].plan, idx, ctrl.signal));
     setPhase("done");
   };
 
@@ -1821,6 +1667,14 @@ export default function CreatePage() {
                     {!imageAiConfig(ai) && (settings.useReservoirImages !== false || settings.autoSearchOnlineImages) && (
                       <p className="text-xs text-amber-700 dark:text-amber-300">No Vision-capable model is set up, so Reservoir and online figures will be skipped. Graphs still work.</p>
                     )}
+                    {(settings.useReservoirImages !== false || settings.autoSearchOnlineImages) && (
+                      <details className="rounded-lg border border-app-border/70 px-3 py-2">
+                        <summary className="cursor-pointer select-none text-xs font-medium">Image checks and acceptance rule</summary>
+                        <div className="mt-2">
+                          <ImageCheckStats compact />
+                        </div>
+                      </details>
+                    )}
                   </fieldset>
                   <label className="flex items-start gap-2">
                     <input type="checkbox" className="mt-0.5" checked={settings.llmReview} onChange={(e) => setSettings({ ...settings, llmReview: e.target.checked })} />
@@ -2044,11 +1898,7 @@ export default function CreatePage() {
                 {cs.figureProgress && cs.figureProgress.total > 0 && (
                   <div className="space-y-1" role="status" aria-live="polite">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-app-muted">
-                      <span>
-                        {cs.figureProgress.done < cs.figureProgress.total
-                          ? `Finding verified explanation figures in the background: ${cs.figureProgress.done}/${cs.figureProgress.total} checked`
-                          : `Figures: ${cs.figureProgress.attached} of ${cs.figureProgress.total} questions got a verified figure`}
-                      </span>
+                      <span>{figureProgressText(cs.figureProgress)}</span>
                       <span className="tabular-nums">{cs.figureProgress.attached} attached</span>
                     </div>
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-app-border/70">

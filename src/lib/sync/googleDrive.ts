@@ -3,6 +3,7 @@
 // Study Core (questions, progress, notes, flashcards, media) syncs separately from optional PDFs
 // so phones with limited storage never download huge PDFs unless explicitly selected.
 
+import { timeoutSignal } from "../util/abort";
 import { getOne, putOne } from "../db/qbankDb";
 import { indexPdf } from "../pdf/pdfLibrary";
 import type { PdfDoc } from "../types";
@@ -225,12 +226,91 @@ async function retryRead(request:()=>Promise<Response>){
   }
 }
 
+// ---------- Session: keeps long syncs alive past the ~1 hour access-token lifetime ----------
+
+export interface DriveToken {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt: number;
+}
+
+interface DriveSession extends DriveToken {
+  /** Gets a new token without user interaction where the platform allows it (Electron refresh token). */
+  refresh?: () => Promise<DriveToken>;
+  /** Earlier tokens of this session: callers that captured one at the start of a long sync keep working. */
+  previous: Set<string>;
+  onRefresh?: (t: DriveToken) => void;
+}
+
+let session: DriveSession | null = null;
+let refreshing: Promise<string> | null = null;
+const REFRESH_MARGIN_MS = 5 * 60_000;
+
+/** Registers the connected account's token and how to renew it. Pass null on disconnect. */
+export function setDriveSession(
+  t: (DriveToken & { refresh?: () => Promise<DriveToken>; onRefresh?: (t: DriveToken) => void }) | null,
+): void {
+  session = t ? { ...t, previous: new Set() } : null;
+  refreshing = null;
+}
+
+function renew(): Promise<string> {
+  const s = session!;
+  refreshing ??= s.refresh!()
+    .then((t) => {
+      if (session === s) {
+        s.previous.add(s.accessToken);
+        s.accessToken = t.accessToken;
+        s.expiresAt = t.expiresAt;
+        if (t.refreshToken) s.refreshToken = t.refreshToken;
+        s.onRefresh?.(t);
+      }
+      return t.accessToken;
+    })
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
+/** The current token for `token`'s session, renewed first when it expires within the margin (or `force`). */
+async function liveToken(token: string, opts: { force?: boolean; marginMs?: number } = {}): Promise<string> {
+  const s = session;
+  if (!s || (s.accessToken !== token && !s.previous.has(token))) return token;
+  const soon = s.expiresAt - Date.now() < (opts.marginMs ?? REFRESH_MARGIN_MS);
+  if ((opts.force || soon) && s.refresh) {
+    try {
+      return await renew();
+    } catch {
+      return s.accessToken;
+    }
+  }
+  return s.accessToken;
+}
+
+/**
+ * Call at the start of a sync, while the click that started it still counts as a user gesture (browsers only
+ * allow the Google sign-in popup then): renews the token if it would expire within `minValidMs`.
+ * Returns the token to use for the whole sync.
+ */
+export async function ensureFreshDriveToken(token: string, minValidMs = 20 * 60_000): Promise<string> {
+  return liveToken(token, { marginMs: minValidMs });
+}
+
 async function driveFetch(token: string, url: string, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  headers.set("Authorization", `Bearer ${token}`);
-  const request = () => fetch(url, { ...init, headers });
-  // Retry reads only. A lost POST response may already have created a file.
-  const res = !init?.method || init.method==="GET" ? await retryRead(request) : await request();
+  const send = async (t: string) => {
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `Bearer ${t}`);
+    const request = () => fetch(url, { ...init, headers });
+    // Retry reads only. A lost POST response may already have created a file.
+    return !init?.method || init.method === "GET" ? retryRead(request) : request();
+  };
+  let res = await send(await liveToken(token));
+  // A 401 is rejected before Drive acts on the request, so one retry with a renewed token is safe.
+  if (res.status === 401 && session?.refresh && (session.accessToken === token || session.previous.has(token))) {
+    await res.body?.cancel().catch(() => {});
+    res = await send(await liveToken(token, { force: true }));
+  }
   if (res.status === 401) {
     throw new Error("Google Drive session expired — click Connect Google Drive to sign in again.");
   }
@@ -554,7 +634,7 @@ async function uploadResumableBlob(
       response=await fetch(uploadUrl,{
         method:"PUT",headers:{"Content-Type":mimeType,"Content-Range":range},
         body:probe ? new Blob([]) : bodyBlob.slice(offset,end,mimeType),
-        signal:AbortSignal.timeout(120000)
+        signal:timeoutSignal(120000)
       });
     }catch{
       // A timeout can occur after bytes were persisted. Probe before resending.

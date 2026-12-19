@@ -4,10 +4,14 @@
 //   • label wider than its box → condenses it with textLength, or shrinks the font a little (never truncates)
 //   • free labels overlapping other labels → nudges them apart
 //   • low-contrast label on a filled box → switches to dark or white ink
+//   • a connector (line, polyline, unfilled path) running through a label → moves a free label clear, otherwise
+//     gives the label a white halo so it stays readable over the line
 //   • tiny text, missing viewBox → reported, viewBox added from width/height
 // Pure string-in/string-out, so it runs in tests, in the renderer and before saving to the Reservoir.
 
-export type SvgIssueKind = "no_viewbox" | "offcanvas" | "text_overflow" | "text_overlap" | "low_contrast" | "tiny_text";
+export type SvgIssueKind = "no_viewbox" | "offcanvas" | "text_overflow" | "text_overlap" | "label_on_edge" | "low_contrast" | "tiny_text";
+
+type Pt = [number, number];
 
 export interface SvgIssue {
   kind: SvgIssueKind;
@@ -158,10 +162,198 @@ interface Parsed {
   texts: TextEl[];
   rects: RectEl[];
   shapes: Box[];
+  /** Connectors: lines, polylines and unfilled stroked paths, as polylines with their stroke half-width */
+  edges: { pts: Pt[]; pad: number }[];
+}
+
+/** Flattens SVG path data into polylines (curves sampled, arcs as chords). Absolute and relative commands. */
+export function pathPolylines(d: string): Pt[][] {
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) ?? [];
+  const out: Pt[][] = [];
+  let cur: Pt[] = [];
+  let x = 0;
+  let y = 0;
+  let sx = 0;
+  let sy = 0;
+  let cmd = "";
+  let lastCtrl: Pt | null = null;
+  let i = 0;
+  const n = () => Number(tokens[i++]);
+  const more = () => i < tokens.length && !/^[a-zA-Z]$/.test(tokens[i]);
+  const push = (p: Pt) => {
+    if (!cur.length) cur.push([x, y]);
+    cur.push(p);
+  };
+  const cubic = (c1: Pt, c2: Pt, e: Pt) => {
+    const p0: Pt = [x, y];
+    for (let k = 1; k <= 8; k++) {
+      const t = k / 8;
+      const u = 1 - t;
+      push([u * u * u * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * e[0], u * u * u * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * e[1]]);
+    }
+  };
+  const quad = (c: Pt, e: Pt) => {
+    const p0: Pt = [x, y];
+    for (let k = 1; k <= 6; k++) {
+      const t = k / 6;
+      const u = 1 - t;
+      push([u * u * p0[0] + 2 * u * t * c[0] + t * t * e[0], u * u * p0[1] + 2 * u * t * c[1] + t * t * e[1]]);
+    }
+  };
+  while (i < tokens.length) {
+    if (/^[a-zA-Z]$/.test(tokens[i])) cmd = tokens[i++];
+    else if (!cmd) {
+      i++;
+      continue;
+    }
+    const rel = cmd === cmd.toLowerCase();
+    const C = cmd.toUpperCase();
+    const ox = rel ? x : 0;
+    const oy = rel ? y : 0;
+    if (C === "Z") {
+      if (cur.length) {
+        cur.push([sx, sy]);
+        out.push(cur);
+        cur = [];
+      }
+      x = sx;
+      y = sy;
+      lastCtrl = null;
+      continue;
+    }
+    if (!more()) {
+      // A command letter with no numbers: skip it.
+      continue;
+    }
+    if (C === "M") {
+      if (cur.length > 1) out.push(cur);
+      cur = [];
+      x = ox + n();
+      y = oy + n();
+      sx = x;
+      sy = y;
+      cmd = rel ? "l" : "L";
+      lastCtrl = null;
+      continue;
+    }
+    if (C === "L") {
+      const p: Pt = [ox + n(), oy + n()];
+      push(p);
+      [x, y] = p;
+      lastCtrl = null;
+    } else if (C === "H") {
+      const p: Pt = [ox + n(), y];
+      push(p);
+      x = p[0];
+      lastCtrl = null;
+    } else if (C === "V") {
+      const p: Pt = [x, oy + n()];
+      push(p);
+      y = p[1];
+      lastCtrl = null;
+    } else if (C === "C") {
+      const c1: Pt = [ox + n(), oy + n()];
+      const c2: Pt = [ox + n(), oy + n()];
+      const e: Pt = [ox + n(), oy + n()];
+      cubic(c1, c2, e);
+      [x, y] = e;
+      lastCtrl = c2;
+    } else if (C === "S") {
+      const c1: Pt = lastCtrl ? [2 * x - lastCtrl[0], 2 * y - lastCtrl[1]] : [x, y];
+      const c2: Pt = [ox + n(), oy + n()];
+      const e: Pt = [ox + n(), oy + n()];
+      cubic(c1, c2, e);
+      [x, y] = e;
+      lastCtrl = c2;
+    } else if (C === "Q") {
+      const c: Pt = [ox + n(), oy + n()];
+      const e: Pt = [ox + n(), oy + n()];
+      quad(c, e);
+      [x, y] = e;
+      lastCtrl = c;
+    } else if (C === "T") {
+      const c: Pt = lastCtrl ? [2 * x - lastCtrl[0], 2 * y - lastCtrl[1]] : [x, y];
+      const e: Pt = [ox + n(), oy + n()];
+      quad(c, e);
+      [x, y] = e;
+      lastCtrl = c;
+    } else if (C === "A") {
+      n();
+      n();
+      n();
+      n();
+      n();
+      const e: Pt = [ox + n(), oy + n()];
+      push(e);
+      [x, y] = e;
+      lastCtrl = null;
+    } else {
+      i++;
+    }
+    if (tokens.slice(i - 1, i).some((t) => !Number.isFinite(Number(t)) && !/^[a-zA-Z]$/.test(t))) break;
+  }
+  if (cur.length > 1) out.push(cur);
+  return out.filter((pl) => pl.every(([a, b]) => Number.isFinite(a) && Number.isFinite(b)));
+}
+
+/** Does segment a–b pass through the box's interior? */
+function segmentCrossesBox(a: Pt, b: Pt, box: Box): boolean {
+  // Liang–Barsky clip of the segment against the box.
+  let t0 = 0;
+  let t1 = 1;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const checks: [number, number][] = [
+    [-dx, a[0] - box.x],
+    [dx, box.x + box.w - a[0]],
+    [-dy, a[1] - box.y],
+    [dy, box.y + box.h - a[1]],
+  ];
+  for (const [p, q] of checks) {
+    if (p === 0) {
+      if (q < 0) return false;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+  }
+  return t1 - t0 > 1e-6;
+}
+
+const grow = (b: Box, by: number): Box => ({ x: b.x - by, y: b.y - by, w: b.w + 2 * by, h: b.h + 2 * by });
+
+/**
+ * Connectors that run through a label's box. A connector that starts or ends beside the label (its own leader line,
+ * an arrow pointing at it) is attached to it and doesn't count; curves are checked along their sampled points.
+ */
+function edgesThrough(box: Box, edges: Parsed["edges"]): number {
+  const inner = grow(box, -1.5);
+  if (inner.w <= 0 || inner.h <= 0) return 0;
+  const near = grow(box, 8);
+  let hits = 0;
+  for (const e of edges) {
+    const first = e.pts[0];
+    const last = e.pts[e.pts.length - 1];
+    if (contains(near, first[0], first[1]) || contains(near, last[0], last[1])) continue;
+    const padded = grow(inner, e.pad);
+    for (let k = 1; k < e.pts.length; k++) {
+      if (segmentCrossesBox(e.pts[k - 1], e.pts[k], padded)) {
+        hits++;
+        break;
+      }
+    }
+  }
+  return hits;
 }
 
 function parse(svg: string): Parsed {
-  const out: Parsed = { viewBox: null, texts: [], rects: [], shapes: [] };
+  const out: Parsed = { viewBox: null, texts: [], rects: [], shapes: [], edges: [] };
   const stack: Ctx[] = [{ tx: 0, ty: 0, skip: false }];
   const tagRe = /<(\/?)([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
   let m: RegExpExecArray | null;
@@ -248,6 +440,28 @@ function parse(svg: string): Parsed {
         const x2 = num(attr(attrs, "x2")) + ctx.tx;
         const y2 = num(attr(attrs, "y2")) + ctx.ty;
         out.shapes.push({ x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) });
+        const stroke = attr(attrs, "stroke");
+        if (stroke !== "none" && stroke !== "transparent") out.edges.push({ pts: [[x1, y1], [x2, y2]], pad: Math.min(6, num(attr(attrs, "stroke-width"), 1) / 2) });
+      } else if (name === "polyline" || name === "path") {
+        // Connectors only: unfilled and stroked. Filled outlines are shapes, thick bands are not arrows.
+        const fill = attr(attrs, "fill");
+        const stroke = attr(attrs, "stroke");
+        const sw = num(attr(attrs, "stroke-width"), 1);
+        const unfilled = name === "polyline" ? fill == null || fill === "none" || fill === "transparent" : fill === "none" || fill === "transparent";
+        if (unfilled && stroke && stroke !== "none" && stroke !== "transparent" && sw <= 12 && !/^url\(/.test(stroke)) {
+          const polys =
+            name === "polyline"
+              ? [
+                  (attr(attrs, "points") ?? "")
+                    .trim()
+                    .split(/[\s,]+/)
+                    .map(Number)
+                    .reduce<Pt[]>((acc, v, k, arr) => (k % 2 ? acc : [...acc, [v, arr[k + 1]] as Pt]), [])
+                    .filter((pt) => Number.isFinite(pt[0]) && Number.isFinite(pt[1])),
+                ]
+              : pathPolylines(attr(attrs, "d") ?? "");
+          for (const pl of polys) if (pl.length > 1) out.edges.push({ pts: pl.map(([px, py]) => [px + ctx.tx, py + ctx.ty] as Pt), pad: Math.min(6, sw / 2) });
+        }
       }
     }
     if (!selfClose && name !== "tspan") stack.push(ctx);
@@ -285,9 +499,10 @@ function setAttr(tagAttrs: string, name: string, value: string): string {
 }
 
 /** Reviews an SVG and returns a repaired copy plus every issue found. */
-export function reviewAndRepairSvg(svg: string, opts: { repair?: boolean; minFont?: number } = {}): SvgReview {
+export function reviewAndRepairSvg(svg: string, opts: { repair?: boolean; minFont?: number; checks?: SvgIssueKind[] } = {}): SvgReview {
   const repair = opts.repair !== false;
   const minFont = opts.minFont ?? 8;
+  const run = (k: SvgIssueKind) => !opts.checks || opts.checks.includes(k);
   const issues: SvgIssue[] = [];
   const p = parse(svg);
   if (!p.svgTag) return { svg, issues: [], score: 100, changed: false };
@@ -295,7 +510,7 @@ export function reviewAndRepairSvg(svg: string, opts: { repair?: boolean; minFon
   const attrsOf = (t: TextEl) => textEdits.get(t) ?? t.attrs;
 
   // 1. Label wider than the box it labels
-  for (const t of p.texts) {
+  for (const t of run("text_overflow") ? p.texts : []) {
     const box = t.container?.box;
     if (!box || t.hasTextLength) continue;
     const room = box.w - 6;
@@ -319,7 +534,7 @@ export function reviewAndRepairSvg(svg: string, opts: { repair?: boolean; minFon
   }
 
   // 2. Low contrast between a label and the filled box behind it
-  for (const t of p.texts) {
+  for (const t of run("low_contrast") ? p.texts : []) {
     const bg = t.container?.fill;
     const ink = t.fill;
     if (!bg || !ink) continue;
@@ -336,7 +551,7 @@ export function reviewAndRepairSvg(svg: string, opts: { repair?: boolean; minFon
 
   // 3. Overlapping labels: free labels (not inside a node box) are moved down until clear
   const yShift = new Map<TextEl, number>();
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < (run("text_overlap") ? 3 : 0); pass++) {
     let moved = false;
     for (let i = 0; i < p.texts.length; i++) {
       for (let j = i + 1; j < p.texts.length; j++) {
@@ -364,15 +579,55 @@ export function reviewAndRepairSvg(svg: string, opts: { repair?: boolean; minFon
     textEdits.set(t, setAttr(attrsOf(t), "y", (y + dy).toFixed(1)));
   }
 
+  // 3b. Connectors running through labels: move a free label to the nearest clear spot, otherwise add a halo
+  if (run("label_on_edge") && p.edges.length) {
+    const vbBox = p.viewBox;
+    const clearOf = (t: TextEl, box: Box) =>
+      edgesThrough(box, p.edges) === 0 &&
+      !p.texts.some((o) => o !== t && intersect(o.box, box)) &&
+      !p.shapes.some((sh) => sh.w > 4 && sh.h > 4 && intersect(grow(sh, -1), box) && area(sh) < area(box) * 40 && !(t.container && sh === t.container.box)) &&
+      (!vbBox || (box.x >= vbBox.x && box.y >= vbBox.y && box.x + box.w <= vbBox.x + vbBox.w && box.y + box.h <= vbBox.y + vbBox.h));
+    for (const t of p.texts) {
+      if (edgesThrough(t.box, p.edges) === 0) continue;
+      const label = t.content.slice(0, 40);
+      let fixed = false;
+      if (repair && !t.container && t.movable && !yShift.has(t)) {
+        const step = t.box.h + 4;
+        for (const dy of [-step, step, -2 * step, 2 * step, -3 * step, 3 * step]) {
+          const box = { ...t.box, y: t.box.y + dy };
+          if (!clearOf(t, box)) continue;
+          t.box = box;
+          textEdits.set(t, setAttr(attrsOf(t), "y", (num(attr(attrsOf(t), "y")) + dy).toFixed(1)));
+          issues.push({ kind: "label_on_edge", text: label, message: `Moved “${label}” off the line running through it.`, repaired: true });
+          fixed = true;
+          break;
+        }
+      }
+      if (fixed) continue;
+      const hasStroke = !!attr(attrsOf(t), "stroke") && attr(attrsOf(t), "stroke") !== "none";
+      if (repair && !hasStroke) {
+        let a = attrsOf(t);
+        a = setAttr(a, "stroke", "#ffffff");
+        a = setAttr(a, "stroke-width", String(Math.max(2.5, Math.min(4, t.fontSize * 0.24)).toFixed(1)));
+        a = setAttr(a, "stroke-linejoin", "round");
+        a = setAttr(a, "paint-order", "stroke");
+        textEdits.set(t, a);
+        issues.push({ kind: "label_on_edge", text: label, message: `Added a halo so “${label}” reads clearly over the line crossing it.`, repaired: true });
+      } else {
+        issues.push({ kind: "label_on_edge", text: label, message: `A line runs through “${label}”.`, repaired: hasStroke });
+      }
+    }
+  }
+
   // 4. Tiny text (reported only: enlarging could collide with neighbours)
-  for (const t of p.texts) {
+  for (const t of run("tiny_text") ? p.texts : []) {
     if (t.fontSize < minFont) issues.push({ kind: "tiny_text", text: t.content.slice(0, 40), message: `“${t.content.slice(0, 30)}” is ${t.fontSize}px, too small to read on a phone.`, repaired: false });
   }
 
   // 5. Canvas: viewBox present and large enough for everything drawn
   let svgAttrs = p.svgTag.attrs;
   let vb = p.viewBox;
-  if (!vb) {
+  if (!vb && (run("no_viewbox") || run("offcanvas"))) {
     const w = num(attr(svgAttrs, "width"), NaN);
     const h = num(attr(svgAttrs, "height"), NaN);
     if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
@@ -381,7 +636,7 @@ export function reviewAndRepairSvg(svg: string, opts: { repair?: boolean; minFon
       issues.push({ kind: "no_viewbox", message: "The drawing had no viewBox, so it couldn't scale on small screens.", repaired: repair });
     } else issues.push({ kind: "no_viewbox", message: "The drawing has no viewBox or size.", repaired: false });
   }
-  if (vb) {
+  if (vb && run("offcanvas")) {
     const all = [...p.texts.map((t) => t.box), ...p.shapes];
     if (all.length) {
       const minX = Math.min(...all.map((b) => b.x));

@@ -26,6 +26,42 @@ export function arrange(
   }
   let markup = "";
   const routed: [Point, Point][] = [];
+  // Text blocks of every label, known before any leader is routed, so leaders steer around other labels' text.
+  type Note = { l: Label; tx: number; ty: number; align: "start" | "end" | "middle"; lines: string[]; size: number; leader?: Point };
+  const pending: Note[] = [];
+  const textBoxes: { id: number; box: [number, number, number, number] }[] = [];
+  const boxOf = (n: Note): [number, number, number, number] => {
+    const width = Math.max(...n.lines.map((line) => line.length)) * n.size * 0.56;
+    const left = n.align === "start" ? n.tx : n.align === "end" ? n.tx - width : n.tx - width / 2;
+    return [left - 4, n.ty - n.size * 0.85, width + 8, n.lines.length * n.size * 1.22 + 4];
+  };
+  /** Does segment p–q pass through box [x, y, w, h]? (Liang–Barsky clip) */
+  const throughBox = (p: Point, q: Point, [bx, by, bw, bh]: [number, number, number, number]) => {
+    let t0 = 0,
+      t1 = 1;
+    const dx = q[0] - p[0],
+      dy = q[1] - p[1];
+    for (const [pp, qq] of [
+      [-dx, p[0] - bx],
+      [dx, bx + bw - p[0]],
+      [-dy, p[1] - by],
+      [dy, by + bh - p[1]],
+    ] as [number, number][]) {
+      if (pp === 0) {
+        if (qq < 0) return false;
+        continue;
+      }
+      const r = qq / pp;
+      if (pp < 0) {
+        if (r > t1) return false;
+        t0 = Math.max(t0, r);
+      } else {
+        if (r < t0) return false;
+        t1 = Math.min(t1, r);
+      }
+    }
+    return t1 - t0 > 1e-6;
+  };
   function leaderPath(label: Label, end: Point) {
     const [a, b] = label.at,
       dx = end[0] - a,
@@ -49,6 +85,8 @@ export function arrange(
           cross(u, v, start) * cross(u, v, finish) < 0
         )
           penalty += 300;
+      // A leader drawn through another label's text makes both hard to read.
+      for (const t of textBoxes) if (t.id !== label.id && throughBox(start, finish, t.box)) penalty += 2000;
       return penalty;
     }
     let best = cost(label.at, end),
@@ -77,6 +115,9 @@ export function arrange(
     size: number,
     leader?: Point,
   ) {
+    pending.push({ l, tx, ty, align, lines, size, leader });
+  }
+  function emit({ l, tx, ty, align, lines, size, leader }: Note) {
     const [a, b] = l.at;
     markup += '<g data-part="' + l.id + '">';
     if (leader)
@@ -203,6 +244,9 @@ export function arrange(
     y -= top;
     h += top + Math.ceil(sides[3].length / columns) * row;
   }
+  for (const n of pending) textBoxes.push({ id: n.l.id, box: boxOf(n) });
+  // Leaders with the most freedom (longest) are routed last, around the shorter ones already placed.
+  for (const n of [...pending].sort((p, q) => (p.leader ? Math.hypot(p.leader[0] - p.l.at[0], p.leader[1] - p.l.at[1]) : 0) - (q.leader ? Math.hypot(q.leader[0] - q.l.at[0], q.leader[1] - q.l.at[1]) : 0))) emit(n);
   if (canvas === "Landscape" && h > w) {
     x -= (h - w) / 2;
     w = h;

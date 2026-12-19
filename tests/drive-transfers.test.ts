@@ -98,7 +98,7 @@ function mockDrive() {
       return new Response(null, { status: 204 });
     }
     if (url.searchParams.has("alt"))
-      return new Response(new Blob([files.get(id)!.data]));
+      return new Response(new Blob([new Uint8Array(files.get(id)!.data)]));
     if (url.searchParams.get("q")?.includes("mimeType="))
       return Response.json({ files: [{ id: "folder" }] });
     const start = Number(url.searchParams.get("pageToken"));

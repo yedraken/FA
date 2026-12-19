@@ -118,22 +118,22 @@ Learning Objective: Anti-Sm antibodies have the highest specificity for SLE.
 test("filterExtractedPdfImages drops tiny icons, thin banners, and repeating watermarks while preserving clinical figures", () => {
   const imgs: ExtractedPdfImage[] = [
     // Tiny icon (too small)
-    { page: 1, dataUrl: "data:image/png;base64,tiny", width: 48, height: 48, fingerprint: "icon_1" },
+    { page: 1, dataUrl: "data:image/png;base64,tiny", width: 48, height: 48, signature: "icon_1" },
     // Thin footer banner (aspect > 6)
-    { page: 1, dataUrl: "data:image/png;base64,banner", width: 900, height: 80, fingerprint: "banner_1" },
+    { page: 1, dataUrl: "data:image/png;base64,banner", width: 900, height: 80, signature: "banner_1" },
     // Repeating logo watermark across 3 of 4 pages (>= 40%)
-    { page: 1, dataUrl: "data:image/png;base64,logo", width: 200, height: 140, fingerprint: "uw_logo" },
-    { page: 2, dataUrl: "data:image/png;base64,logo", width: 200, height: 140, fingerprint: "uw_logo" },
-    { page: 3, dataUrl: "data:image/png;base64,logo", width: 200, height: 140, fingerprint: "uw_logo" },
+    { page: 1, dataUrl: "data:image/png;base64,logo", width: 200, height: 140, signature: "uw_logo" },
+    { page: 2, dataUrl: "data:image/png;base64,logo", width: 200, height: 140, signature: "uw_logo" },
+    { page: 3, dataUrl: "data:image/png;base64,logo", width: 200, height: 140, signature: "uw_logo" },
     // Genuine unique ECG and histology figures
-    { page: 1, dataUrl: "data:image/png;base64,ecg", width: 640, height: 320, fingerprint: "ecg_p1" },
-    { page: 4, dataUrl: "data:image/png;base64,histo", width: 500, height: 420, fingerprint: "histo_p4" },
+    { page: 1, dataUrl: "data:image/png;base64,ecg", width: 640, height: 320, signature: "ecg_p1" },
+    { page: 4, dataUrl: "data:image/png;base64,histo", width: 500, height: 420, signature: "histo_p4" },
   ];
 
   const kept = filterExtractedPdfImages(imgs, 4);
   assert.equal(kept.length, 2);
   assert.deepEqual(
-    kept.map((k) => k.fingerprint),
+    kept.map((k) => k.signature),
     ["ecg_p1", "histo_p4"],
   );
 });
@@ -209,22 +209,26 @@ test("buildDirectPlans produces fast 1-pass blueprints covering all requested sl
       id: "f1",
       title: "Loop Diuretics",
       fact: "Inhibit NKCC2 in the thick ascending limb of Henle",
-      granularity: "big_concept",
+      kind: "big_concept",
       system: "Renal",
       yieldTag: "Pharm",
+      selected: true,
+      starred: false,
     },
     {
       id: "f2",
       title: "Class IA Antiarrhythmics",
       fact: "Block open Na+ channels and prolong action potential duration",
-      granularity: "niche_pearl",
+      kind: "niche_pearl",
       system: "Cardiovascular",
       yieldTag: "Pharm",
+      selected: true,
+      starred: false,
     },
   ];
   const slots = [
-    { factId: facts[0].id, style: "uworld" as const, format: "vignette" as const, granularity: "big_concept" as const, exam: "step1" as const },
-    { factId: facts[1].id, style: "free120" as const, format: "arrow" as const, granularity: "niche_pearl" as const, exam: "step1" as const },
+    { slot: 1, factId: facts[0].id, style: "uworld" as const, format: "vignette" as const, granularity: "big_concept" as const, exam: "step1" as const },
+    { slot: 2, factId: facts[1].id, style: "free120" as const, format: "arrow" as const, granularity: "niche_pearl" as const, exam: "step1" as const },
   ];
   const plans = buildDirectPlans(slots, facts);
   assert.equal(plans.length, 2);

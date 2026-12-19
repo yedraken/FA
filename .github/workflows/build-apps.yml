@@ -1,9 +1,13 @@
 name: Build apps (Android APK + Windows installer)
 
 # Runs on every push to main (→ rolling "latest" pre-release), on tags like v0.2.0 (→ versioned
-# release), or manually from the Actions tab (→ downloadable artifacts only).
+# release), manually from the Actions tab (→ downloadable artifacts only), and on pull requests to
+# main (→ checks only: typecheck, lint, tests, build and the UI smoke suite; no apps, no release).
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths-ignore: ["**.md"]
   push:
     branches: [main]
     tags: ["v*"]
@@ -11,6 +15,12 @@ on:
 
 permissions:
   contents: write
+
+# One run per branch at a time: a newer push waits instead of racing the rolling "latest" release.
+# Superseded pull-request runs are cancelled.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -20,18 +30,36 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: npm install --no-audit --no-fund
+          cache: npm
+      # Exact versions from package-lock.json: a new upstream release can't change a build by itself.
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
       - run: npm test
       - run: npm run build
+      # UI smoke suite on the exported site, in the runner's preinstalled Chrome (no browser download).
+      - run: npm run test:e2e
+        env:
+          PW_CHANNEL: chrome
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: ignore
 
   android:
     needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -40,7 +68,7 @@ jobs:
         run: |
           echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
           ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" | tail -3
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
       - name: Create / sync Android project
         run: |
@@ -55,6 +83,9 @@ jobs:
           test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_background.png
           test -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
           cat android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+      # Caches Gradle's dependency downloads between runs (keyed on the generated build files), so most
+      # builds fetch nothing from Maven Central and can't be rate-limited (HTTP 429) by it.
+      - uses: gradle/actions/setup-gradle@v4
       - name: Build APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -65,9 +96,11 @@ jobs:
           cd android
           chmod +x gradlew
           mkdir -p ../dist-apk
+          # One retry after a pause: dependency mirrors occasionally rate-limit fresh runners.
+          gradle_build() { ./gradlew "$1" --no-daemon || { echo "Gradle failed; retrying once in 45 s"; sleep 45; ./gradlew "$1" --no-daemon; }; }
           if [ -n "$KEYSTORE_B64" ]; then
             # Stable signing key → updates install over the previous version and keep your data.
-            ./gradlew assembleRelease --no-daemon
+            gradle_build assembleRelease
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
             BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
             "$ANDROID_HOME/build-tools/$BT/zipalign" -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
@@ -75,8 +108,13 @@ jobs:
               --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASSWORD --out ../dist-apk/USMLE-QBank-Studio.apk aligned.apk
             rm release.keystore
           else
-            ./gradlew assembleDebug --no-daemon
+            gradle_build assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../dist-apk/USMLE-QBank-Studio-debug.apk
+            # A debug key can differ between runs, and Android refuses updates signed with a different key.
+            msg="Debug-signed APK: Android may refuse to install it over the previous build. Run scripts/create-android-keystore.mjs once and add the four ANDROID_* secrets (see README) so updates install in place."
+            echo "::warning title=Android signing::$msg"
+            echo "### Android signing" >> "$GITHUB_STEP_SUMMARY"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -85,13 +123,15 @@ jobs:
 
   windows:
     needs: test
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: npm install --no-audit --no-fund
+          cache: npm
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: npx electron-builder --win nsis --publish never
         env:

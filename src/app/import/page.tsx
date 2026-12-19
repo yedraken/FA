@@ -62,6 +62,7 @@ function compactPages(pages: number[]): string {
   return out.join(", ");
 }
 import { buildImported, importedBlock, toDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
+import { saveImportedDrafts } from "@/lib/jobs/importRunner";
 import { placeFigure, type PlacementContext } from "@/lib/import/figurePlacement";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { cropDataUrl, dedupeSimilarFigures, grayThumb, thumbsNearlyIdentical, type BBox } from "@/lib/import/figures";
@@ -94,7 +95,7 @@ import {
   findTextBottomOnPage,
 } from "@/lib/pdf/pdfProcessor";
 import { extractPdfWithXberg, loadXbergConfig, xbergImagesAffordable } from "@/lib/pdf/xbergClient";
-import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type Asset, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
+import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type ImportSourceKind, type MediaItem, type Question, type SourceRef } from "@/lib/types";
 import { LETTERS, uid } from "@/lib/util/id";
 import { hasRichMarkdown } from "@/lib/util/markdown";
 import { formatSourceRefLabel } from "@/lib/util/sourceRef";
@@ -1087,65 +1088,43 @@ export default function ImportPage() {
       saveFiguresToReservoir: saveFigsToReservoir,
     };
     const baseTitle = title.trim() || `${sourceLabel}${form.trim() ? ` ${form.trim()}` : ""}`;
-    const out: { id: string; title: string }[] = [];
-    const allQs: Question[] = [];
-    let reservoirCount = 0;
     try {
       setBusy("Saving…");
-      reportImportJob(`Saving ${list.length} question(s)…`, "running");
-      const groups: { title: string; drafts: DraftQuestion[]; multi: boolean }[] = [];
-      if (combine && list.length > perSection) groups.push({ title: baseTitle, drafts: list, multi: true });
-      else
-        for (let i = 0; i < list.length; i += perSection)
-          groups.push({ title: list.length > perSection ? `${baseTitle} · Block ${i / perSection + 1}` : baseTitle, drafts: list.slice(i, i + perSection), multi: false });
-      for (const g of groups) {
-        const blockId = uid("blk");
-        const { questions, assets, mediaItems } = buildImported(g.drafts, meta, blockId);
-        const sections = makeSections(
-          questions.map((q) => q.id),
+      const ai = hasKey();
+      const r = await saveImportedDrafts(
+        list,
+        {
+          meta,
+          baseTitle,
           perSection,
           minutes,
-          g.multi ? 16 : 1,
-        );
-        const b = importedBlock(meta, g.title, questions, sections, blockId, g.multi ? preset.breakMinutes ?? 45 : undefined);
-        b.settings.mode = g.multi || source.startsWith("nbme") || source === "free120" ? "timed" : "tutor";
-        if (assets.length) await putMany("assets", assets as Asset[]);
-        if (mediaItems.length) {
-          await putMany("media", mediaItems);
-          reservoirCount += mediaItems.length;
-        }
-        await saveBlockWithQuestions(b, questions);
-        out.push({ id: blockId, title: g.title });
-        allQs.push(...questions);
-      }
-      const importedPdfId = pdfSourceRef?.docId ?? (tab === "pdf" ? pick.docId : null);
-      if (importedPdfId) {
-        await setPdfCategory(importedPdfId, "qbank").catch(() => undefined);
-      }
-      setSaved({ blocks: out, reservoirCount });
-      if (doTag && hasKey()) {
-        setBusy(`Tagging systems & topics with AI (0/${allQs.length})…`);
-        reportImportJob(`Tagging 0/${allQs.length} Q(s)…`, "running");
-        const tagged = await tagQuestions(allQs, exam, (n) => {
-          setBusy(`Tagging systems & topics with AI (${n}/${allQs.length})…`);
-          reportImportJob(`Tagging ${n}/${allQs.length} Q(s)…`, "running");
-        });
-        await putMany("questions", tagged);
-        allQs.splice(0, allQs.length, ...tagged);
-      }
-      if (doExplain && hasKey()) {
-        for (let i = 0; i < allQs.length; i++) {
-          setBusy(`Writing UWorld-style explanations (${i + 1}/${allQs.length})…`);
-          reportImportJob(`Writing explanation ${i + 1}/${allQs.length}…`, "running");
-          try {
-            const { explanation, keyNote } = await explainImported(allQs[i]);
-            await putOne("questions", { ...allQs[i], explanation, explanationStatus: "generated", keyNote });
-          } catch {
-            /* explanation can be written later from review */
-          }
-        }
-      }
-      reportImportJob(`Saved ${allQs.length} question(s) in ${out.length} block(s)`, "done");
+          combine,
+          breakMinutes: preset.breakMinutes ?? 45,
+          pdfDocId: pdfSourceRef?.docId ?? (tab === "pdf" ? pick.docId : null),
+        },
+        {
+          newBlockId: () => uid("blk"),
+          build: buildImported,
+          sections: makeSections,
+          block: importedBlock,
+          putAssets: (a) => putMany("assets", a),
+          putMedia: (m) => putMany("media", m),
+          saveBlock: saveBlockWithQuestions,
+          putQuestions: (qs) => putMany("questions", qs),
+          putQuestion: (q) => putOne("questions", q),
+          markPdf: (docId) => setPdfCategory(docId, "qbank"),
+          ...(doTag && ai ? { tag: (qs: Question[], onProgress: (n: number) => void) => tagQuestions(qs, exam, onProgress) } : {}),
+          ...(doExplain && ai ? { explain: explainImported } : {}),
+        },
+        {
+          status: (msg) => {
+            setBusy(msg);
+            reportImportJob(msg, "running");
+          },
+          saved: (result) => setSaved(result),
+        },
+      );
+      reportImportJob(`Saved ${r.questions.length} question(s) in ${r.blocks.length} block(s)`, "done");
     } catch (e) {
       const msg = (e as Error).message;
       setErr(msg);

@@ -71,7 +71,7 @@ function ventricularCurve(overlay: ActionPotentialOverlayId): [number, number][]
   let rmp = -90;
   let upstrokeEnd = 58; // phase 0 duration (normal 58ms - 50ms = 8ms)
   let peak = 25;
-  let notch = 8;
+  const notch = 8;
   let plateauEnd = 240;
   let repolEnd = 310;
 

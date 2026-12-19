@@ -110,6 +110,7 @@ export async function findAndAttachReplacement(
       full.title,
       { stem: q.stem, leadIn: q.leadIn, hiddenDiagnosis: target.hiddenDiagnosis, testedConcept: target.testedConcept, correctText: correct },
       opts.signal,
+      { source: "replace" },
     ).catch(() => null);
     if (!v || opts.signal?.aborted) continue;
     if (placement === "stem" ? v.placement !== "stem" : v.placement === "reject") continue;

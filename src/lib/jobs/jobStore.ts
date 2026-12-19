@@ -74,7 +74,7 @@ export interface CreateSessionState {
   revealGenAnswers: boolean;
   block: Block | null;
   /** Verified explanation figures being found in the background after questions are saved */
-  figureProgress?: { total: number; done: number; attached: number } | null;
+  figureProgress?: { total: number; done: number; attached: number; checked?: number } | null;
 }
 
 export interface ImportSourceImage {

@@ -5,6 +5,7 @@ import type { MediaItem, MediaKind, OrganSystem } from "../types";
 import type { GraphSpec } from "./graphTypes";
 import { renderGraphSvg } from "./graphEngine";
 import { saveMedia, listMedia } from "./reservoir";
+import { allPlateStates, parsePlateMediaId, plateMediaItem } from "./organPlates";
 import {
   arrow,
   curveInhibit,
@@ -630,11 +631,20 @@ export function atlasEntryToMediaItem(entry: AtlasDiagramEntry): MediaItem {
 
 export function getBuiltInAtlasMedia(id: string): MediaItem | undefined {
   const entry = BUILTIN_ATLAS.find((e) => e.id === id);
-  return entry ? atlasEntryToMediaItem(entry) : undefined;
+  if (entry) return atlasEntryToMediaItem(entry);
+  const plate = parsePlateMediaId(id);
+  return plate ? plateMediaItem(plate.plateId, plate.stateId, svgToDataUrl) : undefined;
 }
 
 export function isBuiltInAtlasId(id: string): boolean {
-  return id.startsWith("atlas_") && BUILTIN_ATLAS.some((e) => e.id === id);
+  return (id.startsWith("atlas_") && BUILTIN_ATLAS.some((e) => e.id === id)) || !!parsePlateMediaId(id);
+}
+
+/** Every organ plate state (normal and disease) as built-in Reservoir items; normal states are normal references. */
+export function organPlateMediaItems(): MediaItem[] {
+  return allPlateStates()
+    .map(({ plate, state }) => plateMediaItem(plate.id, state.id, svgToDataUrl))
+    .filter((m): m is MediaItem => !!m);
 }
 
 /** Returns user's saved Reservoir items merged with all 28 Built-In High-Yield Atlas diagrams (no duplicates). */
@@ -642,12 +652,17 @@ export async function listAllMediaWithAtlas(metadataOnly=false): Promise<MediaIt
   const saved = metadataOnly?await (await import("../db/qbankDb")).mediaCatalogue():await listMedia();
   const savedIds = new Set(saved.map((m) => m.id));
   const atlasItems = BUILTIN_ATLAS.filter((e) => !savedIds.has(e.id)).map(atlasEntryToMediaItem);
-  return [...saved, ...atlasItems];
+  const plates = organPlateMediaItems().filter((m) => !savedIds.has(m.id));
+  return [...saved, ...atlasItems, ...plates];
 }
 
 /** Lazily persists a Built-In Atlas entry into IndexedDB when attached to a question or explicitly saved. */
 export async function ensureAtlasInReservoir(entryOrId: AtlasDiagramEntry | string): Promise<MediaItem | null> {
   const entry = typeof entryOrId === "string" ? BUILTIN_ATLAS.find((e) => e.id === entryOrId) : entryOrId;
+  if (!entry && typeof entryOrId === "string") {
+    const plate = getBuiltInAtlasMedia(entryOrId);
+    return plate ? saveMedia({ ...plate, createdAt: Date.now() }) : null;
+  }
   if (!entry) return null;
   const item = { ...atlasEntryToMediaItem(entry), createdAt: Date.now() };
   return saveMedia(item);

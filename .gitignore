@@ -10,3 +10,6 @@ android
 *.jks
 public/tesseract
 public/pdf-wasm
+
+test-results/
+playwright-report/

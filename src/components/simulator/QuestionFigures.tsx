@@ -178,7 +178,7 @@ export function QuestionFigures({
         }
         if (urls[im.id]) {
           return (
-            <div key={im.id} className="rounded-lg border border-ex-border bg-white p-1.5 shadow-sm">
+            <div key={im.id} role="group" aria-label={label} className="rounded-lg border border-ex-border bg-white p-1.5 shadow-sm">
               <button
                 type="button"
                 className="group block text-left transition hover:opacity-95"
@@ -197,7 +197,7 @@ export function QuestionFigures({
           );
         }
         return (
-          <div key={im.id} className="rounded-lg border border-dashed border-ex-border bg-white p-2">
+          <div key={im.id} role="group" aria-label={label} className="rounded-lg border border-dashed border-ex-border bg-white p-2">
             <div className="grid h-20 w-44 place-items-center text-xs text-ex-muted">Figure missing</div>
             {renderControls(im)}
           </div>

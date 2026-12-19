@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import { reviewAndRepairSvg } from "./svgReview";
 import {orderPlan,planDiagnostics,affected,patchParts,repairContours} from "./spatialRepair"
 // AI Custom SVG Medical Diagram Creator.
@@ -138,6 +139,37 @@ export const CUSTOM_SVG_PRESETS: { label: string; system: OrganSystem; prompt: s
 ];
 
 /** Extracts and strictly sanitizes an AI-generated SVG string against XSS and broken markup. */
+/** Decodes the entity tricks used to hide "javascript:" in attribute values. */
+function decodeAttr(v: string): string {
+  return v
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&colon;/gi, ":")
+    .replace(/&tab;|&newline;/gi, "")
+    .replace(/[\u0000-\u0020]+/g, "")
+    .toLowerCase();
+}
+
+/**
+ * String-level removal of everything in an SVG that can run code, load content or navigate: script,
+ * foreignObject, embeds, images, animation elements (which can rewrite href to javascript:), every event
+ * handler (also after a "/" separator), every link that isn't an internal "#id" reference, and external
+ * url() / @import loads inside styles.
+ */
+export function stripActiveSvg(svg: string): string {
+  return svg
+    .replace(/<(script|foreignObject|iframe|object)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<(script|foreignObject|iframe|object|embed|image|img|animate\w*|set|discard)\b[^>]*\/?>/gi, "")
+    .replace(/<\/(animate\w*|set|discard)\s*>/gi, "")
+    .replace(/[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/[\s/]+((?:xlink:)?href)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (full, name: string, _q, d1?: string, d2?: string, d3?: string) => {
+      const value = d1 ?? d2 ?? d3 ?? "";
+      return decodeAttr(value).startsWith("#") ? ` ${name}="${value.replace(/"/g, "&quot;")}"` : "";
+    })
+    .replace(/@import[^;>]*;?/gi, "")
+    .replace(/url\(\s*(['"]?)\s*(?!#)[^)]*\)/gi, "none");
+}
+
 export function sanitizeMedicalSvg(raw: string): string {
   const cleaned = raw
     .replace(/^```(?:svg|xml|html)?\s*/i, "")
@@ -149,18 +181,18 @@ export function sanitizeMedicalSvg(raw: string): string {
     throw new Error("The AI response did not contain a complete <svg>...</svg> diagram. Try regenerating.");
   }
 
-  let svg = match[0]
-    // Strip any active/scriptable/embedded elements
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
-    .replace(/<object[\s\S]*?<\/object>/gi, "")
-    .replace(/<embed[^>]*\/?>/gi, "")
-    .replace(/<image[^>]*\/?>/gi, "")
-    // Strip inline event handlers and javascript: URIs
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/(?:xlink:)?href\s*=\s*["']\s*javascript:[^"']*["']/gi, "")
-    .replace(/(?:xlink:)?href\s*=\s*["']\s*https?:[^"']*["']/gi, "");
+  let svg = stripActiveSvg(match[0]);
+  // Defence in depth where a DOM exists (the app): DOMPurify's SVG profile on top of the string rules.
+  if (typeof window !== "undefined" && typeof DOMPurify?.sanitize === "function" && DOMPurify.isSupported) {
+    svg = DOMPurify.sanitize(svg, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      FORBID_TAGS: ["image", "foreignObject", "animate", "animateMotion", "animateTransform", "set", "discard", "script"],
+      // <use> is safe here: the string rules above already limit every href to an internal "#id".
+      ADD_TAGS: ["use"],
+      ADD_ATTR: ["marker-start", "marker-mid", "marker-end", "dominant-baseline", "paint-order", "href"],
+    });
+    if (!/<svg[\s\S]*<\/svg>/i.test(svg)) throw new Error("The diagram contained unsafe content only. Try regenerating.");
+  }
 
   // Ensure xmlns and viewBox are present on the opening <svg> tag
   svg = svg.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {

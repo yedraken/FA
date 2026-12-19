@@ -29,6 +29,8 @@ import {
   fetchDriveUser,
   inspectDriveSyncState,
   requestDriveAccessToken,
+  ensureFreshDriveToken,
+  setDriveSession,
   syncStudyCoreWithDrive,driveJournal,testDriveTransfers,
   uploadSelectedPdfToDrive,
   type CloudPdfItem,
@@ -254,6 +256,24 @@ export default function SyncPage() {
       if (res.refreshToken && res.refreshToken !== prefs.googleRefreshToken) {
         updatePrefs({ googleRefreshToken: res.refreshToken });
       }
+      // Lets long syncs renew the ~1 hour token: silently with the desktop refresh token, or (browser) through
+      // Google's popup at the start of a sync, while the click still counts as a user gesture.
+      let refreshToken = res.refreshToken ?? prefs.googleRefreshToken;
+      setDriveSession({
+        ...res,
+        refresh: () =>
+          requestDriveAccessToken(prefs.googleClientId.trim(), "", {
+            clientSecret: prefs.googleClientSecret?.trim(),
+            refreshToken,
+          }),
+        onRefresh: (t) => {
+          setToken(t.accessToken);
+          if (t.refreshToken && t.refreshToken !== refreshToken) {
+            refreshToken = t.refreshToken;
+            updatePrefs({ googleRefreshToken: t.refreshToken });
+          }
+        },
+      });
       await finishConnect(res.accessToken);
     } catch (e) {
       setErr((e as Error).message);
@@ -262,6 +282,7 @@ export default function SyncPage() {
   };
 
   const disconnectDrive = (forgetRefresh = false) => {
+    setDriveSession(null);
     setToken(null);
     setDriveUser(null);
     setDriveState(null);
@@ -282,7 +303,8 @@ export default function SyncPage() {
     if(!token)return;
     setBusy("Checking Drive changes…"); setErr(null);setMsg(null);
     try{
-      const r=await driveJournal(token,prefs.includeMediaInCore,setBusy);
+      const live=await ensureFreshDriveToken(token);
+      const r=await driveJournal(live,prefs.includeMediaInCore,setBusy);
       await refreshLocal();
       setMsg(r.pulled+" received · "+r.sent+" sent · "+formatBytes(r.bytes)+" uploaded in "+r.elapsed+" ms");
       window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
@@ -294,7 +316,8 @@ export default function SyncPage() {
     setMsg(null);
     setBusy(direction === "push" ? "Pushing to Drive…" : direction === "pull" ? "Pulling from Drive…" : "Syncing with Google Drive…");
     try {
-      const { state, summary } = await syncStudyCoreWithDrive(token, {
+      const live = await ensureFreshDriveToken(token);
+      const { state, summary } = await syncStudyCoreWithDrive(live, {
         direction,
         includeMedia: prefs.includeMediaInCore,
         onStatus: setBusy,
@@ -311,7 +334,7 @@ export default function SyncPage() {
           if (!localDoc) continue;
           const existingCloud = cloudById.get(docId);
           if (existingCloud && existingCloud.size === localDoc.size) continue;
-          const uploaded = await uploadSelectedPdfToDrive(token, state.folderId, docId, existingCloud, setBusy);
+          const uploaded = await uploadSelectedPdfToDrive(live, state.folderId, docId, existingCloud, setBusy);
           cloudById.set(docId, uploaded);
           uploadedPdfs++;
         }
@@ -349,7 +372,8 @@ export default function SyncPage() {
     setMsg(null);
     setPdfBusyId(row.docId);
     try {
-      const uploaded = await uploadSelectedPdfToDrive(token, driveState.folderId, row.docId, row.cloud, setBusy);
+      const live = await ensureFreshDriveToken(token);
+      const uploaded = await uploadSelectedPdfToDrive(live, driveState.folderId, row.docId, row.cloud, setBusy);
       setDriveState((prev) =>
         prev
           ? {
@@ -472,7 +496,7 @@ export default function SyncPage() {
     setMsg(null);
     setPdfBusyId(row.docId);
     try {
-      await downloadCloudPdfToDevice(token, row.cloud, setBusy);
+      await downloadCloudPdfToDevice(await ensureFreshDriveToken(token), row.cloud, setBusy);
       await refreshLocal();
       setMsg(`Downloaded & indexed “${row.name}” onto this device.`);
     } catch (e) {
@@ -609,6 +633,7 @@ export default function SyncPage() {
       });
       if (resetSettings) {
         setPrefs({ ...DEFAULT_SYNC_PREFS });
+        setDriveSession(null);
         setToken(null);
         setDriveUser(null);
         setDriveState(null);

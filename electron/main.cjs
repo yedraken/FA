@@ -9,6 +9,55 @@ const xbergBridge = require("./xbergBridge.cjs");
 const windowsOcr = require("./windowsOcr.cjs");
 const googleOAuth = require("./googleOAuth.cjs");
 const fileSyncBridge = require("./fileSyncBridge.cjs");
+const netPolicy = require("./netPolicy.cjs");
+
+// ---- Native HTTP bridge policy: built-in hosts pass; anything else needs a one-time native "Allow" ----
+let approvedOrigins = null;
+const pendingAsks = new Map();
+const recentlyBlocked = new Map();
+const approvedFile = () => path.join(app.getPath("userData"), "allowed-network-origins.json");
+
+async function guardUrl(event, url) {
+  if (!netPolicy.isTrustedSender(event.senderFrame && event.senderFrame.url)) throw new Error("Blocked: request from a page outside the app.");
+  if (typeof url !== "string") throw new Error("Only http(s) URLs are allowed.");
+  approvedOrigins = approvedOrigins || netPolicy.loadApproved(approvedFile());
+  const verdict = netPolicy.classifyUrl(url, approvedOrigins);
+  if (verdict === "allowed") return;
+  if (verdict === "invalid") throw new Error("Only plain http(s) URLs are allowed.");
+  const { origin, hostname } = new URL(url);
+  const blockedAt = recentlyBlocked.get(origin);
+  if (blockedAt && Date.now() - blockedAt < 120_000) throw new Error(`MQB blocked a request to ${origin}. Try again in a couple of minutes to be asked again.`);
+  if (!pendingAsks.has(origin)) {
+    const win = BrowserWindow.fromWebContents(event.sender) || undefined;
+    const local = netPolicy.isPrivateHost(hostname);
+    const ask = dialog
+      .showMessageBox(win, {
+        type: "question",
+        buttons: ["Allow", "Block"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: "Allow network access?",
+        message: `Allow MQB to connect to ${origin}?`,
+        detail: local
+          ? "This address is on your computer or local network, for example a local AI model server. Allow it only if you set it up yourself."
+          : "MQB doesn't use this site by default, for example a custom AI endpoint. Allow it only if you added it yourself.",
+      })
+      .then((r) => {
+        const ok = r.response === 0;
+        if (ok) {
+          approvedOrigins.add(origin);
+          netPolicy.saveApproved(approvedFile(), approvedOrigins);
+        } else recentlyBlocked.set(origin, Date.now());
+        return ok;
+      })
+      .finally(() => pendingAsks.delete(origin));
+    pendingAsks.set(origin, ask);
+  }
+  if (!(await pendingAsks.get(origin) ?? approvedOrigins.has(origin))) {
+    throw new Error(`MQB blocked a request to ${origin}. If you added this endpoint yourself, try again and choose Allow.`);
+  }
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -83,7 +132,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle("fa:http-post", async (_event, req) => {
     const { url, headers, body, timeoutMs } = req || {};
-    if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
+    await guardUrl(_event, url);
     const ms = Math.min(300_000, Math.max(5_000, Number(timeoutMs) || 120_000));
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), ms);
@@ -102,7 +151,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle("fa:http-get", async (_event, req) => {
     const { url, headers } = req || {};
-    if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
+    await guardUrl(_event, url);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 25_000);
     try {
@@ -120,7 +169,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle("fa:http-get-dataurl", async (_event, req) => {
     const { url, headers } = req || {};
-    if (typeof url !== "string" || !/^https?:\/\//.test(url)) throw new Error("Only http(s) URLs are allowed.");
+    await guardUrl(_event, url);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 25_000);
     try {

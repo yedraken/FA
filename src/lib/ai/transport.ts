@@ -96,6 +96,44 @@ function normalizeNativeError(err: unknown, url: string, timeoutMs: number): Err
   return e;
 }
 
+const CREDENTIAL_HEADERS = /^(authorization|x-api-key|api-key|x-goog-api-key|proxy-authorization)$/i;
+
+/** localhost, private IPv4 ranges, link-local, *.local and IPv6 loopback / unique-local addresses. */
+export function isPrivateNetworkHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h.endsWith(".local") ||
+    /^127\./.test(h) ||
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^169\.254\./.test(h) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) ||
+    h === "::1" ||
+    /^f[cd][0-9a-f]{2}:/.test(h)
+  );
+}
+
+/**
+ * Plain http is fine for a model server on your own computer or home network, but an API key must never cross
+ * the internet unencrypted (Android allows cleartext so phones can reach a PC on the same Wi-Fi).
+ */
+export function assertSafeTransport(url: string, headers: Record<string, string> = {}): void {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return;
+  }
+  if (u.protocol !== "http:" || isPrivateNetworkHost(u.hostname)) return;
+  const carriesKey = Object.keys(headers).some((k) => CREDENTIAL_HEADERS.test(k)) || /(^|&)(key|api_key|apikey|access_token)=/i.test(u.search.slice(1));
+  if (carriesKey) {
+    throw new Error(`Refusing to send your API key over unencrypted http to ${u.host}. Use an https:// address for this endpoint (plain http is only allowed for servers on your own computer or network).`);
+  }
+}
+
 export async function postJson(
   url: string,
   headers: Record<string, string>,
@@ -104,6 +142,7 @@ export async function postJson(
   timeoutMs = 120_000,
 ): Promise<HttpResult> {
   if (signal?.aborted) throw abortError();
+  assertSafeTransport(url, headers);
   const payload = JSON.stringify(body);
   const allHeaders = { "content-type": "application/json", ...headers };
 
@@ -166,6 +205,7 @@ export async function postJson(
 }
 
 export async function getText(url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<HttpResult> {
+  assertSafeTransport(url, headers);
   if (signal?.aborted) throw abortError();
   const native = nativeBridge();
   if (native?.get) {

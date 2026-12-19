@@ -329,7 +329,7 @@ test("Multi-page real pdfjs-dist v6 extraction: detects vector pathways per page
   ].join("\n");
 
   const bytes = buildTestPdf([p1, p2, p3]);
-  const doc = await pdfjs.getDocument({ data: bytes, disableWorker: true }).promise;
+  const doc = await pdfjs.getDocument({ data: bytes }).promise;
   try {
     assert.equal(doc.numPages, 3);
 

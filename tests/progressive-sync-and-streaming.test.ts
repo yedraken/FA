@@ -337,8 +337,8 @@ describe("1. IncrementalHasher & Streaming Checksum Parity", () => {
 
     const snap = emptySnapshot({
       notes: [
-        { id: "n2", title: "Second", body: "Beta", tags: ["b"], flashcardIds: [], source: "user", starred: false, createdAt: 20, updatedAt: 20 },
-        { id: "n1", title: "First", body: "Alpha ↑", tags: ["a"], flashcardIds: [], source: "user", starred: true, createdAt: 10, updatedAt: 15 },
+        { id: "n2", title: "Second", text: "Beta", tags: ["b"], flashcardIds: [], source: "user", starred: false, createdAt: 20, updatedAt: 20 },
+        { id: "n1", title: "First", text: "Alpha ↑", tags: ["a"], flashcardIds: [], source: "user", starred: true, createdAt: 10, updatedAt: 15 },
       ],
       assets: [makeAsset("a2", 200, 2), makeAsset("a1", 100, 2)],
       media: [makeMedia("m2", 400, 2), makeMedia("m1", 300, 2)],
@@ -369,7 +369,7 @@ describe("1. IncrementalHasher & Streaming Checksum Parity", () => {
     assert.equal(computeSyncChecksum(snap, tombs), expected);
 
     const streamed = await computeStreamingSyncChecksum({
-      core: { ...snap, assets: [], media: [] },
+      core: { ...snap, assets: [], media: [] } as unknown as Parameters<typeof computeStreamingSyncChecksum>[0]["core"],
       tombstones: tombs,
       streamSortedAssets: async (onJson) => {
         for (const a of [...snap.assets].sort((x, y) => (x.id < y.id ? -1 : 1))) onJson(JSON.stringify(a));
@@ -411,7 +411,7 @@ describe("2. Constant-Memory Streaming JSON Parser & Serializer", () => {
         {
           id: "n1",
           title: 'Tricky "Title" \\ backslash ↑↓↔',
-          body: "Line 1\nLine 2 with emoji 🫀 and nested { [ ] } chars",
+          text: "Line 1\nLine 2 with emoji 🫀 and nested { [ ] } chars",
           tags: ["cardio", "ecg"],
           flashcardIds: ["fc1"],
           source: "pdf",
@@ -502,7 +502,7 @@ describe("2. Constant-Memory Streaming JSON Parser & Serializer", () => {
 
   it("round-trips streamSerializeSyncEnvelope with exact checksum fidelity", async () => {
     const snap = emptySnapshot({
-      notes: [{ id: "n1", title: "Note", body: "Body", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 10, updatedAt: 10 }],
+      notes: [{ id: "n1", title: "Note", text: "Body", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 10, updatedAt: 10 }],
       assets: [makeAsset("a1", 100, 3)],
       media: [makeMedia("m1", 200, 3)],
     });
@@ -515,7 +515,7 @@ describe("2. Constant-Memory Streaming JSON Parser & Serializer", () => {
       checksum,
       includesMedia: true,
       tombstones: { notes: { old: 5 } },
-      coreSnapshot: { ...snap, assets: [], media: [] },
+      coreSnapshot: { ...snap, assets: [], media: [] } as unknown as Parameters<typeof streamSerializeSyncEnvelope>[0]["coreSnapshot"],
       chunkTargetBytes: 1024,
       writeChunk: async (c) => {
         chunks.push(c);
@@ -541,7 +541,7 @@ describe("2. Constant-Memory Streaming JSON Parser & Serializer", () => {
 describe("3. Android 3-Stage Progressive Sync (Pull-Only, Batch Skip, Pause/Resume, Disk-to-Disk Preservation)", () => {
   it("syncs Study Core first, pulls only missing image batches, and skips rewriting remote file on pull-only", async () => {
     const remoteSnap = emptySnapshot({
-      notes: [{ id: "n_remote", title: "From PC", body: "Renal phys", tags: ["renal"], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
+      notes: [{ id: "n_remote", title: "From PC", text: "Renal phys", tags: ["renal"], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
       assets: [makeAsset("a1", 100, 4), makeAsset("a2", 200, 4), makeAsset("a3", 300, 4), makeAsset("a4", 400, 4)],
       media: [makeMedia("m1", 100, 4), makeMedia("m2", 200, 4), makeMedia("m3", 300, 4), makeMedia("m4", 400, 4)],
     });
@@ -593,7 +593,7 @@ describe("3. Android 3-Stage Progressive Sync (Pull-Only, Batch Skip, Pause/Resu
 
   it("pauses cleanly mid-Stage 2, keeps Study Core + completed batches saved, and resumes without re-reading finished batches", async () => {
     const remoteSnap = emptySnapshot({
-      notes: [{ id: "n1", title: "Core Note", body: "Always arrives in Stage 1", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
+      notes: [{ id: "n1", title: "Core Note", text: "Always arrives in Stage 1", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
       media: [
         makeMedia("m1", 100, 2),
         makeMedia("m2", 200, 2),
@@ -656,7 +656,7 @@ describe("3. Android 3-Stage Progressive Sync (Pull-Only, Batch Skip, Pause/Resu
 
   it("preserves remote Media Reservoir straight disk-to-disk when Android has includeMedia=false and pushes local edits", async () => {
     const remoteSnap = emptySnapshot({
-      notes: [{ id: "n_pc", title: "PC Note", body: "Hello", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
+      notes: [{ id: "n_pc", title: "PC Note", text: "Hello", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
       media: [makeMedia("m1", 100, 4), makeMedia("m2", 200, 4), makeMedia("m3", 300, 4)],
     });
     const remoteEnv = buildSyncEnvelope(remoteSnap, {}, { savedAt: 1000, deviceId: "dev_pc" });
@@ -666,7 +666,7 @@ describe("3. Android 3-Stage Progressive Sync (Pull-Only, Batch Skip, Pause/Resu
     const mem = createMemoryDb(
       emptySnapshot({
         includesMedia: false,
-        notes: [{ id: "n_phone", title: "Phone Note", body: "Added on bus", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 500, updatedAt: 500 }],
+        notes: [{ id: "n_phone", title: "Phone Note", text: "Added on bus", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 500, updatedAt: 500 }],
       }),
     );
 
@@ -697,11 +697,11 @@ describe("3. Android 3-Stage Progressive Sync (Pull-Only, Batch Skip, Pause/Resu
 describe("4. Chunked Stream Sync & Electron Streaming IPC Bridge", () => {
   it("folds conflicts, merges notes + images, and skips rewriting unchanged files in runChunkedStreamSync", async () => {
     const primarySnap = emptySnapshot({
-      notes: [{ id: "n_primary", title: "Primary", body: "P", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
+      notes: [{ id: "n_primary", title: "Primary", text: "P", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 100, updatedAt: 100 }],
       media: [makeMedia("m_primary", 100, 3)],
     });
     const conflictSnap = emptySnapshot({
-      notes: [{ id: "n_conflict", title: "Conflict", body: "C", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 200, updatedAt: 200 }],
+      notes: [{ id: "n_conflict", title: "Conflict", text: "C", tags: [], flashcardIds: [], source: "user", starred: false, createdAt: 200, updatedAt: 200 }],
       media: [makeMedia("m_conflict", 200, 3)],
     });
     const primaryText = JSON.stringify(buildSyncEnvelope(primarySnap, {}, { savedAt: 100 }));

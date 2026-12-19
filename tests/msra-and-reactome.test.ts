@@ -87,11 +87,13 @@ describe("MSRA CPS Deterministic Alphabetiser & Critic Guard", () => {
       id: "q_bad",
       blockId: "b1",
       exam: "msra_cps",
+      style: "uworld",
       format: "msra_sba",
       granularity: "management",
       system: "Cardiovascular",
-      topic: "Chest pain",
-      difficulty: "medium",
+      yieldTag: "Pathophys",
+      sourceFact: { title: "Chest pain", fact: "Troponin first" },
+      qualityFlags: [],
       stem:
         "A 62-year-old man presents to the emergency room with chest pain after taking acetaminophen and having a CBC showing glucose 180 mg/dL. " +
         Array(80).fill("word").join(" "),
@@ -105,10 +107,11 @@ describe("MSRA CPS Deterministic Alphabetiser & Critic Guard", () => {
       ],
       correctChoiceId: "B",
       explanation: {
-        summary: "Test",
-        whyCorrect: "Test",
-        whyWrong: [],
-        takeaway: "Test",
+        walkthrough: "Test",
+        comparisonTable: "",
+        choiceBreakdown: [],
+        educationalObjective: "Test",
+        faFactTag: "Test",
       },
       tags: [],
       createdAt: 0,
@@ -116,6 +119,7 @@ describe("MSRA CPS Deterministic Alphabetiser & Critic Guard", () => {
         format: "SBA",
         topicArea: "Cardiovascular",
         domain: "Investigation",
+        header: "Chest pain",
       },
     };
     const flags = auditMsraQuestion(bloatedUsQ);

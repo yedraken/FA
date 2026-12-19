@@ -6,6 +6,7 @@ import {BookPlate} from "./BookPlate"
 import {FigurePicker, LabelPractice} from "./FigurePicker";
 import {controls,defaults,bestReference,type Settings} from "@/lib/media/diagramQuality"
 import {kidneyRequest,kidneyPlate} from "@/lib/media/kidneyPlate"
+import {getOrganPlate,plateRequest,renderOrganPlate} from "@/lib/media/organPlates"
 import {listPdfDocs} from "@/lib/db/qbankDb"
 import {searchPdf,getPageTexts} from "@/lib/pdf/pdfLibrary"
 import {LivingEditor} from './LivingEditor'
@@ -304,7 +305,12 @@ export function CustomSvgCreator({
   const draft=compact?localDraft:!!shared.draft
   const setDraft=(draft:boolean)=>compact?markDraft(draft):updateSvgCreatorSession({draft})
   const renal=renalRequest(prompt)
-  const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&(renal||kidneyRequest(prompt))
+  // Built-in organ plates (heart, lungs, liver, GI tract; normal or a named disease) are drawn without an AI call.
+  const organ=renal||kidneyRequest(prompt)?null:plateRequest(prompt)
+  const organPlate=organ?getOrganPlate(organ.plateId):undefined
+  const organState=organPlate?.states.find(x=>x.id===organ?.stateId)
+  const plateName=renal?"glomerulus":organPlate?`${organPlate.organ.toLowerCase()} plate`:"kidney plate"
+  const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&(renal||kidneyRequest(prompt)||!!organ)
   const requested=choice==="auto"&&prefs.view!=="Auto"?prompt+" "+prefs.view+" anatomy":prompt
   const mode = drawingMode(requested, choice, hasRef);
   const structural = mode === "living";
@@ -355,10 +361,12 @@ export function CustomSvgCreator({
     if (!p) return;
     if(refMediaId&&selectedRef?.id!==refMediaId){setErr("Reference still loading. Wait or choose a different figure.");return}
     if(!repair&&plate&&!suggested){
-     previous(undefined);setSystem("Renal")
-     const svg=renal?renalPlate():kidneyPlate()
-     setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setErr(null);setIssues([]);setTitle(renal?"Glomerulus · renal corpuscle and filtration barrier":"Kidney · coronal section");setShowCode(false);setUsedArchetype(null);setGroundedOn(null)
-     showResult({draft:false,svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:renal?"Two-scale glomerulus · schematic · no AI call":"Built-in kidney plate · no AI call"})
+     previous(undefined);setSystem(organPlate?.system??"Renal")
+     const svg=organ&&organPlate?renderOrganPlate(organ.plateId,organ.stateId):renal?renalPlate():kidneyPlate()
+     const plateTitle=organPlate&&organState?`${organPlate.title} · ${organState.name}`:renal?"Glomerulus · renal corpuscle and filtration barrier":"Kidney · coronal section"
+     setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setErr(null);setIssues([]);setTitle(plateTitle);setShowCode(false);setUsedArchetype(null);setGroundedOn(null)
+     if(organState)setTags([organPlate!.organ.toLowerCase(),...organState.tags.slice(0,5)].join(", "))
+     showResult({draft:false,svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:organPlate?`Built-in ${organPlate.organ.toLowerCase()} plate (${organState?.name ?? "Normal"}) · no AI call`:renal?"Two-scale glomerulus · schematic · no AI call":"Built-in kidney plate · no AI call"})
      return
     }
     if (!hasKey()) {
@@ -613,7 +621,7 @@ export function CustomSvgCreator({
       </div>
       <BookPlate topic={prompt} drawing={dataUrl||undefined} terms={living?.parts.map(p=>p.name)??scene?.nodes.map(n=>n.text)??textRuns.map(t=>t.text)}/>
       {!svg && !busy && !hasRef && <FigurePicker compact={compact} load={(t,result,v)=>{
-        setSystem(t.system);setTags(t.tags.join(", "));setTitle(t.name+(v===-1?" · Custom":t.variants?" · Case "+String.fromCharCode(65+v):""))
+        setSystem(t.system);setTags(t.tags.join(", "));setTitle(t.name+(v===-1?" · Custom":t.variants?(t.variantNames?" · "+t.variants[v]:" · Case "+String.fromCharCode(65+v)):""))
         setPrompt(t.name);setErr(null);setIssues([]);setSavedMsg(null);setCheckNote(null)
         setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null)
         previous(undefined);setDraft(false);setChoice(result.reaction ? "reaction" : "auto");setFixText("");setShowCode(false);editTemplate(true);showResult(result)
@@ -748,7 +756,7 @@ export function CustomSvgCreator({
             </select>
           </label>
           <a className="block underline" href="/media/?tab=graphs&studio=parametric">Open graph editor</a>
-          {plate&&!suggested?<p>{renal?"Two linked views of the renal corpuscle and filtration barrier":"Hand-drawn kidney plate"} · choose Anatomy &amp; structures to generate a different view.</p>:structural&&<div className="space-y-2"><p role="status">Drawing a spatial illustration with editable parts.</p><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
+          {plate&&!suggested?<p>{renal?"Two linked views of the renal corpuscle and filtration barrier":organPlate?`Built-in ${organPlate.organ.toLowerCase()} plate · ${organState?.name ?? "Normal"} · labelled parts, no AI call`:"Hand-drawn kidney plate"} · choose Anatomy &amp; structures to generate a different view.</p>:structural&&<div className="space-y-2"><p role="status">Drawing a spatial illustration with editable parts.</p><select aria-label="Reconstruction" className={input} value={style} onChange={e=>styleSet(e.target.value as typeof style)}>{["Faithful","Simplified","Explanatory"].map(x=><option key={x}>{x}</option>)}</select>
  <p>Use a reference to guide landmarks. Save approved plans to reuse their geometry in future drawings.</p>
  {!!library.length&&<select aria-label="Open saved structure" value="" className={input} onChange={e=>{const item=library.find(x=>x.id===e.target.value);if(!item)return;try{const living=parseLiving(item.living);setTitle(item.title);setSystem(item.system);setActiveRefUrl(null);showResult({...freeformResult(renderLiving(living)),living,engine:'structured'})}catch(err){setErr(String(err))}}}><option value="">Reopen a saved structure…</option>{library.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select>}</div>}
           {sequence&&<p>Read one pathway or cycle into editable steps. Use Faithful for branches and membrane diagrams.</p>}
@@ -790,7 +798,7 @@ export function CustomSvgCreator({
           <p className="text-app-muted">{prefs.accuracy==='Fast'?'Local checks only.':"AI review can send the drawing and source to your configured reader and retry once (up to two generation and two review passes). Verified requires visual review. Reference-guided also requires a source."}</p>
           <div className="flex gap-1.5">
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
-              {busy ? "Working…" : plate&&!suggested?(renal?"Draw glomerulus":"Draw built-in kidney"):sequence?"Build reaction map":structural?"Draw anatomy & structures":hasRef ? "Copy reference" : "Generate SVG Diagram"}
+              {busy ? "Working…" : plate&&!suggested?(renal?"Draw glomerulus":organPlate?`Draw built-in ${plateName}`:"Draw built-in kidney"):sequence?"Build reaction map":structural?"Draw anatomy & structures":hasRef ? "Copy reference" : "Generate SVG Diagram"}
             </button>
             {busy ? (
               <button type="button" className={btn.ghost} onClick={() => getAbortCtrl()?.abort()}>
@@ -974,7 +982,7 @@ export function CustomSvgCreator({
               </button>
             )}
             <button type="button" className={btn.secondary} disabled={busy} onClick={() => void runGenerate()}>
-              {plate&&!suggested?(renal?"Restore glomerulus":"Restore kidney plate"):"↻ Regenerate with AI"}
+              {plate&&!suggested?`Restore ${plateName}`:"↻ Regenerate with AI"}
             </button>
             <button type="button" className={btn.ghost} onClick={() => setShowCode((v) => !v)}>
               {showCode ? "Hide SVG code" : "Edit SVG code"}

@@ -299,7 +299,7 @@ describe("Ward Learning Overhaul (#1-#14) — Core & Edge-Case Stress Tests", ()
         debrief: "Review PE.",
       },
     });
-    const cards = buildGapFlashcards(enc, "mistakes");
+    const cards = buildGapFlashcards(enc, "ward_dominoes");
     assert.ok(cards.length >= 4 && cards.length <= 6);
     assert.ok(cards.some((c) => c.gapKind === "missed_hx"));
     assert.ok(cards.some((c) => c.gapKind === "missed_exam"));

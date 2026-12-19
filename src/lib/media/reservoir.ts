@@ -1,4 +1,5 @@
-import { imagePlacement } from "./relevance";
+import { gradeImage, type ImageStrictness, type VerdictCode } from "./relevance";
+import { getImageStrictness, recordImageVerdict } from "./imageStats";
 import { tokenizeMedicalText } from "./medicalTokens";
 import { compareConcepts, expandConcepts, figureText } from "./semantic";
 import { conceptKey, feedbackVerdict } from "./imageFeedback";
@@ -331,6 +332,10 @@ export interface ImageTriageResult {
   placement: ImageTriagePlacement;
   reason: string;
   blindedCaption: string;
+  /** Why it was accepted or rejected (statistics / calibration) */
+  code?: VerdictCode | "conflict";
+  /** Sum of the six grader scores (out of 100) */
+  total?: number;
 }
 
 /**
@@ -358,19 +363,42 @@ export async function triageImageForQuestion(
   imageTitle: string,
   q: TriageTarget,
   signal?: AbortSignal,
+  meta: { source?: string } = {},
 ): Promise<ImageTriageResult & { cached?: boolean }> {
+  const source = meta.source ?? "check";
   const target = expandConcepts([q.hiddenDiagnosis, q.testedConcept, q.correctText].filter(Boolean).join(" "));
   const clash = compareConcepts(target, expandConcepts(imageTitle));
-  if (clash.conflict) return { placement: "reject", reason: `shows a different mechanism (${clash.conflictWith?.replace(/_/g, " ")})`, blindedCaption: "" };
-  const key = "triage:" + hashKey(dataUrlFingerprint(dataUrl), imageTitle, q.hiddenDiagnosis, q.testedConcept, q.correctText, q.leadIn, q.stem?.slice(0, 240));
+  if (clash.conflict) {
+    const reason = `shows a different mechanism (${clash.conflictWith?.replace(/_/g, " ")})`;
+    recordImageVerdict({ title: imageTitle, placement: "reject", code: "conflict", reason, source });
+    return { placement: "reject", reason, blindedCaption: "", code: "conflict" };
+  }
+  const strictness = getImageStrictness();
+  const key = "triage:" + hashKey(dataUrlFingerprint(dataUrl), imageTitle, q.hiddenDiagnosis, q.testedConcept, q.correctText, q.leadIn, q.stem?.slice(0, 240), strictness);
   const hit = await cacheGet<ImageTriageResult>(key, TRIAGE_CACHE_MS).catch(() => undefined);
   if (hit) return { ...hit, cached: true };
-  const result = await triageImageUncached(dataUrl, imageTitle, q, signal);
-  if (!signal?.aborted) void cacheSet(key, result).catch(() => {});
+  let result: ImageTriageResult;
+  try {
+    result = await triageImageUncached(dataUrl, imageTitle, q, target, strictness, signal);
+  } catch (e) {
+    if (!signal?.aborted) recordImageVerdict({ title: imageTitle, placement: "reject", code: "error", reason: (e as Error).message, source });
+    throw e;
+  }
+  if (!signal?.aborted) {
+    void cacheSet(key, result).catch(() => {});
+    recordImageVerdict({ title: imageTitle, placement: result.placement, code: result.code ?? "model_rejected", reason: result.reason, total: result.total, source });
+  }
   return result;
 }
 
-async function triageImageUncached(dataUrl: string, imageTitle: string, q: TriageTarget, signal?: AbortSignal): Promise<ImageTriageResult> {
+async function triageImageUncached(
+  dataUrl: string,
+  imageTitle: string,
+  q: TriageTarget,
+  target: Set<string>,
+  strictness: ImageStrictness,
+  signal?: AbortSignal,
+): Promise<ImageTriageResult> {
   const cfg = imageAiConfig() ?? activeAiConfig();
   const small = await downscaleDataUrl(dataUrl, 768);
   const m = small.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.*)$/);
@@ -405,10 +433,12 @@ Return ONLY JSON: {"scores":[0,0,0,0,0,0],"exactMatch":false,"misleading":false,
     signal,
     label: `media:triage ${imageTitle.slice(0, 36)}`,
   });
-  const placement = imagePlacement(raw);
-  const reason = String(raw.reason ?? "").trim().slice(0, 140) || (placement === "reject" ? "not a match" : "verified");
   const blindedCaption = String(raw.blindedCaption ?? "").trim().slice(0, 110);
-  return { placement, reason, blindedCaption };
+  const sharedConcept = compareConcepts(target, expandConcepts(`${imageTitle} · ${blindedCaption}`)).shared.length > 0;
+  const graded = gradeImage(raw, { strictness, sharedConcept });
+  const placement = graded.placement;
+  const reason = String(raw.reason ?? "").trim().slice(0, 140) || (placement === "reject" ? "not a match" : "verified");
+  return { placement, reason, blindedCaption, code: graded.code, total: graded.total };
 }
 
 export function newMediaId(): string {

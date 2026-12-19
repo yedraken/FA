@@ -7,6 +7,8 @@ import {mediaCatalogue} from "@/lib/db/qbankDb"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CropEditor } from "@/components/import/CropEditor";
 import { CustomSvgCreator } from "@/components/media/CustomSvgCreator";
+import { ImageCheckStats } from "@/components/media/ImageCheckStats";
+import { OrganPlateGallery } from "@/components/media/OrganPlateGallery";
 import { GraphStudio } from "@/components/media/GraphStudio";
 import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
@@ -693,6 +695,7 @@ export default function MediaStudioPage() {
       {/* Tab 1b: Built-In High-Yield Visual Atlas (28 textbook SVGs, $0 API) */}
       {tab === "atlas" && (
         <section className="space-y-4">
+          <OrganPlateGallery />
           <div className={`${card} space-y-3 p-4`}>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
@@ -811,6 +814,7 @@ export default function MediaStudioPage() {
       {/* Tab 1: My Reservoir */}
       {tab === "reservoir" && (
         <section className="space-y-4">
+          <ImageCheckStats />
           <div className={`${card} flex flex-wrap items-center gap-3 p-4`}>
             <input
               className={`${input} min-w-52 flex-1`}

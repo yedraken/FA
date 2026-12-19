@@ -201,7 +201,7 @@ test("matchReservoirMedia ranks exact tags, applies organ system bonus, deduplic
       caption: "Histopathologic section",
       description: "Large binucleated cell in Hodgkin lymphoma lymph node biopsy",
       kind: "histology",
-      system: "Hematology & Oncology",
+      system: "Hematology/Oncology",
       tags: ["reed-sternberg", "hodgkin lymphoma", "owl eye"],
       origin: "wikimedia",
       dataUrl: "data:image/png;base64,AAA=",
@@ -215,7 +215,7 @@ test("matchReservoirMedia ranks exact tags, applies organ system bonus, deduplic
       caption: "Microscopic smear",
       description: "Acute myeloid leukemia peripheral blood smear",
       kind: "microbiology",
-      system: "Hematology & Oncology",
+      system: "Hematology/Oncology",
       tags: ["auer rods", "acute myeloid leukemia"],
       origin: "upload",
       dataUrl: "data:image/png;base64,BBB=",
@@ -231,7 +231,7 @@ test("matchReservoirMedia ranks exact tags, applies organ system bonus, deduplic
       kind: "graph",
       system: "Renal",
       tags: ["hemodynamic curve"],
-      origin: "generated",
+      origin: "generated_graph",
       dataUrl: "data:image/svg+xml;charset=utf-8,%3Csvg/%3E",
       width: 640,
       height: 420,
@@ -245,7 +245,7 @@ test("matchReservoirMedia ranks exact tags, applies organ system bonus, deduplic
       kind: "graph",
       system: "Cardiovascular",
       tags: ["hemodynamic curve"],
-      origin: "generated",
+      origin: "generated_graph",
       dataUrl: "data:image/svg+xml;charset=utf-8,%3Csvg/%3E",
       width: 640,
       height: 420,
@@ -260,7 +260,7 @@ test("matchReservoirMedia ranks exact tags, applies organ system bonus, deduplic
       fact: "Reed-Sternberg cells express CD15 and CD30",
       hiddenDiagnosis: "Classic Hodgkin lymphoma",
       testedConcept: "Reed-Sternberg histology",
-      system: "Hematology & Oncology",
+      system: "Hematology/Oncology",
     },
     pool,
     used,
@@ -270,7 +270,7 @@ test("matchReservoirMedia ranks exact tags, applies organ system bonus, deduplic
   // Deduplication skips already-used item
   used.add("med_rs");
   const second = matchReservoirMedia(
-    { title: "Hodgkin Lymphoma", fact: "CD15 and CD30", system: "Hematology & Oncology" },
+    { title: "Hodgkin Lymphoma", fact: "CD15 and CD30", system: "Hematology/Oncology" },
     pool,
     used,
   );

@@ -13,6 +13,7 @@
 // Pure TypeScript (no DOM), so it is unit-tested in Node.
 
 import { escXml, normalizeGraphSpec, renderGraphSvg } from "./graphEngine";
+import { reviewAndRepairSvg } from "./svgReview";
 import type { GraphSpec } from "./graphTypes";
 import {
   ANATOMY_STAMP_ALIASES,
@@ -2551,7 +2552,7 @@ interface EdgeGeom {
 }
 
 export interface SceneAuditIssue {
-  kind: "outside" | "node_overlap" | "cramped_text" | "edge_crosses_node" | "edge_label_overlap" | "degenerate_edge" | "missing_words";
+  kind: "outside" | "node_overlap" | "cramped_text" | "edge_crosses_node" | "edge_label_overlap" | "label_on_edge" | "degenerate_edge" | "missing_words";
   severity: "high" | "medium";
   ids: string[];
   message: string;
@@ -2860,6 +2861,8 @@ export function renderSceneSvg(scene: DiagramScene, fitContent = false): RenderR
         const tip = ig.edge.to === e.id ? ig.pts[ig.pts.length - 1] : ig.pts[0];
         return { x: tip[0] - 8, y: tip[1] - 8, w: 16, h: 16 };
       });
+      // Other arrows: a label box on top of one would hide it (the box is opaque white).
+      const crossing = [...geoms.values()].filter((og) => og !== g && og.edge.from !== e.id && og.edge.to !== e.id);
       const candidateAt = (t: number, k: number): { rect: Rect; hit: boolean } => {
         const { p, dir } = pointAlong(g.samples, t);
         const nrm: Pt = [-dir[1], dir[0]];
@@ -2870,7 +2873,8 @@ export function renderSceneSvg(scene: DiagramScene, fitContent = false): RenderR
         const hit =
           footprints.some((fp) => rectsOverlap(rect, fp)) ||
           placedLabels.some((pl) => rectsOverlap(rect, pl)) ||
-          incomingTips.some((tip) => rectsOverlap(rect, tip));
+          incomingTips.some((tip) => rectsOverlap(rect, tip)) ||
+          crossing.some((og) => polylineHitsRect(og.samples, rect, 0));
         return { rect, hit };
       };
       const mid = pointAlong(g.samples, 0.5);
@@ -3013,11 +3017,18 @@ export function renderSceneSvg(scene: DiagramScene, fitContent = false): RenderR
     `<g>${compLabelParts.join("")}${labelParts.join("")}</g>`,
     `</svg>`,
   ].join("");
+  // Final visual check: any label a connector still runs through (node captions placed outside their shapes,
+  // free text) gets moved clear or a halo; what can't be fixed is reported in the audit.
+  const reviewed = reviewAndRepairSvg(svg, { checks: ["label_on_edge"] });
+  for (const issue of reviewed.issues) {
+    if (issue.repaired) continue;
+    auditIssues.push({ kind: "label_on_edge", severity: "medium", ids: [], message: `${issue.message} Move the label or route the arrow around it.` });
+  }
   const audit: SceneAudit = {
     issues: auditIssues,
     ok: !auditIssues.some((x) => x.severity === "high"),
   };
-  return { svg, width: vw, height: vh, warnings, audit };
+  return { svg: reviewed.svg, width: vw, height: vh, warnings, audit };
 }
 
 /** Deterministic local layout & coverage audit (0 API calls) — feeds concrete diagnostics into AI review & UI. */

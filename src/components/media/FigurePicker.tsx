@@ -207,7 +207,7 @@ export function FigurePicker({
                           set(i);
                         }}
                       >
-                        Case {String.fromCharCode(65 + i)}
+                        {t.variantNames ? t.variants?.[i] : `Case ${String.fromCharCode(65 + i)}`}
                       </button>
                     ))}
                   </div>
