@@ -75,10 +75,19 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
           PDF p. <strong>{page}</strong> / {total}
           {offset ? <span className="text-app-muted"> · FA p. {printedPage(page, offset)}</span> : null}
         </span>
-        {progress.pageIsRead && (
-          <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good" title="You've read this page">
-            ✓ read
+        {progress.pageIsRead ? (
+          <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good" title="You've marked this page read">
+            ✓ Read
           </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => progress.markPageRead(page)}
+            className="rounded border border-app-border px-1.5 py-0.5 text-[11px] font-medium text-app-muted hover:border-app-accent hover:text-app-accent"
+            title="Count this page as read"
+          >
+            Mark read
+          </button>
         )}
         <button className={btn.ghost} onClick={() => goto(page + 1)} disabled={page >= total} aria-label="Next page">
           ▶

@@ -121,6 +121,11 @@ test("pdf text layer actions and reading progress", async ({ page }) => {
   await page.waitForTimeout(400);
   await page.reload();
   await expect(page.getByLabel("Reading progress").getByText("1 of 3 pages read · 0 quizzed")).toBeVisible({ timeout: 20_000 });
+  // Pages are only counted when you mark them: page 2 stays unread however long it's open
+  await expect(page.getByText("✓ Read").first()).toBeVisible();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(page.getByRole("button", { name: "Mark read", exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Previous page" }).click();
 
   // Zooming keeps the page on screen at once (stretched), then redraws it sharp
   const pageBox = page.locator("[data-page='1']");

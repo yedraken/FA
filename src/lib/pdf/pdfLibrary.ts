@@ -283,6 +283,7 @@ export async function markPdfPagesRead(docId: string, pages: number[]): Promise<
   const next = unionPages(doc.readPages, pages.filter((p) => p <= doc.pageCount));
   if (next.length === (doc.readPages?.length ?? 0)) return;
   await putOne("pdfDocs", { ...doc, readPages: next });
+  notifyStudyProgressChanged();
 }
 
 /** A page quiz covered start..end: those pages count as read and quizzed, and "start reading here" is cleared. */

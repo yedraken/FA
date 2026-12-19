@@ -1,7 +1,6 @@
 /** Sidebar card: how much of the book you've read and quizzed, this page's status, and pages to revisit. */
 import { card } from "@/components/ui/buttons";
 import { formatPageList } from "@/lib/pdf/pdfProcessor";
-import { READ_DWELL_MS } from "@/lib/pdf/readingProgress";
 import type { DocMeta, PdfReader } from "./usePdfReader";
 
 export function ReadingProgressCard({ r, doc }: { r: PdfReader; doc: DocMeta }) {
@@ -23,7 +22,7 @@ export function ReadingProgressCard({ r, doc }: { r: PdfReader; doc: DocMeta }) 
           <button
             type="button"
             onClick={() => markPageRead(page)}
-            title={`Pages count as read after ${READ_DWELL_MS / 1000}s on screen`}
+            title="Count this page as read"
             className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 font-medium text-app-muted hover:border-app-accent hover:text-app-accent"
           >
             Mark page read

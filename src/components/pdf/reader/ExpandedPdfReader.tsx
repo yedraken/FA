@@ -103,10 +103,19 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
             p. <strong>{page}</strong> / {total}
             {offset ? <span className="text-app-muted"> (FA {printedPage(page, offset)})</span> : null}
           </span>
-          {progress.pageIsRead && (
-            <span className="hidden rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good sm:inline" title="You've read this page">
-              ✓ read
+          {progress.pageIsRead ? (
+            <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good" title="You've marked this page read">
+              ✓ Read
             </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => progress.markPageRead(page)}
+              className="rounded border border-app-border px-1.5 py-0.5 text-[11px] font-medium text-app-muted hover:border-app-accent hover:text-app-accent"
+              title="Count this page as read"
+            >
+              Mark read
+            </button>
           )}
           <button
             type="button"

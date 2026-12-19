@@ -4,8 +4,6 @@
  */
 import type { PdfDoc, Question, Session } from "@/lib/types";
 
-/** A page counts as read after you stay on it this long. */
-export const READ_DWELL_MS = 15_000;
 /** The page quiz suggests at most this many pages since your last quiz. */
 export const MAX_SUGGESTED_QUIZ_PAGES = 12;
 

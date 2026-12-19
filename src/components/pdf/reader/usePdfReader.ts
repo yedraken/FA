@@ -91,7 +91,7 @@ export function usePdfReader() {
   const { setSelectedHighlightId } = marks;
   const text = usePageText({ docId, page, pages, setPages });
   const expanded = useExpandedReader({ doc, studyDrawer, setPage, setPdfZoom });
-  const progress = useReadingProgress({ doc, page, ready: !!pdf });
+  const progress = useReadingProgress({ doc, page });
   const { xbergCfg, setXbergNotice } = xberg;
 
   useEffect(() => {
