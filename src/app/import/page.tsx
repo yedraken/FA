@@ -130,6 +130,7 @@ export default function ImportPage() {
     drafts,
     busy,
     err,
+    saveError,
     pdfSourceRef,
     pdfPageOffset,
     extractPdfFigs,
@@ -191,6 +192,7 @@ export default function ImportPage() {
 
   // Ephemeral modal / crop UI state
   const [cropFor, setCropFor] = useState<{ draft: string; figure?: string; source: number } | null>(null);
+  const [confirmCopy, setConfirmCopy] = useState(false);
   const [pickerDraft, setPickerDraft] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<BBox | undefined>();
   const [onlyIssues, setOnlyIssues] = useState(false);
@@ -426,6 +428,7 @@ export default function ImportPage() {
       );
     }
     setSaved(null);
+    updateImportState({ saveError: null });
     if (!ds.length) {
       const noMsg = "No questions were found. For PDFs without selectable text (scans/screenshots) use “Vision mode” or “AI Smart Piece-Together”.";
       setErr(noMsg);
@@ -1072,13 +1075,13 @@ export default function ImportPage() {
   };
 
   // ---------- Save ----------
-  const save = async () => {
+  const save = async (copyConfirmed = false) => {
     const current = getImportState();
-    if (current.busy || current.saved) return;
-    setErr(null);
-    const list = drafts.filter((d) => d.include && d.choices.length >= 2 && d.correct);
+    if (current.busy || Boolean(current.saved) !== copyConfirmed) return;
+    updateImportState({ saveError: null });
+    const list = current.drafts.filter((d) => d.include && d.choices.length >= 2 && d.correct);
     if (!list.length) {
-      setErr("Nothing to save — each question needs options and an answer key.");
+      updateImportState({ saveError: "Nothing to save. Each question needs options and an answer key." });
       return;
     }
     const meta = {
@@ -1131,8 +1134,8 @@ export default function ImportPage() {
       if (warnings) setImportNote(`Questions saved. ${warnings}.`);
       reportImportJob(`Saved ${r.questions.length} question(s) in ${r.blocks.length} block(s)${warnings ? ` · ${warnings}` : ""}`, "done");
     } catch (e) {
-      const msg = (e as Error).message;
-      setErr(msg);
+      const msg = e instanceof Error ? e.message : "Could not save the import.";
+      updateImportState({ saveError: msg });
       reportImportJob(msg, "error");
     } finally {
       updateImportState({ busy: null, saving: false });
@@ -1948,8 +1951,14 @@ export default function ImportPage() {
             </div>
             {!hasKey() && (doTag || doExplain) && <p className="text-xs text-app-amber">No API key set — optional AI tagging/explanations will be skipped. Offline import works completely without AI.</p>}
             <div className="flex flex-wrap items-center gap-3">
-              <button className={btn.primary} onClick={() => void save()} disabled={!!busy || !!saved || !included.length}>
-                {busy ?? (saved ? "Import saved" : `Save ${included.length} question(s)`)}
+              {saveError && <p id="import-save-error" role="alert" className="w-full rounded-lg bg-app-bad-soft p-2 text-sm text-app-bad">{saveError}</p>}
+              <button
+                className={btn.primary}
+                onClick={() => getImportState().saved ? setConfirmCopy(true) : void save()}
+                disabled={!!busy || !included.length}
+                aria-describedby={saveError ? "import-save-error" : undefined}
+              >
+                {busy ?? (saved ? "Save another copy" : `Save ${included.length} question(s)`)}
               </button>
               {saved && (
                 <span className="text-sm">
@@ -1992,6 +2001,17 @@ export default function ImportPage() {
           </section>
         </section>
       )}
+
+      <Modal open={confirmCopy} onClose={() => setConfirmCopy(false)} title="Save another copy?" width="max-w-sm">
+        <p className="text-sm">This import is already saved. Saving again creates duplicate questions and blocks in your library.</p>
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className={btn.secondary} onClick={() => setConfirmCopy(false)}>Cancel</button>
+          <button type="button" className={btn.primary} onClick={() => {
+            setConfirmCopy(false);
+            void save(true);
+          }}>Save copy</button>
+        </div>
+      </Modal>
 
       <Modal open={!!cropFor} onClose={() => setCropFor(null)} title="Crop figure" width="max-w-4xl">
         {cropFor && (

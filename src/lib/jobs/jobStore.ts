@@ -103,6 +103,7 @@ export interface ImportSessionState {
   busy: string | null;
   saving: boolean;
   err: string | null;
+  saveError: string | null;
   /** Non-fatal note about the last import (pages that failed and were skipped or parsed locally) */
   importNote?: string | null;
   pdfSourceRef?: SourceRef;
@@ -187,6 +188,7 @@ function initialImportState(): ImportSessionState {
     busy: null,
     saving: false,
     err: null,
+    saveError: null,
     importNote: null,
     pdfSourceRef: undefined,
     pdfPageOffset: 0,

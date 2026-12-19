@@ -48,11 +48,26 @@ test("a failed multi-block import can be retried without duplicates", async ({ p
 
   const save = page.getByRole("button", { name: "Save 6 question(s)" });
   await save.click();
-  await expect(page.getByRole("main").getByText("Simulated storage full", { exact: true })).toBeVisible();
+  const saveAlert = page.getByRole("alert").filter({ hasText: "Simulated storage full" });
+  await expect(saveAlert).toBeInViewport();
+  await expect(save).toHaveAccessibleDescription("Simulated storage full");
   expect(await counts()).toEqual([0, 0]);
   await save.click();
-  await expect(page.getByRole("button", { name: "Import saved" })).toBeDisabled();
+  const copy = page.getByRole("button", { name: "Save another copy", exact: true });
+  await expect(copy).toBeEnabled();
+  await expect(saveAlert).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Recovery fixture · Block 1" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Recovery fixture · Block 2" })).toBeVisible();
   expect(await counts()).toEqual([2, 6]);
+  const dialog = page.getByRole("dialog", { name: "Save another copy?" });
+  await copy.click();
+  await expect(dialog).toBeVisible();
+  expect(await counts()).toEqual([2, 6]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await counts()).toEqual([2, 6]);
+  await copy.click();
+  await dialog.getByRole("button", { name: "Save copy", exact: true }).click();
+  await expect(copy).toBeEnabled();
+  expect(await counts()).toEqual([4, 12]);
 });
