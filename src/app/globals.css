@@ -144,6 +144,26 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Touch screens (Android): native checkboxes are 13px and some chips ~20px. Keep every control at least
+   24px (WCAG 2.2 target size) without changing the mouse layout on Windows. */
+@layer base {
+  /* In the base layer so explicit utilities (min-h-9, h-5 …) still win. */
+  @media (pointer: coarse) {
+    input[type="checkbox"],
+    input[type="radio"] {
+      width: 1.25rem;
+      height: 1.25rem;
+      flex-shrink: 0;
+    }
+    button,
+    select,
+    summary,
+    [role="button"] {
+      min-height: 1.5rem;
+    }
+  }
+}
+
 /* ---------- Highlighter & strike ---------- */
 mark.hl {
   background: var(--ex-hl);

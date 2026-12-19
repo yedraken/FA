@@ -43,6 +43,8 @@ export interface CreateSlotStatus {
   repaired?: boolean;
   mediaTitle?: string;
   statusNote?: string;
+  /** Background explanation-figure lookup for this slot (runs after the question is saved) */
+  figure?: "searching" | "attached" | "none";
 }
 
 export interface CreateSessionState {
@@ -71,6 +73,8 @@ export interface CreateSessionState {
   openSlots: number[];
   revealGenAnswers: boolean;
   block: Block | null;
+  /** Verified explanation figures being found in the background after questions are saved */
+  figureProgress?: { total: number; done: number; attached: number } | null;
 }
 
 export interface ImportSourceImage {

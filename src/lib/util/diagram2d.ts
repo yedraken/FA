@@ -1,3 +1,4 @@
+import { reviewAndRepairSvg } from "../media/svgReview";
 // Offline, zero-dependency 2D biological & clinical diagram SVG layout engine.
 // Supports compartments/subgraphs (organs, organelles, membranes), cycles/feedback loops,
 // reversible reactions (<->), inhibition T-bars (-|), labeled enzyme/cofactor arrows,
@@ -182,7 +183,8 @@ export function parseDiagram2d(raw: string): ParsedDiagram2d {
     const existing = nodeMap.get(tok.id);
     if (existing) {
       // Upgrade bare ID label if a richer label is later given
-      if (tok.label !== tok.id && slugId(existing.label) === existing.id) {
+      // ("A" then "A[Alanine]"), but never rename a named node from a later annotation ("Glutamate [Inhibits]").
+      if (tok.label !== tok.id && slugId(existing.label) === existing.id && (tok.label.length > existing.label.length || existing.label.length <= 2)) {
         existing.label = tok.label;
       }
       if (existing.role === "default" && tok.role !== "default") existing.role = tok.role;
@@ -332,8 +334,8 @@ export function parseDiagram2d(raw: string): ParsedDiagram2d {
   });
 
   for (const n of nodes) {
-    const suffix = n.id.match(/_(m|c)$/i);
-    if (suffix && /_[mc]$/i.test(n.label)) {
+    const suffix = n.label.match(/_(m|c)$/);
+    if (suffix) {
       const location = compartments.find(c => suffix[1] === "m" ? /^mitochond/i.test(c.label) : /^cytosol/i.test(c.label));
       if (location) {
         n.compartment = location.id;
@@ -355,7 +357,7 @@ export function isRich2dDiagram(raw: string): boolean {
   if (/^\s*(?:subgraph\s+|@(?:compartment|organ|zone|group)\b)/im.test(s)) return true;
   if (/(?:<-->|<->|-\.->|--\||-\||--x|-x|\|[^|\n]+\|)/.test(s)) return true;
   const parsed = parseDiagram2d(s);
-  if (parsed.nodes.some(n => /\b(ATP|CoA|mitochond\w*|cytosol|enzyme|receptor|pyruvate|glucose|membrane)\b/i.test(n.label))) return true;
+  if (parsed.nodes.length >= 2 && parsed.edges.length > 0 && parsed.nodes.some((n) => BIOCHEM_TERM_RE.test(n.label))) return true;
   if (parsed.compartments.length > 0) return true;
   // Cycles, convergence (in-degree >= 2), or labeled edges
   const inDeg = new Map<string, number>();
@@ -388,12 +390,30 @@ function hasCycle(nodes: DiagramNode[], edges: DiagramEdge[]): boolean {
   return false;
 }
 
+/** Splits a token longer than `max` after hyphens or slashes first ("Glucose-6-" / "phosphate"), then by length. */
+export function splitLongToken(w: string, max: number): string[] {
+  if (w.length <= max) return [w];
+  const out: string[] = [];
+  let cur = "";
+  for (const part of w.split(/(?<=[-/])/u)) {
+    if ((cur + part).length <= max) cur += part;
+    else {
+      if (cur) out.push(cur);
+      cur = part;
+    }
+  }
+  if (cur) out.push(cur);
+  return out.flatMap((x) => (x.length <= max ? [x] : (x.match(new RegExp(`.{1,${max}}`, "gu")) ?? [x])));
+}
+
 function wrapText(text: string, maxChars = 22): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [""];
   const lines: string[] = [];
   let cur = "";
-  for (const w of words) {
+  // Break single tokens longer than a line so boxes never overflow (never truncate medical terms).
+  const pieces = words.flatMap((w) => splitLongToken(w, maxChars));
+  for (const w of pieces) {
     if (!cur) cur = w;
     else if (cur.length + 1 + w.length <= maxChars) cur += " " + w;
     else {
@@ -448,9 +468,12 @@ function tBarSegment(x: number, y: number, angleRad: number, color: string): str
 }
 
 function readableLabel(value: string): string {
-  return value.replace(/_(m|c)$/i, (_, suffix: string) => suffix.toLowerCase() === "m" ? " (mitochondrial)" : " (cytosolic)")
+  // Only lowercase _m/_c are location shorthand; "Protein_C" or "Vitamin_C" are real names.
+  return value.replace(/_(m|c)$/, (_, suffix: string) => suffix === "m" ? " (mitochondrial)" : " (cytosolic)")
     .replace(/_+/g, " ").replace(/\bAcetylCoA\b/gi, "Acetyl-CoA")
-    .replace(/([a-z])([A-Z][a-z])/g, "$1 $2").replace(/\band Ammonia\b/g, "and ammonia")
+    // Split identifier humps of 3+ letters only (PyruvateCarboxylase), never McArdle, DiGeorge, NaCl or CaCl2.
+    .replace(/([A-Z][a-z]{2,}|\b[a-z]{3,})(?=[A-Z][a-z]{2,})/g, "$1 ")
+    .replace(/\band Ammonia\b/g, "and ammonia")
     .replace(/\s+/g, " ").trim();
 }
 
@@ -480,8 +503,7 @@ function pathwaySvg(parsed: ParsedDiagram2d): string {
   const locations = new Map(parsed.compartments.map(c => [c.id, c.label]));
   const parts: string[] = [];
   let y = 10;
-  const lines = (s: string, limit: number) => wrapText(s
-    .replace(new RegExp("(\\S{" + limit + "})(?=\\S)", "gu"), "$1 "), limit);
+  const lines = (s: string, limit: number) => wrapText(s, limit);
   const label = (rows: string[], x: number, top: number, ink: string, size = 14) =>
     rows.map((row, i) => {
       const maxWidth = x === 210 ? 396 : size === 13 ? 106 : 130;
@@ -542,6 +564,21 @@ function pathwaySvg(parsed: ParsedDiagram2d): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" class="fc-svg" viewBox="0 0 420 ${y}" width="420" height="${y}" style="min-width:340px;background:#fff" role="img" aria-label="${escXml(parsed.title || "Biological pathway")}"><g text-anchor="middle" font-family="Arial,sans-serif" font-weight="600">${parts.join("")}</g></svg>`;
 }
 
+const BIOCHEM_TERM_RE = /\b(ATP|CoA|mitochond\w*|cytosol\w*|enzyme|receptor|pyruvate|glucose|membrane)\b/i;
+const SUBCELLULAR_RE =
+  /^(?:mitochond\w*|matrix|inner membrane|outer membrane|intermembrane\w*|cytosol\w*|cytoplasm\w*|membrane|plasma membrane|cell membrane|nucle\w*|endoplasmic\w*|er|smooth er|rough er|golgi\w*|lysosom\w*|peroxisom\w*|vesicle\w*|lumen|extracellular\w*|synap\w*|cleft|axon\w*)\b/i;
+
+/**
+ * Lane layout suits subcellular biochemistry (cytosol ↔ mitochondria, membrane transport). Organ- or cell-level
+ * compartments (Muscle → Liver → Kidney, "Liver Hepatocyte") and decision algorithms keep the compartment-box
+ * Sugiyama layout, which shows inter-organ flow at a glance.
+ */
+export function usesPathwayLanes(parsed: ParsedDiagram2d): boolean {
+  if (!parsed.nodes.length || parsed.nodes.some((n) => n.role === "decision")) return false;
+  if (parsed.compartments.length) return parsed.compartments.every((c) => SUBCELLULAR_RE.test(c.label.trim()));
+  return parsed.nodes.some((n) => BIOCHEM_TERM_RE.test(n.label));
+}
+
 /**
  * Renders a 2D compartmentalized biological/clinical diagram into crisp, self-contained SVG.
  * Uses Sugiyama-style DAG layering with automatic cycle back-edge detection and compartment bounding boxes.
@@ -552,10 +589,7 @@ export function renderDiagram2dSvg(raw: string): string {
 
   const { nodes, edges, compartments, title, direction } = parsed;
 
-  if (!nodes.some(n => n.role === "decision") &&
-      (compartments.length || nodes.some(n => /\b(ATP|CoA|mitochond\w*|cytosol|enzyme|receptor|pyruvate|glucose|membrane)\b/i.test(n.label)))) {
-    return pathwaySvg(parsed);
-  }
+  if (usesPathwayLanes(parsed)) return reviewAndRepairSvg(pathwaySvg(parsed)).svg;
 
   // 1. Identify back-edges (cycles / feedback loops) via DFS so topological layering always terminates
   const adj = new Map<string, DiagramEdge[]>();
@@ -732,6 +766,44 @@ export function renderDiagram2dSvg(raw: string): string {
     canvasH = Math.ceil(padTop + maxColH + 36 + backEdgeMargin);
   }
 
+  // 5b. Forward edges that skip a rank would run straight through the nodes in between (and their label would sit
+  // on top of one): route them along a detour lane below (LR) or to the right (TD) of every node instead.
+  const nodeBoxes = [...boxes.values()];
+  const detourLane = new Map<DiagramEdge, number>();
+  {
+    let k = 0;
+    const maxBottom = Math.max(...nodeBoxes.map((bx) => bx.y + bx.h));
+    const maxRight = Math.max(...nodeBoxes.map((bx) => bx.x + bx.w));
+    for (const e of edges) {
+      if (backEdges.has(e)) continue;
+      const a = boxes.get(e.from);
+      const b = boxes.get(e.to);
+      if (!a || !b || a.rank === b.rank) continue;
+      const blocked = nodeBoxes.some((o) => {
+        if (o === a || o === b) return false;
+        if (direction === "LR") {
+          const x0 = Math.min(a.x + a.w, b.x);
+          const x1 = Math.max(a.x + a.w, b.x);
+          const y0 = Math.min(a.y + a.h / 2, b.y + b.h / 2) - 6;
+          const y1 = Math.max(a.y + a.h / 2, b.y + b.h / 2) + 6;
+          return o.x < x1 && o.x + o.w > x0 && o.y < y1 && o.y + o.h > y0;
+        }
+        const y0 = Math.min(a.y + a.h, b.y);
+        const y1 = Math.max(a.y + a.h, b.y);
+        const x0 = Math.min(a.x + a.w / 2, b.x + b.w / 2) - 6;
+        const x1 = Math.max(a.x + a.w / 2, b.x + b.w / 2) + 6;
+        return o.y < y1 && o.y + o.h > y0 && o.x < x1 && o.x + o.w > x0;
+      });
+      if (!blocked) continue;
+      detourLane.set(e, (direction === "LR" ? maxBottom : maxRight) + 22 + k * 16);
+      k++;
+    }
+    if (k) {
+      if (direction === "LR") canvasH += k * 16 + 14;
+      else canvasW += k * 16 + 14;
+    }
+  }
+
   const svgParts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvasW} ${canvasH}" width="${canvasW}" height="${canvasH}" class="fc-svg" role="img" aria-label="${escXml(title || "Biological pathway diagram")}">`,
     `<rect x="0.5" y="0.5" width="${canvasW - 1}" height="${canvasH - 1}" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" />`,
@@ -813,6 +885,38 @@ export function renderDiagram2dSvg(raw: string): string {
         endAngle = -Math.PI / 2;
         startAngle = Math.PI / 2;
       }
+    } else if (detourLane.has(e)) {
+      const lane = detourLane.get(e)!;
+      if (direction === "LR") {
+        sx = a.x + a.w / 2;
+        sy = a.y + a.h;
+        ex = b.x + b.w / 2;
+        ey = b.y + b.h;
+        // Control points chosen so the curve's lowest point lands exactly on the lane.
+        const cy = (lane - 0.125 * (sy + ey)) / 0.75;
+        cx1 = sx;
+        cy1 = cy;
+        cx2 = ex;
+        cy2 = cy;
+        mx = (sx + ex) / 2;
+        my = lane;
+        endAngle = -Math.PI / 2;
+        startAngle = Math.PI / 2;
+      } else {
+        sx = a.x + a.w;
+        sy = a.y + a.h / 2;
+        ex = b.x + b.w;
+        ey = b.y + b.h / 2;
+        const cx = (lane - 0.125 * (sx + ex)) / 0.75;
+        cx1 = cx;
+        cy1 = sy;
+        cx2 = cx;
+        cy2 = ey;
+        mx = lane;
+        my = (sy + ey) / 2;
+        endAngle = Math.PI;
+        startAngle = 0;
+      }
     } else if (direction === "TD") {
       if (a.rank === b.rank) {
         // Horizontal neighbor edge within same rank
@@ -874,14 +978,33 @@ export function renderDiagram2dSvg(raw: string): string {
     }
 
     if (e.label) {
-      const lbl = e.label.length > 26 ? `${e.label.slice(0, 25)}…` : e.label;
-      const pillW = Math.max(36, Math.round(lbl.length * 6.0 + 12));
-      const pillH = 17;
-      const px = Math.max(8, Math.min(canvasW - pillW - 8, mx - pillW / 2));
-      const py = Math.max(6, Math.min(canvasH - pillH - 6, my - pillH / 2));
+      // Wrapped, never truncated (enzyme and cofactor names matter). Kept off other nodes, which are drawn on top.
+      const lines = wrapText(e.label, 24);
+      const pillW = Math.max(36, Math.round(Math.max(...lines.map((l) => l.length)) * 6.0 + 12));
+      const pillH = 5 + lines.length * 12;
+      const clampX = (x: number) => Math.max(8, Math.min(canvasW - pillW - 8, x));
+      const clampY = (y: number) => Math.max(6, Math.min(canvasH - pillH - 6, y));
+      let px = clampX(mx - pillW / 2);
+      let py = clampY(my - pillH / 2);
+      const others = nodeBoxes.filter((o) => o !== a && o !== b);
+      const hits = (x: number, y: number) => others.some((o) => x < o.x + o.w + 3 && x + pillW > o.x - 3 && y < o.y + o.h + 3 && y + pillH > o.y - 3);
+      if (hits(px, py)) {
+        for (const d of [1, -1, 2, -2, 3, -3]) {
+          const nx = direction === "TD" ? clampX(px + d * (pillW / 2 + 12)) : px;
+          const ny = direction === "LR" ? clampY(py + d * (pillH + 10)) : py;
+          if (!hits(nx, ny)) {
+            px = nx;
+            py = ny;
+            break;
+          }
+        }
+      }
       svgParts.push(
         `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pillW}" height="${pillH}" rx="8.5" fill="#ffffff" stroke="${e.kind === "inhibit" ? "#fca5a5" : "#cbd5e1"}" stroke-width="1" />`,
-        `<text x="${(px + pillW / 2).toFixed(1)}" y="${(py + 12).toFixed(1)}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="600" fill="${e.kind === "inhibit" ? "#b91c1c" : "#334155"}">${escXml(lbl)}</text>`,
+        ...lines.map(
+          (line, li) =>
+            `<text x="${(px + pillW / 2).toFixed(1)}" y="${(py + 12 + li * 12).toFixed(1)}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="600" fill="${e.kind === "inhibit" ? "#b91c1c" : "#334155"}">${escXml(line)}</text>`,
+        ),
       );
     }
   }
@@ -903,5 +1026,6 @@ export function renderDiagram2dSvg(raw: string): string {
   }
 
   svgParts.push("</svg>");
-  return svgParts.join("");
+  // Final automated visual review (labels vs boxes, overlaps, canvas bounds) with deterministic repair.
+  return reviewAndRepairSvg(svgParts.join("")).svg;
 }

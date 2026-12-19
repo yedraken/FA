@@ -211,6 +211,39 @@ export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]):
   });
 }
 
+/**
+ * Atomic read-modify-write in one readwrite transaction: background writers (explanations, figure lookups) that
+ * touch the same record can't overwrite each other's changes. `fn` returns the new value, or undefined to skip.
+ */
+export async function updateOne<S extends StoreName>(
+  store: S,
+  key: string,
+  fn: (current: StoreMap[S] | undefined) => StoreMap[S] | undefined,
+): Promise<StoreMap[S] | undefined> {
+  let out: StoreMap[S] | undefined;
+  await tx(store, "readwrite", (os) =>
+    new Promise<void>((resolve, reject) => {
+      const req = os.get(key) as IDBRequest<StoreMap[S] | undefined>;
+      req.onsuccess = () => {
+        try {
+          const next = fn(req.result);
+          if (next) {
+            record(os, next);
+            os.put(linked(store, next));
+            if (store === "media") os.transaction.objectStore("mediaMeta").put(catalogue(next as MediaItem));
+          }
+          out = next;
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      };
+      req.onerror = () => reject(req.error);
+    }),
+  );
+  return out;
+}
+
 export async function putMany<S extends StoreName>(store: S, values: StoreMap[S][]): Promise<void> {
   if (!values.length) return;
   await tx(store, "readwrite", (os) => {

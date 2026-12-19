@@ -336,6 +336,24 @@ export interface MediaItem {
   labelNote?: string;
   /** Fingerprint of an image extracted from a PDF, to avoid adding the same figure twice */
   pdfSignature?: string;
+  /** Learner verdicts on this figure; matching never offers it where they say it doesn't belong */
+  feedback?: MediaFeedback;
+}
+
+/** See lib/media/imageFeedback.ts. Concept keys are sorted specific words of the question's diagnosis/concept. */
+export interface MediaFeedback {
+  up: number;
+  down: number;
+  /** Concepts this figure was marked as the wrong topic / mechanism for */
+  rejectedFor?: string[];
+  /** Concepts where it gave the answer away: allowed after answering, never in a stem */
+  stemBlockedFor?: string[];
+  /** Concepts it was confirmed as a good figure for (ranked first next time) */
+  approvedFor?: string[];
+  /** Poor quality or misleading: never offered anywhere */
+  blocked?: boolean;
+  lastReason?: "good" | "wrong_concept" | "reveals_answer" | "poor_quality" | "misleading";
+  updatedAt: number;
 }
 
 export interface QuestionImage {

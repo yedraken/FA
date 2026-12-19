@@ -4,7 +4,8 @@
 import { imageAiConfig } from "../ai/client";
 import { fetchImageAsDataUrl, getText } from "../ai/transport";
 import type { MediaItem, MediaKind, MediaOrigin, OrganSystem } from "../types";
-import { defaultBlindedCaption, downscaleDataUrl, newMediaId, normalizeTags, saveMedia, triageImageForQuestion } from "./reservoir";
+import { defaultBlindedCaption, downscaleDataUrl, getMedia, newMediaId, normalizeTags, saveMedia, triageImageForQuestion } from "./reservoir";
+import { conceptKey, isBlockedByFeedback } from "./imageFeedback";
 
 export type OnlineSearchCategory =
   | "all"
@@ -735,6 +736,7 @@ export async function findVerifiedOnlineImageForQuestion(
   if (!ranked.length) return null;
 
   const hasVision = opts?.verifyWithVision !== false && !!imageAiConfig();
+  const feedbackKey = conceptKey([input.hiddenDiagnosis, input.testedConcept, input.title]);
   let bestExplanation: VerifiedOnlineImageResult | null = null;
 
   for (let i = 0; i < Math.min(maxCheck, ranked.length); i++) {
@@ -744,7 +746,14 @@ export async function findVerifiedOnlineImageForQuestion(
     let dataUrl: string;
     let width = hit.width ?? 640;
     let height = hit.height ?? 480;
-    const existing = existingPool.find((m) => m.sourceRef === hit.pageUrl && !usedMediaIds.has(m.id));
+    // Never re-download a figure the learner already marked wrong for this concept (or blocked everywhere).
+    if (existingPool.some((m) => m.sourceRef === hit.pageUrl && isBlockedByFeedback(m, feedbackKey, preferStem ? "stem" : "explanation"))) {
+      usedRefs.add(hit.pageUrl);
+      continue;
+    }
+    let existing = existingPool.find((m) => m.sourceRef === hit.pageUrl && !usedMediaIds.has(m.id));
+    // Pools loaded from the catalogue carry metadata only; fetch the pixels before checking them.
+    if (existing && !existing.dataUrl) existing = (await getMedia(existing.id).catch(() => undefined)) ?? undefined;
     if (existing) {
       dataUrl = existing.dataUrl;
       width = existing.width;

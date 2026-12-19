@@ -5,6 +5,7 @@ import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { getOne } from "@/lib/db/qbankDb";
 import { getBuiltInAtlasMedia } from "@/lib/media/atlasDiagrams";
 import type { QuestionImage } from "@/lib/types";
+import { IMAGE_FEEDBACK_REASONS, type ImageFeedbackReason } from "@/lib/media/imageFeedback";
 
 const cache = new Map<string, string>();
 
@@ -16,6 +17,8 @@ export function QuestionFigures({
   onSwap,
   onTogglePlacement,
   onRemove,
+  onFeedback,
+  onCompare,
 }: {
   images: QuestionImage[];
   /** "stem" (default): figures shown with the question; "explanation": figures revealed with the answer; "all" */
@@ -25,6 +28,10 @@ export function QuestionFigures({
   onSwap?: (imageId: string) => void;
   onTogglePlacement?: (imageId: string) => void;
   onRemove?: (imageId: string) => void;
+  /** Learner verdict on a figure (teaches the matcher; wrong figures are removed by the caller) */
+  onFeedback?: (imageId: string, reason: ImageFeedbackReason) => void;
+  /** Opens the side-by-side normal vs disease comparison for this figure */
+  onCompare?: (imageId: string) => void;
 }) {
   const images = useMemo(
     () => (show === "all" ? allImages : allImages.filter((im) => (im.placement ?? "stem") === show)),
@@ -33,6 +40,7 @@ export function QuestionFigures({
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [reasonFor, setReasonFor] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -75,37 +83,71 @@ export function QuestionFigures({
   if (!images.length) return null;
   const openImg = images.find((i) => i.id === open);
 
+  const chip =
+    "inline-flex min-h-9 items-center rounded border border-gray-300 bg-gray-50 px-2.5 py-1 text-gray-800 hover:border-blue-500 hover:text-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500";
+
   const renderControls = (im: QuestionImage) => {
-    if (!editable || (!onSwap && !onTogglePlacement && !onRemove)) return null;
+    if (!editable || (!onSwap && !onTogglePlacement && !onRemove && !onFeedback && !onCompare)) return null;
     const inExplanation = (im.placement ?? "stem") === "explanation";
+    const asking = reasonFor === im.id;
     return (
-      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-gray-200 px-1 pt-1.5 text-[11px] font-medium">
-        {onSwap && (
-          <button
-            type="button"
-            onClick={() => onSwap(im.id)}
-            className="rounded border border-gray-300 bg-gray-50 px-2 py-0.5 text-gray-800 hover:border-blue-500 hover:text-blue-700"
-          >
-            ⇄ Swap image
-          </button>
-        )}
-        {onTogglePlacement && (
-          <button
-            type="button"
-            onClick={() => onTogglePlacement(im.id)}
-            className="rounded border border-gray-300 bg-gray-50 px-2 py-0.5 text-gray-700 hover:border-gray-500"
-          >
-            {inExplanation ? "Move to Stem" : "Move to Explanation"}
-          </button>
-        )}
-        {onRemove && (
-          <button
-            type="button"
-            onClick={() => onRemove(im.id)}
-            className="ml-auto rounded px-1.5 py-0.5 text-red-600 hover:bg-red-50"
-          >
-            Remove
-          </button>
+      <div className="mt-1.5 border-t border-gray-200 px-1 pt-1.5 text-xs font-medium">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onFeedback && (
+            <>
+              <button type="button" className={chip} onClick={() => onFeedback(im.id, "good")} title="Good match: prefer this figure for this concept" aria-label="Good match">
+                ✓<span className="ml-1">Good match</span>
+              </button>
+              <button
+                type="button"
+                className={chip}
+                aria-expanded={asking}
+                onClick={() => setReasonFor(asking ? null : im.id)}
+                title="Report a problem with this figure"
+                aria-label="Report a problem with this figure"
+              >
+                ✕<span className="ml-1">Wrong…</span>
+              </button>
+            </>
+          )}
+          {onSwap && (
+            <button type="button" onClick={() => onSwap(im.id)} className={chip}>
+              ⇄ Swap
+            </button>
+          )}
+          {onTogglePlacement && (
+            <button type="button" onClick={() => onTogglePlacement(im.id)} className={chip}>
+              {inExplanation ? "Move to stem" : "Move to explanation"}
+            </button>
+          )}
+          {onCompare && !im.graphSpec && urls[im.id] && (
+            <button type="button" onClick={() => onCompare(im.id)} className={chip} title="Compare with a normal reference side by side">
+              ◫ Compare normal
+            </button>
+          )}
+          {onRemove && (
+            <button type="button" onClick={() => onRemove(im.id)} className="ml-auto inline-flex min-h-9 items-center rounded px-2 py-1 text-red-600 hover:bg-red-50">
+              Remove
+            </button>
+          )}
+        </div>
+        {asking && onFeedback && (
+          <div role="group" aria-label="What is wrong with this figure?" className="mt-1.5 grid gap-1 sm:grid-cols-2">
+            {IMAGE_FEEDBACK_REASONS.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className="min-h-10 rounded border border-gray-300 bg-white px-2.5 py-1.5 text-left text-gray-800 hover:border-red-400 hover:bg-red-50"
+                onClick={() => {
+                  setReasonFor(null);
+                  onFeedback(im.id, r.id);
+                }}
+              >
+                <span className="block font-semibold">{r.label}</span>
+                <span className="block text-[11px] font-normal text-gray-500">{r.hint}</span>
+              </button>
+            ))}
+          </div>
         )}
       </div>
     );
@@ -162,12 +204,25 @@ export function QuestionFigures({
         );
       })}
       {openImg && (openImg.graphSpec || urls[openImg.id]) && (
-        <div className="fixed inset-0 z-[70] flex flex-col bg-black/85" role="dialog" aria-label="Exhibit">
+        <div className="pt-safe pb-safe fixed inset-0 z-[70] flex flex-col bg-black/85" role="dialog" aria-modal="true" aria-label="Exhibit">
           <div className="flex items-center gap-2 p-2 text-sm text-white">
             <span className="flex-1 truncate">{openImg.caption || "Exhibit"}</span>
             <button type="button" className="rounded px-3 py-1 hover:bg-white/15" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}>−</button>
             <span className="w-12 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
             <button type="button" className="rounded px-3 py-1 hover:bg-white/15" onClick={() => setZoom((z) => Math.min(4, z + 0.25))}>+</button>
+            {onCompare && !openImg.graphSpec && (
+              <button
+                type="button"
+                className="rounded px-3 py-1 hover:bg-white/15"
+                onClick={() => {
+                  const id = openImg.id;
+                  setOpen(null);
+                  onCompare(id);
+                }}
+              >
+                ◫ Compare
+              </button>
+            )}
             <button type="button" className="rounded px-3 py-1 hover:bg-white/15" onClick={() => setOpen(null)}>Close ✕</button>
           </div>
           <div className="thin-scroll flex-1 overflow-auto p-4">

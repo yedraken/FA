@@ -1,4 +1,8 @@
 import { imagePlacement } from "./relevance";
+import { tokenizeMedicalText } from "./medicalTokens";
+import { compareConcepts, expandConcepts, figureText } from "./semantic";
+import { conceptKey, feedbackVerdict } from "./imageFeedback";
+import { cacheGet, cacheSet, dataUrlFingerprint, hashKey } from "../db/cacheDb";
 // Local Image Reservoir (IndexedDB "media" store), downscaling, optional AI auto-tagging,
 // and zero-token local relevance matching for question generation.
 
@@ -157,25 +161,7 @@ export const LABEL_CONFIDENCE_THRESHOLD = 0.6;
 
 // ---------- Zero-token Local Reservoir Matcher ----------
 
-const STOP_WORDS = new Set([
-  "the", "and", "for", "with", "that", "this", "from", "into", "when", "what", "which", "most", "likely",
-  "patient", "presents", "shows", "show", "normal", "high", "low", "cells", "cell", "disease", "syndrome",
-  "condition", "acute", "chronic", "clinical", "finding", "findings", "history", "treatment", "therapy",
-  "first", "line", "management", "step", "cause", "causes", "due", "after", "before", "associated",
-]);
-
-export function tokenizeMedicalText(text: string): string[] {
-  return Array.from(
-    new Set(
-      text
-        .toLowerCase()
-        .replace(/[^a-z0-9\s-]/g, " ")
-        .split(/\s+/)
-        .map((w) => w.trim())
-        .filter((w) => w.length >= 3 && !STOP_WORDS.has(w)),
-    ),
-  );
-}
+export { tokenizeMedicalText };
 
 export interface ReservoirMatchQuery {
   includeTeaching?: boolean;
@@ -206,18 +192,69 @@ const GENERIC = new Set(
  * or a tag. Teaching figures from answer explanations and unlabelled items are never offered.
  */
 export function rankReservoirMedia(query: ReservoirMatchQuery, pool: MediaItem[], usedIds: Set<string>, limit = 3): MediaItem[] {
+  return rankReservoirMediaScored(query, pool, usedIds, limit).map((x) => x.item);
+}
+
+export interface RankedMedia {
+  item: MediaItem;
+  score: number;
+  /** Concepts shared with the question (semantic match), for logs and the replacement picker */
+  concepts: string[];
+}
+
+interface ItemIndex {
+  title: Set<string>;
+  desc: Set<string>;
+  concepts: Set<string>;
+  sig: string;
+}
+// Tokenising every candidate for every slot is the main cost on big Reservoirs; reuse it while the item is unchanged.
+const itemIndex = new WeakMap<MediaItem, ItemIndex>();
+function indexOf(item: MediaItem): ItemIndex {
+  const sig = `${item.title}\u241f${item.description}\u241f${item.tags.join(",")}`;
+  const hit = itemIndex.get(item);
+  if (hit && hit.sig === sig) return hit;
+  const built = {
+    title: new Set(tokenizeMedicalText(item.title)),
+    desc: new Set(tokenizeMedicalText(item.description)),
+    concepts: expandConcepts(figureText(item)),
+    sig,
+  };
+  itemIndex.set(item, built);
+  return built;
+}
+
+/**
+ * Ranked candidates with scores. Semantic layer on top of the strict word rules: a shared lexicon concept
+ * ("MI" in the question, "myocardial infarction" on the figure) counts as a specific match, and a figure whose
+ * concepts are a sibling mechanism of the target (electron transport chain for a beta-oxidation question) is
+ * rejected outright. Learner feedback blocks or promotes figures per concept.
+ */
+export function rankReservoirMediaScored(
+  query: ReservoirMatchQuery & { placement?: "stem" | "explanation" },
+  pool: MediaItem[],
+  usedIds: Set<string>,
+  limit = 3,
+): RankedMedia[] {
   if (!pool.length) return [];
   // The diagnosis / concept is what the picture must show; fall back to the topic title when there isn't one.
   const core = [query.hiddenDiagnosis, query.testedConcept].filter(Boolean).join(" ") || query.title;
   const coreTokens = tokenizeMedicalText(core).filter((t) => !GENERIC.has(t));
   const allTokens = tokenizeMedicalText([core, query.title, query.fact].filter(Boolean).join(" ")).filter((t) => !GENERIC.has(t));
-  if (!allTokens.length) return [];
+  const coreConcepts = expandConcepts(core);
+  const topicConcepts = expandConcepts([core, query.title].join(" "));
+  if (!allTokens.length && !coreConcepts.size) return [];
   const coreLower = core.toLowerCase();
-  const scored: { item: MediaItem; score: number }[] = [];
+  const key = conceptKey([query.hiddenDiagnosis, query.testedConcept, query.title]);
+  const placement = query.placement ?? (query.includeTeaching ? "explanation" : "stem");
+  const scored: RankedMedia[] = [];
   for (const item of pool) {
     if (usedIds.has(item.id) || (!query.includeTeaching && item.usage === "teaching") || item.needsLabel) continue;
-    const titleTokens = new Set(tokenizeMedicalText(item.title));
-    const descTokens = new Set(tokenizeMedicalText(item.description));
+    const verdict = feedbackVerdict(item, key, placement);
+    if (verdict === "blocked") continue;
+    const idx = indexOf(item);
+    const semantic = compareConcepts(coreConcepts.size ? coreConcepts : topicConcepts, idx.concepts);
+    if (semantic.conflict) continue;
     let score = 0;
     let specific = false;
     for (const tag of item.tags) {
@@ -229,17 +266,22 @@ export function rankReservoirMedia(query: ReservoirMatchQuery, pool: MediaItem[]
       }
     }
     for (const t of coreTokens) {
-      if (titleTokens.has(t)) {
+      if (idx.title.has(t)) {
         score += 4;
         specific = true;
-      } else if (descTokens.has(t)) score += 1.5;
+      } else if (idx.desc.has(t)) score += 1.5;
     }
-    for (const t of allTokens) if (!coreTokens.includes(t) && titleTokens.has(t)) score += 1;
+    for (const t of allTokens) if (!coreTokens.includes(t) && idx.title.has(t)) score += 1;
+    if (semantic.shared.length) {
+      score += 6 * Math.min(2, semantic.shared.length);
+      specific = true;
+    }
     if (!specific) continue;
     if (query.system && item.system.toLowerCase() === query.system.toLowerCase()) score += 1.5;
-    if (score >= 6) scored.push({ item, score });
+    if (verdict === "preferred") score += 10;
+    if (score >= 6) scored.push({ item, score, concepts: semantic.shared });
   }
-  return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((x) => x.item);
+  return scored.sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
 /** Best single match (see rankReservoirMedia). */
@@ -296,18 +338,39 @@ export interface ImageTriageResult {
  * decides whether it belongs in the question stem (unlabelled, exam-safe), in the answer explanation
  * (accurate teaching diagram / labelled specimen), or should be rejected (unrelated / screenshot / bad).
  */
+type TriageTarget = {
+  stem?: string;
+  leadIn?: string;
+  hiddenDiagnosis?: string;
+  testedConcept?: string;
+  correctText?: string;
+};
+
+const TRIAGE_CACHE_MS = 30 * 24 * 3600_000;
+
+/**
+ * Vision triage with two cheap guards in front: a figure whose own title names a sibling mechanism of the target
+ * is rejected without a call, and verdicts are cached per image + question so retries, replacements and
+ * regenerated blocks don't pay for the same check twice.
+ */
 export async function triageImageForQuestion(
   dataUrl: string,
   imageTitle: string,
-  q: {
-    stem?: string;
-    leadIn?: string;
-    hiddenDiagnosis?: string;
-    testedConcept?: string;
-    correctText?: string;
-  },
+  q: TriageTarget,
   signal?: AbortSignal,
-): Promise<ImageTriageResult> {
+): Promise<ImageTriageResult & { cached?: boolean }> {
+  const target = expandConcepts([q.hiddenDiagnosis, q.testedConcept, q.correctText].filter(Boolean).join(" "));
+  const clash = compareConcepts(target, expandConcepts(imageTitle));
+  if (clash.conflict) return { placement: "reject", reason: `shows a different mechanism (${clash.conflictWith?.replace(/_/g, " ")})`, blindedCaption: "" };
+  const key = "triage:" + hashKey(dataUrlFingerprint(dataUrl), imageTitle, q.hiddenDiagnosis, q.testedConcept, q.correctText, q.leadIn, q.stem?.slice(0, 240));
+  const hit = await cacheGet<ImageTriageResult>(key, TRIAGE_CACHE_MS).catch(() => undefined);
+  if (hit) return { ...hit, cached: true };
+  const result = await triageImageUncached(dataUrl, imageTitle, q, signal);
+  if (!signal?.aborted) void cacheSet(key, result).catch(() => {});
+  return result;
+}
+
+async function triageImageUncached(dataUrl: string, imageTitle: string, q: TriageTarget, signal?: AbortSignal): Promise<ImageTriageResult> {
   const cfg = imageAiConfig() ?? activeAiConfig();
   const small = await downscaleDataUrl(dataUrl, 768);
   const m = small.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.*)$/);

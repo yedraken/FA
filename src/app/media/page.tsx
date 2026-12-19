@@ -51,6 +51,17 @@ import {
   saveMedia,
 } from "@/lib/media/reservoir";
 import { getPdfDoc, PDF_DOCS_CHANGED_EVENT, printedPage } from "@/lib/pdf/pdfLibrary";
+import { cachePrune } from "@/lib/db/cacheDb";
+import {
+  checkpointWriter,
+  discardScanCheckpoint,
+  loadScanCheckpoint,
+  PAGE_CACHE_MS,
+  pageCacheFor,
+  remainingPages,
+  scanProgressLabel,
+  type ScanCheckpoint,
+} from "@/lib/media/scanCheckpoint";
 import { openPdf, parsePageRange, renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { ORGAN_SYSTEMS, type MediaItem, type MediaKind, type OrganSystem, type PdfDoc } from "@/lib/types";
 
@@ -132,6 +143,8 @@ export default function MediaStudioPage() {
     }
   }, [mediaFind.docId]);
   const [savingCands, setSavingCands] = useState(false);
+  // An unfinished (stopped / interrupted) scan of the selected PDF that can be resumed.
+  const [scanCheckpoint, setScanCheckpoint] = useState<ScanCheckpoint | null>(null);
   const findMsg = mediaFind.findMsg;
   const setFindMsg = useCallback((v: string | null) => updateMediaFindSession({ findMsg: v }), []);
   const [confirmAiPages, setConfirmAiPages] = useState<number | null>(null);
@@ -202,6 +215,24 @@ export default function MediaStudioPage() {
   }, [atlasAll, atlasQ, atlasSys]);
 
   const selectedDoc = docs.find((d) => d.id === docId) ?? null;
+  useEffect(() => {
+    let alive = true;
+    if (!selectedDoc || finding) {
+      if (!selectedDoc) setScanCheckpoint(null);
+      return;
+    }
+    void loadScanCheckpoint(selectedDoc.id).then((cp) => {
+      if (alive) setScanCheckpoint(cp && !cp.finished && remainingPages(cp).length > 0 ? cp : null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [selectedDoc, finding]);
+  useEffect(() => {
+    // Expired cached page scans are removed quietly after the page settles.
+    const t = setTimeout(() => void cachePrune(PAGE_CACHE_MS).catch(() => 0), 4000);
+    return () => clearTimeout(t);
+  }, []);
 
   const loadPdfPage = useCallback(async (id: string, p: number) => {
     if (!id || p < 1) return;
@@ -284,18 +315,29 @@ export default function MediaStudioPage() {
   /** Pages the AI scan would look at (for the cost warning). */
   const AI_CONFIRM_PAGES = 40;
 
-  const runFindFigures = async (confirmed = false, aiOverride?: boolean) => {
+  const runFindFigures = async (confirmed = false, aiOverride?: boolean, resume?: ScanCheckpoint) => {
     if (!selectedDoc) return;
-    const pages = autoPages.trim() ? parsePageRange(autoPages, selectedDoc.pageCount) : [pageNum];
+    const pages = resume ? resume.pages : autoPages.trim() ? parsePageRange(autoPages, selectedDoc.pageCount) : [pageNum];
     if (!pages.length) {
       setFindMsg("Enter pages like 12, 40-55 or 1-" + selectedDoc.pageCount);
       return;
     }
-    const aiOn = (aiOverride ?? useAiLocator) && canAutoLabel();
-    if (aiOn && pages.length > AI_CONFIRM_PAGES && !confirmed) {
+    const aiOn = resume ? resume.aiOn && canAutoLabel() : (aiOverride ?? useAiLocator) && canAutoLabel();
+    const vectorsOn = resume ? resume.includeVectors : includeVectors;
+    if (!resume && aiOn && pages.length > AI_CONFIRM_PAGES && !confirmed) {
       setConfirmAiPages(pages.length);
       return;
     }
+    // Multi-page scans are checkpointed: finished pages are cached, so Stop, a reload or an Android kill can resume.
+    const checkpoint = pages.length >= 3
+      ? checkpointWriter(
+          resume
+            ? { ...resume, aiOn, finished: false }
+            : { docId: selectedDoc.id, docName: selectedDoc.name, pages, done: [], includeVectors: vectorsOn, aiOn, startedAt: Date.now(), updatedAt: Date.now(), finished: false },
+        )
+      : null;
+    if (checkpoint) await checkpoint.flush(false);
+    setScanCheckpoint(null);
     setConfirmAiPages(null);
     const runtime = getMediaFindRuntime();
     runtime.abortCtrl?.abort();
@@ -314,8 +356,9 @@ export default function MediaStudioPage() {
     let report: FindFiguresReport | null = null;
     try {
       const found = await findPdfFigures(selectedDoc.id, pages, items, setFinding, ctrl.signal, {
-        includeVectorDiagrams: includeVectors,
+        includeVectorDiagrams: vectorsOn,
         useAiDiagramLocator: aiOn,
+        ...(checkpoint ? { pageCache: pageCacheFor(selectedDoc.id, vectorsOn), onPageDone: (p: number) => checkpoint.pageDone(p) } : {}),
         onPartial: (partial) => {
           // keep edits the user already made to figures that are still there
           setCands((prev) => {
@@ -332,8 +375,10 @@ export default function MediaStudioPage() {
         return found.map((c) => byKey.get(c.key) ?? c);
       });
       const r = report as FindFiguresReport | null;
+      if (checkpoint) await checkpoint.flush(!ctrl.signal.aborted);
       const summary = [
         `${found.length} figure(s) on ${r?.pagesScanned ?? pages.length} page(s)`,
+        r?.cachedPages ? `${r.cachedPages} page(s) restored from the last scan` : "",
         r && aiOn ? `AI looked at ${r.aiPages} page(s)${r.aiSkippedTextPages ? `, skipped ${r.aiSkippedTextPages} text-only page(s)` : ""}` : "",
         r?.aiFailedPages.length ? `AI failed on page(s) ${r.aiFailedPages.slice(0, 15).join(", ")}${r.aiFailedPages.length > 15 ? "…" : ""}${r.aiError ? ` (${r.aiError.slice(0, 140)})` : ""} — local results for those pages are still shown` : "",
         r?.stopped ? "stopped early — everything found so far is below" : "",
@@ -371,6 +416,7 @@ export default function MediaStudioPage() {
       });
     } catch (e) {
       const msg = (e as Error).message;
+      if (checkpoint) await checkpoint.flush(false);
       setFindMsg(msg);
       upsertBackgroundJob({
         id: "media:find-figures",
@@ -989,6 +1035,27 @@ export default function MediaStudioPage() {
               </button>
             ) : null}
           </div>
+          {scanCheckpoint && !finding && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-accent/50 bg-app-accent/5 px-3 py-2 text-xs" role="status">
+              <span className="min-w-0 flex-1">
+                <b>Unfinished figure scan</b> of this PDF ({scanCheckpoint.pages.length} pages{scanCheckpoint.aiOn ? ", AI scan on" : ""}): {scanProgressLabel(scanCheckpoint)}.
+                Finished pages are restored instantly without new AI calls.
+              </span>
+              <button type="button" className={btn.primary} onClick={() => void runFindFigures(true, undefined, scanCheckpoint)}>
+                Resume scan
+              </button>
+              <button
+                type="button"
+                className={btn.ghost}
+                onClick={() => {
+                  void discardScanCheckpoint(scanCheckpoint.docId, { pages: true });
+                  setScanCheckpoint(null);
+                }}
+              >
+                Discard
+              </button>
+            </div>
+          )}
           {confirmAiPages != null && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-amber/60 bg-app-amber-soft px-3 py-2 text-xs text-app-amber">
               <span className="min-w-0 flex-1">

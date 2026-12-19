@@ -2,7 +2,7 @@
 // explanationStatus "pending"; this queue writes their explanations (helper model if set) and saves them.
 // The exam view can bump the question on screen to the front, or start one that was left pending after a restart.
 
-import { getOne, putOne } from "../db/qbankDb";
+import { getOne, putOne, updateOne } from "../db/qbankDb";
 import type { Question } from "../types";
 import { helperAiConfig, hasKey } from "./client";
 import { writeExplanationFor } from "./pipeline";
@@ -62,22 +62,35 @@ async function run(job: Job) {
       const settings = figureOpts.has(job.id) ? undefined : (await getOne("blocks",q.blockId))?.settings;
       const fo = figureOpts.get(job.id) ?? (settings ? {firstAid:settings.faExplanationFigures!==false,online:!!settings.onlineExplanationImages && !q.images?.some(i=>i.placement==="explanation")} : undefined);
       let extraImages: Question["images"] = [];
-      if (fo && (fo.firstAid || fo.online)) {
-        extraImages = await findExplanationFigures({ ...latest, explanation: r.explanation }, fo, log).catch(() => []);
+      // A verified figure may have been attached in the background meanwhile; then skip the online search.
+      const hasExplFigure = !!latest.images?.some((i) => i.placement === "explanation");
+      const effective = fo ? { ...fo, online: fo.online && !hasExplFigure } : undefined;
+      if (effective && (effective.firstAid || effective.online)) {
+        extraImages = await findExplanationFigures({ ...latest, explanation: r.explanation }, effective, log).catch(() => []);
       }
       figureOpts.delete(job.id);
-      result = {
-        ...rest,
-        ...(extraImages?.length ? { images: [...(latest.images ?? []), ...extraImages] } : {}),
-        explanation: r.explanation,
-        explanationStatus: "generated",
-        qualityFlags: [
-          ...(latest.qualityFlags ?? []),
-          ...r.problems.map((p) => `⚠ ${p}`),
-          ...(r.keyConcern ? [`⚠ Explanation writer questions the key: ${r.keyConcern}`] : []),
-        ],
-      };
-      await putOne("questions", result);
+      const newFlags = [
+        ...r.problems.map((p) => `⚠ ${p}`),
+        ...(r.keyConcern ? [`⚠ Explanation writer questions the key: ${r.keyConcern}`] : []),
+      ];
+      // Atomic merge with whatever is stored now (figures attached or removed while this was being written).
+      const merged = await updateOne("questions", job.id, (cur) => {
+        const base = cur ?? latest;
+        const { explanationBrief: _b2, explanationError: _e2, ...restNow } = base;
+        void _b2;
+        void _e2;
+        const have = new Set((base.images ?? []).map((i) => i.mediaId || i.assetId || i.id));
+        const add = (extraImages ?? []).filter((i) => !have.has(i.mediaId || i.assetId || i.id));
+        return {
+          ...restNow,
+          ...(add.length ? { images: [...(base.images ?? []), ...add] } : {}),
+          explanation: r.explanation,
+          explanationStatus: "generated",
+          qualityFlags: [...(base.qualityFlags ?? []), ...newFlags],
+        };
+      });
+      result = merged ?? { ...rest, explanation: r.explanation, explanationStatus: "generated", qualityFlags: [...(latest.qualityFlags ?? []), ...newFlags] };
+      if (!merged) await putOne("questions", result);
       done++;
       log?.info(`Explanation written for ${q.id} (${q.sourceFact.title.slice(0, 50)}) by ${cfg.provider}/${cfg.model}${r.problems.length ? ` — ${r.problems.join(" ")}` : ""}${r.keyConcern ? ` — key concern: ${r.keyConcern}` : ""}`);
       emit(result);

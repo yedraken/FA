@@ -1,5 +1,6 @@
 "use client";
 
+import type { ImageFeedbackReason } from "@/lib/media/imageFeedback";
 import {ReasoningCheck} from "./ReasoningCheck";
 import { useState } from "react";
 import Link from "next/link";
@@ -42,6 +43,8 @@ export function ExplanationPanel({
   onSwapImage,
   onToggleImagePlacement,
   onRemoveImage,
+  onImageFeedback,
+  onCompareImage,
   onRegenerate,
   regenState,
   canUndoEdit,
@@ -68,6 +71,8 @@ export function ExplanationPanel({
   onSwapImage?: (imageId: string) => void;
   onToggleImagePlacement?: (imageId: string) => void;
   onRemoveImage?: (imageId: string) => void;
+  onImageFeedback?: (imageId: string, reason: ImageFeedbackReason) => void;
+  onCompareImage?: (imageId: string) => void;
   /** Regenerate this flawed question in-place with an optional issue description */
   onRegenerate?: (issueNote?: string) => void;
   regenState?: { busy: boolean; error?: string };
@@ -237,6 +242,8 @@ export function ExplanationPanel({
               onSwap={onSwapImage}
               onTogglePlacement={onToggleImagePlacement}
               onRemove={onRemoveImage}
+              onFeedback={onImageFeedback}
+              onCompare={onCompareImage}
             />
           </div>
         )}

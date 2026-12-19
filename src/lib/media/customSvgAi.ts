@@ -1,3 +1,4 @@
+import { reviewAndRepairSvg } from "./svgReview";
 import {orderPlan,planDiagnostics,affected,patchParts,repairContours} from "./spatialRepair"
 // AI Custom SVG Medical Diagram Creator.
 //
@@ -403,6 +404,21 @@ export function repairFreeformSvg(svg: string): { svg: string; fixes: string[] }
     const defs = missing.map((id) => markerDefFor(id, refs.get(id))).join("");
     out = /<defs\b[^>]*>/i.test(out) ? out.replace(/<defs\b[^>]*>/i, (d) => d + defs) : out.replace(/<svg\b[^>]*>/i, (o) => `${o}<defs>${defs}</defs>`);
     fixes.push(`Added ${missing.length} missing arrowhead / T-bar definition(s) so arrows show their direction.`);
+  }
+  // Geometric review: labels wider than their boxes, overlapping free labels, low contrast, off-canvas content.
+  const review = reviewAndRepairSvg(out);
+  if (review.changed) {
+    out = review.svg;
+    const done = review.issues.filter((i) => i.repaired);
+    const kinds = [...new Set(done.map((i) => i.kind))];
+    const say: Record<string, string> = {
+      text_overflow: "condensed labels that overflowed their boxes",
+      text_overlap: "moved overlapping labels apart",
+      low_contrast: "darkened or lightened hard-to-read labels",
+      offcanvas: "grew the canvas so nothing is cut off",
+      no_viewbox: "added a viewBox so it scales on phones",
+    };
+    fixes.push(`Visual review: ${kinds.map((k) => say[k] ?? k).join("; ")}.`);
   }
   return { svg: out, fixes };
 }

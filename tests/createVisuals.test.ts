@@ -47,3 +47,23 @@ test("shaped identifiers reconnect, distinct Greek symbols survive and cycles te
   assert.equal(parseDiagram2d("α -> β").nodes.length, 2);
   assert.ok(renderDiagram2dSvg("graph TD\nA{Decision?} -->|Yes| B").includes("Decision?"));
 });
+
+test("organ-level compartments keep compartment boxes; subcellular ones use pathway lanes", async () => {
+  const { usesPathwayLanes } = await import("../src/lib/util/diagram2d");
+  const organ = parseDiagram2d("@compartment Muscle\nProtein --> Alanine\n@end\n@compartment Liver\nAlanine --> Pyruvate\n@end");
+  assert.equal(usesPathwayLanes(organ), false);
+  assert.match(renderDiagram2dSvg("@compartment Muscle\nProtein --> Alanine\n@end\n@compartment Liver\nAlanine --> Pyruvate\n@end"), /MUSCLE/);
+  assert.equal(usesPathwayLanes(parseDiagram2d("@cytosol\nPyruvate_c --> Pyruvate_m\n@mitochondria\nPyruvate_m --> AcetylCoA_m")), true);
+  assert.equal(usesPathwayLanes(parseDiagram2d("A{Decision?} --> B[Glucose]")), false);
+});
+
+test("readable labels keep eponyms, formulas and capital-letter suffixes intact", () => {
+  const g = parseDiagram2d("McArdle --> NaCl\nNaCl --> Protein_C\nProtein_C --> DiGeorge\nDiGeorge --> PyruvateCarboxylase");
+  const labels = g.nodes.map((n) => n.label);
+  assert.deepEqual(labels, ["McArdle", "NaCl", "Protein C", "DiGeorge", "Pyruvate Carboxylase"]);
+});
+
+test("very long single tokens wrap instead of overflowing compartment boxes", () => {
+  const svg = renderDiagram2dSvg("@compartment Liver\nA[" + "X".repeat(60) + "] --> B[Urea]\n@end");
+  assert.equal(svg.match(/X/g)?.length, 60);
+});

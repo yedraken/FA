@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { difficultyPlan, tiers, tierNames } from "@/lib/ai/difficulty";
+import { IMAGE_PRESETS, applyImagePreset, detectImagePreset } from "@/lib/media/imagePresets";
 import {depthMix} from "@/lib/readiness";
 import { BigIdeasBrief,applyBigIdeasToFacts } from "@/components/ingestion/BigIdeasBrief";
 import { FactSelector } from "@/components/ingestion/FactSelector";
@@ -20,7 +21,7 @@ import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { activeAiConfig, activeVision, hasKey, helperAiConfig, imageAiConfig, useAiSettings } from "@/lib/ai/client";
 import { loadAntiRepetitionBlock } from "@/lib/ai/antiRepetition";
-import { detachExplanationLog, enqueueExplanations, explanationQueueStats, explanationsDrained, setExplanationCap } from "@/lib/ai/explanationQueue";
+import { detachExplanationLog, enqueueExplanations, explanationQueueStats, explanationsDrained, EXPLANATION_READY_EVENT, setExplanationCap } from "@/lib/ai/explanationQueue";
 import { writeCoreItem } from "@/lib/ai/pipeline";
 import { ImportLogPanel } from "@/components/import/ImportLogPanel";
 import { startImportLog, type RunLogger } from "@/lib/import/importLog";
@@ -31,7 +32,7 @@ import { useExam } from "@/lib/exam";
 import { addBusyObserver, aiParallelism, getParallelOverride, PROVIDERS, type ImagePart } from "@/lib/ai/providers";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
-import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { getAll, getQuestions, putOne, saveBlockWithQuestions, updateOne } from "@/lib/db/qbankDb";
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
 import { getBuiltInAtlasMedia, listAllMediaWithAtlas } from "@/lib/media/atlasDiagrams";
 import { renderGraphSvg } from "@/lib/media/graphEngine";
@@ -62,6 +63,7 @@ import {
   type MediaItem,
   type PdfHighlightColor,
   type Question,
+  type QuestionImage,
   type Source,
   type TaskMixPreset,
 } from "@/lib/types";
@@ -832,6 +834,70 @@ export default function CreatePage() {
   };
 
   /**
+   * Finds a Vision-verified explanation figure for a saved question in the background and merges it into the stored
+   * question atomically (so an explanation landing at the same moment is never overwritten). Progress is kept in
+   * the create session, so it survives switching tabs, and mirrored in the app-wide background jobs list.
+   */
+  const attachFigureInBackground = (plan: BlueprintPlan, index: number, q: Question, pickFigure: PickFigure, signal: AbortSignal) => {
+    const bump = (d: { total?: number; done?: number; attached?: number }) => {
+      updateCreateState((p) => {
+        const cur = p.figureProgress ?? { total: 0, done: 0, attached: 0 };
+        return { ...p, figureProgress: { total: cur.total + (d.total ?? 0), done: cur.done + (d.done ?? 0), attached: cur.attached + (d.attached ?? 0) } };
+      });
+      const fp = getCreateState().figureProgress;
+      if (fp)
+        upsertBackgroundJob({
+          id: "create:figures",
+          kind: "create",
+          title: "Verified explanation figures",
+          detail: fp.done < fp.total ? `Checking ${fp.done}/${fp.total} · ${fp.attached} attached` : `${fp.attached} of ${fp.total} questions got a verified figure`,
+          status: fp.done < fp.total ? "running" : "done",
+          href: "/create/",
+          done: fp.done,
+          total: fp.total,
+        });
+    };
+    bump({ total: 1 });
+    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, figure: "searching" } : x)));
+    void (async () => {
+      let attached = false;
+      try {
+        const m = await pickFigure(plan, q);
+        if (!m || signal.aborted) return;
+        const figure: QuestionImage = {
+          id: uid("fig"),
+          mediaId: m.id,
+          ...(m.graphSpec ? { graphSpec: m.graphSpec } : {}),
+          caption: m.caption || m.title,
+          attribution: m.attribution,
+          sourceRef: m.sourceRef,
+          placement: "explanation",
+        };
+        const next = await updateOne("questions", q.id, (cur) =>
+          !cur || cur.images?.some((im) => im.mediaId === m.id) ? undefined : { ...cur, images: [...(cur.images ?? []), figure] },
+        );
+        if (next) {
+          attached = true;
+          setGeneratedMap((prev) => ({ ...prev, [next.id]: next }));
+          // Open exam screens merge question updates from this event (same path as background explanations).
+          window.dispatchEvent(new CustomEvent(EXPLANATION_READY_EVENT, { detail: next }));
+          genLogRef.current?.info(`Slot ${index + 1}: verified explanation figure “${m.title}” attached in the background`);
+        }
+      } catch (e) {
+        if (!signal.aborted) genLogRef.current?.warn(`Slot ${index + 1}: figure lookup failed (${(e as Error).message}); the question stays text-only`);
+      } finally {
+        if (signal.aborted) {
+          // A cancelled or restarted run must not count towards the next run's progress.
+          upsertBackgroundJob({ id: "create:figures", kind: "create", title: "Verified explanation figures", detail: "Stopped", status: "done", href: "/create/" });
+        } else {
+          bump({ done: 1, attached: attached ? 1 : 0 });
+          setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, figure: attached ? "attached" : "none" } : x)));
+        }
+      }
+    })();
+  };
+
+  /**
    * Question first: the writer plans inline and writes only the playable item, the gate checks it (the critic
    * answers with a small patch), it's saved right away, and its explanation is queued for the background writer.
    * Linked sets (drug ads / abstracts) are still written whole.
@@ -852,7 +918,8 @@ export default function CreatePage() {
       return;
     }
     let attachedMedia = rt.slotMedia.get(index);
-    let explanationMedia: MediaItem | undefined;
+    // Explanation figures are found after the question is saved (never holding a writer slot).
+    let figurePlan: BlueprintPlan | undefined;
     if (!attachedMedia && pickFigure && curState.settings.imagePractice && plan.format === "vignette") {
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "media" } : x)));
       attachedMedia = await pickFigure(plan);
@@ -899,12 +966,9 @@ export default function CreatePage() {
         qs = [{ ...c.question, blockId: getCreateState().block!.id }];
         repaired = c.gate.repaired;
         const q = qs[0];
-        if (pickFigure && !attachedMedia && !q.images?.length && !signal.aborted) {
-          explanationMedia = await pickFigure(c.plan, q);
-          if (signal.aborted) return;
-        }
+        figurePlan = c.plan;
         log?.info(
-          `Slot ${index + 1}: question ready in ${((Date.now() - t0) / 1000).toFixed(1)}s — tests “${c.plan.testedConcept}” (hidden: ${c.plan.hiddenDiagnosis || "—"}), ${q.choices.length} options, key ${q.correctChoiceId}${attachedMedia ? `, exhibit “${attachedMedia.title}”` : explanationMedia ? `, explanation figure “${explanationMedia.title}”` : q.images?.length ? ", generated graph" : ""}`,
+          `Slot ${index + 1}: question ready in ${((Date.now() - t0) / 1000).toFixed(1)}s — tests “${c.plan.testedConcept}” (hidden: ${c.plan.hiddenDiagnosis || "—"}), ${q.choices.length} options, key ${q.correctChoiceId}${attachedMedia ? `, exhibit “${attachedMedia.title}”` : q.images?.length ? ", generated graph" : ""}`,
           [
             `style ${plan.style} · format ${plan.format}${plan.angle ? ` · angle: ${plan.angle}` : ""}${plan.patientHint ? ` · patient hint: ${plan.patientHint}` : ""}`,
             `forbidden words: ${c.plan.forbiddenBuzzwords.join(", ") || "—"}`,
@@ -949,23 +1013,6 @@ export default function CreatePage() {
         }
       }
 
-      if (explanationMedia && qs.length > 0) {
-        qs[0] = {
-          ...qs[0],
-          images: [
-            ...(qs[0].images ?? []),
-            {
-              id: uid("fig"),
-              mediaId: explanationMedia.id,
-              ...(explanationMedia.graphSpec ? { graphSpec: explanationMedia.graphSpec } : {}),
-              caption: explanationMedia.caption || explanationMedia.title,
-              attribution: explanationMedia.attribution,
-              sourceRef: explanationMedia.sourceRef,
-              placement: "explanation",
-            },
-          ],
-        };
-      }
       if (signal.aborted) return;
       const block = getCreateState().block!;
       const nextBlock: Block = { ...block, questionIds: [...block.questionIds, ...qs.map((q) => q.id)] };
@@ -975,8 +1022,10 @@ export default function CreatePage() {
       if (pending.length && !economy())
         enqueueExplanations(pending, log, {
           firstAid: curState.settings.faExplanationFigures !== false,
-          online: !!curState.settings.onlineExplanationImages && !explanationMedia,
+          online: !!curState.settings.onlineExplanationImages,
         });
+      if (pickFigure && figurePlan && !attachedMedia && qs.length === 1 && !qs[0].images?.length && imageAiConfig() && !signal.aborted)
+        attachFigureInBackground(figurePlan, index, qs[0], pickFigure, signal);
       setGeneratedMap((prev) => {
         const next = { ...prev };
         for (const q of qs) next[q.id] = q;
@@ -1008,6 +1057,7 @@ export default function CreatePage() {
   const generate = async () => {
     const rt = getCreateRuntime();
     rt.abortCtrl?.abort();
+    updateCreateState({ figureProgress: null });
     setGenError(null);
     setGenLog([]);
     setGeneratedMap({});
@@ -1744,6 +1794,35 @@ export default function CreatePage() {
                   </span>
                 </summary>
                 <div className="mt-3 space-y-3 border-t border-app-border/70 pt-3">
+                  <fieldset className="space-y-1.5">
+                    <legend className="mb-1 font-medium">Image inclusion</legend>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {IMAGE_PRESETS.map((p) => {
+                        const on = detectImagePreset(settings) === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => setSettings(applyImagePreset(settings, p.id))}
+                            className={`min-h-11 rounded-lg border px-3 py-2 text-left transition ${on ? "border-app-accent bg-app-accent/10" : "border-app-border hover:border-app-accent/60"}`}
+                          >
+                            <span className="flex items-center justify-between gap-2 font-medium">
+                              {p.label}
+                              <span className="text-[10px] font-normal uppercase tracking-wide text-app-muted">
+                                {p.cost === "none" ? "no API" : `${p.cost} API`}
+                              </span>
+                            </span>
+                            <span className="block text-xs text-app-muted">{p.hint}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!detectImagePreset(settings) && <p className="text-xs text-app-muted">Custom mix: set with the switches below.</p>}
+                    {!imageAiConfig(ai) && (settings.useReservoirImages !== false || settings.autoSearchOnlineImages) && (
+                      <p className="text-xs text-amber-700 dark:text-amber-300">No Vision-capable model is set up, so Reservoir and online figures will be skipped. Graphs still work.</p>
+                    )}
+                  </fieldset>
                   <label className="flex items-start gap-2">
                     <input type="checkbox" className="mt-0.5" checked={settings.llmReview} onChange={(e) => setSettings({ ...settings, llmReview: e.target.checked })} />
                     <span>
@@ -1963,6 +2042,24 @@ export default function CreatePage() {
                     style={{ width: `${pct}%` }}
                   />
                 </div>
+                {cs.figureProgress && cs.figureProgress.total > 0 && (
+                  <div className="space-y-1" role="status" aria-live="polite">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-app-muted">
+                      <span>
+                        {cs.figureProgress.done < cs.figureProgress.total
+                          ? `Finding verified explanation figures in the background: ${cs.figureProgress.done}/${cs.figureProgress.total} checked`
+                          : `Figures: ${cs.figureProgress.attached} of ${cs.figureProgress.total} questions got a verified figure`}
+                      </span>
+                      <span className="tabular-nums">{cs.figureProgress.attached} attached</span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-app-border/70">
+                      <div
+                        className="h-full rounded-full bg-violet-500 transition-all duration-300"
+                        style={{ width: `${Math.round((cs.figureProgress.done / cs.figureProgress.total) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
                 {genLog.length > 0 && (
                   <details className="text-xs text-app-muted">
                     <summary className="cursor-pointer select-none font-medium hover:text-app-text">
@@ -2018,6 +2115,11 @@ export default function CreatePage() {
                     {s.mediaTitle && (
                       <span className="max-w-36 truncate rounded bg-app-bg px-1.5 py-0.5 text-[11px] text-app-muted" title={`Exhibit: ${s.mediaTitle}`}>
                         {s.mediaTitle}
+                      </span>
+                    )}
+                    {s.figure === "searching" && (
+                      <span className="animate-pulse rounded bg-violet-500/10 px-1.5 py-0.5 text-[11px] text-violet-700 dark:text-violet-300" title="Finding a Vision-verified explanation figure">
+                        Checking figure…
                       </span>
                     )}
                     {s.state === "planning" && <span className="animate-pulse text-xs text-app-muted">Planning…</span>}

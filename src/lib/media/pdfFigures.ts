@@ -2,6 +2,7 @@
 // at any time — indexed or not — and labels them with the vision model for the Reservoir.
 // Figures the model is unsure about are kept, flagged "Needs your label", so nothing is silently lost.
 
+import { cacheGet, cacheSet, hashKey } from "../db/cacheDb";
 import { activeAiConfig, activeVision, hasKey, imageAiConfig } from "../ai/client";
 import { adaptiveCeiling, adaptiveStart, callJson, isBusyError } from "../ai/providers";
 import { clampBox, cropDataUrl, type BBox } from "../import/figures";
@@ -262,6 +263,24 @@ export interface FindFiguresReport {
   /** first AI error, for the message */
   aiError?: string;
   stopped: boolean;
+  /** pages restored from the scan cache instead of being scanned again */
+  cachedPages?: number;
+}
+
+/** One page's scan result, cached so a stopped / crashed scan resumes without re-scanning or re-paying for AI. */
+export interface ScannedPage {
+  rasters: ExtractedPdfImage[];
+  vectors: ExtractedPdfImage[];
+  stats?: { graphicBoxes: number; images: number };
+  ai?: ExtractedPdfImage[];
+  aiTitles?: [string, AiLocatedFigureBox][];
+  /** The AI locator finished for this page (or skipped it as text-only) */
+  aiDone: boolean;
+}
+
+export interface PageScanCache {
+  get(page: number): Promise<ScannedPage | undefined>;
+  put(page: number, data: ScannedPage): Promise<void>;
 }
 
 /**
@@ -282,6 +301,10 @@ export async function findPdfFigures(
     /** Called with everything found so far whenever a page finishes */
     onPartial?: (cands: FigureCandidate[]) => void;
     onReport?: (r: FindFiguresReport) => void;
+    /** Resumable scans: finished pages are restored from here and every newly finished page is stored */
+    pageCache?: PageScanCache;
+    /** Called once per finished page (for checkpoints / progress) */
+    onPageDone?: (page: number) => void;
   },
 ): Promise<FigureCandidate[]> {
   const doc = await getPdfDoc(docId);
@@ -356,9 +379,27 @@ export async function findPdfFigures(
   const aiCfg = useAiLocator ? (imageAiConfig() ?? activeAiConfig()) : null;
   let aiDead = false;
   let lastPartial = 0;
+  const aiDone = new Set<number>();
   const scanPage = async (i: number) => {
     const p = pages[i];
     if (signal?.aborted) return;
+    // 0. resumed scan: restore a page finished in an earlier (stopped or crashed) run
+    let restored: ScannedPage | undefined;
+    let changed = false;
+    if (!rasterByPage.has(p) && opts?.pageCache) {
+      const cached = await opts.pageCache.get(p).catch(() => undefined);
+      if (cached) {
+        restored = cached;
+        rasterByPage.set(p, cached.rasters ?? []);
+        vectorByPage.set(p, cached.vectors ?? []);
+        if (cached.stats) statsByPage.set(p, cached.stats);
+        if (cached.ai) aiByPage.set(p, cached.ai);
+        for (const [k, v] of cached.aiTitles ?? []) aiTitles.set(k, v);
+        if (cached.aiDone) aiDone.add(p);
+        report.pagesScanned++;
+        report.cachedPages = (report.cachedPages ?? 0) + 1;
+      }
+    }
     // 1. local extraction (free) — cached so a busy-retry of the AI step doesn't redo it
     if (!rasterByPage.has(p)) {
       let pageRasters = xbRasters.get(p) ?? [];
@@ -381,19 +422,26 @@ export async function findPdfFigures(
       rasterByPage.set(p, pageRasters);
       vectorByPage.set(p, pageVectors);
       report.pagesScanned++;
+      changed = true;
     }
     // 2. AI boxes for cartoons, pathways and scanned figures
-    if (aiCfg && !aiDead && !signal?.aborted) {
+    let pageTitles: [string, AiLocatedFigureBox][] = [];
+    if (aiCfg && !aiDead && !signal?.aborted && !aiDone.has(p)) {
       const stats = statsByPage.get(p);
       const hasRasters = (rasterByPage.get(p) ?? []).length > 0;
       if (!hasRasters && !pageNeedsAiScan(stats)) {
         report.aiSkippedTextPages++;
+        aiDone.add(p);
+        changed = true;
       } else {
         try {
           const found = await locatePageDiagramsWithAi(pdf, p, aiCfg, signal);
           aiByPage.set(p, found.crops);
           for (const [k, v] of found.titles) aiTitles.set(k, v);
+          pageTitles = [...found.titles];
           report.aiPages++;
+          aiDone.add(p);
+          changed = true;
         } catch (e) {
           if (signal?.aborted) return;
           if (isBusyError(e)) throw e; // the pool cools down and retries this page
@@ -405,6 +453,20 @@ export async function findPdfFigures(
         }
       }
     }
+    if (signal?.aborted) return;
+    if (opts?.pageCache && changed) {
+      await opts.pageCache
+        .put(p, {
+          rasters: rasterByPage.get(p) ?? [],
+          vectors: vectorByPage.get(p) ?? [],
+          stats: statsByPage.get(p),
+          ai: aiByPage.get(p),
+          aiTitles: pageTitles.length ? pageTitles : (restored?.aiTitles ?? []),
+          aiDone: aiDone.has(p),
+        })
+        .catch(() => {});
+    }
+    opts?.onPageDone?.(p);
     if (opts?.onPartial && Date.now() - lastPartial > 1200) {
       lastPartial = Date.now();
       opts.onPartial(assemble(false));
@@ -491,7 +553,16 @@ export async function labelCandidates(
       }
       opts.onEach?.({ ...c, status: "labelling" });
       try {
-        opts.onEach?.(await labelCandidate(docId, c, exam));
+        // Labels are cached per figure, so resuming or re-running a scan never pays twice for the same figure.
+        const key = `figlabel:${docId}:${exam}:${hashKey(c.signature)}`;
+        const cached = await cacheGet<Pick<FigureCandidate, "label" | "status" | "confidence" | "note">>(key, 30 * 24 * 3600_000).catch(() => undefined);
+        if (cached) {
+          opts.onEach?.({ ...c, ...cached, selected: cached.status === "not_figure" ? false : c.selected });
+          return;
+        }
+        const labelled = await labelCandidate(docId, c, exam);
+        void cacheSet(key, { label: labelled.label, status: labelled.status, confidence: labelled.confidence, note: labelled.note }).catch(() => {});
+        opts.onEach?.(labelled);
       } catch (e) {
         if (opts.signal?.aborted) return;
         if (isBusyError(e)) throw e;

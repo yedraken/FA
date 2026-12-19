@@ -22,6 +22,11 @@ import { WardDrawer, type WardTab } from "@/components/ward/WardDrawer";
 import { UncuedGate, setUncued, uncuedEnabled } from "@/components/ward/UncuedGate";
 import type { WardPersona } from "@/lib/ward/types";
 import { VisualLookupDrawer } from "@/components/simulator/VisualLookupDrawer";
+import { CompareView, type CompareSubject } from "@/components/media/CompareView";
+import { applyImageFeedback, figureConceptKey, findAndAttachReplacement } from "@/lib/media/imageActions";
+import { isBlockedByFeedback } from "@/lib/media/imageFeedback";
+import { getBuiltInAtlasMedia as atlasMediaById } from "@/lib/media/atlasDiagrams";
+import type { ImageFeedbackReason } from "@/lib/media/imageFeedback";
 import { Modal } from "@/components/ui/Modal";
 import { activeAiConfig, hasKey } from "@/lib/ai/client";
 import { regenerateQuestionInPlace } from "@/lib/ai/pipeline";
@@ -71,6 +76,8 @@ export function ExamView() {
   const [fontSize, setFontSize] = useState(16);
   const [panel, setPanel] = useState<"labs" | "tutor" | "visuals" | "ward" | null>(null);
   const [replaceImageId, setReplaceImageId] = useState<string | null>(null);
+  const [imageNotice, setImageNotice] = useState<{ text: string; busy?: boolean; replace?: "stem" | "explanation" } | null>(null);
+  const [compareSubject, setCompareSubject] = useState<CompareSubject | null>(null);
   const [regenState, setRegenState] = useState<{ busy: boolean; error?: string }>({ busy: false });
   const [undoByQid, setUndoByQid] = useState<Record<string, Question>>({});
   const [wardTab, setWardTab] = useState<WardTab>("links");
@@ -424,6 +431,67 @@ export function ExamView() {
     setPanel("visuals");
   };
 
+  // Feedback teaches the matcher (Reservoir figures remember the verdict per concept) and fixes this question now.
+  const onImageFeedback = async (imageId: string, reason: ImageFeedbackReason) => {
+    if (!q) return;
+    try {
+      const out = await applyImageFeedback(q, imageId, reason);
+      setQuestions((qs) => qs.map((x) => (x.id === out.question.id ? out.question : x)));
+      if (out.action === "removed" && replaceImageId === imageId) setReplaceImageId(null);
+      if (reason === "good") setImageNotice({ text: out.learned ? "Thanks. This figure will be preferred for this concept." : "Thanks for the feedback." });
+      else if (out.action === "moved_to_explanation")
+        setImageNotice({
+          text: out.learned
+            ? "Moved to the explanation. It won't be used in a question stem for this concept again."
+            : "Moved to the explanation for this question.",
+        });
+      else
+        setImageNotice({
+          text: out.learned ? "Figure removed. It won't be offered for this concept again." : "Figure removed from this question.",
+          replace: out.placement,
+        });
+    } catch (e) {
+      setImageNotice({ text: `Couldn't save that: ${(e as Error).message}` });
+    }
+  };
+
+  const replaceFigure = async (placement: "stem" | "explanation") => {
+    if (!q) return;
+    setImageNotice({ text: "Looking for a verified replacement…", busy: true });
+    try {
+      const r = await findAndAttachReplacement(q, placement, { onStatus: (m) => setImageNotice({ text: m, busy: true }) });
+      if (r.attached) {
+        const updated = r.attached.question;
+        setQuestions((qs) => qs.map((x) => (x.id === updated.id ? updated : x)));
+        setImageNotice({ text: `Added “${r.attached.media.title.slice(0, 70)}” (checked by Vision AI).` });
+        return;
+      }
+      setImageNotice({ text: `${r.reason ?? "No verified replacement found."} Opening Visual Lookup so you can choose one.` });
+      setReplaceImageId(null);
+      setPanel("visuals");
+    } catch (e) {
+      setImageNotice({ text: `Replacement search failed: ${(e as Error).message}` });
+    }
+  };
+
+  const openCompare = async (imageId: string) => {
+    const im = q?.images?.find((x) => x.id === imageId);
+    if (!im) return;
+    if (im.mediaId) {
+      const m = (await getOne("media", im.mediaId).catch(() => undefined)) ?? atlasMediaById(im.mediaId);
+      if (m?.dataUrl) setCompareSubject({ title: im.caption || m.title, dataUrl: m.dataUrl, kind: m.kind, system: m.system, tags: m.tags, mediaId: m.id });
+    } else if (im.assetId) {
+      const a = await getOne("assets", im.assetId).catch(() => undefined);
+      if (a?.dataUrl) setCompareSubject({ title: im.caption || "Exhibit", dataUrl: a.dataUrl, system: q?.system });
+    }
+  };
+
+  useEffect(() => {
+    if (!imageNotice || imageNotice.busy || imageNotice.replace) return;
+    const t = setTimeout(() => setImageNotice(null), 7000);
+    return () => clearTimeout(t);
+  }, [imageNotice]);
+
   const regenerateCurrentQuestion = async (issueNote?: string) => {
     if (!q || regenState.busy) return;
     if (!hasKey()) {
@@ -444,7 +512,9 @@ export function ExamView() {
           system: rewritten.system,
           purpose: "explanation",
         });
-        if (atlasHit) {
+        // Respect learner feedback: an atlas figure rejected for this concept is not re-attached.
+        const savedAtlas = atlasHit ? await getOne("media", atlasHit.id).catch(() => undefined) : undefined;
+        if (atlasHit && !(savedAtlas && isBlockedByFeedback(savedAtlas, figureConceptKey(rewritten), "explanation"))) {
           finalQ = {
             ...rewritten,
             images: [
@@ -680,7 +750,7 @@ export function ExamView() {
         modeLabel={`${block.title} · ${completed ? "Review" : block.format === "self_assessment" ? "Self-assessment" : session.mode === "tutor" ? "Tutor" : "Timed"}`}
       />
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         {/* Question navigator */}
         <nav className="thin-scroll w-12 shrink-0 overflow-y-auto sm:w-[76px] border-r border-ex-border bg-ex-nav py-1 text-ex-nav-text" aria-label="Questions">
           {questions.map((qq, i) => {
@@ -784,6 +854,8 @@ export function ExamView() {
                   onSwap={openSwapFigure}
                   onTogglePlacement={(id) => void toggleFigurePlacement(id)}
                   onRemove={(id) => void removeFigureFromQuestion(id)}
+                  onFeedback={(id, reason) => void onImageFeedback(id, reason)}
+                  onCompare={(id) => void openCompare(id)}
                 />
               )}
               {q.ehrTabs && q.ehrTabs.length > 0 && (
@@ -841,6 +913,8 @@ export function ExamView() {
                 onSwapImage={openSwapFigure}
                 onToggleImagePlacement={(id) => void toggleFigurePlacement(id)}
                 onRemoveImage={(id) => void removeFigureFromQuestion(id)}
+                onImageFeedback={(id, reason) => void onImageFeedback(id, reason)}
+                onCompareImage={(id) => void openCompare(id)}
                 onRegenerate={(issue) => void regenerateCurrentQuestion(issue)}
                 regenState={regenState}
                 canUndoEdit={!!undoByQid[q.id]}
@@ -903,6 +977,33 @@ export function ExamView() {
             }}
           />
         )}
+        {imageNotice && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-[65] flex justify-center px-3">
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-auto flex w-full max-w-xl flex-wrap items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-sm text-white shadow-xl"
+            >
+              {imageNotice.busy && <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden />}
+              <span className="min-w-[12rem] flex-1">{imageNotice.text}</span>
+              {imageNotice.replace && (
+                <button
+                  type="button"
+                  className="min-h-9 rounded bg-white px-3 py-1 font-semibold text-slate-900"
+                  onClick={() => void replaceFigure(imageNotice.replace!)}
+                >
+                  Find a better figure
+                </button>
+              )}
+              {!imageNotice.busy && (
+                <button type="button" className="min-h-9 rounded px-2 hover:bg-white/15" onClick={() => setImageNotice(null)} aria-label="Dismiss">
+                  ✕
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {compareSubject && <CompareView subject={compareSubject} onClose={() => setCompareSubject(null)} />}
       </div>
 
       {/* Bottom bar */}
