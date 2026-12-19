@@ -502,6 +502,7 @@ describe("Cross-Tab AI Persistence & Zero Unmount-Abort Stress Tests", () => {
       "src/components/media/CustomSvgCreator.tsx",
       "src/components/ward/WardHub.tsx",
       "src/components/ward/EncounterWorkspace.tsx",
+      ...fs.readdirSync(path.join(process.cwd(), "src/components/ward/encounter")).map((f) => `src/components/ward/encounter/${f}`),
     ];
     for (const rel of files) {
       const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
