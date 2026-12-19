@@ -22,7 +22,7 @@
   },
   "devDependencies": {
     "@capacitor/android": "^7.4.0",
-    "@capacitor/cli": "^7.4.0",
+    "@capacitor/cli": "^9.2.0",
     "@capacitor/core": "^7.4.0",
     "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4.1.0",
