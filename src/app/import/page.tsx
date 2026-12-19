@@ -13,7 +13,7 @@ import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { activeAiConfig, hasKey, imageAiConfig } from "@/lib/ai/client";
 import { type ImagePart } from "@/lib/ai/providers";
 import { coerceSystem } from "@/lib/ai/schemas";
-import { putMany, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { putMany, putOne, saveQuestionBlocks } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { EXAM_PRESETS, makeSections } from "@/lib/examSections";
 import {
@@ -1073,6 +1073,8 @@ export default function ImportPage() {
 
   // ---------- Save ----------
   const save = async () => {
+    const current = getImportState();
+    if (current.busy || current.saved) return;
     setErr(null);
     const list = drafts.filter((d) => d.include && d.choices.length >= 2 && d.correct);
     if (!list.length) {
@@ -1089,7 +1091,7 @@ export default function ImportPage() {
     };
     const baseTitle = title.trim() || `${sourceLabel}${form.trim() ? ` ${form.trim()}` : ""}`;
     try {
-      setBusy("Saving…");
+      updateImportState({ busy: "Saving…", saving: true });
       const ai = hasKey();
       const r = await saveImportedDrafts(
         list,
@@ -1107,13 +1109,11 @@ export default function ImportPage() {
           build: buildImported,
           sections: makeSections,
           block: importedBlock,
-          putAssets: (a) => putMany("assets", a),
-          putMedia: (m) => putMany("media", m),
-          saveBlock: saveBlockWithQuestions,
+          saveBlocks: saveQuestionBlocks,
           putQuestions: (qs) => putMany("questions", qs),
           putQuestion: (q) => putOne("questions", q),
           markPdf: (docId) => setPdfCategory(docId, "qbank"),
-          ...(doTag && ai ? { tag: (qs: Question[], onProgress: (n: number) => void) => tagQuestions(qs, exam, onProgress) } : {}),
+          ...(doTag && ai ? { tag: (qs: Question[], onProgress: (n: number) => void, onBatchFailure: () => void) => tagQuestions(qs, exam, onProgress, onBatchFailure) } : {}),
           ...(doExplain && ai ? { explain: explainImported } : {}),
         },
         {
@@ -1124,13 +1124,18 @@ export default function ImportPage() {
           saved: (result) => setSaved(result),
         },
       );
-      reportImportJob(`Saved ${r.questions.length} question(s) in ${r.blocks.length} block(s)`, "done");
+      const warnings = [
+        r.taggingIncomplete ? "Some optional AI tags were not applied" : "",
+        r.explanationFailures ? `${r.explanationFailures} optional explanation(s) unavailable; generate them from review` : "",
+      ].filter(Boolean).join(". ");
+      if (warnings) setImportNote(`Questions saved. ${warnings}.`);
+      reportImportJob(`Saved ${r.questions.length} question(s) in ${r.blocks.length} block(s)${warnings ? ` · ${warnings}` : ""}`, "done");
     } catch (e) {
       const msg = (e as Error).message;
       setErr(msg);
       reportImportJob(msg, "error");
     } finally {
-      setBusy(null);
+      updateImportState({ busy: null, saving: false });
     }
   };
 
@@ -1546,7 +1551,7 @@ export default function ImportPage() {
           <button className={btn.primary} onClick={() => void parse()} disabled={!!busy}>
             {busy ?? "Find questions"}
           </button>
-          {busy && (
+          {busy && !st.saving && (
             <button
               type="button"
               className={btn.secondary}
@@ -1943,8 +1948,8 @@ export default function ImportPage() {
             </div>
             {!hasKey() && (doTag || doExplain) && <p className="text-xs text-app-amber">No API key set — optional AI tagging/explanations will be skipped. Offline import works completely without AI.</p>}
             <div className="flex flex-wrap items-center gap-3">
-              <button className={btn.primary} onClick={() => void save()} disabled={!!busy || !included.length}>
-                {busy ?? `Save ${included.length} question(s)`}
+              <button className={btn.primary} onClick={() => void save()} disabled={!!busy || !!saved || !included.length}>
+                {busy ?? (saved ? "Import saved" : `Save ${included.length} question(s)`)}
               </button>
               {saved && (
                 <span className="text-sm">

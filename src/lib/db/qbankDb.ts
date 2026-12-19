@@ -164,9 +164,14 @@ async function tx<S extends StoreName, R>(
     t.onabort = () => reject(t.error ?? new Error("Transaction aborted"));
   });
   const os = t.objectStore(store);
-  const result = await fn(os);
-  await done;
-  return result;
+  try {
+    const [result] = await Promise.all([fn(os), done]);
+    return result;
+  } catch (error) {
+    try { t.abort(); } catch { /* already finished */ }
+    await done.catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function getOne<S extends StoreName>(store: S, key: string): Promise<StoreMap[S] | undefined> {
@@ -510,15 +515,49 @@ export async function renameBlock(blockId: string, newTitle: string): Promise<Bl
 }
 
 export async function saveBlockWithQuestions(block: Block, questions: Question[]): Promise<void> {
+  await saveQuestionBlocks([{ block, questions }]);
+}
+
+export interface QuestionBlockWrite {
+  block: Block;
+  questions: Question[];
+  assets?: Asset[];
+  mediaItems?: MediaItem[];
+}
+
+/** Commit the entire import, including its figure records and sync metadata, or leave all stores unchanged. */
+export async function saveQuestionBlocks(groups: readonly QuestionBlockWrite[]): Promise<void> {
+  if (!groups.length) return;
   const db = await openDb();
-  const t = writeTransaction(db,["blocks", "questions"]);
-  mark(t.objectStore("blocks"),block.id);
-  for(const q of questions)mark(t.objectStore("questions"),q.id);
-  t.objectStore("blocks").put(block);
-  for (const q of questions) t.objectStore("questions").put(linked("questions",q));
+  const stores: StoreName[] = ["blocks", "questions"];
+  if (groups.some((g) => g.assets?.length)) stores.push("assets");
+  if (groups.some((g) => g.mediaItems?.length)) stores.push("media");
   await new Promise<void>((resolve, reject) => {
+    const t = writeTransaction(db, stores);
+    let queueError: unknown;
     t.oncomplete = () => resolve();
-    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(queueError ?? t.error ?? new Error("Question save was aborted."));
+    const write = <S extends StoreName>(store: S, value: StoreMap[S]) => {
+      const os = t.objectStore(store);
+      record(os, value);
+      os.put(linked(store, value));
+    };
+    try {
+      for (const { block, questions, assets = [], mediaItems = [] } of groups) {
+        write("blocks", block);
+        for (const q of questions) write("questions", q);
+        for (const asset of assets) write("assets", asset);
+        for (const media of mediaItems) {
+          write("media", media);
+          t.objectStore("mediaMeta").put(catalogue(media));
+        }
+      }
+    } catch (error) {
+      // IDB can throw synchronously (e.g. an unclonable record). Explicitly
+      // abort so previously queued writes cannot commit after the rejection.
+      queueError = error;
+      t.abort();
+    }
   });
 }
 

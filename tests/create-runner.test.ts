@@ -377,3 +377,52 @@ test("retrying one slot appends to the existing block", async () => {
   assert.equal(h.slots[1].state, "done");
   assert.equal(h.slots[1].error, undefined);
 });
+
+test("concurrent writers only append IDs from successful storage commits", async () => {
+  const h = harness({ plans: 3 });
+  let activeSaves = 0;
+  const persisted = new Map<string, Question>();
+  h.deps.saveBlock = async (b, qs) => {
+    assert.equal(++activeSaves, 1);
+    try {
+      await tick(3);
+      assert.ok(qs.every(q => !h.block().questionIds.includes(q.id)), "do not publish IDs before commit");
+      if (qs[0]?.id === "q2") throw new Error("storage full");
+      for (const q of qs) persisted.set(q.id, q);
+      assert.deepEqual(b.questionIds, [...persisted.keys()]);
+    } finally {
+      activeSaves--;
+    }
+  };
+  const r = await runCreateSlots(h.run, h.plans, { maxWriters: 3, signal: new AbortController().signal, figures: false });
+  assert.equal(r.ready, 2);
+  assert.equal(r.failed, 1);
+  assert.equal(h.slots[1].state, "error");
+  assert.deepEqual(h.block().questionIds.sort(), ["q1", "q3"]);
+  assert.deepEqual(h.enqueued.sort(), ["q1", "q3"]);
+});
+
+test("retrying a subset uses the original slot, figure lookup and writer options", async () => {
+  const h = harness({ plans: 3 });
+  h.run.settings.imagePractice = true;
+  const seen: string[] = [];
+  const write = h.deps.writeCore;
+  h.deps.writeCore = (p, f, o) => {
+    assert.equal(o.avoidBlock, "avoid recent vignettes");
+    assert.equal(o.llmReview, true);
+    assert.equal(o.attachedMedia?.id, "figure");
+    return write(p, f, o);
+  };
+  h.deps.pickFigure = async (index, p) => {
+    seen.push(`${index}:${p.slot}`);
+    return { id: "figure", title: "Test figure" } as MediaItem;
+  };
+  const result = await runCreateSlots(h.run, [h.plans[2]], {
+    maxWriters: 1, signal: new AbortController().signal, figures: true, slotIndices: [2], avoidBlock: "avoid recent vignettes",
+  });
+  assert.equal(result.ready, 1);
+  assert.deepEqual(seen, ["2:3"]);
+  assert.equal(h.slots[0].state, "queued");
+  assert.equal(h.slots[2].state, "done");
+  assert.equal(h.run.slotMedia.get(2)?.id, "figure");
+});

@@ -101,6 +101,7 @@ export interface ImportSessionState {
   sources: ImportSourceImage[];
   drafts: DraftQuestion[];
   busy: string | null;
+  saving: boolean;
   err: string | null;
   /** Non-fatal note about the last import (pages that failed and were skipped or parsed locally) */
   importNote?: string | null;
@@ -184,6 +185,7 @@ function initialImportState(): ImportSessionState {
     sources: [],
     drafts: [],
     busy: null,
+    saving: false,
     err: null,
     importNote: null,
     pdfSourceRef: undefined,
@@ -251,6 +253,8 @@ const createRuntime = {
   abortCtrl: null as AbortController | null,
   extractAbortCtrl: null as AbortController | null,
   slotMedia: new Map<number, MediaItem>(),
+  figureContext: null as { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> } | null,
+  avoidBlock: undefined as string | undefined,
 };
 
 export function getCreateState(): CreateSessionState {
@@ -274,6 +278,8 @@ export function resetCreateSession(): void {
   createRuntime.abortCtrl = null;
   createRuntime.extractAbortCtrl = null;
   createRuntime.slotMedia.clear();
+  createRuntime.figureContext = null;
+  createRuntime.avoidBlock = undefined;
   createState = initialCreateState();
   createListeners.forEach((l) => l());
 }

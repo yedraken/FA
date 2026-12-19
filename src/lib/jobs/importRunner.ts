@@ -4,6 +4,7 @@
 
 import type { Asset, Block, BlockSection, Explanation, ImportSourceKind, MediaItem, Question } from "../types";
 import type { DraftQuestion, ImportMeta } from "../import/build";
+import type { QuestionBlockWrite } from "../db/qbankDb";
 
 export interface ImportGroup {
   title: string;
@@ -33,14 +34,13 @@ export interface ImportSaveDeps {
   build: (drafts: DraftQuestion[], meta: ImportMeta, blockId: string) => { questions: Question[]; assets: Asset[]; mediaItems: MediaItem[] };
   sections: (questionIds: string[], perSection: number, minutes: number, maxSections: number) => BlockSection[];
   block: (meta: ImportMeta, title: string, questions: Question[], sections: BlockSection[] | undefined, blockId: string, breakMinutes?: number) => Block;
-  putAssets: (assets: Asset[]) => Promise<unknown>;
-  putMedia: (items: MediaItem[]) => Promise<unknown>;
-  saveBlock: (block: Block, questions: Question[]) => Promise<unknown>;
+  /** Stores all blocks and their figures atomically; a failed save leaves nothing to duplicate on retry. */
+  saveBlocks: (groups: QuestionBlockWrite[]) => Promise<unknown>;
   putQuestions: (questions: Question[]) => Promise<unknown>;
   putQuestion: (question: Question) => Promise<unknown>;
   /** Files the source PDF under "QBank" in the library */
   markPdf?: (docId: string) => Promise<unknown>;
-  tag?: (questions: Question[], onProgress: (done: number) => void) => Promise<Question[]>;
+  tag?: (questions: Question[], onProgress: (done: number) => void, onBatchFailure: () => void) => Promise<Question[]>;
   explain?: (question: Question) => Promise<{ explanation: Explanation; keyNote?: string }>;
 }
 
@@ -68,6 +68,8 @@ export interface ImportSaveResult {
   questions: Question[];
   /** Explanations that failed (they can be written later from review) */
   explanationFailures: number;
+  /** Some or all optional AI tags could not be generated or saved. */
+  taggingIncomplete: boolean;
 }
 
 export async function saveImportedDrafts(drafts: DraftQuestion[], opts: ImportSaveOptions, deps: ImportSaveDeps, events: ImportSaveEvents): Promise<ImportSaveResult> {
@@ -75,6 +77,7 @@ export async function saveImportedDrafts(drafts: DraftQuestion[], opts: ImportSa
   const blocks: { id: string; title: string }[] = [];
   let questions: Question[] = [];
   let reservoirCount = 0;
+  const writes: QuestionBlockWrite[] = [];
   events.status(`Saving ${drafts.length} question(s)…`);
   for (const g of groups) {
     const blockId = deps.newBlockId();
@@ -87,23 +90,29 @@ export async function saveImportedDrafts(drafts: DraftQuestion[], opts: ImportSa
     );
     const b = deps.block(opts.meta, g.title, built.questions, sections, blockId, g.multi ? (opts.breakMinutes ?? 45) : undefined);
     b.settings = { ...b.settings, mode: importModeFor(g, opts.meta.source) };
-    if (built.assets.length) await deps.putAssets(built.assets);
-    if (built.mediaItems.length) {
-      await deps.putMedia(built.mediaItems);
-      reservoirCount += built.mediaItems.length;
-    }
-    await deps.saveBlock(b, built.questions);
+    reservoirCount += built.mediaItems.length;
+    writes.push({ block: b, ...built });
     blocks.push({ id: blockId, title: g.title });
     questions.push(...built.questions);
   }
+  if (writes.length) await deps.saveBlocks(writes);
   if (opts.pdfDocId && deps.markPdf) await deps.markPdf(opts.pdfDocId).catch(() => undefined);
   events.saved?.({ blocks, reservoirCount });
 
+  let taggingIncomplete = false;
   if (deps.tag && questions.length) {
     events.status(`Tagging systems & topics with AI (0/${questions.length})…`);
-    const tagged = await deps.tag(questions, (n) => events.status(`Tagging systems & topics with AI (${n}/${questions.length})…`));
-    await deps.putQuestions(tagged);
-    questions = tagged;
+    try {
+      const tagged = await deps.tag(
+        questions,
+        (n) => events.status(`Tagging systems & topics with AI (${n}/${questions.length})…`),
+        () => { taggingIncomplete = true; },
+      );
+      await deps.putQuestions(tagged);
+      questions = tagged;
+    } catch {
+      taggingIncomplete = true;
+    }
   }
   let explanationFailures = 0;
   if (deps.explain) {
@@ -119,5 +128,5 @@ export async function saveImportedDrafts(drafts: DraftQuestion[], opts: ImportSa
       }
     }
   }
-  return { blocks, reservoirCount, questions, explanationFailures };
+  return { blocks, reservoirCount, questions, explanationFailures, taggingIncomplete };
 }

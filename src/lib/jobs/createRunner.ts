@@ -106,6 +106,19 @@ export interface CreateRun {
 
 const isAbort = (e: unknown, signal: AbortSignal) => signal.aborted || (e as Error)?.name === "AbortError";
 
+// Writers run in parallel, but each commit must start from the last block that
+// actually reached storage. A rejected save cannot poison the next writer.
+const blockWriters = new WeakMap<CreateRun, ReturnType<typeof createLimiter>>();
+
+function blockWriter(run: CreateRun) {
+  let write = blockWriters.get(run);
+  if (!write) {
+    write = createLimiter(1);
+    blockWriters.set(run, write);
+  }
+  return write;
+}
+
 /**
  * Finds a verified explanation figure for a saved question and merges it into the stored question. Never throws;
  * resolves when the lookup is over (the page doesn't wait for it).
@@ -158,16 +171,16 @@ export async function writeCreateSlot(
   }
   let attachedMedia = run.slotMedia.get(index);
   // Stem exhibits (image interpretation practice) are found before writing; explanation figures after saving.
-  if (!attachedMedia && opts.pickFigure && settings.imagePractice && plan.format === "vignette") {
-    events.slot(index, { plan, state: "media" });
-    attachedMedia = await opts.pickFigure(plan);
-    if (attachedMedia) run.slotMedia.set(index, attachedMedia);
-    if (signal.aborted) return;
-  }
-  events.slot(index, { plan, state: "writing", error: undefined, statusNote: undefined, ...(attachedMedia ? { mediaTitle: attachedMedia.title } : {}) });
-
   const t0 = now();
   try {
+    if (signal.aborted) return;
+    if (!attachedMedia && opts.pickFigure && settings.imagePractice && plan.format === "vignette") {
+      events.slot(index, { plan, state: "media" });
+      attachedMedia = await opts.pickFigure(plan);
+      if (signal.aborted) return;
+      if (attachedMedia) run.slotMedia.set(index, attachedMedia);
+    }
+    events.slot(index, { plan, state: "writing", error: undefined, statusNote: undefined, ...(attachedMedia ? { mediaTitle: attachedMedia.title } : {}) });
     const onStatus = (m: string) => {
       events.activity(`Slot ${index + 1}: ${m}`);
       events.slot(index, { statusNote: m });
@@ -223,11 +236,16 @@ export async function writeCreateSlot(
       }
     }
 
-    if (signal.aborted) return;
-    const block = run.getBlock();
-    const nextBlock: Block = { ...block, questionIds: [...block.questionIds, ...qs.map((q) => q.id)] };
-    run.setBlock(nextBlock);
-    await deps.saveBlock(nextBlock, qs);
+    const nextBlock = await blockWriter(run)(async () => {
+      if (signal.aborted) return;
+      const block = run.getBlock();
+      const next = { ...block, questionIds: [...block.questionIds, ...qs.map((q) => q.id)] };
+      await deps.saveBlock(next, qs);
+      if (run.getBlock()?.id !== block.id) return;
+      run.setBlock(next);
+      return next;
+    });
+    if (!nextBlock) return;
     const pending = qs.filter((q) => q.explanationStatus === "pending").map((q) => q.id);
     if (pending.length) deps.enqueueExplanations?.(pending);
     let figure: Promise<void> | undefined;
@@ -265,7 +283,7 @@ export interface CreateRunResult {
 export async function runCreateSlots(
   run: CreateRun,
   plans: BlueprintPlan[],
-  opts: { maxWriters: number; signal: AbortSignal; avoidBlock?: string; figures: boolean },
+  opts: { maxWriters: number; signal: AbortSignal; avoidBlock?: string; figures: boolean; slotIndices?: readonly number[] },
 ): Promise<CreateRunResult> {
   const { deps, events, log } = run;
   const writers = createLimiter(opts.maxWriters);
@@ -289,9 +307,10 @@ export async function runCreateSlots(
   const figures: Promise<void>[] = [];
   try {
     await Promise.all(
-      plans.map((plan, idx) =>
+      plans.map((plan, i) =>
         writers(async () => {
           if (opts.signal.aborted) return;
+          const idx = opts.slotIndices?.[i] ?? i;
           const r = await writeCreateSlot(run, plan, idx, opts.signal, { pickFigure: pickerFor(idx), avoidBlock: opts.avoidBlock });
           if (r) {
             ready += r.questions.length;

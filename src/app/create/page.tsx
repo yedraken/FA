@@ -42,7 +42,7 @@ import {allowed,preferred} from "@/lib/media/clinicalImages"
 import { bumpFigureProgress, figureProgressText, pickVerifiedFigure, withFigure, type FigureProgress, type FigureTarget } from "@/lib/media/figurePicker";
 import { embeddingConfig, embeddingRerank, getEmbeddingRerank } from "@/lib/media/embeddings";
 import { figureText } from "@/lib/media/semantic";
-import { runCreateSlots, writeCreateSlot, type CreateRun } from "@/lib/jobs/createRunner";
+import { runCreateSlots, type CreateRun } from "@/lib/jobs/createRunner";
 import { getMedia, newMediaId, normalizeTags, saveMedia, triageImageForQuestion } from "@/lib/media/reservoir";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
 
@@ -784,9 +784,9 @@ export default function CreatePage() {
 
   // Without a completed question only explicit image-interpretation practice is eligible.
   const pickMedia = async (
-    plan: BlueprintPlan, index: number, signal: AbortSignal, ctx: MediaContext, question?: Question, onChecked?: () => void,
+    plan: BlueprintPlan, index: number, signal: AbortSignal, ctx: MediaContext, settings: BlockSettings, question?: Question, onChecked?: () => void,
   ): Promise<MediaItem | undefined> => {
-    const { facts, settings } = getCreateState();
+    const { facts } = getCreateState();
     const fact = slotFact(plan, facts);
     if (!fact || signal.aborted || !imageAiConfig()) return;
     const target = {
@@ -856,15 +856,14 @@ export default function CreatePage() {
    * The run itself lives in lib/jobs/createRunner.ts; this wires it to the AI writers, the database and the create
    * session store (so progress survives switching tabs). Figure lookups need the run's media context.
    */
-  const makeRun = (mediaCtx?: MediaContext): CreateRun => ({
+  const makeRun = (runSettings: BlockSettings, mediaCtx?: MediaContext | null): CreateRun => ({
     deps: {
       writeCore: (plan, fact, o) => writeCoreItem(activeAiConfig(), plan, fact, o),
       writeLinked: (plan, fact, o) => writeOne(plan, fact, o.llmReview, o),
       saveBlock: (b, qs) => saveBlockWithQuestions(b, qs),
       enqueueExplanations: (ids) => {
         if (economy()) return;
-        const s = getCreateState().settings;
-        enqueueExplanations(ids, genLogRef.current, { firstAid: s.faExplanationFigures !== false, online: !!s.onlineExplanationImages });
+        enqueueExplanations(ids, genLogRef.current, { firstAid: runSettings.faExplanationFigures !== false, online: !!runSettings.onlineExplanationImages });
       },
       saveGeneratedGraph: async (gSpec, fact, q) => {
         const gTitle = (gSpec.title || gSpec.caption || `${fact.title} (${gSpec.kind})`).slice(0, 110);
@@ -888,7 +887,7 @@ export default function CreatePage() {
         setReservoirPool((prev) => [savedGraph, ...prev]);
         return savedGraph.id;
       },
-      ...(mediaCtx ? { pickFigure: (index: number, plan: BlueprintPlan, question: Question | undefined, signal: AbortSignal, onChecked?: () => void) => pickMedia(plan, index, signal, mediaCtx, question, onChecked) } : {}),
+      ...(mediaCtx ? { pickFigure: (index: number, plan: BlueprintPlan, question: Question | undefined, signal: AbortSignal, onChecked?: () => void) => pickMedia(plan, index, signal, mediaCtx, runSettings, question, onChecked) } : {}),
       attachFigure: async (questionId, figure) => {
         const next = await updateOne("questions", questionId, (cur) => withFigure(cur, figure));
         // Open exam screens merge question updates from this event (same path as background explanations).
@@ -927,18 +926,18 @@ export default function CreatePage() {
     getBlock: () => getCreateState().block!,
     setBlock: (b) => updateCreateState({ block: b }),
     getFact: (plan) => slotFact(plan, getCreateState().facts),
-    // Read per slot, as before: a retry uses the settings of the moment.
-    get settings() {
-      return getCreateState().settings;
-    },
+    settings: runSettings,
     slotMedia: getCreateRuntime().slotMedia,
     log: genLogRef.current,
   });
 
   const generate = async () => {
     const rt = getCreateRuntime();
+    if (["writing", "blueprint"].includes(getCreateState().phase)) return;
     rt.abortCtrl?.abort();
-    updateCreateState({ figureProgress: null });
+    rt.avoidBlock = undefined;
+    rt.figureContext = null;
+    updateCreateState({ figureProgress: null, block: null, slots: [], phase: "writing" });
     setGenError(null);
     setGenLog([]);
     setGeneratedMap({});
@@ -970,8 +969,22 @@ export default function CreatePage() {
       kind: "generated",
       exam,
     };
+    try {
+      await saveBlockWithQuestions(block, []);
+    } catch (error) {
+      if (rt.abortCtrl !== ctrl) return;
+      const msg = `Could not save the block: ${(error as Error).message}`;
+      setGenError(msg);
+      upsertBackgroundJob({ id: "create", kind: "create", title: "Generation error", detail: msg, status: "error", href: "/create/" });
+      setPhase("idle");
+      return;
+    }
+    if (rt.abortCtrl !== ctrl) return;
+    if (ctrl.signal.aborted) {
+      setPhase("idle");
+      return;
+    }
     updateCreateState({ block });
-    await saveBlockWithQuestions(block, []);
 
     const main = activeAiConfig();
     const helper = helperAiConfig();
@@ -1026,12 +1039,13 @@ export default function CreatePage() {
     });
     rt.slotMedia = mediaMap;
     const mediaCtx = { pool: [...reservoirPool], usedIds, usedRefs };
+    rt.figureContext = mediaCtx;
 
     setSlots(plans.map((plan, idx) => ({ plan, state: "queued", mediaTitle: mediaMap.get(idx)?.title })));
 
     const failedExplBefore = explanationQueueStats().failed;
     setExplanationCap(1);
-    const run = makeRun(mediaCtx);
+    const run = makeRun(runSettings, mediaCtx);
 
     try {
       setPhase("writing");
@@ -1040,6 +1054,8 @@ export default function CreatePage() {
         systems: Array.from(new Set(selectedFacts.map((f) => f.system))),
         topicKeywords: selectedFacts.slice(0, 8).map((f) => f.title),
       });
+      if (rt.abortCtrl !== ctrl) return;
+      rt.avoidBlock = avoidBlock;
       if (avoidBlock) log.info("Anti-repetition memory loaded from existing QBank to keep vignettes fresh.");
       pushLog(`Writing ${plans.length} question(s), ${MAX_WRITERS} at a time — explanations follow in the background…`);
       await runCreateSlots(run, plans, {
@@ -1048,6 +1064,7 @@ export default function CreatePage() {
         avoidBlock,
         figures: runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages,
       });
+      if (rt.abortCtrl !== ctrl) return;
       const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
       const failedN = getCreateState().slots.filter((s) => s.state === "error").length;
       if (!ctrl.signal.aborted) {
@@ -1074,6 +1091,7 @@ export default function CreatePage() {
         log.end("done", `${finalReady} question(s) in ${((Date.now() - now) / 1000).toFixed(1)}s including explanations${runFailed ? ` · ${runFailed} explanation(s) failed (they retry when you open the question)` : ""}`);
       } else log.end("cancelled");
     } catch (e) {
+      if (rt.abortCtrl !== ctrl) return;
       setExplanationCap(null);
       if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {
         const msg = (e as Error).message;
@@ -1087,23 +1105,34 @@ export default function CreatePage() {
     }
   };
 
-  const retry = async (i: number) => {
-    const ctrl = new AbortController();
-    getCreateRuntime().abortCtrl = ctrl;
-    await writeCreateSlot(makeRun(), getCreateState().slots[i].plan, i, ctrl.signal);
-  };
-
-  const retryFailed = async () => {
-    const curSlots = getCreateState().slots;
-    const failedIdx = curSlots.map((s, i) => (s.state === "error" ? i : -1)).filter((i) => i >= 0);
+  const retrySlots = async (indices?: number[]) => {
+    const { block, phase, slots } = getCreateState();
+    if (!block || phase !== "done") return;
+    const failedIdx = (indices ?? slots.map((_, i) => i)).filter((i) => slots[i]?.state === "error");
     if (!failedIdx.length) return;
     const ctrl = new AbortController();
-    getCreateRuntime().abortCtrl = ctrl;
+    const rt = getCreateRuntime();
+    rt.abortCtrl = ctrl;
+    const runSettings = block.settings;
+    setGenStartedAt(Date.now());
     setPhase("writing");
-    const run = makeRun();
-    await mapLimit(failedIdx, Math.max(1, Math.min(3, aiParallelism(activeAiConfig().provider))), (idx) => writeCreateSlot(run, getCreateState().slots[idx].plan, idx, ctrl.signal));
-    setPhase("done");
+    try {
+      const result = await runCreateSlots(makeRun(runSettings, rt.figureContext), failedIdx.map((i) => slots[i].plan), {
+        slotIndices: failedIdx,
+        signal: ctrl.signal,
+        maxWriters: failedIdx.length === 1 ? 1 : Math.max(1, Math.min(3, aiParallelism(activeAiConfig().provider))),
+        figures: runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages,
+        avoidBlock: rt.avoidBlock,
+      });
+      if (rt.abortCtrl === ctrl && !result.aborted) {
+        upsertBackgroundJob({ id: "create", kind: "create", title: `Retry: ${block.title}`, detail: `${result.ready} question(s) saved${result.failed ? ` · ${result.failed} slot(s) still failed` : ""}`, status: result.failed ? "error" : "done", href: "/create/" });
+      }
+    } finally {
+      if (rt.abortCtrl === ctrl) setPhase("done");
+    }
   };
+  const retry = (i: number) => retrySlots([i]);
+  const retryFailed = () => retrySlots();
 
   const start = async () => {
     const block = getCreateState().block;
@@ -1796,10 +1825,7 @@ export default function CreatePage() {
             {busy && (
               <button
                 className={btn.secondary}
-                onClick={() => {
-                  getCreateRuntime().abortCtrl?.abort();
-                  setPhase(getCreateState().block ? "done" : "idle");
-                }}
+                onClick={() => getCreateRuntime().abortCtrl?.abort()}
               >
                 Stop
               </button>

@@ -35,11 +35,13 @@ function fakeDeps(over: Partial<ImportSaveDeps> = {}) {
     }),
     sections: (ids, per, minutes, max) => [{ questionIds: ids, minutes, per, max }] as never,
     block: (_meta, title, qs, sections, id, breakMinutes) => ({ id, title, questionIds: qs.map((q) => q.id), sections, breakMinutes, settings: { mode: "tutor" } }) as unknown as Block,
-    putAssets: async (a) => void store.assets.push(...a),
-    putMedia: async (m) => void store.media.push(...m),
-    saveBlock: async (b, qs) => {
-      store.blocks.push(b);
-      qs.forEach((q) => store.questions.set(q.id, q));
+    saveBlocks: async (groups) => {
+      for (const { block, questions, assets = [], mediaItems = [] } of groups) {
+        store.blocks.push(block);
+        store.assets.push(...assets);
+        store.media.push(...mediaItems);
+        questions.forEach((q) => store.questions.set(q.id, q));
+      }
     },
     putQuestions: async (qs) => qs.forEach((q) => store.questions.set(q.id, q)),
     putQuestion: async (q) => void store.questions.set(q.id, q),
@@ -103,6 +105,27 @@ test("a combined exam gets sections and a break; tagging and explanations follow
 });
 
 test("a storage failure stops the save with the error", async () => {
-  const { deps } = fakeDeps({ saveBlock: async () => Promise.reject(new Error("quota exceeded")) });
+  const { deps } = fakeDeps({ saveBlocks: async () => Promise.reject(new Error("quota exceeded")) });
   await assert.rejects(saveImportedDrafts(drafts(2), { meta, baseTitle: "x", perSection: 5, minutes: 10, combine: false }, deps, { status: () => {} }), /quota exceeded/);
+});
+
+test("optional tagging failures do not turn a committed import into a failed job", async () => {
+  for (const failure of ["provider", "batch", "storage"]) {
+    const { deps, store } = fakeDeps({
+      tag: async (qs, _progress, failed) => {
+        if (failure === "provider") throw new Error("model unavailable");
+        if (failure === "batch") failed();
+        return qs.map((q) => ({ ...q, system: "Renal" }));
+      },
+      ...(failure === "storage" ? { putQuestions: async () => { throw new Error("could not store tags"); } } : {}),
+      explain: async () => ({ explanation: { walkthrough: "Explanation still runs" } as never }),
+    });
+    const r = await saveImportedDrafts(drafts(2), { meta, baseTitle: "x", perSection: 1, minutes: 10, combine: false }, deps, { status: () => {} });
+    assert.equal(r.taggingIncomplete, true, failure);
+    assert.equal(r.explanationFailures, 0, failure);
+    assert.equal(store.blocks.length, 2, failure);
+    assert.equal(store.questions.size, 2, failure);
+    assert.ok(r.questions.every(q => q.explanationStatus === "generated"), failure);
+    if (failure !== "batch") assert.ok(r.questions.every(q => q.system !== "Renal"), failure);
+  }
 });

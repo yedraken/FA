@@ -379,7 +379,7 @@ export function mergeAcrossBoundary<T extends ParsedQuestion & { partial?: boole
 const TASKS: PhysicianTask[] = ["diagnosis", "management", "prevention", "ethics", "safety", "ebm"];
 
 /** Tags system/topic/yield (and Step 2 task/discipline) in batches of 10. Returns updated copies. */
-export async function tagQuestions(qs: Question[], exam: Exam, onProgress?: (done: number) => void): Promise<Question[]> {
+export async function tagQuestions(qs: Question[], exam: Exam, onProgress?: (done: number) => void, onBatchFailure?: () => void): Promise<Question[]> {
   const cfg = activeAiConfig();
   const out = [...qs];
   for (let i = 0; i < qs.length; i += 10) {
@@ -409,7 +409,7 @@ export async function tagQuestions(qs: Question[], exam: Exam, onProgress?: (don
         out[i + k] = q;
       }
     } catch {
-      /* tagging is optional; keep untagged */
+      onBatchFailure?.();
     }
     onProgress?.(Math.min(qs.length, i + 10));
   }
