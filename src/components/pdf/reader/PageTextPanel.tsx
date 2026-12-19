@@ -1,5 +1,6 @@
 /** The current page's extracted text: quality, where it came from, and AI re-read / edit / restore. */
 import { btn, card, input } from "@/components/ui/buttons";
+import { markSearchMatches } from "@/lib/pdf/pdfLibrary";
 import { canReadPagesWithAi, confirmPageText, readPageWithAi, restoreOriginalPageText, savePageTextEdit } from "@/lib/pdf/aiPageReader";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import type { PdfReader } from "./usePdfReader";
@@ -14,8 +15,11 @@ export function PageTextPanel({ r }: { r: PdfReader }) {
     pageText,
     setEditingText,
     setPageBusy,
+    terms,
     upsertPage,
   } = r;
+  const parts = terms.length && pageText ? markSearchMatches(pageText, terms) : null;
+  const matchCount = parts ? parts.filter((x) => x.match).length : 0;
   const q = pageRec ? pageQualityOf(pageRec) : { quality: "poor" as const, issues: ["Not indexed yet."] };
   const sourceLabel =
     pageRec?.textSource === "ai"
@@ -95,13 +99,28 @@ export function PageTextPanel({ r }: { r: PdfReader }) {
           </button>
         )}
       </div>
+      {matchCount > 0 && editingText === null && (
+        <p className="text-xs text-app-muted">
+          {matchCount} match{matchCount === 1 ? "" : "es"} for your search on this page
+        </p>
+      )}
       {pageRec?.aiNotes && <p className="text-xs text-app-amber">AI wasn&apos;t sure about: {pageRec.aiNotes}</p>}
       {pageRec?.textSource !== "ai" && pageRec?.textSource !== "user" && q.issues.length > 0 && <p className="text-xs text-app-muted">{q.issues.join(" ")}</p>}
       {editingText !== null ? (
         <textarea className={`${input} h-96 font-mono text-[12px]`} value={editingText} onChange={(e) => setEditingText(e.target.value)} aria-label="Page text" />
       ) : (
         <pre className="thin-scroll max-h-96 overflow-auto whitespace-pre-wrap font-sans text-[13px] leading-relaxed">
-          {pageText || "No extractable text on this page (scanned image or all figures). Re-read it with AI, or use Vision mode when generating."}
+          {parts
+            ? parts.map((x, i) =>
+                x.match ? (
+                  <mark key={i} className="rounded-sm bg-amber-200/70 px-0.5 text-app-text dark:bg-amber-500/30">
+                    {x.text}
+                  </mark>
+                ) : (
+                  x.text
+                ),
+              )
+            : pageText || "No extractable text on this page (scanned image or all figures). Re-read it with AI, or use Vision mode when generating."}
         </pre>
       )}
     </div>

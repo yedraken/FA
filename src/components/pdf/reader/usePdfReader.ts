@@ -31,6 +31,7 @@ import { usePdfMarks } from "./usePdfMarks";
 import { usePdfOutline } from "./usePdfOutline";
 import { usePdfSearch } from "./usePdfSearch";
 import { usePdfXberg } from "./usePdfXberg";
+import { useReadingProgress } from "./useReadingProgress";
 
 export type DocMeta = Omit<PdfDoc, "blob">;
 
@@ -63,6 +64,8 @@ export function usePdfReader() {
   const [pdfZoom, setPdfZoom] = useState(1);
   const [hideSidebar, setHideSidebar] = useState(false);
   const [pageAspect, setPageAspect] = useState(0.77);
+  /** Text picked on the page to ask the tutor about (the id makes each request distinct) */
+  const [tutorRequest, setTutorRequest] = useState<{ id: number; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
     const d = await listPdfDocs();
@@ -88,6 +91,7 @@ export function usePdfReader() {
   const { setSelectedHighlightId } = marks;
   const text = usePageText({ docId, page, pages, setPages });
   const expanded = useExpandedReader({ doc, studyDrawer, setPage, setPdfZoom });
+  const progress = useReadingProgress({ doc, page, ready: !!pdf });
   const { xbergCfg, setXbergNotice } = xberg;
 
   useEffect(() => {
@@ -261,6 +265,23 @@ export function usePdfReader() {
     }
   };
 
+  /** Selected text on the page → search the whole book for it. */
+  const searchForText = (text: string) => {
+    search.setQuery(text);
+    search.setSubmitted(text);
+    setSideTab("search");
+    if (expanded.expandedReader) {
+      expanded.setExpandedNavTab("search");
+      expanded.setExpandedNavOpen(true);
+    }
+  };
+
+  /** Selected text on the page → open the tutor with a question about it. */
+  const askTutorAbout = (text: string) => {
+    setTutorRequest({ id: Date.now(), text });
+    setStudyDrawer("tutor");
+  };
+
   const sendToCreate = (ps: number[]) => {
     if (!docId || !ps.length) return;
     stashSelection(docId, ps);
@@ -328,6 +349,9 @@ export function usePdfReader() {
     hideSidebar,
     setHideSidebar,
     pageAspect,
+    tutorRequest,
+    searchForText,
+    askTutorAbout,
     ...xberg,
     ...folder,
     ...outlineApi,
@@ -335,6 +359,7 @@ export function usePdfReader() {
     ...marks,
     ...text,
     ...expanded,
+    progress,
   };
 }
 

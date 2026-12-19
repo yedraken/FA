@@ -35,6 +35,7 @@ export default function PdfLibraryPage() {
     hideSidebar,
     loaded,
     page,
+    progress,
     refresh,
     setConfirmDel,
     setDocId,
@@ -66,7 +67,9 @@ export default function PdfLibraryPage() {
         )}
       </div>
 
-      {doc&&currentExam==="step1"&&<PageQuiz key={doc.id} doc={doc} page={page}/>}
+      {doc && currentExam === "step1" && (
+        <PageQuiz key={doc.id} doc={doc} page={page} suggestedStart={progress.suggestedQuiz.start} readSinceQuiz={progress.readSinceQuiz.length} />
+      )}
       {/* Xberg Fast PDF Engine status & configuration (PC / Local Server) */}
       <XbergEnginePanel r={r} />
 

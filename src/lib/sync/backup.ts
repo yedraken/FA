@@ -38,6 +38,7 @@ import type {
   SrsCard,
   TutorThread,
 } from "../types";
+import { newerReadingStart, unionPages } from "../pdf/readingProgress";
 
 export const BACKUP_APP_ID = "fa-step1-qbank";
 export const BACKUP_VERSION = 7;
@@ -56,6 +57,11 @@ export interface PdfManifestEntry {
   category?: PdfCategory;
   outline?: PdfOutlineNode[];
   outlineVersion?: number;
+  /** Reading progress: page sets merge by union; readingStart by the newest readingStartAt */
+  readPages?: number[];
+  quizzedPages?: number[];
+  readingStart?: number;
+  readingStartAt?: number;
 }
 
 export interface StudySnapshot {
@@ -385,7 +391,22 @@ function mergePdfManifestEntry(a: PdfManifestEntry, b: PdfManifestEntry): PdfMan
     outline: winner.outline?.length ? winner.outline : loser.outline,
     outlineVersion: winner.outline?.length ? winner.outlineVersion : loser.outlineVersion,
     lastPage: winner.lastPage ?? loser.lastPage,
+    ...mergedReadingProgress(a, b),
     updatedAt: Math.max(ta, tb),
+  };
+}
+
+/** Reading progress never loses pages: page sets are unioned; "start reading here" goes to the newest. */
+function mergedReadingProgress(
+  a: Pick<PdfManifestEntry, "readPages" | "quizzedPages" | "readingStart" | "readingStartAt">,
+  b: Pick<PdfManifestEntry, "readPages" | "quizzedPages" | "readingStart" | "readingStartAt">,
+): Pick<PdfManifestEntry, "readPages" | "quizzedPages" | "readingStart" | "readingStartAt"> {
+  const readPages = unionPages(a.readPages, b.readPages);
+  const quizzedPages = unionPages(a.quizzedPages, b.quizzedPages);
+  return {
+    ...(readPages.length ? { readPages } : {}),
+    ...(quizzedPages.length ? { quizzedPages } : {}),
+    ...newerReadingStart(a, b),
   };
 }
 
@@ -571,6 +592,9 @@ export async function collectCoreSnapshot(opts?: { includeMediaFlag?: boolean })
       ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
       ...(d.category ? { category: d.category } : {}),
       ...(d.outline?.length ? { outline: d.outline, outlineVersion: d.outlineVersion } : {}),
+      ...(d.readPages?.length ? { readPages: d.readPages } : {}),
+      ...(d.quizzedPages?.length ? { quizzedPages: d.quizzedPages } : {}),
+      ...(d.readingStartAt ? { readingStart: d.readingStart ?? 0, readingStartAt: d.readingStartAt } : {}),
     })),
   };
 }
@@ -637,8 +661,14 @@ export async function reconcilePdfManifestToLocalDocs(pdfManifest: PdfManifestEn
       if (!remoteMeta) continue;
       const localTs = localDoc.updatedAt ?? localDoc.addedAt;
       const remoteTs = remoteMeta.updatedAt ?? remoteMeta.addedAt;
+      const progress = mergedReadingProgress(localDoc, remoteMeta);
+      const progressChanged =
+        (progress.readPages?.length ?? 0) !== (localDoc.readPages?.length ?? 0) ||
+        (progress.quizzedPages?.length ?? 0) !== (localDoc.quizzedPages?.length ?? 0) ||
+        (progress.readingStartAt ?? 0) !== (localDoc.readingStartAt ?? 0);
       const needsMetaSync =
         remoteTs > localTs ||
+        progressChanged ||
         (!localDoc.outline?.length && !!remoteMeta.outline?.length) ||
         (!localDoc.lastPage && !!remoteMeta.lastPage);
       if (!needsMetaSync) continue;
@@ -646,6 +676,7 @@ export async function reconcilePdfManifestToLocalDocs(pdfManifest: PdfManifestEn
       if (!fullDoc) continue;
       await putOne("pdfDocs", {
         ...fullDoc,
+        ...mergedReadingProgress(fullDoc, remoteMeta),
         name: remoteTs > localTs && remoteMeta.name ? remoteMeta.name : fullDoc.name,
         pageOffset: remoteTs > localTs ? remoteMeta.pageOffset : fullDoc.pageOffset,
         category: remoteTs > localTs ? (remoteMeta.category ?? fullDoc.category) : fullDoc.category,

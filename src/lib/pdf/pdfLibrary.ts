@@ -9,6 +9,8 @@ import { memoryBudget } from "../util/device";
 import { extractPdfWithXberg } from "./xbergClient";
 import { extractedPageFields } from "./pageQuality";
 import { computePdfFingerprint, loadSyncedPdfManifestCache, matchCanonicalPdfIdentity } from "./pdfIdentity";
+import { notifyStudyProgressChanged, pageRange, unionPages } from "./readingProgress";
+import { normalizeSearchText, termVariants } from "./searchText";
 
 export const MAX_PDF_BYTES = 400 * 1024 * 1024;
 
@@ -274,6 +276,40 @@ export async function renamePdfDoc(docId: string, newName: string): Promise<PdfD
 }
 
 /** Persists the last viewed 1-based page on a PDF so reading resumes cleanly across sessions & synced devices. */
+/** Marks pages as read (no-op if already marked). Doesn't bump updatedAt: page sets merge by union, not by time. */
+export async function markPdfPagesRead(docId: string, pages: number[]): Promise<void> {
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc) return;
+  const next = unionPages(doc.readPages, pages.filter((p) => p <= doc.pageCount));
+  if (next.length === (doc.readPages?.length ?? 0)) return;
+  await putOne("pdfDocs", { ...doc, readPages: next });
+}
+
+/** A page quiz covered start..end: those pages count as read and quizzed, and "start reading here" is cleared. */
+export async function markPdfPagesQuizzed(docId: string, start: number, end: number): Promise<void> {
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc) return;
+  const pages = pageRange(start, Math.min(end, doc.pageCount));
+  await putOne("pdfDocs", {
+    ...doc,
+    readPages: unionPages(doc.readPages, pages),
+    quizzedPages: unionPages(doc.quizzedPages, pages),
+    readingStart: 0,
+    readingStartAt: Date.now(),
+  });
+  notifyPdfDocsChanged();
+  notifyStudyProgressChanged();
+}
+
+/** "Start reading here" for the page quiz (null clears it). */
+export async function setPdfReadingStart(docId: string, page: number | null): Promise<void> {
+  const doc = await getOne("pdfDocs", docId);
+  if (!doc) return;
+  await putOne("pdfDocs", { ...doc, readingStart: page ?? 0, readingStartAt: Date.now() });
+  notifyPdfDocsChanged();
+  notifyStudyProgressChanged();
+}
+
 export async function setPdfLastPage(docId: string, page: number): Promise<void> {
   const doc = await getOne("pdfDocs", docId);
   if (!doc || page < 1 || page > doc.pageCount || doc.lastPage === page) return;
@@ -293,6 +329,8 @@ export const printedPage = (pdfPage: number, offset: number) => pdfPage + offset
 
 // ---------- Search ----------
 
+export { normalizeSearchText, termVariants };
+
 export interface SearchHit {
   docId: string;
   page: number;
@@ -305,47 +343,115 @@ export function parseQuery(q: string): string[] {
   const terms: string[] = [];
   const re = /"([^"]+)"|(\S+)/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(q))) terms.push((m[1] ?? m[2]).toLowerCase());
-  return terms.filter((t) => t.length >= 2);
+  while ((m = re.exec(q))) {
+    const t = normalizeSearchText(m[1] ?? m[2]);
+    if (t.length >= 2) terms.push(t);
+  }
+  return terms;
 }
 
-export function searchPageTexts(pages: PdfPageText[], query: string, limit = 200): SearchHit[] {
+/** Positions of every match of a term (any variant) in normalized text, as [start, end) pairs. */
+function findTerm(norm: string, term: string): [number, number][] {
+  const out: [number, number][] = [];
+  for (const v of termVariants(term)) {
+    let i = norm.indexOf(v);
+    while (i >= 0 && out.length < 200) {
+      out.push([i, i + v.length]);
+      i = norm.indexOf(v, i + v.length);
+    }
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+const isWordChar = (c: string | undefined) => !!c && /[a-z0-9]/.test(c);
+
+/** Normalized page text, cached per page object (page arrays are cached per document). */
+const normCache = new WeakMap<PdfPageText, string>();
+function normalizedPage(p: PdfPageText): string {
+  let n = normCache.get(p);
+  if (n === undefined) {
+    n = normalizeSearchText(p.text);
+    normCache.set(p, n);
+  }
+  return n;
+}
+
+/** Regex that finds a term (any variant) in raw text, tolerating any spacing/punctuation between its words. */
+function rawTermRegex(term: string, flags = "i"): RegExp {
+  const alts = termVariants(term)
+    .sort((a, b) => b.length - a.length)
+    .map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "[\\s\\W]+"));
+  return new RegExp(`(${alts.join("|")})`, flags);
+}
+
+/** A short excerpt around the first match: from the original text when the match is found there, else from the normalized text. */
+function snippetFor(raw: string, norm: string, term: string, normMatch: [number, number]): SearchHit["snippet"] {
+  const m = rawTermRegex(term).exec(raw);
+  const [text, first, firstEnd] = m ? [raw, m.index, m.index + m[0].length] : [norm, normMatch[0], normMatch[1]];
+  const start = Math.max(0, first - 80);
+  const end = Math.min(text.length, firstEnd + 120);
+  return {
+    before: (start > 0 ? "…" : "") + text.slice(start, first).replace(/\s+/g, " "),
+    match: text.slice(first, firstEnd).replace(/\s+/g, " "),
+    after: text.slice(firstEnd, end).replace(/\s+/g, " ") + (end < text.length ? "…" : ""),
+  };
+}
+
+/**
+ * Searches page texts. Every term must appear (singular/plural and line-break hyphenation tolerated).
+ * Ranking: whole-word matches beat partial ones, terms close together beat scattered ones, and `boostPages`
+ * (e.g. pages in a chapter whose title matches) get a bonus.
+ */
+export function searchPageTexts(pages: PdfPageText[], query: string, limit = 200, opts?: { boostPages?: ReadonlySet<number> }): SearchHit[] {
   const terms = parseQuery(query);
   if (!terms.length) return [];
   const hits: SearchHit[] = [];
   for (const p of pages) {
-    const lower = p.text.toLowerCase();
+    const norm = normalizedPage(p);
     let score = 0;
     let ok = true;
+    const firstPositions: number[] = [];
+    let firstMatch: [number, number] | null = null;
+    let firstTerm = terms[0];
     for (const t of terms) {
-      let count = 0;
-      let i = lower.indexOf(t);
-      if (i < 0) {
+      const found = findTerm(norm, t);
+      if (!found.length) {
         ok = false;
         break;
       }
-      while (i >= 0 && count < 50) {
-        count++;
-        i = lower.indexOf(t, i + t.length);
+      for (const [a, b] of found.slice(0, 50)) score += isWordChar(norm[a - 1]) || isWordChar(norm[b]) ? 1 : 2;
+      firstPositions.push(found[0][0]);
+      if (!firstMatch) {
+        firstMatch = found[0];
+        firstTerm = t;
       }
-      score += count;
     }
-    if (!ok) continue;
-    const first = lower.indexOf(terms[0]);
-    const start = Math.max(0, first - 80);
-    const end = Math.min(p.text.length, first + terms[0].length + 120);
-    hits.push({
-      docId: p.docId,
-      page: p.page,
-      score,
-      snippet: {
-        before: (start > 0 ? "…" : "") + p.text.slice(start, first).replace(/\s+/g, " "),
-        match: p.text.slice(first, first + terms[0].length),
-        after: p.text.slice(first + terms[0].length, end).replace(/\s+/g, " ") + (end < p.text.length ? "…" : ""),
-      },
-    });
+    if (!ok || !firstMatch) continue;
+    if (terms.length > 1) {
+      const spread = Math.max(...firstPositions) - Math.min(...firstPositions);
+      if (spread < 120) score += 3;
+      if (norm.includes(terms.join(" "))) score += 4;
+    }
+    if (opts?.boostPages?.has(p.page)) score += 5;
+    hits.push({ docId: p.docId, page: p.page, score, snippet: snippetFor(p.text, norm, firstTerm, firstMatch) });
   }
   return hits.sort((a, b) => b.score - a.score || a.page - b.page).slice(0, limit);
+}
+
+/** Splits text into plain and matching parts so a viewer can wrap matches in <mark>. Works on the raw text. */
+export function markSearchMatches(text: string, terms: string[]): { text: string; match: boolean }[] {
+  if (!terms.length || !text) return [{ text, match: false }];
+  const re = new RegExp(terms.map((t) => rawTermRegex(t, "").source).join("|"), "gi");
+  const parts: { text: string; match: boolean }[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (!m[0]) continue;
+    if (m.index! > last) parts.push({ text: text.slice(last, m.index), match: false });
+    parts.push({ text: m[0], match: true });
+    last = m.index! + m[0].length;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last), match: false });
+  return parts;
 }
 
 export async function searchPdf(docId: string, query: string): Promise<SearchHit[]> {

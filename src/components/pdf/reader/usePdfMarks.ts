@@ -72,15 +72,17 @@ export function usePdfMarks({ doc, docId, page, offset }: { doc: Omit<PdfDoc, "b
   );
 
   const handleCreateHighlight = useCallback(
-    async (rect: PdfHighlightRect, extractedText: string) => {
-      if (!doc || !highlightColor) return;
+    /** rects: one box, or one per line of selected text. color: an explicit colour, else the active highlighter. */
+    async (rects: PdfHighlightRect[], extractedText: string, color?: PdfHighlightColor) => {
+      const useColor = color ?? highlightColor;
+      if (!doc || !useColor || !rects.length) return;
       const created = await createPdfHighlight({
         doc: { id: doc.id, name: doc.name, fingerprint: doc.fingerprint },
         page,
         printedPage: printedPage(page, offset),
-        color: highlightColor,
+        color: useColor,
         text: extractedText,
-        rects: [rect],
+        rects,
       });
       setSelectedHighlightId(created.id);
     },

@@ -6,8 +6,8 @@ import { btn, inputBase } from "@/components/ui/buttons";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { printedPage } from "@/lib/pdf/pdfLibrary";
 import { PDF_HIGHLIGHT_COLORS } from "@/lib/types";
-import { ReaderSearchTab } from "./ReaderSearchTab";
-import { ReaderOutlineTab } from "./ReaderOutlineTab";
+import { PdfOutlinePanel } from "./PdfOutlinePanel";
+import { PdfSearchPanel } from "./PdfSearchPanel";
 import type { DocMeta, PdfReader } from "./usePdfReader";
 
 export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta; pdf: PDFDocumentProxy }) {
@@ -51,6 +51,10 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
     terms,
     toggleSel,
     total,
+    askTutorAbout,
+    searchForText,
+    tutorRequest,
+    progress,
   } = r;
   return (
     <div
@@ -99,6 +103,11 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
             p. <strong>{page}</strong> / {total}
             {offset ? <span className="text-app-muted"> (FA {printedPage(page, offset)})</span> : null}
           </span>
+          {progress.pageIsRead && (
+            <span className="hidden rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good sm:inline" title="You've read this page">
+              ✓ read
+            </span>
+          )}
           <button
             type="button"
             className={btn.ghost}
@@ -298,9 +307,9 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
               </div>
 
               {expandedNavTab === "outline" ? (
-                <ReaderOutlineTab r={r} />
+                <PdfOutlinePanel r={r} doc={doc} variant="reader" />
               ) : (
-                <ReaderSearchTab r={r} />
+                <PdfSearchPanel r={r} variant="reader" />
               )}
             </aside>
           </>
@@ -316,7 +325,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
             return (
               <div className="mx-auto w-fit overflow-hidden rounded-xl border border-app-border bg-white shadow-lg">
                 <PdfPageCanvas
-                  key={`exp-${docId}-${page}-${fullW}`}
+                  key={`exp-${docId}`}
                   pdf={pdf}
                   page={page}
                   width={fullW}
@@ -324,7 +333,11 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
                   savedHighlights={pageHighlights}
                   activeHighlightColor={highlightColor}
                   selectedHighlightId={selectedHighlightId}
-                  onCreateHighlight={(rect, txt) => void handleCreateHighlight(rect, txt)}
+                  onCreateHighlight={(rects, txt, color) => void handleCreateHighlight(rects, txt, color)}
+                  onSearchText={searchForText}
+                  onAskTutor={askTutorAbout}
+                  textLayer
+                  prefetch={[page + 1, page - 1]}
                   onSelectHighlight={(hl) => {
                     setSelectedHighlightId(hl.id);
                     setStudyDrawer("highlights");
@@ -346,6 +359,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
               pageText={pageText}
               pageQualityPoor={!pageRec || pageRec.needsCheck === true || pageQualityOf(pageRec).quality !== "good"}
               initialTab={studyDrawer}
+              tutorRequest={tutorRequest}
               selectedHighlightId={selectedHighlightId}
               onSelectHighlightId={setSelectedHighlightId}
               onGenerateFromHighlights={(c) => sendHighlightsToCreate(c)}

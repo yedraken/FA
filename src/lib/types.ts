@@ -611,6 +611,13 @@ export interface PdfDoc {
   outline?: PdfOutlineNode[];
   /** Schema/algorithm version of the stored outline so older flat outlines auto-upgrade once */
   outlineVersion?: number;
+  /** Pages you have read (stayed on long enough), sorted. Merged by union across devices. */
+  readPages?: number[];
+  /** Pages covered by a page quiz, sorted. Merged by union across devices. */
+  quizzedPages?: number[];
+  /** "Start reading here" for the page quiz (0 = cleared); the newest readingStartAt wins across devices. */
+  readingStart?: number;
+  readingStartAt?: number;
   blob: Blob;
 }
 
@@ -761,6 +768,8 @@ export interface TutorMessage {
   /** Kick-off prompts are sent to the model but not shown */
   hidden?: boolean;
   savedNoteId?: string;
+  /** PDF page tutor: the reply was saved as a flashcard */
+  savedCard?: boolean;
 }
 
 export interface TutorThread {

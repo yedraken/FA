@@ -1,6 +1,7 @@
 // Client-side PDF handling with pdf.js: open, per-page text extraction, page rendering (thumbnails,
 // viewer, PNG for vision models) and search-hit highlight boxes. Browser only — import lazily.
-import { memoryBudget } from "../util/device";
+import { isLowMemoryDevice, memoryBudget } from "../util/device";
+import { normalizeSearchText, termVariants } from "./searchText";
 
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 
@@ -51,7 +52,10 @@ export function openPdf(key: string, blob: Blob): Promise<PDFDocumentProxy> {
 export function closePdf(key: string): void {
   const p = docCache.get(key);
   docCache.delete(key);
-  p?.then((d) => d.loadingTask.destroy()).catch(() => undefined);
+  p?.then((d) => {
+    forgetRenderedPages(d);
+    return d.loadingTask.destroy();
+  }).catch(() => undefined);
 }
 
 export interface TextItemLike {
@@ -208,28 +212,139 @@ export async function getPageText(doc: PDFDocumentProxy, pageNumber: number): Pr
   }
 }
 
-export async function renderPageToCanvas(
-  doc: PDFDocumentProxy,
-  pageNumber: number,
-  canvas: HTMLCanvasElement,
-  targetWidth: number,
-): Promise<{ page: PDFPageProxy; scale: number }> {
+/** A page drawn into its own (off-screen) canvas, ready to be swapped into view. */
+export interface RenderedPage {
+  canvas: HTMLCanvasElement;
+  /** CSS size of the page at the requested width */
+  cssWidth: number;
+  cssHeight: number;
+  /** Page size in PDF units (scale 1) */
+  baseWidth: number;
+  baseHeight: number;
+  pixels: number;
+}
+
+/** Recently drawn pages, so turning back or to a pre-drawn next page is instant. Bounded by a pixel budget. */
+const renderCache = new Map<string, RenderedPage>();
+const inflight = new Map<string, { promise: Promise<RenderedPage>; controller: AbortController; waiters: number }>();
+const cacheBudgetPixels = () => (isLowMemoryDevice() ? 8_000_000 : 24_000_000);
+const docKey = (doc: PDFDocumentProxy) => doc.fingerprints?.[0] ?? "doc";
+const outputScale = () => (typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1);
+
+function rememberRender(key: string, r: RenderedPage): void {
+  const budget = cacheBudgetPixels();
+  if (r.pixels > budget / 3) return;
+  renderCache.delete(key);
+  renderCache.set(key, r);
+  let total = 0;
+  for (const v of renderCache.values()) total += v.pixels;
+  for (const [k, v] of renderCache) {
+    if (total <= budget) break;
+    renderCache.delete(k);
+    total -= v.pixels;
+    // Free the bitmap unless it's on screen
+    if (!v.canvas.isConnected) v.canvas.width = v.canvas.height = 0;
+  }
+}
+
+/** Drops cached drawings of a document (e.g. when it's closed). */
+export function forgetRenderedPages(doc: PDFDocumentProxy): void {
+  const prefix = docKey(doc) + ":";
+  for (const [k, v] of renderCache) {
+    if (!k.startsWith(prefix)) continue;
+    renderCache.delete(k);
+    if (!v.canvas.isConnected) v.canvas.width = v.canvas.height = 0;
+  }
+}
+
+async function drawPage(doc: PDFDocumentProxy, pageNumber: number, targetWidth: number, signal: AbortSignal): Promise<RenderedPage> {
   const page = await doc.getPage(pageNumber);
   try {
+    if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
     const base = page.getViewport({ scale: 1 });
-    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const dpr = outputScale();
     const scale = targetWidth / base.width;
     const viewport = page.getViewport({ scale: scale * dpr });
+    const canvas = document.createElement("canvas");
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
-    canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
-    canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
-    await page.render({ canvas, viewport }).promise;
-    return { page, scale: scale * dpr };
-  } catch (e) {
+    const task = page.render({ canvas, viewport });
+    const onAbort = () => task.cancel();
+    signal.addEventListener("abort", onAbort);
+    try {
+      await task.promise;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+    return {
+      canvas,
+      cssWidth: Math.floor(viewport.width / dpr),
+      cssHeight: Math.floor(viewport.height / dpr),
+      baseWidth: base.width,
+      baseHeight: base.height,
+      pixels: canvas.width * canvas.height,
+    };
+  } finally {
     page.cleanup();
-    throw e;
   }
+}
+
+/**
+ * Draws a page off-screen at a CSS width (sharp for the screen's pixel ratio), reusing a cached or in-progress
+ * drawing of the same page and width. Aborting `signal` stops waiting; the drawing itself is cancelled when nobody
+ * is waiting for it any more, so stale page turns and zoom steps don't pile up.
+ */
+export function getRenderedPage(doc: PDFDocumentProxy, pageNumber: number, targetWidth: number, signal?: AbortSignal): Promise<RenderedPage> {
+  const key = `${docKey(doc)}:${pageNumber}:${Math.round(targetWidth)}:${outputScale()}`;
+  const cached = renderCache.get(key);
+  if (cached && cached.canvas.width > 0) {
+    renderCache.delete(key);
+    renderCache.set(key, cached);
+    return Promise.resolve(cached);
+  }
+  let job = inflight.get(key);
+  if (!job) {
+    const controller = new AbortController();
+    const promise = drawPage(doc, pageNumber, targetWidth, controller.signal);
+    job = { promise, controller, waiters: 0 };
+    inflight.set(key, job);
+    promise.then(
+      (r) => {
+        inflight.delete(key);
+        rememberRender(key, r);
+      },
+      () => inflight.delete(key),
+    );
+  }
+  const j = job;
+  j.waiters++;
+  if (!signal) return j.promise;
+  return new Promise<RenderedPage>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      if (--j.waiters <= 0) j.controller.abort();
+      reject(new DOMException("Cancelled", "AbortError"));
+    };
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    j.promise.then(
+      (r) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        j.waiters--;
+        resolve(r);
+      },
+      (e) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
 }
 
 /** Rasterises a page to a base64 PNG (no data: prefix) for vision models. */
@@ -262,20 +377,29 @@ export async function findTextBoxes(
   scale: number,
   terms: string[],
 ): Promise<{ x: number; y: number; w: number; h: number }[]> {
-  const needles = terms.map((t) => t.toLowerCase()).filter(Boolean);
+  const needles = terms.flatMap((t) => termVariants(normalizeSearchText(t))).filter(Boolean);
   if (!needles.length) return [];
   const viewport = page.getViewport({ scale });
   const content = await page.getTextContent();
   const boxes: { x: number; y: number; w: number; h: number }[] = [];
   for (const raw of content.items) {
     if (!isTextItem(raw) || !raw.str.trim()) continue;
-    const s = raw.str.toLowerCase();
+    const s = normalizeSearchText(raw.str);
     if (!needles.some((n) => s.includes(n))) continue;
     const [x0, y0] = viewport.convertToViewportPoint(raw.transform[4], raw.transform[5]);
     const h = Math.hypot(raw.transform[2], raw.transform[3]) * scale;
     boxes.push({ x: x0, y: y0 - h, w: raw.width * scale, h: h * 1.15 });
   }
   return boxes;
+}
+
+/** Search-hit boxes as fractions (0..1) of the page, so they stay aligned at any zoom. */
+export async function findNormalizedTextBoxes(doc: PDFDocumentProxy, pageNumber: number, terms: string[]): Promise<{ x: number; y: number; w: number; h: number }[]> {
+  if (!terms.length) return [];
+  const page = await doc.getPage(pageNumber);
+  const vp = page.getViewport({ scale: 1 });
+  const boxes = await findTextBoxes(page, 1, terms);
+  return boxes.map((b) => ({ x: b.x / vp.width, y: b.y / vp.height, w: b.w / vp.width, h: b.h / vp.height }));
 }
 
 /**

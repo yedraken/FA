@@ -28,19 +28,12 @@ import {
   updatePdfHighlight,
 } from "@/lib/pdf/pdfHighlights";
 import { renderPagePng } from "@/lib/pdf/pdfProcessor";
+import { loadPageTutorChat, savePageTutorChat, type PageChatMsg } from "@/lib/pdf/pageTutor";
 import { PDF_HIGHLIGHT_COLORS, type Note, type PdfDoc, type PdfHighlight, type PdfHighlightColor } from "@/lib/types";
 
 export type StudyDrawerTab = "notes" | "highlights" | "tutor";
 
-interface PageChatMsg {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  savedNote?: boolean;
-  savedCard?: boolean;
-}
-
-/** Module-level cache so switching tabs mid-request never discards a Socratic tutor reply. */
+/** Module-level cache so switching tabs mid-request never discards a Socratic tutor reply (chats are also saved per page). */
 const PDF_TUTOR_THREAD_CACHE: Record<string, PageChatMsg[]> = {};
 
 const TUTOR_STARTERS = [
@@ -65,6 +58,7 @@ export function PdfStudyDrawer({
   pageText,
   pageQualityPoor,
   initialTab,
+  tutorRequest,
   selectedHighlightId,
   onSelectHighlightId,
   onGenerateFromHighlights,
@@ -79,6 +73,8 @@ export function PdfStudyDrawer({
   pageText: string;
   pageQualityPoor: boolean;
   initialTab: StudyDrawerTab;
+  /** Text picked on the page to ask the tutor about: opens the tutor with a question about it ready to send */
+  tutorRequest?: { id: number; text: string } | null;
   selectedHighlightId?: string | null;
   onSelectHighlightId?: (id: string | null) => void;
   onGenerateFromHighlights?: (color: PdfHighlightColor | "all") => void;
@@ -383,6 +379,41 @@ export function PdfStudyDrawer({
   const pageKey = `${doc.id}:${page}`;
   const messages = threadsByPage[pageKey] ?? [];
 
+  /** Updates a page's chat in memory and saves it (it syncs with your other tutor threads). */
+  const commitThread = useCallback(
+    (targetPage: number, next: PageChatMsg[]) => {
+      const key = `${doc.id}:${targetPage}`;
+      PDF_TUTOR_THREAD_CACHE[key] = next;
+      setThreadsByPage((prev) => ({ ...prev, [key]: next }));
+      void savePageTutorChat({ id: doc.id, fingerprint: doc.fingerprint }, targetPage, next).catch(() => {});
+    },
+    [doc.id, doc.fingerprint],
+  );
+
+  // Load this page's saved chat the first time it's opened in this session
+  useEffect(() => {
+    if (pageKey in PDF_TUTOR_THREAD_CACHE) return;
+    let alive = true;
+    void loadPageTutorChat({ id: doc.id, fingerprint: doc.fingerprint }, page)
+      .then((saved) => {
+        if (!alive || pageKey in PDF_TUTOR_THREAD_CACHE) return;
+        PDF_TUTOR_THREAD_CACHE[pageKey] = saved;
+        setThreadsByPage((prev) => ({ ...prev, [pageKey]: saved }));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pageKey, doc.id, doc.fingerprint, page]);
+
+  // Text picked on the page: open the tutor with a question about it, ready to edit and send
+  const [lastTutorRequest, setLastTutorRequest] = useState<number | null>(null);
+  if (tutorRequest && tutorRequest.id !== lastTutorRequest) {
+    setLastTutorRequest(tutorRequest.id);
+    setTab("tutor");
+    setDraft(`Explain this passage from p.${printedPageNum} (core mechanism, clinical relevance, and the classic exam trap):\n\n"${tutorRequest.text}"`);
+  }
+
   useEffect(() => {
     setSendVision(pageQualityPoor);
     setTutorErr(null);
@@ -399,10 +430,11 @@ export function PdfStudyDrawer({
     setDraft("");
 
     const targetPageKey = pageKey;
-    const userMsg: PageChatMsg = { id: `u_${Date.now()}`, role: "user", content: clean };
+    const targetPage = page;
+    const sentAt = Date.now();
+    const userMsg: PageChatMsg = { id: `u_${sentAt}`, role: "user", content: clean, createdAt: sentAt };
     const nextHistory = [...messages, userMsg];
-    PDF_TUTOR_THREAD_CACHE[targetPageKey] = nextHistory;
-    setThreadsByPage((prev) => ({ ...prev, [targetPageKey]: nextHistory }));
+    commitThread(targetPage, nextHistory);
 
     abortRef.current?.abort();
     const ctrl = new AbortController();
@@ -431,10 +463,9 @@ export function PdfStudyDrawer({
       );
       if (ctrl.signal.aborted) return;
 
-      const aiMsg: PageChatMsg = { id: `a_${Date.now()}`, role: "assistant", content: reply };
-      const doneHistory = [...(PDF_TUTOR_THREAD_CACHE[targetPageKey] ?? nextHistory), aiMsg];
-      PDF_TUTOR_THREAD_CACHE[targetPageKey] = doneHistory;
-      setThreadsByPage((prev) => ({ ...prev, [targetPageKey]: doneHistory }));
+      const repliedAt = Date.now();
+      const aiMsg: PageChatMsg = { id: `a_${repliedAt}`, role: "assistant", content: reply, createdAt: repliedAt };
+      commitThread(targetPage, [...(PDF_TUTOR_THREAD_CACHE[targetPageKey] ?? nextHistory), aiMsg]);
     } catch (e) {
       if (!ctrl.signal.aborted) {
         setTutorErr((e as Error).message);
@@ -461,10 +492,7 @@ export function PdfStudyDrawer({
       tags: ["socratic-tutor"],
       sourceRef: makeSourceRef(),
     });
-    setThreadsByPage((prev) => ({
-      ...prev,
-      [pageKey]: (prev[pageKey] ?? []).map((m) => (m.id === msg.id ? { ...m, savedNote: true } : m)),
-    }));
+    commitThread(page, (PDF_TUTOR_THREAD_CACHE[pageKey] ?? messages).map((m) => (m.id === msg.id ? { ...m, savedNote: true } : m)));
     await loadDocNotes();
     flashToast(`Saved tutor reply to Page Notes (p.${printedPageNum})`);
   };
@@ -516,10 +544,7 @@ export function PdfStudyDrawer({
     const idx = messages.findIndex((m) => m.id === msg.id);
     const pair = idx > 0 && messages[idx - 1].role === "user" ? [messages[idx - 1], msg] : [msg];
     await distillTutorSessionToCards(pair);
-    setThreadsByPage((prev) => ({
-      ...prev,
-      [pageKey]: (prev[pageKey] ?? []).map((m) => (m.id === msg.id ? { ...m, savedCard: true } : m)),
-    }));
+    commitThread(page, (PDF_TUTOR_THREAD_CACHE[pageKey] ?? messages).map((m) => (m.id === msg.id ? { ...m, savedCard: true } : m)));
   };
 
   return (

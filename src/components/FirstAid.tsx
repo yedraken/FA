@@ -17,10 +17,13 @@ import {
 } from "@/lib/firstAid/model";
 import { generateSection, newSection } from "@/lib/firstAid/generate";
 import { sourceRefPdfHref } from "@/lib/util/sourceRef";
+import { markPdfPagesQuizzed, setPdfReadingStart } from "@/lib/pdf/pdfLibrary";
 import { btn, card, inputBase } from "./ui/buttons";
 import { Prediction } from "./Prediction";
 
 const examLink = (b: Block) => "/exam/?id=" + encodeURIComponent(b.id);
+/** Before reading progress synced, "start reading here" was kept per device under this key. */
+const LEGACY_READING_KEY = "fa-qbank:reading.";
 function Run({
   block,
   weak,
@@ -47,8 +50,11 @@ function Run({
         throw Error(
           "No verified questions. Review held items on Home or try another section.",
         );
-      if (!b.fa?.retest)
-        localStorage.removeItem("fa-qbank:reading." + b.fa?.docId);
+      if (b.fa && !b.fa.retest) {
+        // These pages now count as read and quizzed (synced), and "start reading here" is cleared
+        await markPdfPagesQuizzed(b.fa.docId, b.fa.start, b.fa.end).catch(() => {});
+        localStorage.removeItem(LEGACY_READING_KEY + b.fa.docId);
+      }
       router.push(examLink(b));
     } catch (e) {
       fail(ac.signal.aborted ? "Paused. Continue from Home." : String(e));
@@ -86,9 +92,15 @@ function Run({
 export function PageQuiz({
   doc,
   page,
+  suggestedStart,
+  readSinceQuiz = 0,
 }: {
   doc: Omit<PdfDoc, "blob">;
   page: number;
+  /** First page of the run you've read since your last quiz, ending at this page */
+  suggestedStart?: number;
+  /** How many pages you've read that no quiz has covered yet */
+  readSinceQuiz?: number;
 }) {
   const [start, from] = useState(page),
     [end, to] = useState(page),
@@ -96,29 +108,35 @@ export function PageQuiz({
     [preset, tier] = useState<Preset>("Foundation"),
     [niche, rare] = useState(false);
   const [fixed, pin] = useState(false);
-  const savedStart = "fa-qbank:reading." + doc.id;
-  // Restore the saved start once per book; the current page is read, not tracked.
-  const restoreStart = useEffectEvent((key: string) => {
-    const n = Number(localStorage.getItem(key));
+  // Restore the saved start once per book (it syncs with the document); the current page is read, not tracked.
+  // A start saved by older versions in this browser's storage is moved onto the document once.
+  const restoreStart = useEffectEvent((docId: string) => {
+    let n = doc.readingStart ?? 0;
+    const legacy = Number(localStorage.getItem(LEGACY_READING_KEY + docId));
+    if (!doc.readingStartAt && legacy > 0) {
+      n = legacy;
+      void setPdfReadingStart(docId, legacy).then(() => localStorage.removeItem(LEGACY_READING_KEY + docId));
+    }
     if (n > 0 && n <= page) {
       from(n);
       pin(true);
     }
   });
-  useEffect(() => restoreStart(savedStart), [savedStart]);
+  useEffect(() => restoreStart(doc.id), [doc.id]);
   useEffect(() => {
     const stored = localStorage.getItem("fa-qbank:preset");
     if (stored && Object.hasOwn(presets, stored)) tier(stored as Preset);
   }, []);
   // Follow the reader's page; once the start is pinned only the end moves. Editing the start itself
   // must not snap the end back to the current page.
-  const followPage = useEffectEvent((current: number, pinned: boolean) => {
+  // Unpinned, the range is what you've read since your last quiz up to this page.
+  const followPage = useEffectEvent((current: number, pinned: boolean, suggested: number | undefined) => {
     if (!pinned) {
-      from(current);
+      from(suggested && suggested <= current ? suggested : current);
       to(current);
     } else if (current >= start) to(current);
   });
-  useEffect(() => followPage(page, fixed), [page, fixed]);
+  useEffect(() => followPage(page, fixed, suggestedStart), [page, fixed, suggestedStart]);
   const [id] = useState(() => uid("fa"));
   const fa: Section = {
     docId: doc.id,
@@ -154,11 +172,19 @@ export function PageQuiz({
             from(page);
             to(page);
             pin(true);
-            localStorage.setItem(savedStart, String(page));
+            void setPdfReadingStart(doc.id, page);
           }}
         >
           Start reading here
         </button>
+        {!fixed && start < end && (
+          <span className="text-xs text-app-muted">Pages you&apos;ve read since your last quiz</span>
+        )}
+        {readSinceQuiz > 0 && (
+          <span className="rounded bg-app-bg px-1.5 py-0.5 text-xs text-app-muted" title="Pages read that no quiz has covered yet">
+            {readSinceQuiz} read, not yet quizzed
+          </span>
+        )}
         {["From", "Through"].map((v, i) => (
           <label key={v}>
             {v}{" "}

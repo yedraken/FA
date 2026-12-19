@@ -64,3 +64,70 @@ test("pdf reader navigation, page text, search, selection and full-screen view",
   await page.keyboard.press("Escape");
   await expect(reader).toHaveCount(0);
 });
+
+/** Selects all the text of the first text-layer span that contains `text`. */
+async function selectPageText(page: import("@playwright/test").Page, text: string) {
+  const span = page.locator(".textLayer span", { hasText: text }).first();
+  await expect(span).toBeAttached({ timeout: 15_000 });
+  await span.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  const toolbar = page.getByRole("toolbar", { name: "Selected text" });
+  await expect(toolbar).toBeVisible();
+  return toolbar;
+}
+
+// Selectable text: search for, highlight or ask the tutor about selected text; reading progress is saved.
+test("pdf text layer actions and reading progress", async ({ page }) => {
+  await page.goto("/pdf/");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "Text layer fixture.pdf",
+    mimeType: "application/pdf",
+    buffer: textPdf(["Cardiology overview of heart failure", "Renal arteries and the nephron", "Pulmonary embolism workup"]),
+  });
+  await expect(page.getByText(/3 pages ·/).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("[data-page='1']")).toBeVisible({ timeout: 15_000 });
+
+  // Search for the selected text
+  let toolbar = await selectPageText(page, "Cardiology overview");
+  await toolbar.getByRole("button", { name: "Search" }).click();
+  await expect(page.getByRole("button", { name: "Search (1)", exact: true })).toBeVisible();
+
+  // Highlight exactly the selected text
+  toolbar = await selectPageText(page, "Cardiology overview");
+  await toolbar.getByRole("button", { name: "Highlight" }).click();
+  await expect(page.getByRole("button", { name: /^Highlight: Cardiology overview/ }).first()).toBeVisible();
+
+  // Ask the tutor: opens the tutor with a question about the passage, ready to send
+  toolbar = await selectPageText(page, "Cardiology overview");
+  await toolbar.getByRole("button", { name: "Ask tutor" }).click();
+  await expect(page.getByPlaceholder(/Ask anything about this page/)).toHaveValue(/Cardiology overview of heart failure/);
+
+  // Plural-tolerant search: "artery" finds "arteries"
+  await page.getByRole("button", { name: /^Search/ }).first().click();
+  await page.getByLabel("Search this PDF").first().fill("artery");
+  await page.getByLabel("Search this PDF").first().press("Enter");
+  await expect(page.getByRole("button", { name: "Search (1)", exact: true })).toBeVisible();
+
+  // Reading progress: mark this page read; it's kept after a reload
+  const progress = page.getByLabel("Reading progress");
+  await progress.getByRole("button", { name: "Mark page read" }).click();
+  await expect(progress.getByText("✓ This page read")).toBeVisible();
+  await expect(progress.getByText("1 of 3 pages read · 0 quizzed")).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.reload();
+  await expect(page.getByLabel("Reading progress").getByText("1 of 3 pages read · 0 quizzed")).toBeVisible({ timeout: 20_000 });
+
+  // Zooming keeps the page on screen at once (stretched), then redraws it sharp
+  const pageBox = page.locator("[data-page='1']");
+  await expect(pageBox).toBeVisible({ timeout: 15_000 });
+  const before = (await pageBox.boundingBox())!.width;
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await expect.poll(async () => (await pageBox.boundingBox())?.width ?? 0).toBeGreaterThan(before);
+  await expect(pageBox.locator("canvas")).toHaveCount(1);
+  await expect(page.getByText("Could not render page")).toHaveCount(0);
+});

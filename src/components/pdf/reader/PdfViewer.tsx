@@ -12,6 +12,7 @@ import type { DocMeta, PdfReader } from "./usePdfReader";
 export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
   const {
     activeSection,
+    askTutorAbout,
     currentPageNoteCount,
     docHighlights,
     docId,
@@ -52,6 +53,9 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
     totalDocNotes,
     viewerRef,
     viewerW,
+    searchForText,
+    tutorRequest,
+    progress,
   } = r;
   return (
     <div ref={viewerRef} className="min-w-0 space-y-3">
@@ -71,6 +75,11 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
           PDF p. <strong>{page}</strong> / {total}
           {offset ? <span className="text-app-muted"> · FA p. {printedPage(page, offset)}</span> : null}
         </span>
+        {progress.pageIsRead && (
+          <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good" title="You've read this page">
+            ✓ read
+          </span>
+        )}
         <button className={btn.ghost} onClick={() => goto(page + 1)} disabled={page >= total} aria-label="Next page">
           ▶
         </button>
@@ -263,6 +272,7 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
           pageText={pageText}
           pageQualityPoor={!pageRec || pageRec.needsCheck === true || pageQualityOf(pageRec).quality !== "good"}
           initialTab={studyDrawer}
+          tutorRequest={tutorRequest}
           selectedHighlightId={selectedHighlightId}
           onSelectHighlightId={setSelectedHighlightId}
           onGenerateFromHighlights={(c) => sendHighlightsToCreate(c)}
@@ -278,7 +288,7 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
             <div className="overflow-x-auto rounded-xl border border-app-border bg-white shadow-sm">
               <div className={pdfZoom <= 1 ? "mx-auto w-fit" : "w-fit"}>
                 <PdfPageCanvas
-                  key={`${docId}-${page}-${renderW}`}
+                  key={docId ?? "pdf"}
                   pdf={pdf}
                   page={page}
                   width={renderW}
@@ -286,7 +296,11 @@ export function PdfViewer({ r, doc }: { r: PdfReader; doc: DocMeta }) {
                   savedHighlights={pageHighlights}
                   activeHighlightColor={highlightColor}
                   selectedHighlightId={selectedHighlightId}
-                  onCreateHighlight={(rect, txt) => void handleCreateHighlight(rect, txt)}
+                  onCreateHighlight={(rects, txt, color) => void handleCreateHighlight(rects, txt, color)}
+                  onSearchText={searchForText}
+                  onAskTutor={askTutorAbout}
+                  textLayer
+                  prefetch={[page + 1, page - 1]}
                   onSelectHighlight={(hl) => {
                     setSelectedHighlightId(hl.id);
                     setStudyDrawer("highlights");

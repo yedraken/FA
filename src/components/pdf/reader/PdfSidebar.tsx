@@ -2,8 +2,9 @@
 import { card } from "@/components/ui/buttons";
 import { PrintedPageOffset } from "./PrintedPageOffset";
 import { PageSelectionCard } from "./PageSelectionCard";
-import { SidebarSearchTab } from "./SidebarSearchTab";
-import { SidebarOutlineTab } from "./SidebarOutlineTab";
+import { PdfOutlinePanel } from "./PdfOutlinePanel";
+import { PdfSearchPanel } from "./PdfSearchPanel";
+import { ReadingProgressCard } from "./ReadingProgressCard";
 import type { DocMeta, PdfReader } from "./usePdfReader";
 
 export function PdfSidebar({ r, doc }: { r: PdfReader; doc: DocMeta }) {
@@ -41,11 +42,13 @@ export function PdfSidebar({ r, doc }: { r: PdfReader; doc: DocMeta }) {
         </div>
 
         {sideTab === "outline" ? (
-          <SidebarOutlineTab r={r} doc={doc} />
+          <PdfOutlinePanel r={r} doc={doc} variant="sidebar" />
         ) : (
-          <SidebarSearchTab r={r} />
+          <PdfSearchPanel r={r} variant="sidebar" />
         )}
       </div>
+
+      <ReadingProgressCard r={r} doc={doc} />
 
       <PageSelectionCard r={r} />
 

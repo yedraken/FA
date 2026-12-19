@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { NOTES_CHANGED_EVENT } from "@/lib/notes";
 import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
+import { STUDY_PROGRESS_CHANGED_EVENT } from "@/lib/pdf/readingProgress";
 import { formatBytes, loadSyncPrefs } from "@/lib/sync/backup";
 import { formatFileSyncSummary } from "@/lib/sync/fileSync";
 import {
@@ -163,6 +164,7 @@ export function FileSyncWatcher() {
     window.addEventListener(NOTES_CHANGED_EVENT, onLocalDataChanged);
     window.addEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, onLocalDataChanged);
     window.addEventListener(DECK_CHANGED_EVENT, onLocalDataChanged);
+    window.addEventListener(STUDY_PROGRESS_CHANGED_EVENT, onLocalDataChanged);
 
     return () => {
       if (timer) clearInterval(timer);
@@ -176,6 +178,7 @@ export function FileSyncWatcher() {
       window.removeEventListener(NOTES_CHANGED_EVENT, onLocalDataChanged);
       window.removeEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, onLocalDataChanged);
       window.removeEventListener(DECK_CHANGED_EVENT, onLocalDataChanged);
+      window.removeEventListener(STUDY_PROGRESS_CHANGED_EVENT, onLocalDataChanged);
     };
   }, []);
 
