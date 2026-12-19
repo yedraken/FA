@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { FILE_SYNC_UPDATED_EVENT } from "@/components/sync/FileSyncWatcher";
 import { btn, card, inputBase } from "@/components/ui/buttons";
@@ -19,6 +19,7 @@ import {
   unlinkSyncTarget,
   type FileSyncPlatform,
 } from "@/lib/sync/fileSyncAdapter";
+import { getActiveSync, pauseActiveSync, subscribeActiveSync } from "@/lib/sync/activeSync";
 import { isLowMemoryDevice } from "@/lib/util/device";
 
 interface Props {
@@ -44,10 +45,19 @@ function notifyAllStudyStores(): void {
 export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBanner }: Props) {
   const [platform, setPlatform] = useState<FileSyncPlatform>("universal_manual");
   const [webPerm, setWebPerm] = useState<"granted" | "prompt" | "missing">("granted");
-  const [busy, setBusy] = useState<string | null>(null);
-  const [progress, setProgress] = useState<SyncProgress | null>(null);
-  const [pausing, setPausing] = useState(false);
+  // Local work on this screen (choosing a folder, merging a picked file)…
+  const [localBusy, setBusy] = useState<string | null>(null);
+  const [localProgress, setProgress] = useState<SyncProgress | null>(null);
+  const [localPausing, setPausing] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  // …and the sync round that's running app-wide (it keeps going when you leave this screen)
+  const active = useSyncExternalStore(subscribeActiveSync, getActiveSync, getActiveSync);
+  const syncing = active.running && active.visible;
+  const busy = localBusy ?? (syncing ? (active.status ?? "Syncing…") : null);
+  const progress = localBusy ? localProgress : syncing ? active.progress : null;
+  const pausing = localPausing || active.pausing;
+  /** Linked target name to mention when the first round after linking finishes */
+  const linkedNameRef = useRef<string | null>(null);
 
   const fsPrefs = prefs.fileSync;
   const isMobileLarge =
@@ -85,94 +95,72 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
   };
 
   const handlePauseMedia = () => {
-    if (!abortRef.current) return;
-    setPausing(true);
-    abortRef.current.abort();
+    if (abortRef.current) {
+      setPausing(true);
+      abortRef.current.abort();
+      return;
+    }
+    pauseActiveSync();
+  };
+
+  // When a sync round finishes (including one started before you came back to this screen), refresh and report it
+  const lastSeen = useRef(active.last?.at ?? 0);
+  useEffect(() => {
+    const last = active.last;
+    if (!last || last.at === lastSeen.current) return;
+    lastSeen.current = last.at;
+    onPrefsChanged(loadSyncPrefs());
+    void refreshPermission(platform);
+    void onDataChanged();
+    if (last.pulledRemote) notifyAllStudyStores();
+    if (!last.interactive) return;
+    const linked = linkedNameRef.current;
+    linkedNameRef.current = null;
+    if (last.error) onBanner("err", last.error);
+    else if (last.message === "paused") onBanner("msg", "Sync paused cleanly. Study Core changes saved so far are preserved.");
+    else if (linked) onBanner("msg", `Linked "${linked}" — ${last.message}.`);
+    else
+      onBanner(
+        "msg",
+        last.paused
+          ? `Paused cleanly — ${last.message}. Tap Resume Media Sync anytime to pull the remaining figures.`
+          : `File sync complete — ${last.message}.`,
+      );
+  }, [active.last, onBanner, onDataChanged, onPrefsChanged, platform, refreshPermission]);
+
+  /** Starts a round; progress, Pause and the result come through the app-wide sync state above. */
+  const startRound = () => {
+    void runFileSyncRound({
+      interactive: true,
+      onCoreSynced: () => {
+        notifyAllStudyStores();
+        void onDataChanged();
+      },
+    }).catch(() => {
+      /* reported through the sync state */
+    });
   };
 
   const handleLink = async (kind: "folder" | "file" | "create_file") => {
     setBusy(kind === "folder" ? "Choose a sync folder…" : "Choose a .mqb.json sync file…");
     setProgress(null);
     setPausing(false);
-    const ac = new AbortController();
-    abortRef.current = ac;
     try {
       const linked = await linkSyncTarget(kind);
       if (!linked) return;
-      const latest = loadSyncPrefs();
-      onPrefsChanged(latest);
+      onPrefsChanged(loadSyncPrefs());
       await refreshPermission(platform);
-
       // Immediately run the initial progressive sync round so Study Core arrives right away
-      setBusy("Starting progressive sync…");
-      const res = await runFileSyncRound({
-        interactive: true,
-        signal: ac.signal,
-        onStatus: setBusy,
-        onProgress: setProgress,
-        onCoreSynced: () => {
-          notifyAllStudyStores();
-          void onDataChanged();
-        },
-      });
-      onPrefsChanged(loadSyncPrefs());
-      await onDataChanged();
-      if (res.summary.pulledRemote) notifyAllStudyStores();
-      onBanner("msg", `Linked "${linked.targetName}" — ${res.message}.`);
+      linkedNameRef.current = linked.targetName ?? "your sync target";
+      startRound();
     } catch (e) {
-      if ((e as { name?: string })?.name === "AbortError") {
-        onBanner("msg", "Sync paused cleanly. Study Core changes saved so far are preserved.");
-      } else {
-        onBanner("err", (e as Error).message);
-      }
+      onBanner("err", (e as Error).message);
     } finally {
-      abortRef.current = null;
-      setPausing(false);
-      setProgress(null);
       setBusy(null);
     }
   };
 
-  const handleSyncNow = async () => {
-    setBusy("Starting progressive sync…");
-    setProgress({ stage: "checking", label: "Scanning linked sync file…", percent: 5 });
-    setPausing(false);
-    const ac = new AbortController();
-    abortRef.current = ac;
-    try {
-      const res = await runFileSyncRound({
-        interactive: true,
-        signal: ac.signal,
-        onStatus: setBusy,
-        onProgress: setProgress,
-        onCoreSynced: () => {
-          notifyAllStudyStores();
-          void onDataChanged();
-        },
-      });
-      onPrefsChanged(loadSyncPrefs());
-      await refreshPermission(platform);
-      await onDataChanged();
-      if (res.summary.pulledRemote) notifyAllStudyStores();
-      onBanner(
-        "msg",
-        res.summary.paused
-          ? `Paused cleanly — ${res.message}. Tap Resume Media Sync anytime to pull the remaining figures.`
-          : `File sync complete — ${res.message}.`,
-      );
-    } catch (e) {
-      if ((e as { name?: string })?.name === "AbortError") {
-        onBanner("msg", "Sync paused cleanly.");
-      } else {
-        onBanner("err", (e as Error).message);
-      }
-    } finally {
-      abortRef.current = null;
-      setPausing(false);
-      setProgress(null);
-      setBusy(null);
-    }
-  };
+  const handleSyncNow = () => startRound();
 
   const handleUnlink = async () => {
     await unlinkSyncTarget();

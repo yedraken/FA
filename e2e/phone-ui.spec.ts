@@ -152,3 +152,59 @@ test("focus page without a topic explains what to do", async ({ page }) => {
   await expect(page.getByRole("alert").filter({ hasText: "Choose a topic to practise" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to Stats" })).toBeVisible();
 });
+
+test("full-screen reader on a phone: continuous scroll, trimmed margins, one-row header", async ({ page }, info) => {
+  test.skip(info.project.name !== "android-phone", "phone layout");
+  const book = Array.from({ length: 8 }, (_, i) => [`Chapter ${i + 1} - Topic`, ...lines.slice(1)]);
+  await page.goto("/pdf/");
+  await page.locator('input[type="file"]').setInputFiles({ name: "Phone book.pdf", mimeType: "application/pdf", buffer: textPdf(book) });
+  await expect(page.locator("[data-page='1']")).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Expand", exact: true }).click();
+  const reader = page.getByRole("dialog");
+  await expect(reader.locator("[data-slot='1'] [data-page='1']")).toBeVisible({ timeout: 15_000 });
+
+  // Header fits on one row: Chapters and Exit sit on the same line
+  const chapters = (await reader.getByRole("button", { name: "Chapters" }).boundingBox())!;
+  const exit = (await reader.getByRole("button", { name: "Exit expanded reader" }).boundingBox())!;
+  expect(Math.abs(chapters.y - exit.y)).toBeLessThan(8);
+
+  // More than one page is on screen, stacked
+  await expect(reader.locator("[data-slot='2']")).toBeAttached();
+
+  // Margins trimmed: the drawn page is wider than its slot (zoomed to the printed area)
+  const slot = reader.locator("[data-slot='1']");
+  const slotW = (await slot.boundingBox())!.width;
+  await expect.poll(async () => (await slot.locator("[data-page='1']").boundingBox())!.width).toBeGreaterThan(slotW * 1.05);
+
+  // Scrolling moves the current page along
+  const slotH = (await slot.boundingBox())!.height;
+  await reader.locator("[data-slot='1']").evaluate((el, h) => {
+    const scroller = el.closest(".overflow-auto") as HTMLElement;
+    scroller.scrollTop = h * 2.6;
+  }, slotH);
+  await expect(reader.getByText(/p\. 3 \/ 8/)).toBeVisible();
+
+  // Jumping (arrow key) scrolls to the page
+  await page.keyboard.press("ArrowRight");
+  await expect(reader.getByText(/p\. 4 \/ 8/)).toBeVisible();
+  await expect(reader.locator("[data-slot='4'] [data-page='4']")).toBeInViewport();
+
+  // Highlighting text on a page in the stack saves it on that page
+  const span = reader.locator("[data-slot='4'] .textLayer span", { hasText: "Renal artery stenosis" }).first();
+  await expect(span).toBeAttached();
+  await span.evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const s = document.getSelection()!;
+    s.removeAllRanges();
+    s.addRange(r);
+  });
+  await reader.getByRole("toolbar", { name: "Selected text" }).getByRole("button", { name: "Highlight" }).click();
+  await expect(reader.locator("[data-slot='4']").getByRole("button", { name: /^Highlight: Renal artery/ })).toBeVisible();
+
+  // Trim margins can be turned off: the page then fits its slot exactly
+  await reader.getByRole("button", { name: "Tools", exact: true }).click();
+  await reader.getByRole("button", { name: "Trim margins" }).click();
+  const slot4 = reader.locator("[data-slot='4']");
+  await expect.poll(async () => Math.abs((await slot4.locator("[data-page='4']").boundingBox())!.width - (await slot4.boundingBox())!.width)).toBeLessThan(4);
+});

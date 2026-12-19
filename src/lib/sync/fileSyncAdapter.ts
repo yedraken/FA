@@ -37,6 +37,7 @@ import { indexPdf } from "../pdf/pdfLibrary";
 import { computePdfFingerprint, loadSyncedPdfManifestCache, matchCanonicalPdfIdentity } from "../pdf/pdfIdentity";
 import type { Asset, MediaItem, PdfDoc } from "../types";
 import { isLowMemoryDevice } from "../util/device";
+import { beginActiveSync, endActiveSync, reportActiveSync } from "./activeSync";
 
 export type FileSyncPlatform = "electron" | "web_fsa" | "capacitor_saf" | "universal_manual";
 
@@ -698,13 +699,23 @@ export async function runFileSyncRound(opts?: {
   if (activeSyncPromise) return activeSyncPromise;
   const report=(message:string)=>window.dispatchEvent(new CustomEvent("fa:background",{detail:message}));
   let ready=false;
+  // Tracked outside any screen, so leaving the Sync screen neither stops it nor loses its progress
+  const signal = beginActiveSync(opts?.interactive !== false, opts?.signal);
   activeSyncPromise = executeFileSyncRound({...opts,
+    signal,
+    onStatus:(msg)=>{opts?.onStatus?.(msg);reportActiveSync({status:msg})},
     onCoreSynced:()=>{ready=true;opts?.onCoreSynced?.();report("Study data ready · finishing sync");window.dispatchEvent(new Event("fa:refresh"))},
-    onProgress:p=>{opts?.onProgress?.(p);report((ready?"Study data ready · ":"")+p.label+(p.percent==null?"":" "+p.percent+"%"))}
+    onProgress:p=>{opts?.onProgress?.(p);reportActiveSync({progress:p});report((ready?"Study data ready · ":"")+p.label+(p.percent==null?"":" "+p.percent+"%"))}
   }).then(result=>{
     if(!result.summary.skippedUnchanged)report(result.summary.paused?"Media paused":result.message);
+    endActiveSync({message:result.message,paused:!!result.summary.paused,pulledRemote:!!result.summary.pulledRemote});
     return result;
-  }).catch(e=>{report("Sync incomplete · open Sync to retry");throw e}).finally(() => {
+  }).catch(e=>{
+    const aborted=(e as {name?:string})?.name==="AbortError";
+    report(aborted?"Sync paused":"Sync incomplete · open Sync to retry");
+    endActiveSync({message:aborted?"paused":(e as Error)?.message??String(e),paused:aborted,pulledRemote:false,...(aborted?{}:{error:(e as Error)?.message??String(e)})});
+    throw e;
+  }).finally(() => {
     activeSyncPromise = null;
   });
   return activeSyncPromise;

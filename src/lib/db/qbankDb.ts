@@ -6,6 +6,7 @@ import {linked} from "../conceptStore";
 import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 import { withoutKey } from "../util/withoutKey";
+import { yieldToEventLoop } from "../util/yield";
 
 const DB_NAME = "fa-step1-qbank";
 const DB_VERSION = 9;
@@ -267,7 +268,7 @@ function estimateRecordBytes(v: unknown): number {
 }
 
 function yieldEventLoop(ms = 0): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return yieldToEventLoop(ms);
 }
 
 /**

@@ -1,5 +1,5 @@
 /** Full-viewport reader: fit and zoom, highlighter, chapters/search panel, the page and the study drawer. */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPageCanvas } from "@/components/pdf/PdfPageCanvas";
 import { PdfStudyDrawer } from "@/components/pdf/PdfStudyDrawer";
@@ -7,9 +7,13 @@ import { btn, inputBase } from "@/components/ui/buttons";
 import { pageQualityOf } from "@/lib/pdf/pageQuality";
 import { printedPage } from "@/lib/pdf/pdfLibrary";
 import { PDF_HIGHLIGHT_COLORS } from "@/lib/types";
+import { ContinuousPages } from "./ContinuousPages";
 import { PdfOutlinePanel } from "./PdfOutlinePanel";
 import { PdfSearchPanel } from "./PdfSearchPanel";
 import type { DocMeta, PdfReader } from "./usePdfReader";
+
+/** Phones: zoom pages to their printed area (on unless you turn it off) */
+const TRIM_KEY = "fa-qbank:pdf-trim-margins";
 
 export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta; pdf: PDFDocumentProxy }) {
   const {
@@ -59,6 +63,26 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
     pinchZoom,
   } = r;
   const [toolsOpen, setToolsOpen] = useState(false);
+  // Narrow screens (phones) scroll through stacked pages instead of showing one small page
+  const continuous = expandedW < 700;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [trimMargins, setTrimMargins] = useState(() => {
+    try {
+      return localStorage.getItem(TRIM_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleTrim = () => {
+    setTrimMargins((v) => {
+      try {
+        localStorage.setItem(TRIM_KEY, v ? "0" : "1");
+      } catch {
+        /* ignore */
+      }
+      return !v;
+    });
+  };
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col bg-app-bg"
@@ -66,15 +90,19 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
       aria-modal="true"
       aria-label={`Expanded PDF reader: ${doc.name}`}
     >
-      <div className="flex flex-wrap items-center gap-2 border-b border-app-border bg-app-surface px-2 py-1.5 text-sm shadow-sm sm:px-4 sm:py-2.5">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-app-border bg-app-surface px-2 py-1.5 text-sm shadow-sm sm:gap-2 sm:px-4 sm:py-2.5">
         <button
           type="button"
-          className={expandedNavOpen ? btn.primary : btn.secondary}
+          className={`${expandedNavOpen ? btn.primary : btn.secondary} max-sm:px-2.5`}
           onClick={() => setExpandedNavOpen((v) => !v)}
           aria-expanded={expandedNavOpen}
+          aria-label="Chapters"
           title="Browse chapters, subchapters & search inside this PDF (shortcut: C)"
         >
-          Chapters{outline.length > 0 ? ` (${outline.length})` : ""}
+          <span className="sm:hidden" aria-hidden="true">
+            ☰{outline.length > 0 ? ` ${outline.length}` : ""}
+          </span>
+          <span className="hidden sm:inline">Chapters{outline.length > 0 ? ` (${outline.length})` : ""}</span>
         </button>
         <strong className="hidden max-w-xs truncate sm:block" title={doc.name}>
           {doc.name}
@@ -95,7 +123,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
         <div className="flex items-center gap-1">
           <button
             type="button"
-            className={btn.ghost}
+            className={`${btn.ghost} max-sm:px-1.5 ${continuous ? "max-sm:hidden" : ""}`}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             disabled={page <= 1}
             aria-label="Previous page"
@@ -104,7 +132,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
           </button>
           <span className="tabular-nums text-xs sm:text-sm">
             p. <strong>{page}</strong> / {total}
-            {offset ? <span className="text-app-muted"> (FA {printedPage(page, offset)})</span> : null}
+            {offset ? <span className="hidden text-app-muted sm:inline"> (FA {printedPage(page, offset)})</span> : null}
           </span>
           {progress.pageIsRead ? (
             <span className="rounded bg-app-good-soft px-1.5 py-0.5 text-[11px] font-semibold text-app-good" title="You've marked this page read">
@@ -122,7 +150,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
           )}
           <button
             type="button"
-            className={btn.ghost}
+            className={`${btn.ghost} max-sm:px-1.5 ${continuous ? "max-sm:hidden" : ""}`}
             onClick={() => setPage((p) => Math.min(total, p + 1))}
             disabled={page >= total}
             aria-label="Next page"
@@ -134,7 +162,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
         <span className="flex-1 sm:hidden" />
         <button
           type="button"
-          className={`${toolsOpen ? btn.primary : btn.secondary} sm:hidden`}
+          className={`${toolsOpen ? btn.primary : btn.secondary} px-2.5 sm:hidden`}
           onClick={() => setToolsOpen((v) => !v)}
           aria-expanded={toolsOpen}
         >
@@ -142,7 +170,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
         </button>
         <button
           type="button"
-          className={`${btn.primary} sm:order-last`}
+          className={`${btn.primary} max-sm:px-2.5 sm:order-last`}
           onClick={() => setExpandedReader(false)}
           title="Exit expanded reader (Esc)"
           aria-label="Exit expanded reader"
@@ -169,6 +197,19 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
           </form>
 
           {/* Expanded Fit Mode Toggle (Fit Page vs Fit Width) */}
+          {continuous ? (
+            <button
+              type="button"
+              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                trimMargins ? "border-app-accent bg-app-accent text-white" : "border-app-border bg-app-bg text-app-muted"
+              }`}
+              onClick={toggleTrim}
+              aria-pressed={trimMargins}
+              title="Zoom pages to the printed area so text is larger"
+            >
+              Trim margins
+            </button>
+          ) : (
           <div className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-bg text-xs" role="group" aria-label="Page fit mode">
             <button
               type="button"
@@ -203,6 +244,7 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
               Fit Width
             </button>
           </div>
+          )}
 
           {/* Expanded Zoom Controls (25% - 250%) */}
           <div className="inline-flex items-center overflow-hidden rounded-lg border border-app-border bg-app-bg text-xs">
@@ -340,8 +382,13 @@ export function ExpandedPdfReader({ r, doc, pdf }: { r: PdfReader; doc: DocMeta;
           </>
         )}
 
-        <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-neutral-100/70 p-3 dark:bg-neutral-900/60 sm:p-5">
-          {(() => {
+        <div
+          ref={scrollRef}
+          className={`min-h-0 min-w-0 flex-1 overflow-auto bg-neutral-100/70 dark:bg-neutral-900/60 ${continuous ? "px-1.5 py-2" : "p-3 sm:p-5"}`}
+        >
+          {continuous ? (
+            <ContinuousPages r={r} pdf={pdf} scrollRef={scrollRef} trimMargins={trimMargins} />
+          ) : (() => {
             const baseW =
               expandedFitMode === "page"
                 ? Math.max(220, Math.min(expandedW, Math.floor((expandedH - 24) * pageAspect)))

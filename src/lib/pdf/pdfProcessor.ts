@@ -393,6 +393,63 @@ export async function findTextBoxes(
   return boxes;
 }
 
+/** A page's printed area as fractions (0..1) of the page. */
+export interface PageContentBounds {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+const boundsCache = new Map<string, Promise<PageContentBounds | null>>();
+
+/**
+ * Where a page's text sits (with a small margin), as fractions of the page: used to trim white margins on phones.
+ * Null for pages with too little text to tell (scans, figure-only pages), which are then shown whole.
+ */
+export function pageContentBounds(doc: PDFDocumentProxy, pageNumber: number): Promise<PageContentBounds | null> {
+  const key = `${docKey(doc)}:${pageNumber}`;
+  let p = boundsCache.get(key);
+  if (!p) {
+    p = (async () => {
+      const page = await doc.getPage(pageNumber);
+      try {
+        const vp = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        // Body text only: running headers/footers (page numbers out in the margin, coloured bands) are ignored
+        // so the page is centred on what you read, unless they're all the text there is
+        const boxes: { x0: number; x1: number; y0: number; y1: number; edge: boolean }[] = [];
+        for (const raw of content.items) {
+          if (!isTextItem(raw) || !raw.str.trim()) continue;
+          const [x, y] = vp.convertToViewportPoint(raw.transform[4], raw.transform[5]);
+          const h = Math.hypot(raw.transform[2], raw.transform[3]);
+          boxes.push({ x0: x, x1: x + raw.width, y0: y - h, y1: y, edge: y < vp.height * 0.07 || y - h > vp.height * 0.95 });
+        }
+        const body = boxes.filter((b) => !b.edge);
+        const use = body.length >= 3 ? body : boxes;
+        if (use.length < 3) return null;
+        const x0 = Math.min(...use.map((b) => b.x0));
+        const x1 = Math.max(...use.map((b) => b.x1));
+        const y0 = Math.min(...use.map((b) => b.y0));
+        const y1 = Math.max(...use.map((b) => b.y1));
+        if (x1 <= x0) return null;
+        const pad = 0.015;
+        return {
+          x0: Math.max(0, x0 / vp.width - pad),
+          x1: Math.min(1, x1 / vp.width + pad),
+          y0: Math.max(0, y0 / vp.height - pad),
+          y1: Math.min(1, y1 / vp.height + pad),
+        };
+      } finally {
+        page.cleanup();
+      }
+    })().catch(() => null);
+    boundsCache.set(key, p);
+    if (boundsCache.size > 2000) boundsCache.delete(boundsCache.keys().next().value as string);
+  }
+  return p;
+}
+
 /** Search-hit boxes as fractions (0..1) of the page, so they stay aligned at any zoom. */
 export async function findNormalizedTextBoxes(doc: PDFDocumentProxy, pageNumber: number, terms: string[]): Promise<{ x: number; y: number; w: number; h: number }[]> {
   if (!terms.length) return [];

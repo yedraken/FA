@@ -54,6 +54,7 @@ import {
   streamSerializeSyncEnvelope,
   type SnapshotArrayKey,
 } from "./streamJson";
+import { yieldToEventLoop } from "../util/yield";
 
 export interface AndroidStreamIndexEntry {
   id: string;
@@ -194,8 +195,9 @@ function emptyCoreSnapshot(includeMedia: boolean): StudySnapshot {
   };
 }
 
+/** Pause between batches (not throttled while the app is hidden, see yieldToEventLoop). */
 function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+  return yieldToEventLoop(ms);
 }
 
 function buildCoreIdSets(core: StudySnapshot, localMediaKeys: Iterable<string>): Partial<Record<TombstoneStore, Set<string>>> {
