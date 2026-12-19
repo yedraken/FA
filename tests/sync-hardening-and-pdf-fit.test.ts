@@ -22,6 +22,12 @@ import {
   writeWebFileWithRetry,
 } from "../src/lib/sync/fileSyncAdapter";
 
+/** The PDF library page and the reader components it is built from (components/pdf/reader). */
+function pdfReaderSource(root: string): string {
+  const dir = path.join(root, "src/components/pdf/reader");
+  return [path.join(root, "src/app/pdf/page.tsx"), ...fs.readdirSync(dir).map((f) => path.join(dir, f))].map((f) => fs.readFileSync(f, "utf8")).join("\n");
+}
+
 const require = createRequire(import.meta.url);
 const fileSyncBridge = require("../electron/fileSyncBridge.cjs");
 
@@ -495,7 +501,7 @@ describe("Dark mode notes, expanded PDF Fit Page / <75% zoom, auto-push & Androi
   });
 
   it("supports Fit Page / Fit Width and zooming below 75% (down to 25%) + Sync Folder import in /pdf/", () => {
-    const pdfPage = fs.readFileSync(path.join(root, "src/app/pdf/page.tsx"), "utf8");
+    const pdfPage = pdfReaderSource(root);
     assert.match(pdfPage, /Fit Page/);
     assert.match(pdfPage, /Fit Width/);
     assert.match(pdfPage, /Math\.max\(0\.25/);

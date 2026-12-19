@@ -12,6 +12,12 @@ import {
 } from "../src/lib/pdf/pdfOutline";
 import type { PdfOutlineNode } from "../src/lib/types";
 
+/** The PDF library page and the reader components it is built from (components/pdf/reader). */
+function pdfReaderSource(root: string): string {
+  const dir = path.join(root, "src/components/pdf/reader");
+  return [path.join(root, "src/app/pdf/page.tsx"), ...fs.readdirSync(dir).map((f) => path.join(dir, f))].map((f) => fs.readFileSync(f, "utf8")).join("\n");
+}
+
 function makeNode(
   id: string,
   title: string,
@@ -118,7 +124,7 @@ describe("Expanded PDF Reader & Create/Import PdfRangePicker Chapters wiring", (
   const root = path.resolve(import.meta.dirname, "..");
 
   it("wires in-reader Chapters/Subchapters & Search drawer inside Expanded PDF Reader", () => {
-    const pdfPage = fs.readFileSync(path.join(root, "src/app/pdf/page.tsx"), "utf8");
+    const pdfPage = pdfReaderSource(root);
     assert.match(pdfPage, /const \[expandedNavOpen, setExpandedNavOpen\]/);
     assert.match(pdfPage, /Expanded reader chapters and search/);
     assert.match(pdfPage, /navReserve = expandedNavOpen && window\.innerWidth >= 1024 \? 320 : 0/);

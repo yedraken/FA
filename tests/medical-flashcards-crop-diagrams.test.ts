@@ -25,6 +25,12 @@ import { clusterVectorGraphicBoxes } from "../src/lib/pdf/pdfProcessor";
 import { parseAiDiagramBoxes } from "../src/lib/media/pdfFigures";
 import type { Flashcard, Question } from "../src/lib/types";
 
+/** The PDF library page and the reader components it is built from (components/pdf/reader). */
+function pdfReaderSource(root: string): string {
+  const dir = path.join(root, "src/components/pdf/reader");
+  return [path.join(root, "src/app/pdf/page.tsx"), ...fs.readdirSync(dir).map((f) => path.join(dir, f))].map((f) => fs.readFileSync(f, "utf8")).join("\n");
+}
+
 describe("Unified Medicine-Only Flashcard Pipeline", () => {
   it("masks and reveals Cloze cards cleanly including hints and multiple deletions", () => {
     const front = "Loop diuretics inhibit the {{c1::NKCC2::transporter}} in the {{c2::thick ascending limb}}.";
@@ -351,7 +357,7 @@ describe("Crop Editor Bounded Mask, Expanded Sidebar Layout & Reference SVG Guar
   });
 
   it("uses bounded flex layout without hardcoded top-[52px] for Expanded PDF Reader sidebar", () => {
-    const pdfPage = fs.readFileSync(path.join(root, "src/app/pdf/page.tsx"), "utf8");
+    const pdfPage = pdfReaderSource(root);
     assert.doesNotMatch(pdfPage, /top-\[52px\]/);
     assert.match(pdfPage, /relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row/);
     assert.match(pdfPage, /h-full min-h-0 w-\[min\(320px,88vw\)\]/);
