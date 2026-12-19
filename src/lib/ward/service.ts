@@ -539,7 +539,7 @@ export async function gradeWardEncounter(
     .filter((x): x is { turnIndex: number; signal: WardTurnSignal; reason?: string } => !!x);
 
   return {
-    skills:Object.fromEntries(Object.entries(r.skills||{}).filter(([k,v])=>typeof v==="number"&&v>=0&&v<=100)),
+    skills:Object.fromEntries(Object.entries(r.skills||{}).filter(([,v])=>typeof v==="number"&&v>=0&&v<=100)),
     faster:str(r.faster),
     decisions:Array.isArray(r.decisions)?r.decisions.filter(d=>d&&Number.isInteger(d.index)&&["why","alternative","impact"].every(k=>typeof d[k]==="string")):[],
     score: Math.max(0, Math.min(100, Math.round(num(r.score)))),

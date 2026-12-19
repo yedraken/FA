@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { Markdown } from "@/components/ui/Markdown";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
@@ -104,7 +104,6 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
   const [simplify, setSimplify] = useState(false);
   const [persona, setPersona] = useState<WardPersona | null>(initialPersona ?? null);
   const personaRef = useRef<WardPersona | null>(initialPersona ?? null);
-  personaRef.current = persona;
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,28 +111,43 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const activeQidRef = useRef(q.id);
-  activeQidRef.current = q.id;
 
-  useEffect(() => {
-    let alive = true;
-    activeQidRef.current = q.id;
-    abortRef.current?.abort();
+  // A new question starts a fresh thread. Resetting during render (rather than in an effect) means the
+  // previous question's conversation is never painted against the new one, even for a frame.
+  const [threadQid, setThreadQid] = useState(q.id);
+  if (threadQid !== q.id) {
+    setThreadQid(q.id);
     setMessages([]);
     setMode("big_idea");
     setSimplify(false);
     setError(null);
     setBusy(false);
+  }
+
+  // Runs in the same task as the commit, so a reply that resolves later for the old question fails the
+  // activeQidRef check instead of landing in the new thread.
+  useLayoutEffect(() => {
+    if (activeQidRef.current === q.id) return;
+    activeQidRef.current = q.id;
+    abortRef.current?.abort();
+  }, [q.id]);
+
+  useEffect(() => {
+    let alive = true;
     getOne("tutorThreads", q.id).then((t) => {
       if (!alive || !t || activeQidRef.current !== q.id) return;
       setMessages(t.messages ?? []);
       if (t.mode) setMode(t.mode);
       if (typeof t.simplify === "boolean") setSimplify(t.simplify);
-      if (!initialPersona) setPersona(t.persona ?? null);
+      if (!initialPersona) {
+        personaRef.current = t.persona ?? null;
+        setPersona(t.persona ?? null);
+      }
     });
     return () => {
       alive = false;
     };
-  }, [q.id]);
+  }, [q.id, initialPersona]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });

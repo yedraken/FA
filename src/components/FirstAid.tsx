@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { Block, ItemState, PdfDoc, Question, Session } from "@/lib/types";
 import { FirstAidAudit } from "./FirstAidAudit";
 import { uid } from "@/lib/util/id";
@@ -97,23 +97,28 @@ export function PageQuiz({
     [niche, rare] = useState(false);
   const [fixed, pin] = useState(false);
   const savedStart = "fa-qbank:reading." + doc.id;
-  useEffect(() => {
-    const n = Number(localStorage.getItem(savedStart));
+  // Restore the saved start once per book; the current page is read, not tracked.
+  const restoreStart = useEffectEvent((key: string) => {
+    const n = Number(localStorage.getItem(key));
     if (n > 0 && n <= page) {
       from(n);
       pin(true);
     }
-  }, [savedStart]);
+  });
+  useEffect(() => restoreStart(savedStart), [savedStart]);
   useEffect(() => {
     const stored = localStorage.getItem("fa-qbank:preset");
     if (stored && Object.hasOwn(presets, stored)) tier(stored as Preset);
   }, []);
-  useEffect(() => {
-    if (!fixed) {
-      from(page);
-      to(page);
-    } else if (page >= start) to(page);
-  }, [page, fixed]);
+  // Follow the reader's page; once the start is pinned only the end moves. Editing the start itself
+  // must not snap the end back to the current page.
+  const followPage = useEffectEvent((current: number, pinned: boolean) => {
+    if (!pinned) {
+      from(current);
+      to(current);
+    } else if (current >= start) to(current);
+  });
+  useEffect(() => followPage(page, fixed), [page, fixed]);
   const [id] = useState(() => uid("fa"));
   const fa: Section = {
     docId: doc.id,
@@ -290,7 +295,7 @@ export function StudyHome({
         );
       else bookmark(undefined);
     });
-  }, [last]);
+  }, [fa, last]);
   return (
     <section className={card + " space-y-3 p-5"}>
       <div className="flex flex-wrap items-center justify-between gap-3">

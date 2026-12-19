@@ -4,6 +4,8 @@ import { kidneyPlate, kidneyRequest } from "../src/lib/media/kidneyPlate";
 import { wardCards } from "../src/lib/conceptStore";
 import { teachingMatch, sameStudy } from "../src/lib/media/clinicalImages";
 import { rankReservoirMedia } from "../src/lib/media/reservoir";
+import type { MediaItem } from "../src/lib/types";
+import type { WardEncounter } from "../src/lib/ward/types";
 test("coronal plate for basic kidney prompts only", () => {
   for (const s of ["Kidney anatomy", "Draw the human kidney", "renal anatomy"]) assert.ok(kidneyRequest(s));
   assert.ok(!kidneyRequest("kidney anatomy flowchart"));
@@ -17,7 +19,7 @@ test("teaching images stay in explanations and match modality", () => {
     title: "Pneumothorax chest X-ray",
     description: "",
     tags: ["pneumothorax"],
-  } as any;
+  } as MediaItem;
   assert.equal(teachingMatch([item], "pneumothorax", "", new Set(), "cxr"), item);
   assert.equal(sameStudy(item, "ct"), false);
   assert.equal(rankReservoirMedia({ title: "Pneumothorax", fact: "" }, [item], new Set()).length, 0);
@@ -31,7 +33,7 @@ test("a missed question becomes a rationale without a vignette or negative answe
       debrief: "long ".repeat(300),
       missedHistory: [{ topic: "stimulant use", answer: "No history", why: "Excludes vasospasm" }],
     },
-  } as any);
+  } as unknown as WardEncounter);
   assert.equal(cards.length, 1);
   assert.equal(cards[0].back, "To assess for vasospasm");
   assert.doesNotMatch(cards[0].front, /long|missed/);

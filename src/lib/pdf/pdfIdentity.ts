@@ -3,6 +3,7 @@
 // canonical docId & fingerprint so page-linked notes, highlights, pageOffset, outline, and lastPage stay linked.
 
 import type { Note, PdfCategory, PdfDoc, PdfHighlight, PdfOutlineNode } from "../types";
+import { withoutKey } from "../util/withoutKey";
 
 export interface SyncedPdfMeta {
   id: string;
@@ -118,7 +119,7 @@ export function saveSyncedPdfManifestCache(entries: SyncedPdfMeta[]): void {
   } catch {
     try {
       // If quota is tight (e.g. huge outlines), store without outlines
-      const slim = entries.map(({ outline: _o, ...rest }) => rest);
+      const slim = entries.map((e) => withoutKey(e, "outline"));
       window.localStorage.setItem(MANIFEST_CACHE_KEY, JSON.stringify(slim));
     } catch {
       /* ignore */

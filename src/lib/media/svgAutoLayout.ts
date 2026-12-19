@@ -26,7 +26,6 @@ import {
   type NodeBorder,
   type NodeOrient,
   type NodeShape,
-  type Pt,
   type TextAlign,
 } from "./svgScene";
 

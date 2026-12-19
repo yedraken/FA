@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cachedEmbeddings, cosine, embedTexts, embeddingConfig, embeddingRerank, type EmbeddingConfig } from "../src/lib/media/embeddings";
 import type { AiSettings } from "../src/lib/ai/client";
+import type { RequestBody } from "./helpers/requestBody";
 
 const settings = (over: Partial<AiSettings>): AiSettings => ({ provider: "anthropic", models: {} as AiSettings["models"], keys: {}, baseUrls: {}, ...over });
 
@@ -15,10 +16,11 @@ test("embedding provider follows the main provider, then any saved key that can 
 });
 
 test("requests match each provider's wire format and vectors are truncated and normalised", async () => {
-  const calls: { url: string; headers: Record<string, string>; body: any }[] = [];
+  const calls: { url: string; headers: Record<string, string>; body: RequestBody }[] = [];
   const post = async (url: string, headers: Record<string, string>, body: unknown) => {
-    calls.push({ url, headers, body: body as any });
-    const n = url.includes("batchEmbedContents") ? (body as any).requests.length : (body as any).input.length;
+    const sent = body as RequestBody;
+    calls.push({ url, headers, body: sent });
+    const n = (url.includes("batchEmbedContents") ? sent.requests : sent.input)?.length ?? 0;
     const vec = (i: number) => Array.from({ length: 512 }, (_, k) => (k === i ? 3 : k === i + 1 ? 4 : 0));
     const text = url.includes("batchEmbedContents")
       ? JSON.stringify({ embeddings: Array.from({ length: n }, (_, i) => ({ values: vec(i) })) })
@@ -29,7 +31,7 @@ test("requests match each provider's wire format and vectors are truncated and n
   const [a, b] = await embedTexts(gemini, ["alpha", "beta"], undefined, post);
   assert.equal(calls[0].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents");
   assert.equal(calls[0].headers["x-goog-api-key"], "g");
-  assert.deepEqual(calls[0].body.requests[1], { model: "models/gemini-embedding-001", content: { parts: [{ text: "beta" }] } });
+  assert.deepEqual(calls[0].body.requests?.[1], { model: "models/gemini-embedding-001", content: { parts: [{ text: "beta" }] } });
   assert.equal(a.length, 256);
   assert.ok(Math.abs(Math.hypot(...a) - 1) < 1e-3);
   assert.deepEqual([a[0], a[1]], [0.6, 0.8]);

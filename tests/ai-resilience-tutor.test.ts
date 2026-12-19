@@ -6,9 +6,10 @@ import { tutorKickoff, tutorSimplifyPrompt, tutorSystem, type TutorMode } from "
 import { callJson } from "../src/lib/ai/providers";
 import type { BlueprintSlot } from "../src/lib/ai/schemas";
 import type { AiConfig, ExtractedFact } from "../src/lib/types";
+import type { RequestBody } from "./helpers/requestBody";
 
 function mockFetchSeq(
-  handler: (url: string, body: any, headers: Record<string, string>, callIndex: number) => { status?: number; json: unknown },
+  handler: (url: string, body: RequestBody, headers: Record<string, string>, callIndex: number) => { status?: number; json: unknown },
 ) {
   const real = globalThis.fetch;
   let calls = 0;
@@ -29,7 +30,7 @@ function mockFetchSeq(
 }
 
 test("callJson retries output_limit with escalated maxOutputTokens and halved thinkingBudget across Gemini, OpenAI, and Anthropic", async () => {
-  const bodies: any[] = [];
+  const bodies: RequestBody[] = [];
   const gm = mockFetchSeq((_u, body, _h, idx) => {
     bodies.push(body);
     if (idx === 1) {
@@ -44,9 +45,9 @@ test("callJson retries output_limit with escalated maxOutputTokens and halved th
     );
     assert.equal(out.ok, true);
     assert.equal(gm.getCalls(), 2);
-    assert.equal(bodies[0].generationConfig.thinkingConfig.thinkingBudget, 2048);
-    assert.ok(bodies[1].generationConfig.maxOutputTokens > 4000);
-    assert.equal(bodies[1].generationConfig.thinkingConfig.thinkingBudget, 1024);
+    assert.equal(bodies[0].generationConfig?.thinkingConfig?.thinkingBudget, 2048);
+    assert.ok((bodies[1].generationConfig?.maxOutputTokens ?? 0) > 4000);
+    assert.equal(bodies[1].generationConfig?.thinkingConfig?.thinkingBudget, 1024);
   } finally {
     gm.restore();
   }
@@ -81,7 +82,7 @@ test("callJson retries output_limit with escalated maxOutputTokens and halved th
 });
 
 test("callJson falls back cleanly when HTTP 400 rejects thinkingConfig or reasoning_effort", async () => {
-  const seenGemini: any[] = [];
+  const seenGemini: RequestBody[] = [];
   const gm = mockFetchSeq((_u, body, _h, idx) => {
     seenGemini.push(body);
     if (idx === 1) {
@@ -95,13 +96,13 @@ test("callJson falls back cleanly when HTTP 400 rejects thinkingConfig or reason
       { system: "S", prompt: "P", thinkingBudget: 1024 },
     );
     assert.equal(res.ok, true);
-    assert.ok(seenGemini[0].generationConfig.thinkingConfig);
-    assert.equal(seenGemini[1].generationConfig.thinkingConfig, undefined);
+    assert.ok(seenGemini[0].generationConfig?.thinkingConfig);
+    assert.equal(seenGemini[1].generationConfig?.thinkingConfig, undefined);
   } finally {
     gm.restore();
   }
 
-  const seenOpenAi: any[] = [];
+  const seenOpenAi: RequestBody[] = [];
   const oa = mockFetchSeq((_u, body, _h, idx) => {
     seenOpenAi.push(body);
     if (idx === 1) {
@@ -287,7 +288,7 @@ test("tutorSystem assesses big ideas first, transitions to details, simplifies w
 });
 
 test("callJson lowers reasoningEffort to low when retrying output_limit errors", async () => {
-  const bodies: any[] = [];
+  const bodies: RequestBody[] = [];
   const oa = mockFetchSeq((_u, body, _h, idx) => {
     bodies.push(body);
     return {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mix, objectives, progress, nextPage } from "../src/lib/firstAid/model";
+import { mix, objectives, progress, nextPage, type Section } from "../src/lib/firstAid/model";
 import { visibleItem } from "../src/lib/firstAid/generate";
 import { orderedHeads, exchange } from "../src/lib/sync/journal";
 import {
@@ -12,7 +12,7 @@ import {
   clearStores,
 } from "../src/lib/db/qbankDb";
 import "fake-indexeddb/auto";
-import type { Block, Question, Session } from "../src/lib/types";
+import type { Block, PdfDoc, Question, Session, SrsCard } from "../src/lib/types";
 
 test("first-pass presets keep rare details opt-in and limit repeated objectives", () => {
   assert.deepEqual(mix(5, "Foundation", false), {
@@ -37,7 +37,7 @@ test("first-pass presets keep rare details opt-in and limit repeated objectives"
     docId: "x",
     end: 42,
     pages: 100,
-  } as any;
+  } as unknown as Section;
   const jobs = objectives(section);
   assert.equal(jobs.length, 5);
   assert(jobs.every((j) => j.tier === "clinical"));
@@ -54,7 +54,7 @@ test("blind check strips the key, explanation, metadata and answer rationale", (
     correctChoiceId: "A",
     explanation: {},
     sourceFact: { title: "leak" },
-  } as any);
+  } as unknown as Question);
   assert.deepEqual(JSON.parse(JSON.stringify(item)), {
     choices: [{ id: "A", text: "first" }],
   });
@@ -116,7 +116,7 @@ test("journal tracks edits, deduplicates image payloads, survives retry and neve
     pageOffset: 0,
     addedAt: 1,
     indexedPages: 2,
-  } as any);
+  } as PdfDoc);
   const target = {
     id: "local",
     names: new Set<string>(),
@@ -160,7 +160,7 @@ test("journal tracks edits, deduplicates image payloads, survives retry and neve
 test("repeated edits preserve the latest mutation and a newer local review survives a stale sync", async () => {
   const { mergeLiveRows } = await import("../src/lib/db/qbankDb");
   const start = await revision();
-  const card = { id: "card_q", reps: 4, due: 30, lastReview: 10 } as any;
+  const card = { id: "card_q", reps: 4, due: 30, lastReview: 10 } as SrsCard;
   await putOne("cards", card);
   await putOne("cards", { ...card, reps: 5 });
   await mergeLiveRows("cards", [card], (a, b) => (a.reps > b.reps ? a : b));

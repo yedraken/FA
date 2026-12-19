@@ -207,7 +207,11 @@ export default function LibraryPage() {
       if (seen.has(v.q.id)) continue;
       if (v.q.setId) {
         const set = questions.filter((q) => q.setId === v.q.setId).sort((a, b) => (a.setIndex ?? 0) - (b.setIndex ?? 0));
-        for (const q of set) if (!seen.has(q.id)) (seen.add(q.id), ids.push(q.id));
+        for (const q of set) {
+          if (seen.has(q.id)) continue;
+          seen.add(q.id);
+          ids.push(q.id);
+        }
       } else {
         seen.add(v.q.id);
         ids.push(v.q.id);

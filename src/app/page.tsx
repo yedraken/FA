@@ -12,7 +12,7 @@ import { btn, card, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { DEMO_BLOCK_ID } from "@/lib/data/demoBlock";
 import { MSRA_DEMO_BLOCK_ID, STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
-import { getAll, listPdfDocs, renameBlock } from "@/lib/db/qbankDb";
+import { listPdfDocs, renameBlock } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { blockScore, buildAttempts, summarize, type Attempt, type StatsSummary } from "@/lib/stats";
 import { computeDailyProgress, DEFAULT_STUDY_GOAL, loadStudyGoal, saveStudyGoal, type StudyGoalConfig } from "@/lib/studyPlan";

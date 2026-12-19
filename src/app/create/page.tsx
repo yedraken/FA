@@ -397,7 +397,7 @@ export default function CreatePage() {
     return Array.from({length:21},(_,i)=>i*5).filter(n=>settings.progression!=="niche_drill"||n>=75)
       .map(n=>({n,...depthMix(plannedFacts,{...settings,nichePercent:n})})).filter(m=>m.repeats<mix.repeats)
       .sort((a,b)=>a.repeats-b.repeats||Math.abs(a.n-settings.nichePercent)-Math.abs(b.n-settings.nichePercent))[0]
-  },[exam,settings,plannedFacts])
+  },[exam,settings,plannedFacts,mix.repeats,mix.core,mix.niche])
   const missingCore=exam==="step1" && settings.progression==="foundations_only" && !mix.core
 
 

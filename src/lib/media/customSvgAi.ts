@@ -1445,7 +1445,7 @@ async function drawOnce(topicPrompt: string, opts?: GenerationOptions): Promise<
         if(fixed.applied&&auditScene(fixed.scene).issues.length<=auditScene(scene).issues.length){
           scene=fixed.scene;issues.push(...fixed.issues)
         }
-      }catch(error){opts.signal?.throwIfAborted();warnings.push("Targeted chart repair unavailable.")}
+      }catch{opts.signal?.throwIfAborted();warnings.push("Targeted chart repair unavailable.")}
     }
     return sceneResult(scene, { issues, warnings, reference: ref, archetype, groundedOn: sourceContext?.label });
   } catch (e) {

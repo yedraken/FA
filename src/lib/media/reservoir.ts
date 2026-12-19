@@ -8,7 +8,7 @@ import { cacheGet, cacheSet, dataUrlFingerprint, hashKey } from "../db/cacheDb";
 // and zero-token local relevance matching for question generation.
 
 import { activeAiConfig, imageAiConfig } from "../ai/client";
-import { callJson, PROVIDERS } from "../ai/providers";
+import { callJson } from "../ai/providers";
 import { coerceSystem } from "../ai/schemas";
 import { deleteOne, getAll, getOne, putOne } from "../db/qbankDb";
 import { ORGAN_SYSTEMS, type Exam, type MediaItem, type MediaKind, type OrganSystem } from "../types";

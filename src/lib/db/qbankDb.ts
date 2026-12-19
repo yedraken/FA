@@ -5,12 +5,12 @@
 import {linked} from "../conceptStore";
 import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
+import { withoutKey } from "../util/withoutKey";
 
 const DB_NAME = "fa-step1-qbank";
 const DB_VERSION = 9;
 function catalogue(m:MediaItem):MediaItem{
- const {dataUrl,...meta}=m
- return {...meta,dataUrl:""}
+ return {...m,dataUrl:""}
 }
 export async function mediaCatalogue():Promise<MediaItem[]>{
  const db=await openDb()
@@ -451,7 +451,7 @@ export function sortPdfDocs<T extends Pick<PdfDoc, "id" | "addedAt" | "sortOrder
 /** PDF docs without their (large) blob, for listings. */
 export async function listPdfDocs(): Promise<Omit<PdfDoc, "blob">[]> {
   const docs = await getAll("pdfDocs");
-  return sortPdfDocs(docs.map(({ blob: _blob, ...rest }) => rest));
+  return sortPdfDocs(docs.map((d) => withoutKey(d, "blob")));
 }
 
 export async function deletePdfDoc(docId: string): Promise<void> {

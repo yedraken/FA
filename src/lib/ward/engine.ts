@@ -30,6 +30,7 @@ import type {
   WardTurnSignal,
   WardVitals,
 } from "./types";
+import { withoutKey } from "../util/withoutKey";
 
 export interface StartOptions {
   level?:string; style?:string; shiftId?:string; previousId?:string; challenge?:string;
@@ -106,8 +107,7 @@ async function findLink(linkId?: string, chainId?: string, ddxSchemaLinks: Causa
   if (!linkId) return undefined;
   const cur = CURATED_LINKS.find((l) => l.id === linkId);
   if (cur) {
-    const { schemaIds: _s, ...l } = cur;
-    return l;
+    return withoutKey(cur, "schemaIds");
   }
   const fromSchema = ddxSchemaLinks.find((l) => l.id === linkId);
   if (fromSchema) return fromSchema;

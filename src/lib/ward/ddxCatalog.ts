@@ -4,6 +4,7 @@
 
 import type { OrganSystem } from "../types";
 import type { CausalLink, DdxEntry, DdxGroup, SyndromeDdxSchema } from "./types";
+import { withoutKey } from "../util/withoutKey";
 
 // ---------------------------------------------------------------------------------------------
 // Normalisation
@@ -238,7 +239,7 @@ function finishSchema(p: { presentingProblem: string; section?: string; groups: 
     system: p.system ?? systemFor(p.section),
     groups,
     buckets: bucketsFor(groups),
-    causalLinks: CURATED_LINKS.filter((l) => l.schemaIds.includes(id)).map(({ schemaIds: _s, ...l }) => l),
+    causalLinks: CURATED_LINKS.filter((l) => l.schemaIds.includes(id)).map((l) => withoutKey(l, "schemaIds")),
     keyPivotQuestions: [],
     origin: p.origin,
     updatedAt: Date.now(),
@@ -680,7 +681,7 @@ export function curatedLinksFor(topic: string): CausalLink[] {
       .split(/\s*[\/→,]\s*|\s+or\s+/)
       .map((x) => normTerm(x))
       .some((k) => (k.trim().length >= 4 && t.includes(k)) || (tn.trim().includes(" ") && k.includes(tn))) || [...name.matchAll(/\(([A-Z]{2,6})\)/g)].some((m) => new RegExp(`\\b${m[1]}\\b`).test(topic) || t.includes(normTerm(m[1])));
-  return CURATED_LINKS.filter((l) => hit(l.fromTopic) || hit(l.toCondition)).map(({ schemaIds: _s, ...l }) => l);
+  return CURATED_LINKS.filter((l) => hit(l.fromTopic) || hit(l.toCondition)).map((l) => withoutKey(l, "schemaIds"));
 }
 
 /** Editable text form of one complaint (the same layout the parser reads). */

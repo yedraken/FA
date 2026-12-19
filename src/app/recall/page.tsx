@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useExam } from "@/lib/exam";
 import { openPack } from "@/lib/recallPack";
 import { adapt, estimate, nextTask, type Task, type Pace, type Bucket } from "@/lib/micro";
@@ -44,28 +44,29 @@ function Locate({
   answer: () => void;
 }) {
   const [result, setResult] = useState("");
+  let scene: ReturnType<typeof parseLiving>, svg: string;
   try {
-    const scene = parseLiving(item.scene);
-    const svg = renderLiving(scene, { labels: false, focus: shown ? item.target : undefined });
-    return (
-      <div>
-        <div
-          className="cursor-pointer rounded-xl bg-white [&_svg]:max-h-[44dvh] [&_svg]:w-full"
-          dangerouslySetInnerHTML={{ __html: svg }}
-          onClick={(e) => {
-            const index = (e.target as Element).closest("[data-part]")?.getAttribute("data-part");
-            if (index == null || shown) return;
-            const part = scene.parts[+index];
-            setResult(part.id === item.target ? "Correct" : "You selected " + part.name);
-            answer();
-          }}
-        />
-        <p role="status">{shown && result}</p>
-      </div>
-    );
+    scene = parseLiving(item.scene);
+    svg = renderLiving(scene, { labels: false, focus: shown ? item.target : undefined });
   } catch {
     return <p>Diagram unavailable. Skip this item.</p>;
   }
+  return (
+    <div>
+      <div
+        className="cursor-pointer rounded-xl bg-white [&_svg]:max-h-[44dvh] [&_svg]:w-full"
+        dangerouslySetInnerHTML={{ __html: svg }}
+        onClick={(e) => {
+          const index = (e.target as Element).closest("[data-part]")?.getAttribute("data-part");
+          if (index == null || shown) return;
+          const part = scene.parts[+index];
+          setResult(part.id === item.target ? "Correct" : "You selected " + part.name);
+          answer();
+        }}
+      />
+      <p role="status">{shown && result}</p>
+    </div>
+  );
 }
 export default function Recall() {
   const exam = useExam();
@@ -108,6 +109,8 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     reveal(false);
     started.current = Date.now();
   }
+  // The first card always comes from the full pool, whatever filter was last chosen.
+  const pickFirst = useEffectEvent((pool: Task[]) => pick(pool, 0, "", "All"));
   useEffect(() => {
     let active = true;
     pace.current = read(key + ":pace", {});
@@ -120,7 +123,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
         daily(today);
         streak(previous);
         fill(pool);
-        pick(pool, 0, "", "All");
+        pickFirst(pool);
         limit("All");
         time(0);
         until(0);
@@ -135,7 +138,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     return () => {
       active = false;
     };
-  }, [exam, retry]);
+  }, [exam, key, retry]);
   useEffect(() => {
     const synth = window.speechSynthesis;
     function update() {

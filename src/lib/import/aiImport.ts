@@ -543,7 +543,7 @@ export async function repairSpacingWithAi(tokens: string[], onStatus?: (m: strin
       for (const [k, v] of Object.entries(raw.fixed ?? {})) {
         if (typeof v === "string" && batch.includes(k) && v.replace(/\s+/g, "") === k.replace(/\s+/g, "") && v.includes(" ")) fixes[k] = v;
       }
-    } catch (e) {
+    } catch {
       if (signal?.aborted) break;
       /* spacing is a nicety — keep going without it */
     }

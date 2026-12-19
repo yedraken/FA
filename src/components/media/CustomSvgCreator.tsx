@@ -574,7 +574,7 @@ export function CustomSvgCreator({
       setErr((e as Error).message);
     }
   };
-  const textRuns = useMemo(() => (svg && !scene && !living ? svgTextRuns(svg) : []), [svg, scene]);
+  const textRuns = useMemo(() => (svg && !scene && !living ? svgTextRuns(svg) : []), [svg, scene, living]);
   const canRefine = !!svg && (!!scene || resultEngine === "freeform");
 
   const handleSave = async (andAttach = false) => {

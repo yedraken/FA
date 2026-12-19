@@ -5,14 +5,13 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { btn, card } from "@/components/ui/buttons";
 import { drillMissedQuestions } from "@/lib/ai/drillMistakes";
-import { getAll } from "@/lib/db/qbankDb";
-import { buildAttempts, summarize, summarizeSrs, weakness, type Attempt, type Bucket, type StatsSummary, type SrsSummary } from "@/lib/stats";
+import { summarize, summarizeSrs, weakness, type Bucket, type StatsSummary } from "@/lib/stats";
 import {loadStudy,planStudy,type Study} from "@/lib/planner";
 import {Dashboard} from "@/components/Plan";
 import {setExam as switchExam, useExam } from "@/lib/exam";
-import { EXAM_LABELS, examOf, type Exam, type Session } from "@/lib/types";
+import { EXAM_LABELS, type Exam } from "@/lib/types";
 import { BlindSpotPanel } from "@/components/ward/BlindSpotPanel";
-import { summarizeWardStats, type WardStats } from "@/lib/ward/scoring";
+import { summarizeWardStats } from "@/lib/ward/scoring";
 import { MODIFIER_LABEL } from "@/lib/ward/types";
 
 function pctColor(p: number) {
@@ -99,7 +98,7 @@ export default function StatsPage() {
   useEffect(() => setExam(globalExam), [globalExam]);
 
   useEffect(()=>{void loadStudy().then(setRaw).catch(()=>setFailed(true))},[])
-  const scopedAttempts=data?.attempts??[]
+  const scopedAttempts=useMemo(()=>data?.attempts??[],[data])
   const stats: StatsSummary | null = useMemo(() => {
     if (!data) return null;
     return summarize(scopedAttempts, data.sessions);

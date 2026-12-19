@@ -74,6 +74,7 @@ import {
   type WardTurnSignal,
 } from "@/lib/ward/types";
 import { DdxSchemaView } from "./DdxSchemaView";
+import { withoutKey } from "@/lib/util/withoutKey";
 
 type Tab = "team" | "ask" | "examine" | "order" | "treat" | "clock" | "commit";
 
@@ -276,7 +277,6 @@ function BedsideExhibitVisual({
   if (imgUrl) {
     return (
       <div className="mt-1.5 overflow-hidden rounded border border-app-border bg-black/5">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
         <StudyViewer src={imgUrl} label={order.label} source="Illustrative study · origin unverified" read={order.studentRead} submit={submitRead}/>
         <img src={imgUrl} alt={`${order.label} unlabelled bedside exhibit`} className="max-h-48 w-full object-contain bg-black" />
         {attr && <div className="px-2 py-0.5 text-[10px] text-app-muted truncate">{attr}</div>}
@@ -297,8 +297,9 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
   const units = useLabUnits();
   const wardSession = useWardSession();
   const [enc, setEnc] = useState(encounter);
+  // Latest encounter for async handlers. Every setEnc below writes it too, so it is not re-synced during
+  // render (which could roll it back to a stale `enc` between a background save and the parent's update).
   const encRef = useRef(enc);
-  encRef.current = enc;
   const savedDraft = wardSession.draftByEncounter[encounter.id];
 
   const [tab, setTab] = useState<Tab>("ask");
@@ -833,7 +834,7 @@ export function EncounterWorkspace({ encounter, onChange, onExit }: { encounter:
       return;
     }
     const made = await addFlashcards(
-      cards.map(({ gapKind: _g, ...rest }) => rest),
+      cards.map((c) => withoutKey(c, "gapKind")),
       { topic: truth.diagnosis || enc.topic, system: enc.system, questionId: enc.questionId, deck, sourceType:"ward",parentSourceId:enc.id },
     );
     const deckMeta = FLASHCARD_DECKS.find((d) => d.id === deck);

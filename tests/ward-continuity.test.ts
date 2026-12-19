@@ -141,7 +141,7 @@ test("All ECG patterns have complete finite independent cells with exact endpoin
       ...svg.matchAll(/<path [^>]*?d="(M[^"]+)" fill="none" stroke="#111827"/g),
     ].filter((m) => m[1].includes(" L"));
     assert.equal(paths.length, 13, id);
-    paths.slice(0, 12).forEach(([_, path], i) => {
+    paths.slice(0, 12).forEach(([, path], i) => {
       const pts = path
         .slice(1)
         .split(" L")

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { patientSpeech, voiceFor } from "../src/lib/ward/patientVoice";
-import { draftIssues } from "../src/lib/flashcards/medicalPipeline";
+import { draftIssues, type MedicalCardDraft } from "../src/lib/flashcards/medicalPipeline";
 import { quickDraftQuestionFlashcards } from "../src/lib/notes";
 import { DEMO_QUESTIONS } from "../src/lib/data/demoBlock";
 test("pain scores are spoken without changing dates, BP or larger denominators", () => {
@@ -17,12 +17,12 @@ test("voice stays consistent within a patient and respects override", () => {
   assert.equal(voiceFor(voices, "", "case1"), voiceFor(voices, "", "case1"));
 });
 test("rejects tautologies and answers in the question", () => {
-  const c: any = {
+  const c = {
     front: "Which finding favours Alpha over Beta?",
     back: "Alpha",
     cardType: "qa",
     mechanismPearl: "The timing makes the difference here.",
-  };
+  } as MedicalCardDraft;
   assert.ok(draftIssues(c).length);
   assert.ok(draftIssues({ ...c, back: "Always screen for it" }).length);
 });

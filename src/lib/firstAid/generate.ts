@@ -37,6 +37,7 @@ export function visibleItem(q: Question) {
     stem,
     ehrTabs,
     arrowHeaders,
+    leadIn,
     choices: choices.map(({ id, text, cells }) => ({ id, text, cells })),
   };
 }

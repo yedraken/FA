@@ -50,9 +50,9 @@ test("no Ids: same options + same stem is merged; same options + different patie
 import { rankOnlineHits } from "../src/lib/media/onlineSearch";
 test("explanation images welcome labelled diagrams that exhibits penalise", () => {
   const hits = [
-    { title: "Nephron diagram labeled", description: "", pageUrl: "a", imageUrl: "a", thumbUrl: "a", source: "wikimedia" },
-    { title: "Nephron histology", description: "", pageUrl: "b", imageUrl: "b", thumbUrl: "b", source: "wikimedia" },
-  ] as any;
+    { title: "Nephron diagram labeled", description: "", pageUrl: "a", fullUrl: "a", thumbUrl: "a", source: "wikimedia" },
+    { title: "Nephron histology", description: "", pageUrl: "b", fullUrl: "b", thumbUrl: "b", source: "wikimedia" },
+  ] as Parameters<typeof rankOnlineHits>[0];
   assert.equal(rankOnlineHits(hits, "nephron", new Set(), "exhibit")[0].pageUrl, "b");
   assert.equal(rankOnlineHits(hits, "nephron", new Set(), "explanation")[0].pageUrl, "a");
 });

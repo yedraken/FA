@@ -2903,7 +2903,7 @@ export function renderCascade12LeadSvg(
   const rhythmLead = opts.rhythmLead ?? "II";
   const showGrid = opts.showPaperGrid !== false;
 
-  const { width, height, topY, cells } = compute12LeadCellBoxes(opts);
+  const { width, height, topY } = compute12LeadCellBoxes(opts);
   const rowH = Math.max(112, (opts.gainMmPerMv??10)*16);
   const stripH = rowH;
   const calMargin = 34;

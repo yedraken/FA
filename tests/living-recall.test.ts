@@ -140,7 +140,7 @@ test("queue excludes suspended, future and already materialised microcards", () 
     fc,
     cards: [card],
     attempts: [{ q, questionId: "x", at: 1, selected: "b" }],
-  } as any;
+  } as unknown as Parameters<typeof pack>[0];
   assert.equal(pack(plan, "step1", {}, 100).length, 3);
   card.suspended = true;
   assert.equal(pack(plan, "step1", {}, 100).length, 2);

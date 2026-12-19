@@ -73,9 +73,7 @@ function persist(now = false) {
   } else if (!saveTimer) saveTimer = setTimeout(write, 800);
 }
 
-let version = 0;
 function changed() {
-  version++;
   snapshot = null;
   if (typeof window !== "undefined") window.dispatchEvent(new Event(EVENT));
 }
@@ -209,5 +207,4 @@ export function formatImportLog(run: LogRun): string {
 export function _resetImportLogsForTests() {
   runs = [];
   snapshot = null;
-  version = 0;
 }

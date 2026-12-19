@@ -6,7 +6,7 @@ import { openSettings } from "@/components/AppShell";
 import { CropEditor } from "@/components/import/CropEditor";
 import { ImageDropzone, type PastedImage } from "@/components/ingestion/ImageDropzone";
 import { PdfRangePicker, type PdfPick } from "@/components/ingestion/PdfRangePicker";
-import { MediaPickerModal, type PickedFigure } from "@/components/media/MediaPickerModal";
+import { MediaPickerModal } from "@/components/media/MediaPickerModal";
 import { MedicalGraph } from "@/components/simulator/MedicalGraph";
 import { Modal } from "@/components/ui/Modal";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
@@ -99,6 +99,7 @@ import { EXAM_LABELS, IMPORT_SOURCE_LABELS, type ImportSourceKind, type MediaIte
 import { LETTERS, uid } from "@/lib/util/id";
 import { hasRichMarkdown } from "@/lib/util/markdown";
 import { formatSourceRefLabel } from "@/lib/util/sourceRef";
+import { withoutKey } from "@/lib/util/withoutKey";
 
 type Tab = "text" | "pdf" | "images";
 type SourceImage = ImportSourceImage;
@@ -1712,8 +1713,8 @@ export default function ImportPage() {
                         onClick={() => {
                           const prev = undoFix[d.key];
                           patch(d.key, () => prev);
-                          setUndoFix(({ [d.key]: _drop, ...rest }) => rest);
-                          setFixState(({ [d.key]: _gone, ...rest }) => rest);
+                          setUndoFix((s) => withoutKey(s, d.key));
+                          setFixState((s) => withoutKey(s, d.key));
                         }}
                       >
                         Undo AI fix

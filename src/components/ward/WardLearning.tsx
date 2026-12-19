@@ -2,8 +2,8 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { btn, card, input } from "@/components/ui/buttons";
-import { levels, profile, replay, teaching } from "@/lib/ward/continuity";
-import { allEncounters, putEncounter } from "@/lib/ward/store";
+import { levels, profile, replay } from "@/lib/ward/continuity";
+import { putEncounter } from "@/lib/ward/store";
 import { startEncounterInBackground } from "@/lib/ward/backgroundRunner";
 import type { WardEncounter as Case } from "@/lib/ward/types";
 import { Team } from "./Team";

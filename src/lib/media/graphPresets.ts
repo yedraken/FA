@@ -1,4 +1,5 @@
 import {mechanisms} from "./mechanisms";
+import { withoutKey } from "../util/withoutKey";
 import type { OrganSystem } from "../types";
 import type { GraphSpec } from "./graphTypes";
 
@@ -759,7 +760,8 @@ export const GRAPH_PRESETS: GraphPreset[] = [
       defectNote: "Primary thyroid failure → ↓ Free T4 → loss of negative feedback → ↑ TRH & ↑ TSH",
     },
   },
-  ...mechanisms.map(({tags,question,answer,...spec}):GraphPreset=>({
-    id:"mechanism_"+spec.title.toLowerCase().replace(/[^a-z]+/g,"_"),category:"Mechanisms",system:"Biochemistry",tags,label:spec.title,caption:"Biochemical reaction sequence",spec
-  })),
+  ...mechanisms.map(({tags,...m}):GraphPreset=>{
+    const spec=withoutKey(m,"question","answer");
+    return {id:"mechanism_"+spec.title.toLowerCase().replace(/[^a-z]+/g,"_"),category:"Mechanisms",system:"Biochemistry",tags,label:spec.title,caption:"Biochemical reaction sequence",spec};
+  }),
 ];

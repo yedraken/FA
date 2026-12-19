@@ -34,6 +34,7 @@ import { DdxSchemaView } from "./DdxSchemaView";
 import { BayesDrill, SctDrill } from "./Drills";
 import { EcgPretendersDrill } from "./EcgPretendersDrill";
 import { EncounterWorkspace } from "./EncounterWorkspace";
+import { withoutKey } from "@/lib/util/withoutKey";
 
 type HubTab = "encounters" | "mastery" | "explorer" | "drills";
 
@@ -879,7 +880,7 @@ function ExplorerTab({ catalog, onStart }: { catalog: SyndromeDdxSchema[]; onSta
         )}
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Curated</div>
-          {CURATED_LINKS.map(({ schemaIds: _s, ...l }) => (
+          {CURATED_LINKS.map((link) => withoutKey(link, "schemaIds")).map((l) => (
             <CausalChainCard key={l.id} link={l} onSimulate={() => onStart({ topic: l.fromTopic, linkId: l.id, mode: "disclosure", modifier: "causal_domino", exam })} />
           ))}
         </div>

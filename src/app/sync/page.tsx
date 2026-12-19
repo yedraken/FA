@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
-import { btn, card, input, inputBase } from "@/components/ui/buttons";
+import { btn, card, input } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { listPdfDocs } from "@/lib/db/qbankDb";
 import { downloadBlob } from "@/lib/export/anki";

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import {Capacitor,registerPlugin,type Plugin} from '@capacitor/core'
 import { useRouter,usePathname } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { ApiKeyModal } from "@/components/settings/ApiKeyModal";
 import { FileSyncWatcher } from "@/components/sync/FileSyncWatcher";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
@@ -205,12 +205,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     document.documentElement.dataset.studioTheme = next ? "dark" : "light";
   };
 
+  const onThemeToggle = useEffectEvent(() => toggleDark());
   useEffect(() => {
     const h = () => setOpen(true);
-    window.addEventListener("fa:theme-toggle",toggleDark);
+    const t = () => onThemeToggle();
+    window.addEventListener("fa:theme-toggle", t);
     window.addEventListener(OPEN_SETTINGS_EVENT, h);
-    return () => {window.removeEventListener("fa:theme-toggle",toggleDark);window.removeEventListener(OPEN_SETTINGS_EVENT, h)};
-  }, [dark]);
+    return () => {
+      window.removeEventListener("fa:theme-toggle", t);
+      window.removeEventListener(OPEN_SETTINGS_EVENT, h);
+    };
+  }, []);
 
   useEffect(() => {
     setMoreOpen(false);

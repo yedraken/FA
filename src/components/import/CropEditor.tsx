@@ -16,8 +16,12 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
   const start = useRef<{ x: number; y: number } | null>(null);
   const liveRef = useRef<BBox | undefined>(box);
   const [live, setLive] = useState<BBox | undefined>(box);
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // Natural size of the image that has actually loaded, tagged with its src: after a page switch the old page's
+  // size (and "ready" state) can't leak into the new one, and render never has to read the <img> element.
+  const [natural, setNatural] = useState<{ src: string; w: number; h: number } | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const ready = natural?.src === src && natural.w > 0;
+  const failed = failedSrc === src;
 
   // Follow the parent: a cleared box (after saving or switching page) must disappear here too.
   useEffect(() => {
@@ -29,10 +33,8 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
   // A cached / data: image can finish loading before React sees the load event — read the element itself.
   useEffect(() => {
     const i = imgRef.current;
-    setLoaded(!!(i?.complete && i.naturalWidth > 0));
-    setFailed(false);
+    if (i?.complete && i.naturalWidth > 0) setNatural({ src, w: i.naturalWidth, h: i.naturalHeight });
   }, [src]);
-  const ready = () => loaded || !!(imgRef.current?.complete && imgRef.current.naturalWidth > 0);
 
   const pos = (e: PtrEvent) => {
     const r = ref.current!.getBoundingClientRect();
@@ -75,8 +77,8 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
       }
     : null;
 
-  const natW = imgRef.current?.naturalWidth ?? 0;
-  const natH = imgRef.current?.naturalHeight ?? 0;
+  const natW = ready ? natural.w : 0;
+  const natH = ready ? natural.h : 0;
   const selPxW = normBox && natW ? Math.round((normBox.x2 - normBox.x1) * natW) : 0;
   const selPxH = normBox && natH ? Math.round((normBox.y2 - normBox.y1) * natH) : 0;
 
@@ -87,7 +89,7 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
           ref={ref}
           className="relative inline-block max-w-full cursor-crosshair touch-none overflow-hidden rounded-lg border border-app-border bg-white shadow-sm"
           onPointerDown={(e: PtrEvent) => {
-            if (!ready()) return;
+            if (!ready) return;
             e.preventDefault();
             try {
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -116,12 +118,12 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
             alt="Source page"
             className="block h-auto max-h-[72vh] w-auto max-w-full object-contain"
             draggable={false}
-            onLoad={() => setLoaded(true)}
-            onError={() => setFailed(true)}
+            onLoad={(e) => setNatural({ src, w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+            onError={() => setFailedSrc(src)}
           />
 
         {/* Strictly bounded PDF-only dimming overlay: never bleeds outside the PDF canvas */}
-        {!normBox && ready() && (
+        {!normBox && ready && (
           <div className="pointer-events-none absolute inset-0 bg-black/15 transition-opacity" aria-hidden="true" />
         )}
 
@@ -184,7 +186,7 @@ export function CropEditor({ src, box, onChange }: { src: string; box?: BBox; on
         </div>
       </div>
       <p className="mt-1.5 text-xs text-app-muted">
-        {ready() ? "Drag across the PDF page to select a figure or pathway diagram. Draw again to adjust." : "Loading page image…"}
+        {ready ? "Drag across the PDF page to select a figure or pathway diagram. Draw again to adjust." : "Loading page image…"}
       </p>
     </div>
   );

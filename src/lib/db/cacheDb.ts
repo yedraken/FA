@@ -121,7 +121,11 @@ export async function cacheDeletePrefix(prefix: string): Promise<number> {
 export async function cachePrune(maxAgeMs: number): Promise<number> {
   const cutoff = Date.now() - maxAgeMs;
   let removed = 0;
-  for (const [k, e] of memory) if (e.updatedAt < cutoff) memory.delete(k), removed++;
+  for (const [k, e] of memory) {
+    if (e.updatedAt >= cutoff) continue;
+    memory.delete(k);
+    removed++;
+  }
   const db = await openCacheDb();
   if (!db) return removed;
   await new Promise<void>((resolve) => {

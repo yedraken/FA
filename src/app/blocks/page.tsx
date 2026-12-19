@@ -3,7 +3,7 @@
 import {Suggestion} from "@/components/Plan";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { DEMO_BLOCKS } from "@/lib/data/demoBlocks";
 import { getAll, saveBlockWithQuestions } from "@/lib/db/qbankDb";
@@ -92,7 +92,8 @@ export default function BlockModePage() {
   const [useCustomMock, setUseCustomMock] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
+  // Switching exam resets the filters and mock settings to that exam's defaults; the block size is kept.
+  const applyExamDefaults = useEffectEvent((globalExam: Exam) => {
     setExamFilter(globalExam);
     const def = defaultMockPresetForExam(globalExam);
     setMockPresetId(def.id);
@@ -102,7 +103,8 @@ export default function BlockModePage() {
     setCustomMockBreak(def.breakMinutes ?? 45);
     setBlockMinutes(globalExam === "msra_cps" ? Math.max(1, Math.round((blockSize * 52) / 60)) : Math.max(1, Math.round(blockSize * 1.5)));
     setSelectedSystems([]);
-  }, [globalExam]);
+  });
+  useEffect(() => applyExamDefaults(globalExam), [globalExam]);
 
   const loadData = useCallback(async () => {
     const [qs, ss] = await Promise.all([getAll("questions"), getAll("sessions")]);

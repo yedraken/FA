@@ -2,6 +2,7 @@
 import {LessonPrediction} from "../Prediction";
 import { loadStudy, planStudy } from "@/lib/planner";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { openSettings } from "../AppShell";
 import { hasKey } from "@/lib/ai/client";
 import { generateGuide } from "@/lib/ai/service";
@@ -167,20 +168,19 @@ export function BlockGuide({
   const [progress, status] = useState("");
   const [error, fail] = useState("");
   const ctrl = useRef<AbortController | null>(null);
+  const router = useRouter();
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
       if (
         e.key === "Escape" &&
         !document.querySelector('[role="dialog"],dialog[open]')
       )
-        window.location.assign("/blocks/");
+        router.push("/blocks/");
     };
     window.addEventListener("keydown", escape);
-    return () => {
-      ctrl.current?.abort();
-      window.removeEventListener("keydown", escape);
-    };
-  }, []);
+    return () => window.removeEventListener("keydown", escape);
+  }, [router]);
+  useEffect(() => () => ctrl.current?.abort(), []);
   async function build(deep: boolean) {
     if (!hasKey()) {
       openSettings();

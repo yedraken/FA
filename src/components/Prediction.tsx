@@ -14,42 +14,47 @@ type Idea = {
   effect: string;
   contrast: string;
 };
-export function Prediction({
-  q,
-  docId,
-  page,
-  selected,
-  passageText,
-}: {
+interface PredictionProps {
   passageText?: string;
   q?: Question;
   docId: string;
   page: number;
   selected?: string;
-}) {
+}
+
+/**
+ * Remounts for every passage/question/choice, so a prediction (or an in-flight AI build) from the previous
+ * page can never appear against the next one.
+ */
+export function Prediction(props: PredictionProps) {
+  const { q, docId, page, selected, passageText } = props;
+  const key = JSON.stringify([docId, page, q?.id, selected, passageText, q?.sourceFact.fact, q?.sourceFact.ref?.excerpt]);
+  return <PredictionForPage key={key} {...props} />;
+}
+
+function PredictionForPage({ q, docId, page, selected, passageText }: PredictionProps) {
   const [idea, set] = useState<Idea>(),
     [message, status] = useState(""),
     [n, reveal] = useState(0);
   const [source, read] = useState(""),
     [key, cache] = useState("");
+  const questionId = q?.id;
+  const fact = q?.sourceFact.fact;
+  const excerpt = q?.sourceFact.ref?.excerpt;
   useEffect(() => {
     let alive = true;
-    set(undefined);
-    reveal(0);
-    status("");
-    cache("");
     void (async () => {
       const text =
         passageText ||
         (await getOne("pdfPages", docId + ":" + page))?.text ||
-        q?.sourceFact.ref?.excerpt ||
-        q?.sourceFact.fact ||
+        excerpt ||
+        fact ||
         "";
       const passage = text.slice(0, 12000);
       const hash = await crypto.subtle.digest(
         "SHA-256",
         new TextEncoder().encode(
-          JSON.stringify([passage, q?.sourceFact.fact, selected, q?.id]),
+          JSON.stringify([passage, fact, selected, questionId]),
         ),
       );
       const id = "idea-" + Array.from(new Uint8Array(hash)).join("-");
@@ -59,13 +64,13 @@ export function Prediction({
         cache(id);
         if (saved) set(JSON.parse(saved.text));
       }
-    })().catch(() =>
-      status("Open the indexed passage to review this concept."),
-    );
+    })().catch(() => {
+      if (alive) status("Open the indexed passage to review this concept.");
+    });
     return () => {
       alive = false;
     };
-  }, [docId, page, q?.id, selected, passageText]);
+  }, [docId, page, questionId, selected, passageText, fact, excerpt]);
   async function build() {
     status("Building…");
     try {

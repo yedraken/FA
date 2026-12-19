@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { WardEncounter } from "@/lib/ward/types";
 import { applyVitalsDelta, getVitalsLog } from "@/lib/ward/engine";
 import { computeNews2 } from "@/lib/ward/scoring";
@@ -87,11 +87,15 @@ export function usePatient(enc: WardEncounter) {
       document.removeEventListener("visibilitychange", hide);
     };
   }, [enc.id]);
+  // Speak each new patient reply once, with the voice and rate chosen at that moment.
+  const speak = useEffectEvent((text: string) => play(text));
+  const lastId = last?.id;
+  const lastReply = last?.reply;
   useEffect(() => {
-    const fresh = last?.id !== prior.current;
-    prior.current = last?.id;
-    if (last && fresh && mode !== "Text only" && !document.hidden) play(last.reply);
-  }, [last?.id, mode]);
+    const fresh = lastId !== prior.current;
+    prior.current = lastId;
+    if (lastReply !== undefined && fresh && mode !== "Text only" && !document.hidden) speak(lastReply);
+  }, [lastId, lastReply, mode]);
   return {
     controls: (
       <div className="flex flex-wrap items-center gap-2 py-2 text-sm">
