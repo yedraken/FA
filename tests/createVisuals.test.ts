@@ -67,3 +67,23 @@ test("very long single tokens wrap instead of overflowing compartment boxes", ()
   const svg = renderDiagram2dSvg("@compartment Liver\nA[" + "X".repeat(60) + "] --> B[Urea]\n@end");
   assert.equal(svg.match(/X/g)?.length, 60);
 });
+
+test("difficulty tiers are dealt per knowledge-depth group, so niche pearls aren't always Challenge", async () => {
+  const { assignDifficultyTiers } = await import("../src/lib/ai/difficulty");
+  // Big Ideas First: every niche pearl comes last.
+  const plans = [...Array(9).fill({ granularity: "big_concept" }), { granularity: "niche_pearl" }];
+  const out = assignDifficultyTiers(plans, {});
+  assert.notEqual(out[9].difficultyTier, "challenge");
+  const counts = (xs: { difficultyTier: string }[]) => ["foundation", "clinical", "challenge"].map((t) => xs.filter((x) => x.difficultyTier === t).length);
+  assert.deepEqual(counts(out), difficultyPlan(10, {}).counts, "totals match the preview");
+  const big = Array.from({ length: 10 }, () => ({ granularity: "big_concept" }));
+  const niche = Array.from({ length: 10 }, () => ({ granularity: "niche_pearl" }));
+  const mixed = assignDifficultyTiers([...big, ...niche], { foundationShare: 30, challengeShare: 30 });
+  const nicheTiers = counts(mixed.slice(10));
+  assert.ok(nicheTiers.every((n) => n >= 2), `niche group gets every tier: ${nicheTiers}`);
+  // Within a group difficulty still ramps from easier to harder.
+  const rank = { foundation: 0, clinical: 1, challenge: 2 } as const;
+  const g = mixed.slice(0, 10).map((x) => rank[x.difficultyTier as keyof typeof rank]);
+  assert.deepEqual(g, [...g].sort((a, b) => a - b));
+  assert.deepEqual(assignDifficultyTiers(plans, { reasoningMode: "challenge" }).map((x) => x.difficultyTier), Array(10).fill("challenge"));
+});

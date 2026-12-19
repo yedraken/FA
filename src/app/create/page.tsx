@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
-import { difficultyPlan, tiers, tierNames } from "@/lib/ai/difficulty";
+import { assignDifficultyTiers, difficultyPlan, tiers, tierNames } from "@/lib/ai/difficulty";
 import { IMAGE_PRESETS, applyImagePreset, detectImagePreset } from "@/lib/media/imagePresets";
 import {depthMix} from "@/lib/readiness";
 import { BigIdeasBrief,applyBigIdeasToFacts } from "@/components/ingestion/BigIdeasBrief";
@@ -1075,9 +1075,8 @@ export default function CreatePage() {
 
     // Slots (fact, style, format, patient hint, angle) are assigned by the app — no planning call. The writer plans
     // each item inline as the first part of its reply.
-    const draft = directBlueprint(selectedFacts, runSettings);
-    const { sequence } = difficultyPlan(draft.length, runSettings);
-    const plans = draft.map((plan, i) => ({ ...plan, difficultyTier: sequence[i] }));
+    // Tiers are dealt per knowledge-depth group, so niche pearls aren't automatically the Challenge questions.
+    const plans = assignDifficultyTiers(directBlueprint(selectedFacts, runSettings), runSettings);
     const block: Block = {
       id: uid("blk"),
       title: blockTitle.trim() || sourceTitle || "Untitled block",
