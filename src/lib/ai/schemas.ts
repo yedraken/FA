@@ -166,7 +166,7 @@ export function mergeFacts(lists: ExtractedFact[][]): ExtractedFact[] {
 
 // ---------- Blueprint ----------
 
-export type DifficultyTier = "foundation" | "clinical" | "niche";
+export type DifficultyTier = "foundation" | "clinical" | "niche" | "challenge";
 
 export interface BlueprintSlot {
   slot: number;

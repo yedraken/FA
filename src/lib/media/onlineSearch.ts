@@ -802,6 +802,8 @@ export async function findVerifiedOnlineImageForQuestion(
       }
     }
 
+    if (!visionChecked && opts?.verifyWithVision !== false) continue;
+    if (!preferStem && placement === "stem") placement = "explanation";
     const saveAccepted = async (): Promise<MediaItem> => {
       if (existing) {
         const updated =

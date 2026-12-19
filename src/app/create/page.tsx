@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
+import { difficultyPlan, tiers, tierNames } from "@/lib/ai/difficulty";
 import {depthMix} from "@/lib/readiness";
 import { BigIdeasBrief,applyBigIdeasToFacts } from "@/components/ingestion/BigIdeasBrief";
 import { FactSelector } from "@/components/ingestion/FactSelector";
@@ -32,13 +33,13 @@ import type { BlueprintPlan } from "@/lib/ai/schemas";
 import { mergeFacts } from "@/lib/ai/schemas";
 import { getAll, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { findVerifiedOnlineImageForQuestion } from "@/lib/media/onlineSearch";
-import { ensureAtlasInReservoir, getBuiltInAtlasMedia, listAllMediaWithAtlas, matchBestAtlasDiagram } from "@/lib/media/atlasDiagrams";
+import { getBuiltInAtlasMedia, listAllMediaWithAtlas } from "@/lib/media/atlasDiagrams";
 import { renderGraphSvg } from "@/lib/media/graphEngine";
 import {BookPicker} from "@/components/media/BookPicker"
-import {allowed,preferred,teachingMatch} from "@/lib/media/clinicalImages"
-import { getMedia, newMediaId, normalizeTags, rankReservoirMedia, saveMedia, verifyExhibitForQuestion } from "@/lib/media/reservoir";
+import {allowed,preferred} from "@/lib/media/clinicalImages"
+import { getMedia, newMediaId, normalizeTags, rankReservoirMedia, saveMedia, triageImageForQuestion, defaultBlindedCaption } from "@/lib/media/reservoir";
 import { svgToDataUrl } from "@/lib/media/svgPrimitives";
-import { canAutoLabel } from "@/lib/media/pdfFigures";
+
 import { buildSourceTextFromHighlights, listHighlightsForDoc } from "@/lib/pdf/pdfHighlights";
 import { getPageTexts, getPdfDoc, loadPageTexts, takeSelection, type MultiPdfSelectionItem } from "@/lib/pdf/pdfLibrary";
 import { openPdf, renderPagePng } from "@/lib/pdf/pdfProcessor";
@@ -384,6 +385,7 @@ export default function CreatePage() {
   const scope=useMemo(()=>JSON.stringify([exam,sourceId,facts.filter(f=>f.selected).map(f=>[f.id,f.title,f.fact,f.kind,f.sourceRef])]),[exam,sourceId,facts])
   const bigIdeasBrief=lesson?.scope===scope?lesson.data:null
   const plannedFacts=useMemo(()=>bigIdeasBrief?applyBigIdeasToFacts(facts,bigIdeasBrief):facts,[facts,bigIdeasBrief])
+  const difficulty = difficultyPlan(settings.count, settings);
   const mix=depthMix(plannedFacts,settings)
   const broaderMix=useMemo(()=>{
     if(exam!=="step1" || !mix.repeats || !mix.core || !mix.niche || settings.progression==="foundations_only")return null
@@ -773,105 +775,60 @@ export default function CreatePage() {
 
   // ---------- Stages 2–4 ----------
 
-  type PickedSlotMedia = { stem?: MediaItem; explanation?: MediaItem };
+  type MediaContext = { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> };
+  type PickFigure = (plan: BlueprintPlan, question?: Question) => Promise<MediaItem | undefined>;
 
-  /** Finds an exhibit or explanation figure for a slot: Reservoir match (+ vision check) → online search (+ Vision triage). */
+  // Without a completed question only explicit image-interpretation practice is eligible.
   const pickMedia = async (
-    plan: BlueprintPlan,
-    index: number,
-    signal: AbortSignal,
-    mediaCtx: { pool: MediaItem[]; usedIds: Set<string>; usedRefs: Set<string> },
-    log?: RunLogger | null,
-  ): Promise<PickedSlotMedia | undefined> => {
-    const rt = getCreateRuntime();
-    const curState = getCreateState();
-    const fact = slotFact(plan, curState.facts);
-    if (!fact) return undefined;
-    const pinned = rt.slotMedia.get(index);
-    if (pinned) return { stem: pinned };
-    let stemMedia: MediaItem | undefined;
-    let explanationMedia: MediaItem | undefined;
-    if (curState.settings.useReservoirImages !== false && mediaCtx.pool.length > 0) {
-      const ids=preferred()
-      const candidates = rankReservoirMedia(
-        { title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
-        mediaCtx.pool.filter(m=>allowed(m,ids)),
-        mediaCtx.usedIds,
-        3,
-      );
-      if (candidates.length) log?.info(`Slot ${index + 1}: ${candidates.length} Reservoir candidate(s) — ${candidates.map((c) => c.title).join("; ")}`);
+    plan: BlueprintPlan, index: number, signal: AbortSignal, ctx: MediaContext, question?: Question,
+  ): Promise<MediaItem | undefined> => {
+    const { facts, settings } = getCreateState();
+    const fact = slotFact(plan, facts);
+    if (!fact || signal.aborted || !imageAiConfig()) return;
+    const target = {
+      title: fact.title, fact: fact.fact, system: fact.system,
+      hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept || fact.title,
+      stem: question?.stem, leadIn: question?.leadIn,
+      correctText: question?.choices.find(c => c.id === question.correctChoiceId)?.text,
+    };
+    const eligible = (m: MediaItem) => !ctx.usedIds.has(m.id) && (!m.sourceRef || !ctx.usedRefs.has(m.sourceRef));
+    const clinical = (m: MediaItem) => ["histology", "radiology", "ecg", "pathology", "dermatology", "microbiology"].includes(m.kind);
+    const accept = (m: MediaItem, caption?: string) => {
+      ctx.usedIds.add(m.id);
+      if (m.sourceRef) ctx.usedRefs.add(m.sourceRef);
+      const title = question ? "Explanation: " + m.title : m.title;
+      setSlots(prev => prev.map((x, i) => i === index ? { ...x, mediaTitle: title } : x));
+      return { ...m, caption: question ? caption || m.title : defaultBlindedCaption(m.kind) };
+    };
+    if (settings.useReservoirImages !== false) {
+      const books = preferred();
+      const candidates = rankReservoirMedia({ ...target, includeTeaching: !!question },
+        ctx.pool.filter(m => eligible(m) && allowed(m, books) && (!!question || clinical(m))), ctx.usedIds, 3);
       for (const meta of candidates) {
-        const cand=meta.dataUrl?meta:await getMedia(meta.id);if(!cand)continue;
-        if (mediaCtx.usedIds.has(cand.id)) continue;
-        if (!canAutoLabel()) {
-          stemMedia = cand;
-          break;
+        if (signal.aborted) return;
+        const m = meta.dataUrl ? meta : await getMedia(meta.id);
+        if (!m?.dataUrl || !eligible(m)) continue;
+        const v = await triageImageForQuestion(m.dataUrl, m.title, target, signal).catch(() => null);
+        if (signal.aborted) return;
+        if (v && eligible(m) && (question ? v.placement !== "reject" : v.placement === "stem")) {
+          return accept(m, v.blindedCaption);
         }
-        try {
-          setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: `Checking exhibit “${cand.title}”…` } : x)));
-          const v = await verifyExhibitForQuestion(cand, { hiddenDiagnosis: plan.hiddenDiagnosis || fact.title, testedConcept: plan.testedConcept || fact.title });
-          if (signal.aborted) return undefined;
-          if (v.ok) {
-            stemMedia = cand;
-            break;
-          }
-          mediaCtx.usedIds.add(cand.id);
-          log?.decision(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
-          pushLog(`Slot ${index + 1}: skipped Reservoir image “${cand.title}” — ${v.reason}`);
-        } catch (e) {
-          log?.warn(`Slot ${index + 1}: couldn't check “${cand.title}” (${(e as Error).message}) — not used`);
-        }
-      }
-      if (stemMedia) {
-        mediaCtx.usedIds.add(stemMedia.id);
-        if (stemMedia.sourceRef) mediaCtx.usedRefs.add(stemMedia.sourceRef);
-        log?.decision(`Slot ${index + 1}: attached Reservoir exhibit “${stemMedia.title}”`);
-        pushLog(`Slot ${index + 1}: attached Reservoir exhibit “${stemMedia.title}”`);
+        pushLog(`Slot ${index + 1}: skipped ${m.title} — ${v?.reason || "verification unavailable"}`);
       }
     }
-    if(curState.settings.useReservoirImages!==false){
-      const hit=teachingMatch(mediaCtx.pool,plan.hiddenDiagnosis||fact.title,fact.fact,mediaCtx.usedIds)
-      if(hit){mediaCtx.usedIds.add(hit.id);explanationMedia=await getMedia(hit.id)}
-    }
-    if (!stemMedia && !explanationMedia && curState.settings.autoSearchOnlineImages) {
-      const found = await findVerifiedOnlineImageForQuestion(
-        { imageQuery: plan.imageQuery, title: fact.title, fact: fact.fact, hiddenDiagnosis: plan.hiddenDiagnosis, testedConcept: plan.testedConcept, system: fact.system },
-        {
-          existingPool: mediaCtx.pool,
-          usedMediaIds: mediaCtx.usedIds,
-          usedRefs: mediaCtx.usedRefs,
-          preferStem: true,
-          verifyWithVision: true,
-          signal,
-          onStatus: (m) => setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: m } : x))),
-        },
-      ).catch((e) => {
-        log?.warn(`Slot ${index + 1}: online image search failed (${(e as Error).message})`);
-        return null;
+    if (settings.autoSearchOnlineImages && question && !signal.aborted) {
+      const found = await findVerifiedOnlineImageForQuestion({ ...target, imageQuery: plan.imageQuery }, {
+        existingPool: ctx.pool, usedMediaIds: ctx.usedIds, usedRefs: ctx.usedRefs,
+        preferStem: false, verifyWithVision: true, signal,
       });
-      if (signal.aborted) return undefined;
-      if (found) {
-        mediaCtx.usedIds.add(found.media.id);
-        if (!mediaCtx.pool.some((m) => m.id === found.media.id)) {
-          mediaCtx.pool.unshift(found.media);
-          setReservoirPool((prev) => (prev.some((m) => m.id === found.media.id) ? prev : [found.media, ...prev]));
+      if (found?.visionChecked && !signal.aborted && !ctx.usedIds.has(found.media.id)) {
+        if (!ctx.pool.some(m => m.id === found.media.id)) {
+          ctx.pool.unshift(found.media);
+          setReservoirPool(prev => prev.some(m => m.id === found.media.id) ? prev : [found.media, ...prev]);
         }
-        const badge = found.visionChecked ? "Vision AI" : "Online";
-        if (found.placement === "stem") {
-          stemMedia = found.media;
-          log?.decision(`Slot ${index + 1}: ${badge} → Question exhibit “${found.media.title}” (${found.reason})`);
-          pushLog(`Slot ${index + 1}: ${badge} → Question exhibit “${found.media.title}”`);
-        } else {
-          explanationMedia = found.media;
-          log?.decision(`Slot ${index + 1}: ${badge} → Explanation figure “${found.media.title}” (${found.reason})`);
-          pushLog(`Slot ${index + 1}: ${badge} → Explanation figure “${found.media.title}”`);
-        }
+        return accept(found.media, found.media.caption);
       }
     }
-    if (stemMedia) rt.slotMedia.set(index, stemMedia);
-    const chosenTitle = stemMedia?.title ?? (explanationMedia ? `Explanation: ${explanationMedia.title}` : undefined);
-    setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, statusNote: undefined, mediaTitle: chosenTitle ?? x.mediaTitle } : x)));
-    return stemMedia || explanationMedia ? { stem: stemMedia, explanation: explanationMedia } : undefined;
   };
 
   /**
@@ -883,7 +840,7 @@ export default function CreatePage() {
     plan: BlueprintPlan,
     index: number,
     signal: AbortSignal,
-    mediaPromise?: Promise<PickedSlotMedia | undefined>,
+    pickFigure?: PickFigure,
     avoidBlock?: string,
   ) => {
     const rt = getCreateRuntime();
@@ -896,11 +853,10 @@ export default function CreatePage() {
     }
     let attachedMedia = rt.slotMedia.get(index);
     let explanationMedia: MediaItem | undefined;
-    if (!attachedMedia && mediaPromise) {
+    if (!attachedMedia && pickFigure && curState.settings.imagePractice && plan.format === "vignette") {
       setSlots((prev) => prev.map((x, i) => (i === index ? { ...x, plan, state: "media" } : x)));
-      const picked = await mediaPromise;
-      attachedMedia = picked?.stem;
-      explanationMedia = picked?.explanation;
+      attachedMedia = await pickFigure(plan);
+      if (attachedMedia) rt.slotMedia.set(index, attachedMedia);
       if (signal.aborted) return;
     }
 
@@ -912,7 +868,7 @@ export default function CreatePage() {
               plan,
               state: "writing",
               error: undefined,
-              mediaTitle: attachedMedia?.title ?? (explanationMedia ? `Explanation: ${explanationMedia.title}` : x.mediaTitle),
+              mediaTitle: attachedMedia?.title ?? x.mediaTitle,
               statusNote: undefined,
             }
           : x,
@@ -943,6 +899,10 @@ export default function CreatePage() {
         qs = [{ ...c.question, blockId: getCreateState().block!.id }];
         repaired = c.gate.repaired;
         const q = qs[0];
+        if (pickFigure && !attachedMedia && !q.images?.length && !signal.aborted) {
+          explanationMedia = await pickFigure(c.plan, q);
+          if (signal.aborted) return;
+        }
         log?.info(
           `Slot ${index + 1}: question ready in ${((Date.now() - t0) / 1000).toFixed(1)}s — tests “${c.plan.testedConcept}” (hidden: ${c.plan.hiddenDiagnosis || "—"}), ${q.choices.length} options, key ${q.correctChoiceId}${attachedMedia ? `, exhibit “${attachedMedia.title}”` : explanationMedia ? `, explanation figure “${explanationMedia.title}”` : q.images?.length ? ", generated graph" : ""}`,
           [
@@ -985,26 +945,6 @@ export default function CreatePage() {
             } catch {
               /* non-fatal */
             }
-          }
-        }
-      }
-
-      // Auto-attach a matching Built-In High-Yield Visual Atlas diagram to the explanation ($0 API, zero overlap)
-      if (!explanationMedia && qs.length > 0 && curState.settings.generateGraphs !== false) {
-        const atlasHit = matchBestAtlasDiagram({
-          title: fact.title,
-          fact: fact.fact,
-          stem: qs[0].stem,
-          testedConcept: plan.testedConcept || qs[0].explanation.faFactTag,
-          hiddenDiagnosis: plan.hiddenDiagnosis,
-          system: qs[0].system,
-          purpose: "explanation",
-        });
-        if (atlasHit && atlasHit.id !== attachedMedia?.id) {
-          const savedAtlas = await ensureAtlasInReservoir(atlasHit).catch(() => null);
-          if (savedAtlas) {
-            explanationMedia = savedAtlas;
-            log?.info(`Slot ${index + 1}: auto-attached Built-In Visual Atlas diagram “${savedAtlas.title}” to explanation ($0 API)`);
           }
         }
       }
@@ -1085,7 +1025,9 @@ export default function CreatePage() {
 
     // Slots (fact, style, format, patient hint, angle) are assigned by the app — no planning call. The writer plans
     // each item inline as the first part of its reply.
-    const plans = directBlueprint(selectedFacts, runSettings);
+    const draft = directBlueprint(selectedFacts, runSettings);
+    const { sequence } = difficultyPlan(draft.length, runSettings);
+    const plans = draft.map((plan, i) => ({ ...plan, difficultyTier: sequence[i] }));
     const block: Block = {
       id: uid("blk"),
       title: blockTitle.trim() || sourceTitle || "Untitled block",
@@ -1189,16 +1131,12 @@ export default function CreatePage() {
     });
     const failedExplBefore = explanationQueueStats().failed;
     setExplanationCap(1);
-    // Exhibits are found in their own small pool, ahead of the writers, so image checks never hold a writer.
-    const wantMedia = runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages;
     const runMedia = limiter(2);
-    const mediaPromises = new Map<number, Promise<PickedSlotMedia | undefined>>();
-    if (wantMedia) {
-      plans.forEach((plan, idx) => {
-        if (mediaMap.has(idx) || plan.format === "abstract") return;
-        mediaPromises.set(idx, runMedia(() => (ctrl.signal.aborted ? Promise.resolve(undefined) : pickMedia(plan, idx, ctrl.signal, mediaCtx, log))));
-      });
-    }
+    const figurePicker = (index: number): PickFigure | undefined =>
+      runSettings.useReservoirImages !== false || runSettings.autoSearchOnlineImages
+        ? (plan, question) => runMedia(() => pickMedia(plan, index, ctrl.signal, mediaCtx, question))
+            .catch(() => { log.warn("Image lookup failed. Keeping the question text-only."); return undefined; })
+        : undefined;
 
     try {
       setPhase("writing");
@@ -1211,7 +1149,7 @@ export default function CreatePage() {
       pushLog(`Writing ${plans.length} question(s), ${MAX_WRITERS} at a time — explanations follow in the background…`);
       await Promise.all(
         plans.map((plan, idx) =>
-          runWriter(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, mediaPromises.get(idx), avoidBlock))),
+          runWriter(() => (ctrl.signal.aborted ? Promise.resolve() : writeSlot(plan, idx, ctrl.signal, figurePicker(idx), avoidBlock))),
         ),
       );
       const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
@@ -1605,6 +1543,32 @@ export default function CreatePage() {
                   <span>{step2 ? "UWorld learning style" : "UWorld 3rd-order"}</span>
                 </span>
               </div>
+              <fieldset className="space-y-2 text-sm">
+                <legend className="font-medium">Question difficulty</legend>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {([...tiers, "mixed"] as const).map((mode, i) => {
+                    const selected = (settings.reasoningMode ?? "mixed") === mode;
+                    return <button key={mode} type="button" aria-pressed={selected}
+                      onClick={() => setSettings({ ...settings, reasoningMode: mode })}
+                      className={selected ? btn.primary : btn.secondary}>{tierNames[i] ?? "Mixed"}</button>;
+                  })}
+                </div>
+                <p className="text-xs text-app-muted">Foundation uses clear clues. Standard tests clinical reasoning. Challenge adds close alternatives and multiple steps.</p>
+                {(settings.reasoningMode ?? "mixed") === "mixed" && (
+                  <details>
+                    <summary className="cursor-pointer">Adjust mix · {difficulty.weights.join(" / ")}%</summary>
+                    {[0, 2].map(i => <label key={i} className="block">
+                      {tierNames[i]} · {difficulty.weights[i]}%
+                      <input type="range" className="w-full" min={0} max={100 - difficulty.weights[2 - i]}
+                        value={difficulty.weights[i]} onChange={e => setSettings({ ...settings,
+                          [i === 0 ? "foundationShare" : "challengeShare"]: Number(e.target.value) })} />
+                    </label>)}
+                    Standard · {difficulty.weights[1]}%
+                  </details>
+                )}
+                <p>{difficulty.counts.map((n, i) => n + " " + tierNames[i]).join(" · ")}</p>
+                {settings.formats.includes("abstract") && <p className="text-xs text-app-muted">Linked questions share one difficulty target. Final counts may vary.</p>}
+              </fieldset>
               {step2 && (
                 <>
                   <label className="block text-sm">
@@ -1679,7 +1643,7 @@ export default function CreatePage() {
                             let nextNiche = settings.nichePercent;
                             if (nextProg === "foundations_only") nextNiche = 0;
                             else if (nextProg === "niche_drill" && nextNiche < 75) nextNiche = 80;
-                            else if (nextProg === "big_first" && (nextNiche === 0 || nextNiche === 100)) nextNiche = 40;
+                            else if (nextProg === "big_first" && (nextNiche === 0 || nextNiche === 100)) nextNiche = 10;
                             setSettings({ ...settings, progression: nextProg, nichePercent: nextNiche });
                           }}
                         />
@@ -1797,10 +1761,17 @@ export default function CreatePage() {
                       onChange={(e) => setSettings({ ...settings, useReservoirImages: e.target.checked })}
                     />
                     <span>
-                      <span className="font-medium">Match Reservoir exhibits ({reservoirPool.length} saved · $0 API)</span>
-                      <span className="block text-xs text-app-muted">Uses unlabelled exhibits in questions and labelled references in explanations.</span>
+                      <span className="font-medium">Verify Reservoir images ({reservoirPool.length} saved)</span>
+                      <span className="block text-xs text-app-muted">Vision checks may incur API costs. Verified matches appear after answering. Without vision, automatic matching is skipped.</span>
                     </span>
                   </label>
+                  {settings.useReservoirImages !== false && (
+                    <label className="flex items-start gap-2">
+                      <input type="checkbox" checked={!!settings.imagePractice}
+                        onChange={e => setSettings({ ...settings, imagePractice: e.target.checked })} />
+                      Image interpretation practice · allow verified clinical exhibits before writing vignettes
+                    </label>
+                  )}
                   <BookPicker/>
                   <label className="flex items-start gap-2">
                     <input
@@ -1834,7 +1805,7 @@ export default function CreatePage() {
                       onChange={(e) => setSettings({ ...settings, autoSearchOnlineImages: e.target.checked })}
                     />
                     <span>
-                      <span className="font-medium">Online exhibit search + Vision AI check (Wikimedia, Wellcome &amp; Open-i)</span>
+                      <span className="font-medium">Online explanation search + Vision AI check (Wikimedia, Wellcome &amp; Open-i)</span>
                       <span className="block text-xs text-app-muted">Searches open medical images, checks fit with Vision AI, and skips poor matches.</span>
                     </span>
                   </label>

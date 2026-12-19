@@ -40,9 +40,9 @@ function escXml(s: string): string {
 function slugId(raw: string): string {
   return raw
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/[^\p{L}\p{N}]+/gu, "_")
     .replace(/^_+|_+$/g, "")
-    .slice(0, 48) || "n";
+    || "n";
 }
 
 function inferRole(label: string, explicit?: DiagramNodeRole): DiagramNodeRole {
@@ -67,24 +67,24 @@ function parseNodeToken(raw: string): ParsedToken {
   const dbl = s.match(/^([A-Za-z0-9_.-]+)\s*\(\((.+)\)\)$/);
   if (dbl) {
     const label = dbl[2].trim().replace(/^["']|["']$/g, "");
-    return { id: dbl[1], label, role: "hub" };
+    return { id: slugId(dbl[1]), label, role: "hub" };
   }
   const dia = s.match(/^([A-Za-z0-9_.-]+)\s*\{(.+)\}$/);
   if (dia) {
     const label = dia[2].trim().replace(/^["']|["']$/g, "");
-    return { id: dia[1], label, role: "decision" };
+    return { id: slugId(dia[1]), label, role: "decision" };
   }
   const brk = s.match(/^([A-Za-z0-9_.-]+)\s*\[\[?([^\]]+)\]?\]$/);
   if (brk) {
     const rawLbl = brk[2].trim().replace(/^["']|["']$/g, "");
     const defect = rawLbl.startsWith("!");
     const label = defect ? rawLbl.slice(1).trim() : rawLbl;
-    return { id: brk[1], label, role: inferRole(label, defect ? "defect" : "default") };
+    return { id: slugId(brk[1]), label, role: inferRole(label, defect ? "defect" : "default") };
   }
   const par = s.match(/^([A-Za-z0-9_.-]+)\s*\(([^()]+)\)$/);
   if (par && !/\s/.test(par[1]) && par[1].length <= 18 && !/^(?:transamination|vitamin|atp|nad|nadph|urea|cycle)$/i.test(par[2].trim())) {
     const label = par[2].trim().replace(/^["']|["']$/g, "");
-    return { id: par[1], label, role: inferRole(label) };
+    return { id: slugId(par[1]), label, role: inferRole(label) };
   }
   // Standalone shaped token without explicit ID
   const bareDia = s.match(/^\{(.+)\}$/);
@@ -182,7 +182,7 @@ export function parseDiagram2d(raw: string): ParsedDiagram2d {
     const existing = nodeMap.get(tok.id);
     if (existing) {
       // Upgrade bare ID label if a richer label is later given
-      if (tok.label.length > existing.label.length && existing.label === existing.id) {
+      if (tok.label !== tok.id && slugId(existing.label) === existing.id) {
         existing.label = tok.label;
       }
       if (existing.role === "default" && tok.role !== "default") existing.role = tok.role;
@@ -231,6 +231,11 @@ export function parseDiagram2d(raw: string): ParsedDiagram2d {
       const rest = sg[1].trim();
       const bracketed = rest.match(/^[A-Za-z0-9_.-]+\s*\[([^\]]+)\]$/) ?? rest.match(/^["'](.+)["']$/);
       activeComp = ensureComp(bracketed ? bracketed[1] : rest);
+      continue;
+    }
+    const shorthand = line.match(/^@(?!end\b)([a-zA-Z][\w-]*):?$/i);
+    if (shorthand) {
+      activeComp = ensureComp(shorthand[1]);
       continue;
     }
     const atComp = line.match(/^@(?:compartment|organ|zone|group)\s*:?\s*(.+)$/i);
@@ -326,7 +331,21 @@ export function parseDiagram2d(raw: string): ParsedDiagram2d {
     return true;
   });
 
-  return { title, direction, nodes, edges: uniqEdges, compartments };
+  for (const n of nodes) {
+    const suffix = n.id.match(/_(m|c)$/i);
+    if (suffix && /_[mc]$/i.test(n.label)) {
+      const location = compartments.find(c => suffix[1] === "m" ? /^mitochond/i.test(c.label) : /^cytosol/i.test(c.label));
+      if (location) {
+        n.compartment = location.id;
+        n.label = n.label.slice(0, -2);
+      }
+    }
+    n.label = readableLabel(n.label);
+    n.role = inferRole(n.label, n.role);
+  }
+  for (const e of uniqEdges) if (e.label) e.label = readableLabel(e.label);
+  for (const c of compartments) c.label = readableLabel(c.label);
+  return { title: title && readableLabel(title), direction, nodes, edges: uniqEdges, compartments };
 }
 
 /** True when a parsed diagram genuinely benefits from 2D SVG graph layout (vs simple text). */
@@ -336,6 +355,7 @@ export function isRich2dDiagram(raw: string): boolean {
   if (/^\s*(?:subgraph\s+|@(?:compartment|organ|zone|group)\b)/im.test(s)) return true;
   if (/(?:<-->|<->|-\.->|--\||-\||--x|-x|\|[^|\n]+\|)/.test(s)) return true;
   const parsed = parseDiagram2d(s);
+  if (parsed.nodes.some(n => /\b(ATP|CoA|mitochond\w*|cytosol|enzyme|receptor|pyruvate|glucose|membrane)\b/i.test(n.label))) return true;
   if (parsed.compartments.length > 0) return true;
   // Cycles, convergence (in-degree >= 2), or labeled edges
   const inDeg = new Map<string, number>();
@@ -382,7 +402,7 @@ function wrapText(text: string, maxChars = 22): string[] {
     }
   }
   if (cur) lines.push(cur);
-  return lines.slice(0, 4);
+  return lines;
 }
 
 const COMP_PALETTE = [
@@ -427,6 +447,101 @@ function tBarSegment(x: number, y: number, angleRad: number, color: string): str
   return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${color}" stroke-width="2.4" stroke-linecap="round" />`;
 }
 
+function readableLabel(value: string): string {
+  return value.replace(/_(m|c)$/i, (_, suffix: string) => suffix.toLowerCase() === "m" ? " (mitochondrial)" : " (cytosolic)")
+    .replace(/_+/g, " ").replace(/\bAcetylCoA\b/gi, "Acetyl-CoA")
+    .replace(/([a-z])([A-Z][a-z])/g, "$1 $2").replace(/\band Ammonia\b/g, "and ammonia")
+    .replace(/\s+/g, " ").trim();
+}
+
+// Structural symbols are only attached to explicitly named locations.
+function compartmentGlyph(name: string): string {
+  const shell = 'stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"';
+  if (/mitochond/i.test(name)) return `<g ${shell} color="#0f766e"><ellipse cx="17" cy="12" rx="16" ry="10" fill="#ccfbf1"/><path d="M5 13Q6 4 10 7L12 16Q14 20 15 9T20 10L22 16Q24 19 25 8L29 12"/></g>`;
+  if (/membrane|channel|receptor/i.test(name)) return `<g ${shell} color="#0369a1">${[3,9,25,31].map(x => `<circle cx="${x}" cy="5" r="2"/><circle cx="${x}" cy="19" r="2"/><path d="M${x} 7v4m0 2v4"/>`).join("")}<path fill="#ddd6fe" stroke="#6941ad" d="M13 2h8l-1 10 1 10h-8l1-10Z"/></g>`;
+  if (/nucle(us|ar)/i.test(name)) return `<g ${shell} color="#6d28d9"><circle cx="17" cy="12" r="11" fill="#ede9fe"/><circle cx="17" cy="12" r="8"/><circle cx="19" cy="11" r="3" fill="#a78bfa"/></g>`;
+  return `<g ${shell} color="#42748b"><ellipse cx="17" cy="12" rx="15" ry="10" fill="#e0f2fe"/><circle cx="11" cy="11" r="2"/><circle cx="23" cy="14" r="2"/><circle cx="19" cy="7" r="1"/></g>`;
+}
+
+function pathwayStyle(node: DiagramNode): [string, string, string] {
+  const s = node.label;
+  if (node.role === "defect" || /↓|deficien|blockage/i.test(s)) return ["#fff1f2", "#b42335", "!"];
+  if (/accumul|excess|build.up/i.test(s)) return ["#fff7ed", "#a64309", "↑"];
+  if (/↑|activat|increas/i.test(s)) return ["#ecfdf5", "#047857", "+"];
+  if (/^(ATP|GTP|energy)\b/i.test(s)) return ["#fef9c3", "#854d0e", "ϟ"];
+  if (/ase\b|enzyme|receptor|transporter/i.test(s)) return ["#f5f3ff", "#6d28d9", "◆"];
+  return ["#eff6ff", "#14578a", "●"];
+}
+
+// Each reaction has its own lane. Repeat endpoints at branches and cycles instead
+// of routing return paths through another reaction. Never truncate a long term.
+function pathwaySvg(parsed: ParsedDiagram2d): string {
+  const nodes = new Map(parsed.nodes.map(n => [n.id, n]));
+  const locations = new Map(parsed.compartments.map(c => [c.id, c.label]));
+  const parts: string[] = [];
+  let y = 10;
+  const lines = (s: string, limit: number) => wrapText(s
+    .replace(new RegExp("(\\S{" + limit + "})(?=\\S)", "gu"), "$1 "), limit);
+  const label = (rows: string[], x: number, top: number, ink: string, size = 14) =>
+    rows.map((row, i) => {
+      const maxWidth = x === 210 ? 396 : size === 13 ? 106 : 130;
+      const fit = row.length * size * 0.7 > maxWidth ? ` textLength="${maxWidth}" lengthAdjust="spacingAndGlyphs"` : "";
+      return `<text${fit} x="${x}" y="${top + 15 + i * 19}" font-size="${size}" fill="${ink}">${escXml(row)}</text>`;
+    }).join("");
+  if (parsed.title) {
+    const heading = lines(parsed.title, 27);
+    parts.push(label(heading, 210, y, "#172f46", 16));
+    y += heading.length * 19 + 12;
+  }
+  function endpoint(n: DiagramNode) {
+    const location = n.compartment ? locations.get(n.compartment) : undefined;
+    const header = location ? lines(location, 12) : [];
+    const body = lines(n.label, 14);
+    return { n, location, header, body, height: (body.length + header.length) * 19 + 28 + (location ? 14 : 0) };
+  }
+  function draw(box: ReturnType<typeof endpoint>, x: number, h: number) {
+    const [bg, ink, symbol] = pathwayStyle(box.n);
+    const cap = box.location ? box.header.length * 19 + 14 : 0;
+    parts.push(`<rect x="${x}" y="${y}" width="156" height="${h}" rx="16" fill="${bg}" stroke="${ink}"/>`);
+    if (box.location) {
+      parts.push(`<g transform="translate(${x + 7} ${y + cap / 2 - 12})">${compartmentGlyph(box.location)}</g>`,
+        label(box.header, x + 98, y + 7, "#334155", 13),
+        `<path d="M${x + 10} ${y + cap}h136" stroke="${ink}" opacity=".3"/>`);
+    }
+    const top = y + cap + (h - cap - box.body.length * 19) / 2;
+    parts.push(label([symbol], x + 13, y + (h + cap) / 2 - 10, ink), label(box.body, x + 84, top, ink));
+  }
+  const seen = new Set<string>();
+  for (const e of parsed.edges) {
+    const left = endpoint(nodes.get(e.from)!);
+    const right = endpoint(nodes.get(e.to)!);
+    const caption = e.label ? lines(e.label, 29) : [];
+    const h = Math.max(left.height, right.height);
+    if (caption.length) {
+      parts.push(label(caption, 210, y, e.kind === "inhibit" ? "#b42335" : "#6d28d9"));
+      y += caption.length * 19 + 6;
+    }
+    draw(left, 8, h);
+    draw(right, 256, h);
+    const mid = y + h / 2;
+    const block = e.kind === "inhibit";
+    const ink = block ? "#b42335" : /activat|stimulat/i.test(e.label ?? "") ? "#047857" : "#14578a";
+    parts.push(`<path d="M171 ${mid}H249" stroke="${ink}" stroke-width="2.5" ${e.kind === "dashed" ? 'stroke-dasharray="5 4"' : ""}/>`,
+      block ? tBarSegment(249, mid, 0, ink) : arrowheadPolygon(249, mid, 0, ink));
+    if (e.kind === "reversible") parts.push(arrowheadPolygon(171, mid, Math.PI, ink));
+    seen.add(e.from);
+    seen.add(e.to);
+    y += h + 18;
+  }
+  for (const n of parsed.nodes) {
+    if (seen.has(n.id)) continue;
+    const box = endpoint(n);
+    draw(box, 132, box.height);
+    y += box.height + 12;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="fc-svg" viewBox="0 0 420 ${y}" width="420" height="${y}" style="min-width:340px;background:#fff" role="img" aria-label="${escXml(parsed.title || "Biological pathway")}"><g text-anchor="middle" font-family="Arial,sans-serif" font-weight="600">${parts.join("")}</g></svg>`;
+}
+
 /**
  * Renders a 2D compartmentalized biological/clinical diagram into crisp, self-contained SVG.
  * Uses Sugiyama-style DAG layering with automatic cycle back-edge detection and compartment bounding boxes.
@@ -436,6 +551,11 @@ export function renderDiagram2dSvg(raw: string): string {
   if (!parsed.nodes.length) return "";
 
   const { nodes, edges, compartments, title, direction } = parsed;
+
+  if (!nodes.some(n => n.role === "decision") &&
+      (compartments.length || nodes.some(n => /\b(ATP|CoA|mitochond\w*|cytosol|enzyme|receptor|pyruvate|glucose|membrane)\b/i.test(n.label)))) {
+    return pathwaySvg(parsed);
+  }
 
   // 1. Identify back-edges (cycles / feedback loops) via DFS so topological layering always terminates
   const adj = new Map<string, DiagramEdge[]>();

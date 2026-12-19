@@ -85,7 +85,7 @@ export function coreWriterPrompt(
     ? `ATTACHED EXHIBIT (already paired to this item — do not emit "figureSpec"):
 Blinded exhibit label: "${opts.attachedMedia.caption || opts.attachedMedia.kind}"
 Visual findings in the exhibit: ${opts.attachedMedia.description || opts.attachedMedia.title}
-Work it into the vignette naturally ("A biopsy specimen is shown.") without revealing the hidden diagnosis.`
+Use the exhibit without revealing the diagnosis. A teaching diagram, model or graph is an illustration. Never describe it as a patient specimen or imply that it was collected from this patient. Only refer to clinical findings actually shown.`
     : opts.allowGraphs === false
       ? 'Visuals: do NOT include "figureSpec".'
       : `Visuals (optional "figureSpec" key): ${GRAPH_SPEC_GUIDE}`;

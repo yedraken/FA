@@ -93,6 +93,9 @@ ${JSON_ONLY}`;
 export function difficultyTierLine(tier: BlueprintSlot["difficultyTier"], exam: Exam | undefined): string {
   if (!tier) return "";
   const step2 = exam === "step2ck";
+  if (tier === "challenge") {
+    return "Cognitive depth: CHALLENGE. Use multi-step application and plausible close alternatives. Provide a decisive clue. Keep the assigned fact and granularity. Do not introduce obscure trivia to make it harder.";
+  }
   if (tier === "foundation") {
     return step2
       ? "Cognitive depth: FOUNDATION (Big Idea first) — Test the core clinical diagnosis or standard first-line next step cleanly. Avoid obscure exceptions or stacked contraindications so the learner locks in the primary algorithm first."

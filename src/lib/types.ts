@@ -403,6 +403,10 @@ export const CONCEPT_PROGRESSION_OPTIONS: {
 ];
 
 export interface BlockSettings {
+  reasoningMode?: "mixed" | "foundation" | "clinical" | "challenge";
+  foundationShare?: number;
+  challengeShare?: number;
+  imagePractice?: boolean;
   count: number;
   uworldPercent: number; // 0 = 100% Free 120, 100 = 100% UWorld
   nichePercent: number; // 0 = all big mechanisms, 100 = all niche traps
