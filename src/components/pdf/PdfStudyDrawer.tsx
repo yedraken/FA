@@ -7,8 +7,8 @@ import { DECK_CHANGED_EVENT, openSettings } from "@/components/AppShell";
 import { FlashcardMaker, type FlashcardSourceMeta } from "@/components/notes/FlashcardMaker";
 import { btn, card, input } from "@/components/ui/buttons";
 import { Markdown } from "@/components/ui/Markdown";
-import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
-import type { ChatMessage, ImagePart } from "@/lib/ai/providers";
+import { hasKey, imageReaderConfig, tutorAiConfig, useAiSettings } from "@/lib/ai/client";
+import { modelSupportsVision, type ChatMessage, type ImagePart } from "@/lib/ai/providers";
 import { makeFlashcards, makePdfChunkFlashcards, makeTutorSessionFlashcards, pdfPageTutorReply, type DraftFlashcard } from "@/lib/ai/service";
 import { useExam } from "@/lib/exam";
 import { examFocusForExam } from "@/lib/flashcards/medicalPipeline";
@@ -86,7 +86,8 @@ export function PdfStudyDrawer({
   const exam = useExam();
   const guidelineRegion = useGuidelineStyle();
   const keyed = hasKey(ai);
-  const canVision = activeVision();
+  const tutorCfg = tutorAiConfig(ai);
+  const canVision = (keyed && modelSupportsVision(tutorCfg.provider, tutorCfg.model)) || !!imageReaderConfig(ai);
 
   const [tab, setTab] = useState<StudyDrawerTab>(initialTab);
   const [cardsBusy, setCardsBusy] = useState<string | null>(null);
@@ -449,10 +450,11 @@ export function PdfStudyDrawer({
         const { getAll } = await import("@/lib/db/qbankDb");
         const { canonicalTopicId } = await import("@/lib/conceptStore");
         const [allQs, allSess] = await Promise.all([getAll("questions"), getAll("sessions")]);
+        const qById = new Map(allQs.map((x) => [x.id, x]));
         const missedIds = new Set<string>();
         for (const s of allSess) {
           for (const [qid, item] of Object.entries(s.items ?? {})) {
-            const qObj = allQs.find((x) => x.id === qid);
+            const qObj = qById.get(qid);
             if (qObj && item.selected && item.selected !== qObj.correctChoiceId) missedIds.add(qid);
           }
         }

@@ -255,7 +255,7 @@ export default function Dashboard() {
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="block font-medium text-app-muted">Daily target Qs</span>
+                    <span className="block font-medium text-app-muted">Daily target (units)</span>
                     <input
                       type="number"
                       min={5}

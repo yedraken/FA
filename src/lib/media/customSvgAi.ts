@@ -1324,13 +1324,13 @@ export async function generateCustomMedicalSvg(
     });
   }
 
-  if (strict && !diagramVisionConfig())
+  const isPathway = !mode && !opts.referenceImage && !opts.reactionMap && opts.engine !== "freeform" && isBiochemPathwayPrompt(topicPrompt, opts.system);
+  if (strict && !diagramVisionConfig() && !isPathway)
     throw Error("Select an image reader before requesting a visual review.");
   const memory = mode ? feedback(topicPrompt) : null;
   const examples = opts.examples
     ?.filter((x) => memory?.rank(x) !== -1)
     .sort((a, b) => (memory?.rank(b) ?? 0) - (memory?.rank(a) ?? 0));
-  const isPathway = !mode && !opts.referenceImage && isBiochemPathwayPrompt(topicPrompt, opts.system);
   const guidance = [
     brief(pref, mode ? "anatomy" : isPathway ? "pathway" : "structured"),
     memory?.hint ? "Avoid problems previously reported for this topic: " + memory.hint : "",

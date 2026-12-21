@@ -44,7 +44,7 @@ export function saveStudyGoal(goal: StudyGoalConfig): void {
 export interface DailyActivityExtras {
   reviewLogs?: readonly { reviewedAt: number }[];
   wardEncounters?: readonly { status: string; updatedAt: number }[];
-  faBlocks?: readonly { fa?: { start: number; end: number; completedPages?: number[] }; createdAt: number }[];
+  faBlocks?: readonly { fa?: { start: number; end: number; completedPages?: number[] }; createdAt: number; updatedAt?: number }[];
 }
 
 export interface DailyProgressSummary {
@@ -99,9 +99,11 @@ export function computeDailyProgress(
 
   const faPagesByDay = new Map<string, number>();
   for (const b of extras?.faBlocks ?? []) {
-    if (!b.fa || !b.createdAt) continue;
-    const pages = Math.max(1, b.fa.completedPages?.length || b.fa.end - b.fa.start + 1);
-    const k = localDayKey(b.createdAt);
+    if (!b.fa) continue;
+    const pages = b.fa.completedPages?.length ?? 0;
+    const ts = b.updatedAt ?? b.createdAt;
+    if (pages <= 0 || !ts) continue;
+    const k = localDayKey(ts);
     faPagesByDay.set(k, (faPagesByDay.get(k) ?? 0) + pages);
     activeDays.add(k);
   }

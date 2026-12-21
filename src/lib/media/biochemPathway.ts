@@ -962,8 +962,8 @@ function renderLayeredFromPlaced(
 
   const leftLaneW = leftSats.length ? Math.max(...leftSats.map((s) => s.w)) + 44 : 0;
   const rightLaneW = rightSats.length ? Math.max(...rightSats.map((s) => s.w)) + 44 : 0;
-  const hasFeedback = spec.reactions.some((r) => r.feedbackFrom?.length);
-  const feedbackGutter = hasFeedback ? 34 : 0;
+  const feedbackCount = spec.reactions.reduce((n, r) => n + (r.feedbackFrom?.length ?? 0), 0);
+  const feedbackGutter = feedbackCount ? 22 + feedbackCount * 14 : 0;
 
   const shiftX = leftLaneW + feedbackGutter + 12;
   const shiftY = 12;

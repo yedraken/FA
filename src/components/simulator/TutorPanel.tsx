@@ -4,8 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
 import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { Markdown } from "@/components/ui/Markdown";
-import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
-import type { ImagePart } from "@/lib/ai/providers";
+import { hasKey, imageReaderConfig, tutorAiConfig, useAiSettings } from "@/lib/ai/client";
+import { modelSupportsVision, type ImagePart } from "@/lib/ai/providers";
 import { PERSONA_KICKOFF, tutorKickoff, tutorSimplifyPrompt, type TutorMode, type TutorPhase } from "@/lib/ai/prompts/tutor";
 import { PERSONA_LABEL, type WardPersona } from "@/lib/ward/types";
 import { extractInsights, makeTutorSessionFlashcards, tutorReply, type DraftFlashcard } from "@/lib/ai/service";
@@ -113,7 +113,9 @@ function buildChips(q: Question, phase: TutorPhase, mode: TutorMode, selected?: 
 export function TutorPanel({ q, phase, selected, struck, locked, initialPersona, onClose }: Props) {
   const settings = useAiSettings();
   const guidelineRegion = useGuidelineStyle();
-  const canVision = activeVision();
+  const tutorCfg = tutorAiConfig(settings);
+  const canVision =
+    (hasKey(settings) && modelSupportsVision(tutorCfg.provider, tutorCfg.model)) || !!imageReaderConfig(settings);
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [mode, setMode] = useState<TutorMode>("big_idea");
   const [simplify, setSimplify] = useState(false);

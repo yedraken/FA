@@ -39,7 +39,7 @@ import {
   useReviewBatchSession,
 } from "@/lib/jobs/jobStore";
 import { addFlashcards, allFlashcards, deleteFlashcard, quickDraftQuestionFlashcards, updateFlashcard } from "@/lib/notes";
-import { applySrsGuardrails, dueCards, isLeech, loadDeck, loadSrsDailyCaps, recordReview, saveSrsDailyCaps, syncMistakeCards } from "@/lib/srs/deck";
+import { applySrsGuardrails, DEFAULT_SRS_DAILY_CAPS, dueCards, isLeech, loadDeck, loadSrsDailyCaps, recordReview, saveSrsDailyCaps, siblingGroupKey, syncMistakeCards } from "@/lib/srs/deck";
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
 import { summarizeSrs } from "@/lib/stats";
 import {
@@ -112,7 +112,7 @@ export default function ReviewPage() {
   const [loaded, setLoaded] = useState(false);
 
   const [deckMode, setDeckMode] = useState<DeckMode>("flashcards");
-  const [dailyCaps, setDailyCaps] = useState(() => loadSrsDailyCaps());
+  const [dailyCaps, setDailyCaps] = useState(DEFAULT_SRS_DAILY_CAPS);
   const [burySiblings, setBurySiblings] = useState(true);
   const [deckFilter, setDeckFilter] = useState<FlashcardDeck | "all">("all");
   const [formatFilter, setFormatFilter] = useState<FlashcardType | "all">("all");
@@ -148,6 +148,7 @@ export default function ReviewPage() {
   const load = useCallback(async () => {
     await syncMistakeCards();
     const [{ cards: cs, questions, flashcards }, ls] = await Promise.all([loadDeck(), getAll("reviewLogs")]);
+    setDailyCaps(loadSrsDailyCaps());
     setCards(cs);
     setQs(questions);
     setFcs(flashcards);
@@ -237,23 +238,29 @@ export default function ReviewPage() {
   const filteredAllCards = useMemo(() => cards.filter((c) => matchesFilter(c)), [cards, matchesFilter]);
   const activeFilteredCards = useMemo(() => filteredAllCards.filter((c) => !c.suspended), [filteredAllCards]);
   const rawFilteredDue = useMemo(() => dueCards(activeFilteredCards), [activeFilteredCards]);
+  const cardById = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
   const todayStats = useMemo(() => {
     const todayStr = new Date().toDateString();
     let reviewedToday = 0;
     let newToday = 0;
+    const seenSiblingKeysToday = new Set<string>();
     for (const l of logs) {
       if (new Date(l.reviewedAt).toDateString() === todayStr) {
         reviewedToday++;
         if (l.stateBefore === "new") newToday++;
+        const c = cardById.get(l.cardId);
+        const key = c?.flashcardId ? siblingGroupKey(fcs.get(c.flashcardId)) : "";
+        if (key) seenSiblingKeysToday.add(key);
       }
     }
-    return { reviewedToday, newToday };
-  }, [logs]);
+    return { reviewedToday, newToday, seenSiblingKeysToday };
+  }, [logs, cardById, fcs]);
   const guardedDue = useMemo(
     () =>
       applySrsGuardrails(rawFilteredDue, fcs, {
         reviewedToday: todayStats.reviewedToday,
         newToday: todayStats.newToday,
+        seenSiblingKeysToday: todayStats.seenSiblingKeysToday,
         caps: dailyCaps,
         burySiblings,
       }),
@@ -347,11 +354,12 @@ export default function ReviewPage() {
   );
 
   const nextDue = useCallback(
-    (pool: SrsCard[], nextReviewedToday?: number, nextNewToday?: number) => {
+    (pool: SrsCard[], nextReviewedToday?: number, nextNewToday?: number, nextSeenSiblings?: ReadonlySet<string>) => {
       const filteredPool = pool.filter((c) => !c.suspended && matchesFilter(c));
       const d = applySrsGuardrails(dueCards(filteredPool), fcs, {
         reviewedToday: nextReviewedToday ?? todayStats.reviewedToday,
         newToday: nextNewToday ?? todayStats.newToday,
+        seenSiblingKeysToday: nextSeenSiblings ?? todayStats.seenSiblingKeysToday,
         caps: dailyCaps,
         burySiblings,
       }).queue;
@@ -432,7 +440,15 @@ export default function ReviewPage() {
         setPicked(undefined);
         setShown(false);
       } else {
-        nextDue(pool, todayStats.reviewedToday + 1, todayStats.newToday + (current.state === "new" ? 1 : 0));
+        const nextSeen = new Set(todayStats.seenSiblingKeysToday);
+        const justKey = current.flashcardId ? siblingGroupKey(fcs.get(current.flashcardId)) : "";
+        if (justKey) nextSeen.add(justKey);
+        nextDue(
+          pool,
+          todayStats.reviewedToday + 1,
+          todayStats.newToday + (current.state === "new" ? 1 : 0),
+          nextSeen,
+        );
       }
     } finally {
       ratingBusyRef.current = false;
@@ -1082,11 +1098,11 @@ export default function ReviewPage() {
 
           <div className="flex flex-wrap items-center gap-3 rounded-lg border border-app-border bg-app-bg/50 px-3 py-1.5 text-xs text-app-muted">
             <span className="font-semibold text-app-text">FSRS guardrails:</span>
-            <label className="inline-flex items-center gap-1">
+            <label className="inline-flex min-h-7 items-center gap-1">
               Daily cap
               <select
                 aria-label="Daily review cap"
-                className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-xs text-app-text"
+                className="min-h-7 rounded border border-app-border bg-app-surface px-1.5 py-1 text-xs text-app-text"
                 value={dailyCaps.maxReviewsPerDay}
                 onChange={(e) => {
                   const next = { ...dailyCaps, maxReviewsPerDay: Number(e.target.value) };
@@ -1094,18 +1110,18 @@ export default function ReviewPage() {
                   saveSrsDailyCaps(next);
                 }}
               >
-                {[30, 50, 80, 120, 0].map((n) => (
+                {[25, 30, 50, 80, 120, 0].map((n) => (
                   <option key={n} value={n}>
                     {n === 0 ? "Unlimited" : `${n}/day`}
                   </option>
                 ))}
               </select>
             </label>
-            <label className="inline-flex items-center gap-1">
+            <label className="inline-flex min-h-7 items-center gap-1">
               New/day
               <select
                 aria-label="Daily new card cap"
-                className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-xs text-app-text"
+                className="min-h-7 rounded border border-app-border bg-app-surface px-1.5 py-1 text-xs text-app-text"
                 value={dailyCaps.maxNewPerDay}
                 onChange={(e) => {
                   const next = { ...dailyCaps, maxNewPerDay: Number(e.target.value) };
@@ -1120,7 +1136,7 @@ export default function ReviewPage() {
                 ))}
               </select>
             </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <label className="inline-flex min-h-7 cursor-pointer items-center gap-1.5">
               <input type="checkbox" checked={burySiblings} onChange={(e) => setBurySiblings(e.target.checked)} />
               Bury same-source siblings
             </label>

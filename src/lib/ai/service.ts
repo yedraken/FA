@@ -15,7 +15,7 @@ import type {
 } from "../types";
 import { allocateSlots } from "./blueprint";
 import {economy} from "./economy";
-import { activeAiConfig, helperAiConfig, tutorAiConfig } from "./client";
+import { activeAiConfig, helperAiConfig, imageReaderConfig, tutorAiConfig } from "./client";
 import {
   buildDirectPlans,
   runBlueprint,
@@ -26,7 +26,7 @@ import {
   type BlueprintRunOptions,
   type WrittenItem,
 } from "./pipeline";
-import { callJson, callText, effectiveMaxOutput, PROVIDERS, type ChatMessage, type ImagePart } from "./providers";
+import { callJson, callText, effectiveMaxOutput, modelSupportsVision, PROVIDERS, type ChatMessage, type ImagePart } from "./providers";
 import { INSIGHT_SYSTEM, tutorSystem, type TutorStudentState } from "./prompts/tutor";
 import {
   buildContextLeakRepairPrompt,
@@ -129,13 +129,17 @@ export function tutorReply(
   signal?: AbortSignal,
   images?: ImagePart[],
 ): Promise<string> {
-  const attached = images?.length ? images : undefined;
-  return callText(tutorAiConfig(), {
+  const cfg = tutorAiConfig();
+  const tutorHasVision = modelSupportsVision(cfg.provider, cfg.model);
+  const canRouteVision = tutorHasVision || !!imageReaderConfig();
+  const attached = canRouteVision && images?.length ? images : undefined;
+  return callText(cfg, {
     label: "tutor:question",
     system: tutorSystem(q, { ...state, attachedFigureCount: attached?.length ?? state.attachedFigureCount ?? 0 }),
     prompt: "",
     messages,
     images: attached,
+    ...(attached && tutorHasVision ? { keepModel: true } : {}),
     maxTokens: 4096,
     thinkingBudget: 1024,
     reasoningEffort: "low",
@@ -158,6 +162,10 @@ export function pdfPageTutorReply(
   messages: ChatMessage[],
   signal?: AbortSignal,
 ): Promise<string> {
+  const cfg = tutorAiConfig();
+  const tutorHasVision = modelSupportsVision(cfg.provider, cfg.model);
+  const canRouteVision = tutorHasVision || !!imageReaderConfig();
+  const attached = canRouteVision && ctx.pageImage ? [ctx.pageImage] : undefined;
   const system = [
     "You are a sharp clinician-educator and Socratic medical tutor coaching a doctor / medical student through a specific reference PDF page.",
     "STYLE: Crisp, clinician-level Markdown — mechanism first → bedside presentation → #1 exam discriminator & classic mimics. NO childish metaphors or pop-culture analogies. End with 1 short active-recall check question when the learner asks to be quizzed.",
@@ -175,12 +183,13 @@ export function pdfPageTutorReply(
     .filter(Boolean)
     .join("\n\n");
 
-  return callText(tutorAiConfig(), {
+  return callText(cfg, {
     label:"tutor:page",
     system,
     prompt: "",
     messages,
-    images: ctx.pageImage ? [ctx.pageImage] : undefined,
+    images: attached,
+    ...(attached && tutorHasVision ? { keepModel: true } : {}),
     maxTokens: 3072,
     thinkingBudget: 512,
     reasoningEffort: "low",

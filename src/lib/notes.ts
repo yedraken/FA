@@ -259,6 +259,7 @@ export async function addFlashcards(
           await putOne("cards", { ...srs, suspended: false, due: now });
         }
         out.push(enriched);
+        createdIds.push(existing.id);
         continue;
       }
     }

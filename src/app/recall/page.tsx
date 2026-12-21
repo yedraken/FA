@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useExam } from "@/lib/exam";
 import { openPack } from "@/lib/recallPack";
 import { adapt, estimate, nextTask, type Task, type Pace, type Bucket } from "@/lib/micro";
-import { gradeRecall, loadSrsDailyCaps, saveSrsDailyCaps } from "@/lib/srs/deck";
+import { DEFAULT_SRS_DAILY_CAPS, gradeRecall, loadSrsDailyCaps, saveSrsDailyCaps } from "@/lib/srs/deck";
 import { MISS_REASON_META, type MissReason, type SrsRating } from "@/lib/types";
 import { parseLiving, renderLiving } from "@/lib/media/living";
 import { Markdown } from "@/components/ui/Markdown";
@@ -88,7 +88,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     [previous, streak] = useState(0),
     [filter, limit] = useState("All"),
     [budget, time] = useState(0),
-    [dailyCap, setDailyCap] = useState<number>(() => loadSrsDailyCaps().maxReviewsPerDay),
+    [dailyCap, setDailyCap] = useState<number>(DEFAULT_SRS_DAILY_CAPS.maxReviewsPerDay),
     [ignoreCap, setIgnoreCap] = useState(false);
   const pace = useRef<Pace>({}),
     counts = useRef<Partial<Record<Bucket, number>>>({}),
@@ -126,6 +126,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     openPack(exam, reasons.current)
       .then(({ pool, today, previous }) => {
         if (!active) return;
+        setDailyCap(loadSrsDailyCaps().maxReviewsPerDay);
         daily(today);
         streak(previous);
         fill(pool);
@@ -295,7 +296,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
             saveSrsDailyCaps({ ...cur, maxReviewsPerDay: nextCap });
           }}
         >
-          {[25, 50, 80, 120, 0].map((n) => (
+          {[25, 30, 50, 80, 120, 0].map((n) => (
             <option key={n} value={n}>
               {n === 0 ? "Cap: Unlimited" : `Cap: ${n}/day`}
             </option>

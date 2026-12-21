@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Question } from "@/lib/types";
 import { reviewReasoning } from "@/lib/ai/service";
 import { createNote } from "@/lib/notes";
@@ -24,8 +24,11 @@ export function ReasoningCheck({
   const [error, setError] = useState("");
   const [result, setResult] = useState<ReasoningResult>(null);
   const [savedNote, setSavedNote] = useState(false);
+  const activeQidRef = useRef(q.id);
 
   useEffect(() => {
+    activeQidRef.current = q.id;
+    setBusy(false);
     setSavedNote(false);
     setError("");
     if (typeof window === "undefined") return;
@@ -45,29 +48,33 @@ export function ReasoningCheck({
     }
   }, [q.id]);
 
-  const persist = (nextReason: string, nextResult: ReasoningResult) => {
+  const persist = (qid: string, nextReason: string, nextResult: ReasoningResult) => {
     if (typeof window === "undefined") return;
     try {
-      window.sessionStorage.setItem(storageKey(q.id), JSON.stringify({ reason: nextReason, result: nextResult }));
+      window.sessionStorage.setItem(storageKey(qid), JSON.stringify({ reason: nextReason, result: nextResult }));
     } catch {
       /* ignore sessionStorage quota */
     }
   };
 
   async function check() {
+    const targetQid = q.id;
+    const submittedReason = reason;
     setBusy(true);
     setError("");
     setResult(null);
     setSavedNote(false);
     try {
-      const review = await reviewReasoning(q, selected, reason);
+      const review = await reviewReasoning(q, selected, submittedReason);
+      persist(targetQid, submittedReason, review);
+      if (activeQidRef.current !== targetQid) return;
       setResult(review);
-      persist(reason, review);
       if (!review) setError("No supported feedback returned. Compare your reasoning with the key below.");
     } catch {
+      if (activeQidRef.current !== targetQid) return;
       setError("AI feedback unavailable. Check your provider settings or use the answer comparison below.");
     } finally {
-      setBusy(false);
+      if (activeQidRef.current === targetQid) setBusy(false);
     }
   }
 

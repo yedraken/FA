@@ -194,6 +194,8 @@ export function CustomSvgCreator({
   const pathwayLens = compact ? localPathwayLens : (shared.pathwayLens ?? {})
   const setPathway = (p?: BiochemPathwaySpec) => (compact ? setLocalPathway(p) : updateSvgCreatorSession({ pathway: p }))
   const setPathwayLens = (l: PathwayLens) => (compact ? setLocalPathwayLens(l) : updateSvgCreatorSession({ pathwayLens: l }))
+  const [focusDraft, setFocusDraft] = useState(() => (pathwayLens.focusTerms ?? []).join(", "))
+  const lensReqRef = useRef(0)
 
   const [archetype, setArchetype] = useState<"" | DiagramArchetype>("");
   const [books,booksSet]=useState<Awaited<ReturnType<typeof listPdfDocs>>>([])
@@ -348,9 +350,10 @@ export function CustomSvgCreator({
   };
 
   const showResult = (res: CustomSvgResult) => {
+    lensReqRef.current++;
     if(res.draft!==undefined)setDraft(res.draft)
 
-    setCheckNote(res.reviewSummary??null);setLiving(res.living);setReaction(res.reaction);setPathway(res.pathway);setPathwayLens(res.pathwayLens??{});setSavedMsg(null);setSvg(res.svg);
+    setCheckNote(res.reviewSummary??null);setLiving(res.living);setReaction(res.reaction);setPathway(res.pathway);setPathwayLens(res.pathwayLens??{});setFocusDraft((res.pathwayLens?.focusTerms??[]).join(", "));setSavedMsg(null);setSvg(res.svg);
     setDataUrl(res.dataUrl);
     setScene(res.scene ?? null);
     setResultEngine(res.engine);
@@ -363,15 +366,17 @@ export function CustomSvgCreator({
 
   const applyPathwayLens = async (nextLens: PathwayLens) => {
     if (!pathway) return;
+    const reqId = ++lensReqRef.current;
     setPathwayLens(nextLens);
     try {
       const rendered = await renderBiochemPathwayElk(pathway, nextLens);
+      if (reqId !== lensReqRef.current) return;
       const safe = sanitizeMedicalSvg(rendered.svg);
       setSvg(safe);
       setDataUrl(svgToDataUrl(safe));
       setSavedMsg(null);
     } catch (e) {
-      setErr((e as Error).message);
+      if (reqId === lensReqRef.current) setErr((e as Error).message);
     }
   };
 
@@ -490,7 +495,7 @@ export function CustomSvgCreator({
       showResult({...res,draft:!!res.draft});
       setIssues(res.issues);
       setCheckNote(res.reviewSummary??null)
-      setTitle((res.living?.title||p).slice(0, 90));
+      setTitle((res.living?.title||res.pathway?.title||p).slice(0, 90));
       if (!compact) {
         upsertBackgroundJob({
           id: "svg:create",
@@ -904,7 +909,8 @@ export function CustomSvgCreator({
                 onClick={() => {
                   setUploadedRef(null);
                   setRefMediaId("");
-                  setDraft(false);pickEngine("auto");chooseBook("");pageSet("");allowRef("");setLiving(undefined);setReaction(undefined);setPathway(undefined);setPathwayLens({});setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null);editTemplate(false);
+                  lensReqRef.current++;
+                  setDraft(false);pickEngine("auto");chooseBook("");pageSet("");allowRef("");setLiving(undefined);setReaction(undefined);setPathway(undefined);setPathwayLens({});setFocusDraft("");setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null);editTemplate(false);
                   if (compact) {
                     setPrompt("");
                     setTitle("");
@@ -936,7 +942,8 @@ export function CustomSvgCreator({
             <b className="min-w-0 break-words text-sm">{title||"Diagram preview"}</b>
             <button type="button" className={btn.secondary} disabled={busy} onClick={()=>{
               if(!savedMsg && !window.confirm("Discard this unsaved diagram and return to the library?"))return
-              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);setDraft(false);pickEngine("auto");setLiving(undefined);setPathway(undefined);setPathwayLens({});editTemplate(false);setShowCode(false)
+              lensReqRef.current++;
+              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);setDraft(false);pickEngine("auto");setLiving(undefined);setPathway(undefined);setPathwayLens({});setFocusDraft("");editTemplate(false);setShowCode(false)
               if(!compact)resetSvgCreatorSession()
             }}>← Diagram library</button>
           </div>
@@ -944,12 +951,14 @@ export function CustomSvgCreator({
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
               <span className="font-semibold text-app-text">Pathway Lens:</span>
               <input
-                className={`${input} w-44 flex-none py-1 text-xs`}
+                className={`${input} min-h-7 w-44 flex-none py-1 text-xs`}
                 placeholder="Highlight enzyme, drug, block…"
                 aria-label="Highlight pathway terms"
-                value={(pathwayLens.focusTerms ?? []).join(", ")}
+                value={focusDraft}
                 onChange={(e) => {
-                  const terms = e.target.value
+                  const raw = e.target.value;
+                  setFocusDraft(raw);
+                  const terms = raw
                     .split(/[,;]+/)
                     .map((t) => t.trim())
                     .filter(Boolean);
@@ -957,7 +966,7 @@ export function CustomSvgCreator({
                 }}
               />
               <select
-                className={`${input} w-auto flex-none py-1 text-xs`}
+                className={`${input} min-h-7 w-auto flex-none py-1 text-xs`}
                 aria-label="Active-recall blind mode"
                 value={pathwayLens.blind ?? "none"}
                 onChange={(e) =>
@@ -981,7 +990,7 @@ export function CustomSvgCreator({
                   ["showPearls", "Pearls"],
                 ] as const
               ).map(([k, lbl]) => (
-                <label key={k} className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-app-muted">
+                <label key={k} className="inline-flex min-h-7 cursor-pointer items-center gap-1 text-[11px] text-app-muted">
                   <input
                     type="checkbox"
                     checked={pathwayLens[k] !== false}
@@ -990,8 +999,15 @@ export function CustomSvgCreator({
                   {lbl}
                 </label>
               ))}
-              {((pathwayLens.focusTerms?.length ?? 0) > 0 || (pathwayLens.blind && pathwayLens.blind !== "none")) && (
-                <button type="button" className={`${btn.ghost} px-2 py-0.5 text-[11px]`} onClick={() => void applyPathwayLens({})}>
+              {(focusDraft.trim().length > 0 || (pathwayLens.focusTerms?.length ?? 0) > 0 || (pathwayLens.blind && pathwayLens.blind !== "none")) && (
+                <button
+                  type="button"
+                  className={`${btn.ghost} min-h-7 px-2 py-1 text-[11px]`}
+                  onClick={() => {
+                    setFocusDraft("");
+                    void applyPathwayLens({});
+                  }}
+                >
                   Reset lens
                 </button>
               )}

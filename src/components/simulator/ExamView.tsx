@@ -888,6 +888,7 @@ export function ExamView() {
             {reveal && <MechanismPrompt key={`mech-${q.id}`} q={q} />}
             {reveal && (
               <ExplanationPanel
+                key={q.id}
                 blockId={blockId}
                 q={q}
                 selected={item.selected}

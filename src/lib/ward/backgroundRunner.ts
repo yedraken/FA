@@ -10,7 +10,7 @@ import {
 } from "../jobs/jobStore";
 import { uid } from "../util/id";
 import { advanceClock, applyTreatmentPhysiology, startEncounter, type StartOptions } from "./engine";
-import {attachReport,missingReport} from "./reports";
+import {attachReport,isPendingRepeatOrder,missingReport} from "./reports";
 import { requestWardReport,gradeWardEncounter, requestRegistrarHuddle, resolveWardTurn } from "./service";
 import { getEncounter, putEncounter } from "./store";
 import type { WardCommit, WardEncounter, WardTurn } from "./types";
@@ -227,7 +227,7 @@ export async function runReportInBackground(encId:string,orderId:string){
   if(!cur?.truth || cur.status==="done" || !order || !missingReport(order) || order.readyAtMin>cur.clockMin || active.has(encId))return null
   const ctrl=new AbortController()
   active.set(encId,ctrl)
-  const isRepeat = (order.repeatNumber ?? 1) > 1;
+  const isRepeat = isPendingRepeatOrder(order);
   const job={id:"ward:turn:"+encId,kind:"ward" as const,title:"Ward · "+order.label+(isRepeat ? ` (#${order.repeatNumber})` : ""),href:"/ward/?id="+encodeURIComponent(encId)}
   setEncounterBusy(encId,isRepeat ? "Simulating repeat lab trend…" : "Preparing report…")
   setEncounterError(encId,null)

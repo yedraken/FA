@@ -142,9 +142,16 @@ export function saveSrsDailyCaps(caps: SrsDailyCaps): void {
   }
 }
 
+/** Canonical sibling-burying group key for an atomic flashcard (same question or same parent source). */
+export function siblingGroupKey(fc?: Flashcard | null): string {
+  if (!fc) return "";
+  return fc.questionId ? `q:${fc.questionId}` : fc.parentSourceId ? `p:${fc.parentSourceId}` : "";
+}
+
 /**
  * Applies shift-friendly FSRS guardrails to a sorted due queue:
- * 1. Sibling burying: holds back extra cards from the same questionId / parentSourceId so they don't cue each other.
+ * 1. Sibling burying: holds back extra cards from the same questionId / parentSourceId so they don't cue each other
+ *    (including siblings of cards already reviewed earlier today).
  * 2. Daily caps: limits new cards and total reviews per day so backlogs never snowball into burnout.
  */
 export function applySrsGuardrails(
@@ -153,6 +160,7 @@ export function applySrsGuardrails(
   opts: {
     reviewedToday?: number;
     newToday?: number;
+    seenSiblingKeysToday?: ReadonlySet<string>;
     caps?: SrsDailyCaps;
     burySiblings?: boolean;
   } = {},
@@ -162,7 +170,7 @@ export function applySrsGuardrails(
   let remReviews = caps.maxReviewsPerDay > 0 ? Math.max(0, caps.maxReviewsPerDay - (opts.reviewedToday ?? 0)) : Infinity;
   let remNew = caps.maxNewPerDay > 0 ? Math.max(0, caps.maxNewPerDay - (opts.newToday ?? 0)) : Infinity;
 
-  const seenGroups = new Set<string>();
+  const seenGroups = new Set<string>(opts.seenSiblingKeysToday ?? []);
   const queue: SrsCard[] = [];
   let buriedCount = 0;
   let cappedCount = 0;
@@ -172,14 +180,13 @@ export function applySrsGuardrails(
       cappedCount++;
       continue;
     }
-    const isNew = card.reps === 0;
+    const isNew = card.state === "new" || card.reps === 0;
     if (isNew && remNew <= 0) {
       cappedCount++;
       continue;
     }
     if (bury && card.flashcardId) {
-      const fc = flashcards.get(card.flashcardId);
-      const siblingKey = fc?.questionId ? `q:${fc.questionId}` : fc?.parentSourceId ? `p:${fc.parentSourceId}` : "";
+      const siblingKey = siblingGroupKey(flashcards.get(card.flashcardId));
       if (siblingKey) {
         if (seenGroups.has(siblingKey)) {
           buriedCount++;
