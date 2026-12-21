@@ -2,15 +2,28 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { openSettings } from "@/components/AppShell";
+import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { Markdown } from "@/components/ui/Markdown";
-import { hasKey, useAiSettings } from "@/lib/ai/client";
+import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
+import type { ImagePart } from "@/lib/ai/providers";
 import { PERSONA_KICKOFF, tutorKickoff, tutorSimplifyPrompt, type TutorMode, type TutorPhase } from "@/lib/ai/prompts/tutor";
 import { PERSONA_LABEL, type WardPersona } from "@/lib/ward/types";
-import { extractInsights, tutorReply } from "@/lib/ai/service";
+import { extractInsights, makeTutorSessionFlashcards, tutorReply, type DraftFlashcard } from "@/lib/ai/service";
 import { getOne, putOne } from "@/lib/db/qbankDb";
-import { createNote } from "@/lib/notes";
+import { examFocusForExam } from "@/lib/flashcards/medicalPipeline";
+import { useGuidelineStyle } from "@/lib/guidelines";
+import { getBuiltInAtlasMedia } from "@/lib/media/atlasDiagrams";
+import { allFlashcards, createNote, notesForConcept } from "@/lib/notes";
 import type { Question, TutorMessage, TutorThread } from "@/lib/types";
 import { uid } from "@/lib/util/id";
+
+function dataUrlToRasterImagePart(dataUrl?: string): ImagePart | null {
+  if (!dataUrl) return null;
+  const m = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,(.+)$/i);
+  if (!m) return null;
+  const mimeType = m[1].toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].toLowerCase();
+  return { mimeType, base64: m[2] };
+}
 
 interface Props {
   q: Question;
@@ -99,6 +112,8 @@ function buildChips(q: Question, phase: TutorPhase, mode: TutorMode, selected?: 
 
 export function TutorPanel({ q, phase, selected, struck, locked, initialPersona, onClose }: Props) {
   const settings = useAiSettings();
+  const guidelineRegion = useGuidelineStyle();
+  const canVision = activeVision();
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [mode, setMode] = useState<TutorMode>("big_idea");
   const [simplify, setSimplify] = useState(false);
@@ -108,6 +123,9 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [cardDraft, setCardDraft] = useState<DraftFlashcard[] | null>(null);
+  const [relatedNotes, setRelatedNotes] = useState<string[]>([]);
+  const [stemImages, setStemImages] = useState<ImagePart[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const activeQidRef = useRef(q.id);
@@ -122,6 +140,9 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
     setSimplify(false);
     setError(null);
     setBusy(false);
+    setCardDraft(null);
+    setRelatedNotes([]);
+    setStemImages([]);
   }
 
   // Runs in the same task as the commit, so a reply that resolves later for the old question fails the
@@ -144,10 +165,43 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
         setPersona(t.persona ?? null);
       }
     });
+    // Cross-session memory: load learner notes on this question/concept
+    void notesForConcept(q)
+      .then(({ direct, related }) => {
+        if (!alive || activeQidRef.current !== q.id) return;
+        const combined = [...direct, ...related]
+          .slice(0, 3)
+          .map((n) => `${n.title ? `${n.title}: ` : ""}${n.text}`.trim())
+          .filter(Boolean);
+        setRelatedNotes(combined);
+      })
+      .catch(() => {
+        /* ignore note memory lookup errors */
+      });
+    // Vision: load up to 2 raster stem figures when a vision model is active
+    if (canVision && q.images?.length) {
+      const visibleFigures = q.images.filter((im) => !im.graphSpec && (phase === "post" || (im.placement ?? "stem") === "stem")).slice(0, 2);
+      void (async () => {
+        const parts: ImagePart[] = [];
+        for (const im of visibleFigures) {
+          let dataUrl: string | undefined;
+          if (im.mediaId) {
+            const m = (await getOne("media", im.mediaId).catch(() => undefined)) ?? getBuiltInAtlasMedia(im.mediaId);
+            dataUrl = m?.dataUrl;
+          } else if (im.assetId) {
+            const a = await getOne("assets", im.assetId).catch(() => undefined);
+            dataUrl = a?.dataUrl;
+          }
+          const part = dataUrlToRasterImagePart(dataUrl);
+          if (part) parts.push(part);
+        }
+        if (alive && activeQidRef.current === q.id) setStemImages(parts);
+      })();
+    }
     return () => {
       alive = false;
     };
-  }, [q.id, initialPersona]);
+  }, [q, initialPersona, canVision, phase]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -200,9 +254,20 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
     try {
       const reply = await tutorReply(
         q,
-        { phase, selected, struck, mode: activeMode, simplify: activeSimplify, persona: personaRef.current },
+        {
+          phase,
+          selected,
+          struck,
+          mode: activeMode,
+          simplify: activeSimplify,
+          persona: personaRef.current,
+          relatedNotes: relatedNotes.length ? relatedNotes : undefined,
+          faExcerpt: q.sourceFact.ref?.excerpt,
+          attachedFigureCount: stemImages.length,
+        },
         next.map((m) => ({ role: m.role, content: m.content })),
         ctrl.signal,
+        stemImages.length ? stemImages : undefined,
       );
       if (ctrl.signal.aborted) {
         if (activeQidRef.current === targetQid) setMessages(messages);
@@ -254,6 +319,39 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
     }
   };
 
+  const makeCardsFromChat = async () => {
+    const visible = messages.filter((m) => !m.hidden);
+    if (!visible.length || busy) return;
+    if (!hasKey(settings)) {
+      openSettings();
+      return;
+    }
+    const targetQid = q.id;
+    setBusy(true);
+    setError(null);
+    try {
+      const existingCards = await allFlashcards().catch(() => []);
+      const drafted = await makeTutorSessionFlashcards({
+        anchorTitle: q.explanation.faFactTag || q.sourceFact.title || q.system,
+        messages: visible.map((m) => ({ role: m.role, content: m.content })),
+        examFocus: examFocusForExam(q.exam),
+        guidelineRegion,
+        existingCards,
+      });
+      if (activeQidRef.current !== targetQid) return;
+      if (!drafted.length) {
+        setToast("No standalone flashcard pearls found in this chat yet.");
+        return;
+      }
+      setCardDraft(drafted);
+    } catch (e) {
+      if (activeQidRef.current !== targetQid) return;
+      setError((e as Error).message);
+    } finally {
+      if (activeQidRef.current === targetQid) setBusy(false);
+    }
+  };
+
   const clear = async () => {
     abortRef.current?.abort();
     setMessages([]);
@@ -270,14 +368,29 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
 
   return (
     <aside className="pt-safe pb-safe fixed inset-0 z-40 flex flex-col bg-ex-bg text-ex-text lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:border-l lg:border-ex-border lg:p-0" aria-label="Socratic tutor">
-      <div className="flex items-center gap-2 bg-ex-bar px-3 py-2 text-ex-bar-text">
+      <div className="flex items-center gap-1.5 bg-ex-bar px-3 py-2 text-ex-bar-text">
         <span className="text-sm font-semibold">Socratic Tutor</span>
         <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] uppercase tracking-wide">{phase === "pre" ? "Answer hidden" : "Debrief"}</span>
+        {stemImages.length > 0 && (
+          <span className="rounded bg-emerald-400/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-100" title="Attached stem figure(s) sent to vision model">
+            Vision
+          </span>
+        )}
+        {relatedNotes.length > 0 && (
+          <span className="rounded bg-sky-400/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-100" title={`Using ${relatedNotes.length} saved note(s) on this concept`}>
+            {relatedNotes.length} note{relatedNotes.length === 1 ? "" : "s"}
+          </span>
+        )}
         <span className="flex-1" />
         {visible.length > 1 && (
-          <button type="button" onClick={() => void insights()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10" title="Turn this conversation into saved insights">
-            ★ Save insights
-          </button>
+          <>
+            <button type="button" onClick={() => void makeCardsFromChat()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10" title="Distill this tutor conversation into review-ready flashcards">
+              Make cards
+            </button>
+            <button type="button" onClick={() => void insights()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10" title="Turn this conversation into saved insights">
+              ★ Notes
+            </button>
+          </>
         )}
         {visible.length > 0 && (
           <button type="button" onClick={() => void clear()} disabled={busy} className="rounded px-2 py-0.5 text-xs hover:bg-white/10">
@@ -469,6 +582,26 @@ export function TutorPanel({ q, phase, selected, struck, locked, initialPersona,
           </div>
         </>
       )}
+      <FlashcardMaker
+        open={!!cardDraft}
+        q={q}
+        missedChoiceId={selected && selected !== q.correctChoiceId ? selected : undefined}
+        initialDeck="clinical_pearls"
+        initialCards={cardDraft ?? undefined}
+        sourceMeta={{
+          title: `Tutor chat · ${q.sourceFact.title}`,
+          topic: q.explanation.faFactTag || q.sourceFact.title,
+          system: q.system,
+          exam: q.exam,
+          sourceRef: q.sourceFact.ref,
+          sourceType: "tutor",
+          parentSourceId: q.id,
+        }}
+        onClose={() => setCardDraft(null)}
+        onDone={(n) => {
+          setToast(`Saved ${n} flashcard${n === 1 ? "" : "s"} to FSRS Review`);
+        }}
+      />
     </aside>
   );
 }

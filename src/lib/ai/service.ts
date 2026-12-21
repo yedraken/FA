@@ -115,19 +115,27 @@ export function write(
   llmReview: boolean,
   opts?: { attachedMedia?: MediaItem; allowGraphs?: boolean; avoidBlock?: string; signal?: AbortSignal; onStatus?: (msg: string) => void },
 ): Promise<WrittenItem> {
-  return writeItem(activeAiConfig(), plan, fact, { llmReview, ...opts });
+  return writeItem(activeAiConfig(), plan, fact, { llmReview, blindCfg: helperAiConfig(), ...opts });
 }
 
 export function similar(q: Question, opts: { missedChoiceId?: string; llmReview: boolean; count: number; pivot?: string; signal?: AbortSignal }) {
   return runSimilar(activeAiConfig(), q, opts);
 }
 
-export function tutorReply(q: Question, state: TutorStudentState, messages: ChatMessage[], signal?: AbortSignal): Promise<string> {
+export function tutorReply(
+  q: Question,
+  state: TutorStudentState,
+  messages: ChatMessage[],
+  signal?: AbortSignal,
+  images?: ImagePart[],
+): Promise<string> {
+  const attached = images?.length ? images : undefined;
   return callText(tutorAiConfig(), {
     label: "tutor:question",
-    system: tutorSystem(q, state),
+    system: tutorSystem(q, { ...state, attachedFigureCount: attached?.length ?? state.attachedFigureCount ?? 0 }),
     prompt: "",
     messages,
+    images: attached,
     maxTokens: 4096,
     thinkingBudget: 1024,
     reasoningEffort: "low",
@@ -144,18 +152,28 @@ export function pdfPageTutorReply(
     chapterTitle?: string;
     pageText: string;
     pageImage?: ImagePart;
+    pageNotes?: string[];
+    missedQuestions?: string[];
   },
   messages: ChatMessage[],
   signal?: AbortSignal,
 ): Promise<string> {
   const system = [
-    "You are an expert medical educator and Socratic tutor helping a medical student deeply understand a specific textbook/reference PDF page BEFORE they generate practice questions on it.",
-    "STYLE: Clear, concise, high-yield Markdown. Explain underlying physiology/mechanisms first, connect to clinical presentations, highlight classic mimics & exam traps, and end with 1 quick active-recall check question when the student asks to be quizzed.",
+    "You are a sharp clinician-educator and Socratic medical tutor coaching a doctor / medical student through a specific reference PDF page.",
+    "STYLE: Crisp, clinician-level Markdown — mechanism first → bedside presentation → #1 exam discriminator & classic mimics. NO childish metaphors or pop-culture analogies. End with 1 short active-recall check question when the learner asks to be quizzed.",
     `SOURCE CONTEXT: "${ctx.docName}" · PDF p.${ctx.page}${ctx.printedPage && ctx.printedPage !== ctx.page ? ` (printed p.${ctx.printedPage})` : ""}${ctx.chapterTitle ? ` · Section: ${ctx.chapterTitle}` : ""}`,
+    ctx.pageNotes?.length
+      ? `LEARNER'S NOTES ON THIS PAGE (build on their takeaways and gently fix any misconception):\n${ctx.pageNotes.slice(0, 4).map((n, i) => `${i + 1}. ${n.slice(0, 220)}`).join("\n")}`
+      : "",
+    ctx.missedQuestions?.length
+      ? `RECENTLY MISSED QBANK QUESTIONS LINKED TO THIS PAGE/CONCEPT (reinforce these traps when relevant):\n${ctx.missedQuestions.slice(0, 4).map((m, i) => `${i + 1}. ${m.slice(0, 220)}`).join("\n")}`
+      : "",
     ctx.pageText.trim()
       ? `PAGE TEXT:\n${ctx.pageText.slice(0, 12000)}`
       : "PAGE TEXT: (Sparse or diagram-only page — rely on the attached page snapshot if provided, plus medical knowledge of the section topic.)",
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   return callText(tutorAiConfig(), {
     label:"tutor:page",
@@ -282,29 +300,49 @@ export async function makeFlashcards(
     : [];
 
   if (opts?.sourceKind === "pdf") {
-    const chunks = chunkPdfWithHeadingContext(text, headingPath);
-    const firstChunk = chunks[0] ?? {
-      index: 0,
-      headingPath,
-      text: `[Heading Path: ${headingPath}]\n\n${text.slice(0, 3400)}`,
-      approxTokens: Math.round(text.length / 4),
-    };
-    return runMedicalFlashcardCall(
-      buildPdfFlashcardPrompt({
-        chunk: firstChunk,
-        examFocus: focus,
-        guidelineRegion: opts.guidelineRegion,
-        existingCards: matched,
-        maxCards: 5,
-      }),
-      {
-        clinicalSubject: headingPath,
-        existingCards: matched,
-        defaultTags: q?.system ? [q.system] : [],
-        maxCards: 6,
-        signal: opts.signal,
-      },
-    );
+    const rawChunks = chunkPdfWithHeadingContext(text, headingPath);
+    const chunks = (
+      rawChunks.length
+        ? rawChunks
+        : [
+            {
+              index: 0,
+              headingPath,
+              text: `[Heading Path: ${headingPath}]\n\n${text.slice(0, 3400)}`,
+              approxTokens: Math.round(text.length / 4),
+            },
+          ]
+    ).slice(0, 3);
+    const perChunkCap = chunks.length > 1 ? 4 : 5;
+    const all: DraftFlashcard[] = [];
+    const seenFronts = new Set<string>();
+    for (const chunk of chunks) {
+      if (opts.signal?.aborted) break;
+      const batch = await runMedicalFlashcardCall(
+        buildPdfFlashcardPrompt({
+          chunk,
+          examFocus: focus,
+          guidelineRegion: opts.guidelineRegion,
+          existingCards: matched,
+          maxCards: perChunkCap,
+        }),
+        {
+          clinicalSubject: chunk.headingPath || headingPath,
+          existingCards: matched,
+          defaultTags: q?.system ? [q.system] : [],
+          maxCards: perChunkCap,
+          signal: opts.signal,
+        },
+      );
+      for (const c of batch) {
+        const key = c.front.toLowerCase().replace(/\s+/g, " ").trim();
+        if (!key || seenFronts.has(key)) continue;
+        seenFronts.add(key);
+        all.push(c);
+      }
+      if (all.length >= 10) break;
+    }
+    return all.slice(0, 10);
   }
 
   const distilled = distillTutorSessionForFlashcards({

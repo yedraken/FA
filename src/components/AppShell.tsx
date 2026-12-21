@@ -234,7 +234,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     let alive = true;
     const refresh = () =>
       getAll("cards")
-        .then((cs) => alive && setDue(cs.filter((c) => !c.suspended && c.due <= Date.now()).length))
+        .then((cs) => alive && setDue(cs.filter((c) => !!c.flashcardId && !c.suspended && c.due <= Date.now()).length))
         .catch(() => undefined);
     refresh();
     window.addEventListener(DECK_CHANGED_EVENT, refresh);

@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useExam } from "@/lib/exam";
 import { openPack } from "@/lib/recallPack";
 import { adapt, estimate, nextTask, type Task, type Pace, type Bucket } from "@/lib/micro";
-import { gradeRecall } from "@/lib/srs/deck";
+import { gradeRecall, loadSrsDailyCaps, saveSrsDailyCaps } from "@/lib/srs/deck";
 import { MISS_REASON_META, type MissReason, type SrsRating } from "@/lib/types";
 import { parseLiving, renderLiving } from "@/lib/media/living";
 import { Markdown } from "@/components/ui/Markdown";
@@ -87,9 +87,12 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     [today, daily] = useState(0),
     [previous, streak] = useState(0),
     [filter, limit] = useState("All"),
-    [budget, time] = useState(0);
+    [budget, time] = useState(0),
+    [dailyCap, setDailyCap] = useState<number>(() => loadSrsDailyCaps().maxReviewsPerDay),
+    [ignoreCap, setIgnoreCap] = useState(false);
   const pace = useRef<Pace>({}),
     counts = useRef<Partial<Record<Bucket, number>>>({}),
+    buriedGroups = useRef<Set<string>>(new Set()),
     started = useRef(0),
     lock = useRef(false),
     touch = useRef(0),
@@ -97,6 +100,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
   const [retry, refresh] = useState(0);
   const [voiceAvailable, voices] = useState(false);
   const remaining = end ? Math.max(0, Math.ceil((end - now) / 1000)) : Infinity;
+  const capReached = !ignoreCap && dailyCap > 0 && today >= dailyCap;
   function pick(pool: Task[], deadline: number, last = "", kind = filter) {
     const candidate = nextTask(
       pool.filter((x) => kind === "All" || x.kind === kind),
@@ -104,6 +108,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
       pace.current,
       counts.current,
       last,
+      buriedGroups.current,
     );
     set(candidate);
     reveal(false);
@@ -115,6 +120,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     let active = true;
     pace.current = read(key + ":pace", {});
     reasons.current = read(key + ":why", {});
+    buriedGroups.current = new Set();
     loaded(false);
     fail("");
     openPack(exam, reasons.current)
@@ -178,6 +184,8 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
       if (rating) {
         await gradeRecall(current, rating);
         counts.current[current.bucket] = (counts.current[current.bucket] || 0) + 1;
+        // Bury sibling cards from the same question/source during this session so they don't cue each other
+        if (current.group) buriedGroups.current.add(current.group);
         pace.current = adapt(pace.current, current, (Date.now() - started.current) / 1000);
         save(key + ":pace", pace.current);
         total((x) => x + 1);
@@ -203,6 +211,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
         e.metaKey ||
         !current ||
         busy ||
+        capReached ||
         (e.target as HTMLElement)?.closest?.("select,textarea,input,details")
       )
         return;
@@ -227,9 +236,11 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     >
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold">Quick Recall</h1>
+          <h1 className="text-2xl font-bold">Daily Recall (FSRS)</h1>
           <p className="text-sm text-app-muted">
-            {done} this break · {today} reviews today {today > 0 && <>· {previous + 1} day streak</>}
+            {done} this session · {today}
+            {dailyCap > 0 ? ` / ${dailyCap} daily cap` : " reviews today"}{" "}
+            {today > 0 && <>· {previous + 1} day streak</>}
           </p>
         </div>
         <Link className={button + " inline-flex items-center"} href="/">
@@ -271,6 +282,25 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
             <option key={x}>{x}</option>
           ))}
         </select>
+        <select
+          aria-label="Daily review cap"
+          disabled={busy}
+          className={button + " bg-app-panel"}
+          value={dailyCap}
+          onChange={(e) => {
+            const nextCap = Number(e.target.value);
+            setDailyCap(nextCap);
+            setIgnoreCap(false);
+            const cur = loadSrsDailyCaps();
+            saveSrsDailyCaps({ ...cur, maxReviewsPerDay: nextCap });
+          }}
+        >
+          {[25, 50, 80, 120, 0].map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? "Cap: Unlimited" : `Cap: ${n}/day`}
+            </option>
+          ))}
+        </select>
         {voiceAvailable && (
           <button className={button} aria-pressed={sound} onClick={() => audio(!sound)}>
             {sound ? "Mute" : "Read aloud"}
@@ -288,6 +318,21 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
       )}
       {!ready ? (
         <p>Preparing saved cards…</p>
+      ) : capReached ? (
+        <section className="space-y-4 rounded-2xl border border-app-good/40 bg-app-good-soft/30 p-5">
+          <h2 className="text-xl font-bold">Daily cap reached ({today}/{dailyCap})</h2>
+          <p className="text-sm text-app-muted">
+            Protecting your energy after shifts prevents SRS burnout. Your remaining {tasks.length} card(s) will wait cleanly until tomorrow.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={button} onClick={() => setIgnoreCap(true)}>
+              Review extra anyway
+            </button>
+            <Link className={button + " inline-flex items-center"} href="/">
+              Back to Dashboard
+            </Link>
+          </div>
+        </section>
       ) : current ? (
         <div
           className="space-y-4"
@@ -296,6 +341,32 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
             if (touch.current - e.changedTouches[0].clientX > 110 && !current.image) void advance();
           }}
         >
+          {current.leech && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200">
+              <span>
+                <strong>Leech ({current.card?.lapses} lapses)</strong> — re-anchor the mechanism instead of rote-drilling:
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {current.sourceRef?.docId && current.sourceRef.pdfPage && (
+                  <Link
+                    href={`/pdf/?doc=${encodeURIComponent(current.sourceRef.docId)}&page=${current.sourceRef.pdfPage}`}
+                    className="font-semibold underline"
+                  >
+                    Open in First Aid p.{current.sourceRef.printedPage ?? current.sourceRef.pdfPage}
+                  </Link>
+                )}
+                <Link
+                  href={`/ward/?topic=${encodeURIComponent(current.topic)}&mode=speed_hx`}
+                  className="font-semibold underline"
+                >
+                  3-min Ward case
+                </Link>
+                <Link href="/notes/" className="font-semibold underline">
+                  Review Notes
+                </Link>
+              </div>
+            </div>
+          )}
           <article key={current.id} className="space-y-4 rounded-2xl border border-app-border p-5 shadow-sm">
             <div className="flex justify-between text-xs font-bold uppercase tracking-wider text-app-muted">
               <span>

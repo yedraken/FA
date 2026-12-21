@@ -50,17 +50,30 @@ export function criticPrompt(
   style: string,
   task?: PhysicianTask,
   pivot?: string,
-  context?: { hiddenDiagnosis?: string; testedConcept?: string; proof?: string },
+  context?: {
+    hiddenDiagnosis?: string;
+    testedConcept?: string;
+    proof?: string;
+    sourceExcerpt?: string;
+    blindSolve?: { answer: string; ambiguous: boolean; reason?: string; disagreed: boolean };
+  },
 ): string {
   const hasExplanation = !!(item.explanation.walkthrough || item.explanation.choiceBreakdown.length);
   const shown = hasExplanation ? item : { ...item, explanation: undefined };
+  const blindNote = context?.blindSolve
+    ? context.blindSolve.disagreed
+      ? `INDEPENDENT BLIND SOLVE DISAGREED (CRITICAL — resolve this ambiguity or fix the key!): Blind solver picked "${context.blindSolve.answer || "none"}" (keyed "${item.correctChoiceId}"), ambiguous=${context.blindSolve.ambiguous}${context.blindSolve.reason ? `. Reason: ${context.blindSolve.reason}` : ""}`
+      : `Independent blind solve agreed with keyed answer "${context.blindSolve.answer}" without seeing the key.`
+    : "";
   return [
     `Format: ${format}. Style: ${style}.`,
     task ? taskLine(task) : "",
     pivot ? `Required clinical pivot: ${pivot}` : "",
-    context?.hiddenDiagnosis ? `Intended hidden diagnosis: ${context.hiddenDiagnosis}` : "",
-    context?.testedConcept ? `Intended tested concept: ${context.testedConcept}` : "",
-    context?.proof ? `Writer's proof of the key:\n${context.proof}` : "",
+    blindNote,
+    context?.sourceExcerpt ? `Ground-truth source excerpt (verify every fact against this):\n${context.sourceExcerpt.slice(0, 1200)}` : "",
+    context?.hiddenDiagnosis ? `Writer's intended diagnosis (verify independently — do not assume correct): ${context.hiddenDiagnosis}` : "",
+    context?.testedConcept ? `Writer's intended concept: ${context.testedConcept}` : "",
+    context?.proof ? `Writer's rationale (treat skeptically — check for leaps or double-correct distractors):\n${context.proof}` : "",
     hasExplanation ? "" : "This item has no explanation yet (it is written later) — review only the question part; skip the explanation checks.",
     issues.length ? `Automated checks found:\n${issues.map((i) => `- ${i}`).join("\n")}` : "Automated checks found no rule violations; review for accuracy and quality.",
     `Item:\n${JSON.stringify(shown, null, 1)}`,

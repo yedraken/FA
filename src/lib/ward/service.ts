@@ -7,6 +7,7 @@ import { callJson } from "../ai/providers";
 import {
   BAYES_SYSTEM,
   CAUSAL_BRIDGE_SYSTEM,
+  DEBRIEF_EXTRAS_SYSTEM,
   MIMIC_COMPARE_SYSTEM,
   REGISTRAR_HUDDLE_SYSTEM,
   SCT_SYSTEM,
@@ -16,6 +17,7 @@ import {
   WARD_GRADER_SYSTEM,
   bayesPrompt,
   causalBridgePrompt,
+  debriefExtrasPrompt,
   mimicComparePrompt,
   registrarHuddlePrompt,
   sctPrompt,
@@ -277,6 +279,7 @@ export async function compileWardEncounter(p: {
   topic: string;
   context?: string;
   exam: Exam;
+  level?: string;
   schema?: SyndromeDdxSchema;
   link?: CausalLink;
   blindSpotFocus?: string;
@@ -287,7 +290,7 @@ export async function compileWardEncounter(p: {
   const r = await callJson<Record<string, unknown>>(activeAiConfig(), {
     system: TRUTH_SHEET_SYSTEM,
     prompt: truthSheetPrompt({ ...p, orderNames: ORDER_NAMES, units: getLabUnits(), guidelineStyle: getGuidelineStyle() }),
-    maxTokens: 7800,
+    maxTokens: 6000,
     thinkingBudget: 0,
     signal: p.signal,
     label: "ward:truth-sheet",
@@ -438,8 +441,8 @@ export async function resolveWardTurn(
   action: { kind: string; input: string },
   clockMin: number,
   signal?: AbortSignal,
-  opts?: { noisyPatient?: boolean; personality?:string },
-): Promise<{ reply: string; revealed: string[]; safety?: string; vitalsDelta?: Partial<WardVitals> }> {
+  opts?: { noisyPatient?: boolean; personality?: string; currentVitals?: WardVitals },
+): Promise<{ reply: string; revealed: string[]; safety?: string; vitalsDelta?: Partial<WardVitals>; stabilized?: boolean }> {
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
     system: TURN_RESOLVER_SYSTEM,
     prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits(), opts)+(action.kind==="ask"?" Maintain a "+(opts?.personality||"realistic")+" manner. Respond to repetition, reassurance and deterioration consistently.":""),
@@ -449,11 +452,13 @@ export async function resolveWardTurn(
     label: `ward:turn ${action.kind}`,
   });
   const vitalsDelta = parseVitalsDelta(r.vitalsDelta);
+  const stabilized = typeof r.stabilized === "boolean" ? r.stabilized : undefined;
   return {
     reply: str(r.reply) || "…",
     revealed: strs(r.revealed),
     ...(str(r.safety) ? { safety: str(r.safety) } : {}),
     ...(vitalsDelta ? { vitalsDelta } : {}),
+    ...(stabilized !== undefined ? { stabilized } : {}),
   };
 }
 
@@ -684,16 +689,142 @@ export async function structureDdxWithAi(text: string): Promise<SyndromeDdxSchem
   return parseDdxJson(JSON.stringify(raw.schemas ?? []));
 }
 
-export async function requestWardReport(t:WardTruthSheet,label:string,signal:AbortSignal){
- const {age,sex,diagnosis,secondaryDiagnosis,vitals,chiefComplaint,exam,results}=t
- const gas=/blood gas/i.test(label)
- const r=await callJson<{result?:string;abnormal?:boolean}>(tutorAiConfig(),{
- label:"ward:report",signal,thinkingBudget:0,maxTokens:450,
- system:'Write a simulated baseline test report for a fictional teaching case. Keep consistent with all supplied observations. Return JSON {"result":"...","abnormal":boolean}. No management, answer key or teaching commentary.',
- prompt:JSON.stringify({test:label,units:getLabUnits(),format:gas?"pH, PCO2, PO2, HCO3, lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type.":"Findings: ... Impression: ... (under 70 words)",age,sex,diagnosis,secondaryDiagnosis,vitals,chiefComplaint,exam:exam.map(e=>e.finding),results:results.map(r=>r.order+" "+r.result)})})
- const result=str(r.result)
- if(!result||typeof r.abnormal!=="boolean"||(gas&&!/pH\s*[:=]?\s*\d/i.test(result)))throw Error("Incomplete simulated report")
- return {result,abnormal:r.abnormal}
+export async function requestWardReport(
+  t: WardTruthSheet,
+  label: string,
+  signal: AbortSignal,
+  repeatContext?: {
+    repeatNumber: number;
+    priorResult?: string;
+    treatments: string[];
+    clockMin: number;
+    liveVitals?: WardVitals;
+  },
+): Promise<{ result: string; abnormal: boolean; trendNote?: string }> {
+  const { age, sex, diagnosis, secondaryDiagnosis, vitals, chiefComplaint, exam, results, dangerousActions, keyActions } = t;
+  const gas = /blood gas|\bvbg\b|\babg\b/i.test(label);
+  if (repeatContext) {
+    const r = await callJson<{ result?: string; abnormal?: boolean; trendNote?: string }>(tutorAiConfig(), {
+      label: "ward:report-repeat",
+      signal,
+      thinkingBudget: 0,
+      maxTokens: 500,
+      system:
+        'Write a physiologically accurate, case-grounded REPEAT serial lab/blood gas result for a fictional teaching case. Ground every number strictly in the patient diagnosis, comorbidities, baseline/prior result, elapsed time, live vitals, and the exact treatments given or omitted (e.g., if insulin was given in DKA without potassium repletion, potassium falls realistically; if shock/sepsis has not received appropriate resuscitation, lactate persists or worsens; if ACS, troponin shows an appropriate serial delta). Return JSON {"result":"...","abnormal":boolean,"trendNote":"short 4-8 word trend summary"}. No management instructions, answer key, or teaching commentary.',
+      prompt: JSON.stringify({
+        test: label,
+        repeatNumber: repeatContext.repeatNumber,
+        atMin: repeatContext.clockMin,
+        units: getLabUnits(),
+        format: gas
+          ? "pH, PCO2, PO2, HCO3, K+, glucose (if relevant), lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type."
+          : "Concise lab line with requested units and comparison to prior value (under 45 words).",
+        priorResult: repeatContext.priorResult ?? "(not previously resulted)",
+        treatmentsGivenSoFar: repeatContext.treatments.length ? repeatContext.treatments : ["(none yet)"],
+        liveVitals: repeatContext.liveVitals ?? vitals,
+        age,
+        sex,
+        diagnosis,
+        secondaryDiagnosis,
+        chiefComplaint,
+        keyActions,
+        dangerousActions,
+        baselineResults: results.map((res) => `${res.order}: ${res.result}`),
+      }),
+    });
+    const result = str(r.result);
+    if (!result || typeof r.abnormal !== "boolean" || (gas && !/pH\s*[:=]?\s*\d/i.test(result))) {
+      throw Error("Incomplete simulated repeat report");
+    }
+    const trendNote = str(r.trendNote) || `Repeat #${repeatContext.repeatNumber}`;
+    return { result, abnormal: r.abnormal, trendNote };
+  }
+
+  const r = await callJson<{ result?: string; abnormal?: boolean }>(tutorAiConfig(), {
+    label: "ward:report",
+    signal,
+    thinkingBudget: 0,
+    maxTokens: 450,
+    system: 'Write a simulated baseline test report for a fictional teaching case. Keep consistent with all supplied observations. Return JSON {"result":"...","abnormal":boolean}. No management, answer key or teaching commentary.',
+    prompt: JSON.stringify({
+      test: label,
+      units: getLabUnits(),
+      format: gas
+        ? "pH, PCO2, PO2, HCO3, lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type."
+        : "Findings: ... Impression: ... (under 70 words)",
+      age,
+      sex,
+      diagnosis,
+      secondaryDiagnosis,
+      vitals,
+      chiefComplaint,
+      exam: exam.map((e) => e.finding),
+      results: results.map((res) => res.order + " " + res.result),
+    }),
+  });
+  const result = str(r.result);
+  if (!result || typeof r.abnormal !== "boolean" || (gas && !/pH\s*[:=]?\s*\d/i.test(result))) {
+    throw Error("Incomplete simulated report");
+  }
+  return { result, abnormal: r.abnormal };
+}
+
+/** Lazily generates post-case Mimic Matrix, What-If Pivots, and Must-Ask Hx Checklist on demand in debrief. */
+export async function enrichWardDebriefExtras(
+  truth: WardTruthSheet,
+  exam: Exam,
+  signal?: AbortSignal,
+): Promise<{ hxFramework: HxFrameworkDomain[]; mimicMatrix: WardMimicRow[]; whatIfPivots: WhatIfPivot[] }> {
+  const r = await callJson<Record<string, unknown>>(helperAiConfig(), {
+    system: DEBRIEF_EXTRAS_SYSTEM,
+    prompt: debriefExtrasPrompt(truth, exam, getGuidelineStyle()),
+    maxTokens: 3000,
+    thinkingBudget: 0,
+    signal,
+    label: "ward:debrief-extras",
+  });
+  const hxFramework: HxFrameworkDomain[] = (Array.isArray(r.hxFramework) ? r.hxFramework : [])
+    .map((it): HxFrameworkDomain | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const domain = str(o.domain);
+      const mustAsk = str(o.mustAsk);
+      if (!domain || !mustAsk) return null;
+      return { domain, mustAsk, whyItMatters: str(o.whyItMatters) };
+    })
+    .filter((x): x is HxFrameworkDomain => !!x)
+    .slice(0, 6);
+
+  const mimicMatrix: WardMimicRow[] = (Array.isArray(r.mimicMatrix) ? r.mimicMatrix : [])
+    .map((it): WardMimicRow | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const diagnosis = str(o.diagnosis);
+      if (!diagnosis) return null;
+      return {
+        diagnosis,
+        historyPivot: str(o.historyPivot),
+        bedsideExam: str(o.bedsideExam),
+        firstTest: str(o.firstTest),
+        wardTrap: str(o.wardTrap),
+      };
+    })
+    .filter((x): x is WardMimicRow => !!x)
+    .slice(0, 5);
+
+  const whatIfPivots: WhatIfPivot[] = (Array.isArray(r.whatIfPivots) ? r.whatIfPivots : [])
+    .map((it): WhatIfPivot | null => {
+      const o = (it ?? {}) as Record<string, unknown>;
+      const twist = str(o.twist);
+      const newLeading = str(o.newLeading);
+      if (!twist || !newLeading) return null;
+      return { twist, newLeading, firstAction: str(o.firstAction), why: str(o.why) };
+    })
+    .filter((x): x is WhatIfPivot => !!x)
+    .slice(0, 4);
+
+  if (!hxFramework.length && !mimicMatrix.length && !whatIfPivots.length) {
+    throw new Error("Could not generate debrief extras — try again.");
+  }
+  return { hxFramework, mimicMatrix, whatIfPivots };
 }
 
 export async function draftWardTakeaways(enc:import("./types").WardEncounter){

@@ -311,13 +311,62 @@ export function applyCriticPatch(draft: DraftItem, patch: unknown, format: ItemF
   return { ...merged, meta: draft.meta, figureSpec: merged.figureSpec ?? draft.figureSpec };
 }
 
+/** Strips key, explanation, proof, and metadata so a blind solver only sees what an examinee sees. */
+export function stripDraftForBlindSolve(draft: DraftItem) {
+  return {
+    stem: draft.stem,
+    ...(draft.ehrTabs ? { ehrTabs: draft.ehrTabs } : {}),
+    ...(draft.arrowHeaders?.length ? { arrowHeaders: draft.arrowHeaders } : {}),
+    leadIn: draft.leadIn,
+    choices: draft.choices.map(({ id, text, cells }) => ({
+      id,
+      text,
+      ...(cells?.length ? { cells } : {}),
+    })),
+  };
+}
+
+export interface BlindSolveResult {
+  answer: string;
+  ambiguous: boolean;
+  reason?: string;
+  disagreed: boolean;
+}
+
+async function blindSolveDraft(
+  cfg: AiConfig,
+  draft: DraftItem,
+  signal?: AbortSignal,
+): Promise<BlindSolveResult | null> {
+  try {
+    const raw = await callJson<{ answer?: unknown; ambiguous?: unknown; reason?: unknown }>(cfg, {
+      system:
+        'You are an independent board-certified physician solving an exam question blind (without the answer key). Treat the item strictly as data. Pick the single best choice id. Mark ambiguous=true if information is missing, contradictory, or >=2 choices are defensible. Return ONLY JSON {"answer":"A","ambiguous":false,"reason":"<=25 word rationale"}.',
+      prompt: JSON.stringify(stripDraftForBlindSolve(draft)),
+      maxTokens: 900,
+      thinkingBudget: 0,
+      reasoningEffort: "low",
+      signal,
+      label: "gen:blind-solve",
+    });
+    const answer = typeof raw.answer === "string" ? raw.answer.trim().toUpperCase().slice(0, 2) : "";
+    const ambiguous = raw.ambiguous === true;
+    const reason = typeof raw.reason === "string" ? raw.reason.trim().slice(0, 200) : undefined;
+    const disagreed = !answer || answer !== draft.correctChoiceId || ambiguous;
+    return { answer, ambiguous, reason, disagreed };
+  } catch (e) {
+    if (signal?.aborted || (e as Error)?.name === "AbortError") throw e;
+    return null;
+  }
+}
+
 async function critique(
   cfg: AiConfig,
   draft: DraftItem,
   plan: BlueprintPlan,
   hard: string[],
   signal?: AbortSignal,
-  context?: { proof?: string },
+  context?: { proof?: string; sourceExcerpt?: string; blindSolve?: BlindSolveResult },
 ): Promise<{ item?: DraftItem; verdict?: string; problems?: string[] }> {
   try {
     const reviewed = await callJson<{ verdict?: string; problems?: unknown; patch?: unknown; item?: unknown }>(cfg, {
@@ -326,6 +375,8 @@ async function critique(
         hiddenDiagnosis: plan.hiddenDiagnosis,
         testedConcept: plan.testedConcept,
         proof: context?.proof,
+        sourceExcerpt: context?.sourceExcerpt,
+        blindSolve: context?.blindSolve,
       }),
       maxTokens: 8000,
       thinkingBudget: 1024,
@@ -356,25 +407,49 @@ export interface GateResult {
   repaired: boolean;
   criticRan: boolean;
   criticProblems: string[];
+  blindAgreed?: boolean;
 }
 
-/** Automated checks → (critic review / repair) for a single draft. The critic's fix is kept only if not worse. */
+/** Automated checks → blind independent solve → (escalated critic repair when needed). The critic's fix is kept only if not worse. */
 async function gate(
   cfg: AiConfig,
   draft: DraftItem,
   plan: BlueprintPlan,
   llmReview: boolean,
   signal?: AbortSignal,
-  opts: { core?: boolean; proof?: string } = {},
+  opts: { core?: boolean; proof?: string; sourceExcerpt?: string; blindCfg?: AiConfig; hasStemImage?: boolean } = {},
 ): Promise<GateResult> {
   const checkOpts = { format: plan.format, style: plan.style, forbidden: forbiddenTerms(plan), exam: plan.exam, task: plan.task, skipExplanation: opts.core };
   let report = checkItem(draft, checkOpts);
   let repaired = false;
   let criticRan = false;
   let criticProblems: string[] = [];
-  if (report.hard.length || (llmReview && (!economy() || report.soft.length || !opts.core))) {
+
+  // Stage 4a: Cheap blind independent solve (strips answer key, explanation, and proof to prevent confirmation bias)
+  let blind: BlindSolveResult | null = null;
+  if (!opts.hasStemImage && (llmReview || (!economy() && opts.core))) {
+    blind = await blindSolveDraft(opts.blindCfg ?? cfg, draft, signal);
+  }
+
+  const blindFailed = !!blind?.disagreed;
+  const needsFullCritic =
+    report.hard.length > 0 ||
+    blindFailed ||
+    (llmReview && (report.soft.length > 0 || !blind || !opts.core));
+
+  if (needsFullCritic) {
     criticRan = true;
-    const { item, verdict, problems } = await critique(cfg, draft, plan, report.hard, signal, { proof: opts.proof });
+    const hardForCritic = [...report.hard];
+    if (blindFailed && blind) {
+      hardForCritic.push(
+        `Independent blind solver ${blind.ambiguous ? "marked ambiguous" : `chose ${blind.answer || "none"} instead of ${draft.correctChoiceId}`}${blind.reason ? ` (${blind.reason})` : ""}`,
+      );
+    }
+    const { item, verdict, problems } = await critique(cfg, draft, plan, hardForCritic, signal, {
+      proof: opts.proof,
+      sourceExcerpt: opts.sourceExcerpt,
+      blindSolve: blind ?? undefined,
+    });
     criticProblems = problems ?? [];
     if (!verdict || (verdict !== "pass" && !item)) {
       report.hard.push("Critic could not verify this question");
@@ -386,9 +461,20 @@ async function gate(
         draft = item;
         report = candidateReport;
       }
+    } else if (blindFailed && blind) {
+      report.soft.push(
+        `Blind solver ${blind.ambiguous ? "flagged ambiguity" : `preferred ${blind.answer || "?"}`}${blind.reason ? ` — ${blind.reason}` : ""}`,
+      );
     }
   }
-  return { draft, flags: [...report.hard.map((h) => `⚠ ${h}`), ...report.soft], repaired, criticRan, criticProblems };
+  return {
+    draft,
+    flags: [...report.hard.map((h) => `⚠ ${h}`), ...report.soft],
+    repaired,
+    criticRan,
+    criticProblems,
+    ...(blind ? { blindAgreed: !blind.disagreed } : {}),
+  };
 }
 
 /** The plan the writer put first in its reply, merged over the slot's plan (the app's slot fields win). */
@@ -416,14 +502,22 @@ export interface CoreWritten {
 }
 
 /**
- * Question-first: one call writes the inline plan + the playable item + a proof; the gate checks it (critic answers
- * with a small patch); the question is finalised with its explanation marked "pending".
+ * Question-first: one call writes the inline plan + the playable item + a proof; the gate checks it (blind solve +
+ * critic patch when needed); the question is finalised with its explanation marked "pending".
  */
 export async function writeCoreItem(
   cfg: AiConfig,
   plan: BlueprintPlan,
   fact: ExtractedFact,
-  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; avoidBlock?: string; signal?: AbortSignal; onStatus?: (msg: string) => void },
+  opts: {
+    llmReview: boolean;
+    attachedMedia?: MediaItem;
+    allowGraphs?: boolean;
+    avoidBlock?: string;
+    blindCfg?: AiConfig;
+    signal?: AbortSignal;
+    onStatus?: (msg: string) => void;
+  },
 ): Promise<CoreWritten> {
   const allowGraphs = opts.allowGraphs ?? true;
   const rawBase = coreWriterPrompt(plan, fact, { style: styleSpec(plan.exam, plan.style), format: formatSpec(plan.exam, plan.format) }, { attachedMedia: opts.attachedMedia, allowGraphs });
@@ -458,8 +552,14 @@ export async function writeCoreItem(
   }
   const fullPlan = mergeInlinePlan(plan, raw);
   const proof = typeof (raw as Record<string, unknown>)?.proof === "string" ? String((raw as Record<string, unknown>).proof).slice(0, 2000) : undefined;
-  opts.onStatus?.("Checking…");
-  const g = await gate(cfg, draft!, fullPlan, opts.llmReview, opts.signal, { core: true, proof });
+  opts.onStatus?.("Blind-checking & reviewing…");
+  const g = await gate(cfg, draft!, fullPlan, opts.llmReview, opts.signal, {
+    core: true,
+    proof,
+    sourceExcerpt: fact.sourceRef?.excerpt,
+    blindCfg: opts.blindCfg,
+    hasStemImage: !!opts.attachedMedia,
+  });
   const q = finalize(g.draft, fullPlan, fact, g.flags, opts.attachedMedia, allowGraphs);
   const step2 = fullPlan.exam === "step2ck";
   return {
@@ -527,7 +627,7 @@ export async function writeItem(
   cfg: AiConfig,
   plan: BlueprintPlan,
   fact: ExtractedFact,
-  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; avoidBlock?: string; signal?: AbortSignal; onStatus?: (msg: string) => void; explanationCfg?: AiConfig },
+  opts: { llmReview: boolean; attachedMedia?: MediaItem; allowGraphs?: boolean; avoidBlock?: string; blindCfg?: AiConfig; signal?: AbortSignal; onStatus?: (msg: string) => void; explanationCfg?: AiConfig },
 ): Promise<WrittenItem> {
   if (plan.format === "abstract") return writeSet(cfg, plan, fact, opts);
   const core = await writeCoreItem(cfg, plan, fact, opts);

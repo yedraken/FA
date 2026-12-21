@@ -1159,6 +1159,8 @@ export function normalizeExtraGraphSpec(
         entry: typeof s.entry === "string" && s.entry.trim() ? s.entry.trim().slice(0, 180) : undefined,
         exit: typeof s.exit === "string" && s.exit.trim() ? s.exit.trim().slice(0, 180) : undefined,
         defect: typeof s.defect === "string" && s.defect.trim() ? s.defect.trim().slice(0, 180) : undefined,
+        compartment: typeof s.compartment === "string" && s.compartment.trim() ? s.compartment.trim().slice(0, 60) : undefined,
+        branch: typeof s.branch === "string" && s.branch.trim() ? s.branch.trim().slice(0, 120) : undefined,
         blindedLabel: typeof s.blindedLabel === "string" && s.blindedLabel.trim() ? s.blindedLabel.trim().slice(0, 4) : undefined,
       }));
     if (steps.length < 2) return null;

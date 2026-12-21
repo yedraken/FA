@@ -1,19 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { DECK_CHANGED_EVENT, openSettings } from "@/components/AppShell";
+import { FlashcardMaker, type FlashcardSourceMeta } from "@/components/notes/FlashcardMaker";
 import { btn, card, input } from "@/components/ui/buttons";
 import { Markdown } from "@/components/ui/Markdown";
 import { activeVision, hasKey, useAiSettings } from "@/lib/ai/client";
 import type { ChatMessage, ImagePart } from "@/lib/ai/providers";
-import { makeFlashcards, makePdfChunkFlashcards, makeTutorSessionFlashcards, pdfPageTutorReply } from "@/lib/ai/service";
+import { makeFlashcards, makePdfChunkFlashcards, makeTutorSessionFlashcards, pdfPageTutorReply, type DraftFlashcard } from "@/lib/ai/service";
 import { useExam } from "@/lib/exam";
 import { examFocusForExam } from "@/lib/flashcards/medicalPipeline";
 import { useGuidelineStyle } from "@/lib/guidelines";
 import {
   NOTES_CHANGED_EVENT,
-  addFlashcards,
   allFlashcards,
   createNote,
   deleteNote,
@@ -29,7 +30,7 @@ import {
 } from "@/lib/pdf/pdfHighlights";
 import { renderPagePng } from "@/lib/pdf/pdfProcessor";
 import { loadPageTutorChat, savePageTutorChat, type PageChatMsg } from "@/lib/pdf/pageTutor";
-import { PDF_HIGHLIGHT_COLORS, type Note, type PdfDoc, type PdfHighlight, type PdfHighlightColor } from "@/lib/types";
+import { PDF_HIGHLIGHT_COLORS, type FlashcardDeck, type Note, type PdfDoc, type PdfHighlight, type PdfHighlightColor } from "@/lib/types";
 
 export type StudyDrawerTab = "notes" | "highlights" | "tutor";
 
@@ -37,7 +38,7 @@ export type StudyDrawerTab = "notes" | "highlights" | "tutor";
 const PDF_TUTOR_THREAD_CACHE: Record<string, PageChatMsg[]> = {};
 
 const TUTOR_STARTERS = [
-  { label: "Explain simply", prompt: "Explain the core mechanism and big picture on this page simply using the Feynman method (clear analogies, no fluff)." },
+  { label: "Core mechanism & bedside", prompt: "Give me the crisp high-yield mechanism on this page, how it shows up clinically on the wards, and the #1 discriminator tested on exams." },
   { label: "Quiz me Socratic-style", prompt: "Quiz me Socratic-style on the highest-yield concept on this page — ask me one focused question at a time and wait for my reasoning." },
   { label: "Break down table/diagram", prompt: "Break down the table, pathway, or diagram on this page into the key rows/comparisons I actually need to remember for exams." },
   { label: "Exam traps & mimics", prompt: "What are the classic exam traps, look-alike mimics, and second-order twists tested from this exact page?" },
@@ -187,6 +188,14 @@ export function PdfStudyDrawer({
     }
   };
 
+  const [makerDraft, setMakerDraft] = useState<{
+    cards: DraftFlashcard[];
+    note?: Note;
+    deck: FlashcardDeck;
+    meta: FlashcardSourceMeta;
+    onSavedMsg: string;
+  } | null>(null);
+
   const generateCardsFromCurrentPage = async () => {
     if (!pageText.trim()) {
       flashToast("No indexed text on this page yet.");
@@ -212,20 +221,19 @@ export function PdfStudyDrawer({
         flashToast("No testable clinical points found on this page.");
         return;
       }
-      const saved = await addFlashcards(drafted, {
-        topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
-        sourceRef: makeSourceRef(),
-        sourceType: "pdf",
-        parentSourceId: doc.id,
+      setMakerDraft({
+        cards: drafted,
         deck: "qbank",
+        meta: {
+          title: `${chapterTitle || doc.name.replace(/\.pdf$/i, "")} · p.${printedPageNum}`,
+          topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
+          exam,
+          sourceRef: makeSourceRef(),
+          sourceType: "pdf",
+          parentSourceId: `${doc.id}:p${page}`,
+        },
+        onSavedMsg: `Saved card(s) anchored to p.${printedPageNum}`,
       });
-      const enriched = drafted.filter((d) => d.action === "enrich_existing" && d.targetCardId).length;
-      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-      flashToast(
-        enriched
-          ? `Saved ${saved.length} card(s) (${enriched} enriched in-place) from p.${printedPageNum}`
-          : `Created ${saved.length} medical card(s) anchored to p.${printedPageNum}`,
-      );
     } catch (e) {
       flashToast((e as Error).message || "Could not generate flashcards.");
     } finally {
@@ -235,61 +243,53 @@ export function PdfStudyDrawer({
 
   const saveNoteAsFlashcard = async (note: Note) => {
     const headingPath = [note.chapterTitle || chapterTitle, note.title].filter(Boolean).join(" / ");
+    let drafted: DraftFlashcard[] = [];
     if (keyed) {
-      setCardsBusy("Turning note into medical card(s)…");
+      setCardsBusy("Drafting medical card(s) for review…");
       try {
         const existingCards = await allFlashcards().catch(() => []);
-        const drafted = await makeFlashcards(note.title, note.text, undefined, {
+        drafted = await makeFlashcards(note.title, note.text, undefined, {
           examFocus: examFocusForExam(exam),
           guidelineRegion,
           existingCards,
           headingPath,
           sourceKind: "pdf",
         });
-        if (drafted.length) {
-          const saved = await addFlashcards(drafted, {
-            note,
-            topic: note.topic || chapterTitle || doc.name.replace(/\.pdf$/i, ""),
-            sourceRef: note.sourceRef ?? makeSourceRef(),
-            sourceType: "pdf",
-            parentSourceId: note.id,
-            deck: "my_insights",
-          });
-          window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-          flashToast(`Saved ${saved.length} medical card(s) to FSRS Review`);
-          return;
-        }
       } catch {
-        /* fallback to concise local card below */
+        drafted = [];
       } finally {
         setCardsBusy(null);
       }
     }
-    const shortBack = note.text.replace(/\s+/g, " ").trim().split(" ").slice(0, 8).join(" ");
-    await addFlashcards(
-      [
-        {
-          cardType: "qa",
-          front: `${headingPath || doc.name.replace(/\.pdf$/i, "")}: what is the key clinical takeaway?`,
-          back: shortBack,
-          mechanismPearl: note.text.slice(0, 360),
-          distractorContrast: `Anchor this takeaway specifically to ${note.chapterTitle || chapterTitle || note.title} rather than look-alike mimics.`,
-          cognitiveLevel: "diagnosis",
-          tags: [note.chapterTitle || chapterTitle].filter(Boolean) as string[],
-          tier: "key_fact",
-        },
-      ],
-      {
-        note,
+    setMakerDraft({
+      cards: drafted.length
+        ? drafted
+        : [
+            {
+              action: "create",
+              targetCardId: null,
+              cardType: "qa",
+              front: "",
+              back: "",
+              mechanismPearl: note.text.slice(0, 360),
+              distractorContrast: "",
+              cognitiveLevel: "mechanism",
+              tags: [note.chapterTitle || chapterTitle].filter(Boolean) as string[],
+              tier: "key_fact",
+            },
+          ],
+      note,
+      deck: "my_insights",
+      meta: {
+        title: note.title,
         topic: note.topic || chapterTitle || doc.name.replace(/\.pdf$/i, ""),
+        exam,
         sourceRef: note.sourceRef ?? makeSourceRef(),
         sourceType: "pdf",
         parentSourceId: note.id,
-        deck: "my_insights",
       },
-    );
-    window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-    flashToast("Saved to FSRS Review (My Insights deck)");
+      onSavedMsg: "Saved note flashcard(s) to FSRS Review",
+    });
   };
 
   const saveHighlightAsNote = async (hl: PdfHighlight) => {
@@ -309,11 +309,12 @@ export function PdfStudyDrawer({
   const saveHighlightAsFlashcard = async (hl: PdfHighlight) => {
     const pLabel = hl.printedPage ?? hl.page;
     const headingPath = chapterTitle || `${doc.name.replace(/\.pdf$/i, "")} / p.${pLabel}`;
+    let drafted: DraftFlashcard[] = [];
     if (keyed) {
-      setCardsBusy("Building clinical card from highlight…");
+      setCardsBusy("Building clinical card(s) from highlight…");
       try {
         const existingCards = await allFlashcards().catch(() => []);
-        const drafted = await makePdfChunkFlashcards({
+        drafted = await makePdfChunkFlashcards({
           pageText: `${hl.text}${hl.note ? `\nStudent note: ${hl.note}` : ""}`,
           headingPath,
           examFocus: examFocusForExam(exam),
@@ -321,51 +322,41 @@ export function PdfStudyDrawer({
           existingCards,
           maxCardsPerChunk: 2,
         });
-        if (drafted.length) {
-          const saved = await addFlashcards(drafted, {
-            topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
-            sourceRef: makeSourceRef(hl.page, pLabel),
-            sourceType: "pdf",
-            parentSourceId: doc.id,
-            deck: hl.color === "pink" ? "clinical_pearls" : "my_insights",
-          });
-          window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-          flashToast(`Saved ${saved.length} medical card(s) from highlight`);
-          return;
-        }
       } catch {
-        /* fallback below */
+        drafted = [];
       } finally {
         setCardsBusy(null);
       }
     }
     const cleanText = hl.text.replace(/\s+/g, " ").trim();
-    const answerWords = cleanText.split(" ").slice(0, 6).join(" ");
-    await addFlashcards(
-      [
-        {
-          cardType: "qa",
-          front: hl.note?.trim()
-            ? `${headingPath}: ${hl.note.trim()}`
-            : `${headingPath}: what key clinical mechanism or fact defines this concept?`,
-          back: answerWords,
-          mechanismPearl: cleanText.slice(0, 360),
-          distractorContrast: `Verify what distinguishes this ${headingPath} pearl from closely related mimics.`,
-          cognitiveLevel: hl.color === "pink" ? "differentiator" : "mechanism",
-          tags: [chapterTitle].filter(Boolean),
-          tier: hl.color === "pink" ? "discriminator" : "key_fact",
-        },
-      ],
-      {
+    setMakerDraft({
+      cards: drafted.length
+        ? drafted
+        : [
+            {
+              action: "create",
+              targetCardId: null,
+              cardType: "qa",
+              front: hl.note?.trim() || "",
+              back: "",
+              mechanismPearl: cleanText.slice(0, 360),
+              distractorContrast: "",
+              cognitiveLevel: hl.color === "pink" ? "differentiator" : "mechanism",
+              tags: [chapterTitle].filter(Boolean),
+              tier: hl.color === "pink" ? "discriminator" : "key_fact",
+            },
+          ],
+      deck: hl.color === "pink" ? "clinical_pearls" : "my_insights",
+      meta: {
+        title: `Highlight · p.${pLabel}`,
         topic: chapterTitle || doc.name.replace(/\.pdf$/i, ""),
+        exam,
         sourceRef: makeSourceRef(hl.page, pLabel),
         sourceType: "pdf",
-        parentSourceId: doc.id,
-        deck: hl.color === "pink" ? "clinical_pearls" : "my_insights",
+        parentSourceId: `${doc.id}:hl:${hl.id}`,
       },
-    );
-    window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-    flashToast("Saved highlight to FSRS Review");
+      onSavedMsg: `Saved highlight card(s) from p.${pLabel}`,
+    });
   };
 
   // ---------- Socratic Page Tutor ----------
@@ -449,6 +440,37 @@ export function PdfStudyDrawer({
       }
 
       const apiMessages: ChatMessage[] = nextHistory.map((m) => ({ role: m.role, content: m.content }));
+      const pageNoteContext = pageNotes
+        .slice(0, 4)
+        .map((n) => `${n.title ? `${n.title}: ` : ""}${n.text.slice(0, 180)}`)
+        .filter(Boolean);
+      let missedContext: string[] = [];
+      try {
+        const { getAll } = await import("@/lib/db/qbankDb");
+        const { canonicalTopicId } = await import("@/lib/conceptStore");
+        const [allQs, allSess] = await Promise.all([getAll("questions"), getAll("sessions")]);
+        const missedIds = new Set<string>();
+        for (const s of allSess) {
+          for (const [qid, item] of Object.entries(s.items ?? {})) {
+            const qObj = allQs.find((x) => x.id === qid);
+            if (qObj && item.selected && item.selected !== qObj.correctChoiceId) missedIds.add(qid);
+          }
+        }
+        const chapterConcept = chapterTitle ? canonicalTopicId(chapterTitle) : "";
+        missedContext = allQs
+          .filter((q) => {
+            if (!missedIds.has(q.id)) return false;
+            const ref = q.sourceFact.ref;
+            if (ref && ref.docId === doc.id && (ref.pdfPage === page || ref.printedPage === printedPageNum)) return true;
+            if (chapterConcept && canonicalTopicId(q.sourceFact.title) === chapterConcept) return true;
+            return false;
+          })
+          .slice(0, 4)
+          .map((q) => `${q.sourceFact.title}: ${q.explanation.educationalObjective || q.leadIn}`);
+      } catch {
+        /* ignore QBank lookup failures */
+      }
+
       const reply = await pdfPageTutorReply(
         {
           docName: doc.name,
@@ -457,6 +479,8 @@ export function PdfStudyDrawer({
           chapterTitle,
           pageText,
           pageImage,
+          pageNotes: pageNoteContext.length ? pageNoteContext : undefined,
+          missedQuestions: missedContext.length ? missedContext : undefined,
         },
         apiMessages,
         ctrl.signal,
@@ -519,20 +543,19 @@ export function PdfStudyDrawer({
         flashToast("No standalone flashcard pearls found in this tutor exchange.");
         return;
       }
-      const saved = await addFlashcards(drafted, {
-        topic: anchor,
-        sourceRef: makeSourceRef(),
-        sourceType: "tutor",
-        parentSourceId: doc.id,
+      setMakerDraft({
+        cards: drafted,
         deck: "clinical_pearls",
+        meta: {
+          title: `Tutor chat · ${anchor}`,
+          topic: anchor,
+          exam,
+          sourceRef: makeSourceRef(),
+          sourceType: "tutor",
+          parentSourceId: `${doc.id}:tutor:p${page}`,
+        },
+        onSavedMsg: `Distilled card(s) from Tutor session`,
       });
-      const enriched = drafted.filter((d) => d.action === "enrich_existing" && d.targetCardId).length;
-      window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
-      flashToast(
-        enriched
-          ? `Distilled ${saved.length} card(s) (${enriched} enriched existing)`
-          : `Distilled ${saved.length} standalone card(s) from Tutor session`,
-      );
     } catch (e) {
       flashToast((e as Error).message || "Could not distill Tutor session.");
     } finally {
@@ -590,6 +613,13 @@ export function PdfStudyDrawer({
           >
             {cardsBusy ? "Working…" : "AI Cards (Page)"}
           </button>
+          <Link
+            href={`/ward/?start=1&topic=${encodeURIComponent((chapterTitle || doc.name).trim())}&mode=speed_hx`}
+            title="Launch a 3-minute Bleep Consult on this chapter's topic"
+            className="rounded-lg border border-app-border bg-app-surface px-2.5 py-1 text-[11px] font-semibold text-app-text transition hover:border-app-accent hover:text-app-accent"
+          >
+            3-min Ward
+          </Link>
           <span className="max-w-[160px] truncate">
             p.{printedPageNum}
             {chapterTitle ? ` · ${chapterTitle}` : ""}
@@ -1074,6 +1104,18 @@ export function PdfStudyDrawer({
           </form>
         </div>
       )}
+      <FlashcardMaker
+        open={!!makerDraft}
+        note={makerDraft?.note}
+        initialDeck={makerDraft?.deck}
+        initialCards={makerDraft?.cards}
+        sourceMeta={makerDraft?.meta}
+        onClose={() => setMakerDraft(null)}
+        onDone={(n) => {
+          window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
+          flashToast(`${makerDraft?.onSavedMsg ?? "Saved"} (${n})`);
+        }}
+      />
     </section>
   );
 }

@@ -37,7 +37,17 @@ function defaultDeckFor(note?: Note, q?: Question): FlashcardDeck {
 
 const COGNITIVE_LEVELS = Object.keys(COGNITIVE_LEVEL_META) as FlashcardCognitiveLevel[];
 
-/** Turn a note, a practice question, or a blank slate into high-retention medical flashcards (Cloze / Q&A + pearl + look-alike contrast). */
+export interface FlashcardSourceMeta {
+  title?: string;
+  topic?: string;
+  system?: import("@/lib/types").OrganSystem;
+  exam?: import("@/lib/types").Exam;
+  sourceRef?: import("@/lib/types").SourceRef;
+  sourceType?: import("@/lib/types").FlashcardSourceType;
+  parentSourceId?: string;
+}
+
+/** Turn a note, a practice question, pre-drafted AI cards, or a blank slate into high-retention medical flashcards (Cloze / Q&A + pearl + look-alike contrast). */
 export function FlashcardMaker({
   open,
   onClose,
@@ -45,6 +55,8 @@ export function FlashcardMaker({
   q,
   missedChoiceId,
   initialDeck,
+  initialCards,
+  sourceMeta,
   onDone,
 }: {
   open: boolean;
@@ -53,12 +65,14 @@ export function FlashcardMaker({
   q?: Question;
   missedChoiceId?: string;
   initialDeck?: FlashcardDeck;
+  initialCards?: DraftFlashcard[];
+  sourceMeta?: FlashcardSourceMeta;
   onDone?: (n: number) => void;
 }) {
   const exam = useExam();
   const guidelineRegion = useGuidelineStyle();
   const [cards, setCards] = useState<DraftFlashcard[]>([]);
-  const [examFocus, setExamFocus] = useState<FlashcardExamFocus>(() => examFocusForExam(q?.exam ?? exam));
+  const [examFocus, setExamFocus] = useState<FlashcardExamFocus>(() => examFocusForExam(q?.exam ?? sourceMeta?.exam ?? exam));
   const [deck, setDeck] = useState<FlashcardDeck>(() => initialDeck ?? defaultDeckFor(note, q));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,28 +80,30 @@ export function FlashcardMaker({
   useEffect(() => {
     if (open) {
       setCards(
-        note || q
-          ? []
-          : [
-              {
-                action: "create",
-                targetCardId: null,
-                cardType: "qa",
-                front: "",
-                back: "",
-                mechanismPearl: "",
-                distractorContrast: "",
-                cognitiveLevel: "diagnosis",
-                tags: [],
-                tier: "key_fact",
-              },
-            ],
+        initialCards?.length
+          ? initialCards
+          : note || q
+            ? []
+            : [
+                {
+                  action: "create",
+                  targetCardId: null,
+                  cardType: "qa",
+                  front: "",
+                  back: "",
+                  mechanismPearl: "",
+                  distractorContrast: "",
+                  cognitiveLevel: "diagnosis",
+                  tags: [],
+                  tier: "key_fact",
+                },
+              ],
       );
-      setExamFocus(examFocusForExam(q?.exam ?? exam));
+      setExamFocus(examFocusForExam(q?.exam ?? sourceMeta?.exam ?? exam));
       setDeck(initialDeck ?? defaultDeckFor(note, q));
       setError(null);
     }
-  }, [open, note, q, initialDeck, exam]);
+  }, [open, note, q, initialDeck, initialCards, sourceMeta?.exam, exam]);
 
   const draftFromNote = async () => {
     if (!note) return;
@@ -166,11 +182,24 @@ export function FlashcardMaker({
     await addFlashcards(valid, {
       note,
       questionId: q?.id,
-      topic: q?.sourceFact.title ?? note?.topic,
-      system: q?.system ?? note?.system,
-      sourceRef: q?.sourceFact.ref ?? note?.sourceRef,
-      sourceType: note ? (note.source === "pdf" ? "pdf" : note.source === "tutor" ? "tutor" : note.source === "ward" ? "ward" : "note") : q ? "question" : "note",
-      parentSourceId: q?.id ?? note?.id ?? note?.sourceRef?.docId,
+      topic: sourceMeta?.topic ?? q?.sourceFact.title ?? note?.topic,
+      system: sourceMeta?.system ?? q?.system ?? note?.system,
+      exam: q?.exam ?? sourceMeta?.exam ?? exam,
+      sourceRef: sourceMeta?.sourceRef ?? q?.sourceFact.ref ?? note?.sourceRef,
+      sourceType:
+        sourceMeta?.sourceType ??
+        (note
+          ? note.source === "pdf"
+            ? "pdf"
+            : note.source === "tutor"
+              ? "tutor"
+              : note.source === "ward"
+                ? "ward"
+                : "note"
+          : q
+            ? "question"
+            : "note"),
+      parentSourceId: sourceMeta?.parentSourceId ?? q?.id ?? note?.id ?? note?.sourceRef?.docId,
       deck,
     });
     onDone?.(valid.length);
@@ -185,7 +214,15 @@ export function FlashcardMaker({
     <Modal
       open={open}
       onClose={onClose}
-      title={note ? `Medical flashcards · “${note.title}”` : q ? `Medical flashcards · ${q.sourceFact.title}` : "New medical flashcard"}
+      title={
+        sourceMeta?.title
+          ? `Review & save flashcards · ${sourceMeta.title}`
+          : note
+            ? `Medical flashcards · “${note.title}”`
+            : q
+              ? `Medical flashcards · ${q.sourceFact.title}`
+              : "New medical flashcard"
+      }
       width="max-w-3xl"
     >
       <div className="space-y-3 text-sm">

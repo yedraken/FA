@@ -170,7 +170,7 @@ export async function runWardTurnInBackground(
 
   try {
     const res = await resolveWardTurn(cur.truth, cur.turns.filter(t=>!t.coach), { kind, input: clean }, cur.clockMin, ctrl.signal, {
-      personality:cur.personality,noisyPatient: !!cur.noisyPatient,
+      personality:cur.personality,noisyPatient: !!cur.noisyPatient, currentVitals: cur.revealedVitals ?? cur.truth.vitals,
     });
     const latest = (await getEncounter(encId)) ?? cur;
     const turn: WardTurn = {
@@ -181,6 +181,7 @@ export async function runWardTurnInBackground(
       reply: res.reply,
       revealed: res.revealed,
       ...(res.safety ? { safety: res.safety } : {}),
+      ...(typeof res.stabilized === "boolean" ? { stabilized: res.stabilized } : {}),
     };
     let updated: WardEncounter = { ...latest, turns: [...latest.turns, turn] };
     if (kind === "treat") {
@@ -218,7 +219,7 @@ export async function runWardTurnInBackground(
   }
 }
 
-/** Requests a Socratic mid-case Registrar Huddle nudge (Feature #10) in the background and saves it to the encounter. */
+/** Generates a missing baseline or case-grounded serial repeat report in the background. */
 export async function runReportInBackground(encId:string,orderId:string){
   const cur=await getEncounter(encId)
   const order=cur?.orders.find(o=>o.id===orderId)
@@ -226,12 +227,32 @@ export async function runReportInBackground(encId:string,orderId:string){
   if(!cur?.truth || cur.status==="done" || !order || !missingReport(order) || order.readyAtMin>cur.clockMin || active.has(encId))return null
   const ctrl=new AbortController()
   active.set(encId,ctrl)
-  const job={id:"ward:turn:"+encId,kind:"ward" as const,title:"Ward · "+order.label,href:"/ward/?id="+encodeURIComponent(encId)}
-  setEncounterBusy(encId,"Preparing report…")
+  const isRepeat = (order.repeatNumber ?? 1) > 1;
+  const job={id:"ward:turn:"+encId,kind:"ward" as const,title:"Ward · "+order.label+(isRepeat ? ` (#${order.repeatNumber})` : ""),href:"/ward/?id="+encodeURIComponent(encId)}
+  setEncounterBusy(encId,isRepeat ? "Simulating repeat lab trend…" : "Preparing report…")
   setEncounterError(encId,null)
-  upsertBackgroundJob({...job,detail:"Preparing simulated report…",status:"running"})
+  upsertBackgroundJob({...job,detail:isRepeat ? "Computing case-grounded repeat result…" : "Preparing simulated report…",status:"running"})
   try{
-    const report=await requestWardReport(cur.truth,order.label,ctrl.signal)
+    const priorOrder = isRepeat
+      ? [...cur.orders].reverse().find((o) => o.id !== order.id && o.label.toLowerCase() === order.label.toLowerCase() && o.result && !missingReport(o))
+      : undefined;
+    const treatments = cur.turns
+      .filter((t) => t.kind === "treat" || t.kind === "medrec")
+      .map((t) => `T+${t.atMin}m: ${t.input}${t.safety ? ` [SAFETY: ${t.safety}]` : ""}`);
+    const report=await requestWardReport(
+      cur.truth,
+      order.label,
+      ctrl.signal,
+      isRepeat
+        ? {
+            repeatNumber: order.repeatNumber ?? 2,
+            priorResult: priorOrder?.result,
+            treatments,
+            clockMin: cur.clockMin,
+            liveVitals: cur.revealedVitals ?? cur.truth.vitals,
+          }
+        : undefined,
+    )
     const latest=await getEncounter(encId)
     ctrl.signal.throwIfAborted()
     if(!latest || latest.status==="done")throw Error("Encounter is no longer active.")

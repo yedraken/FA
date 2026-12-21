@@ -397,6 +397,8 @@ export interface MetabolicCycleStep {
   entry?: string;
   exit?: string;
   defect?: string;
+  compartment?: string;
+  branch?: string;
   blindedLabel?: string;
 }
 

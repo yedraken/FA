@@ -127,11 +127,14 @@ const bumpFigures = (d: Partial<FigureProgress>) => {
  */
 const makeRun = (runSettings: BlockSettings, pool: MediaPool, mediaCtx?: MediaContext | null): CreateRun => ({
   deps: {
-    writeCore: (plan, fact, o) => writeCoreItem(activeAiConfig(), plan, fact, o),
+    writeCore: (plan, fact, o) => writeCoreItem(activeAiConfig(), plan, fact, { ...o, blindCfg: helperAiConfig() }),
     writeLinked: (plan, fact, o) => writeOne(plan, fact, o.llmReview, o),
     saveBlock: (b, qs) => saveBlockWithQuestions(b, qs),
     enqueueExplanations: (ids) => {
-      if (economy()) return;
+      if (economy()) {
+        if (ids.length) pushLog("Economy mode: explanations will generate on demand when you submit each question.");
+        return;
+      }
       enqueueExplanations(ids, genLogRef.current, { firstAid: runSettings.faExplanationFigures !== false, online: !!runSettings.onlineExplanationImages });
     },
     saveGeneratedGraph: async (gSpec, fact, q) => {
@@ -346,13 +349,18 @@ export const generateBlock = async ({ exam, plannedFacts, bigIdeasBrief, reviewF
     const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
     const failedN = getCreateState().slots.filter((s) => s.state === "error").length;
     if (!ctrl.signal.aborted) {
-      pushLog("All questions written — you can start the block. Explanations are still being written in the background.");
-      log.step(`Questions ready: ${finalReady}${failedN ? `, ${failedN} slot(s) failed` : ""} in ${((Date.now() - now) / 1000).toFixed(1)}s — explanations continue in the background`);
+      const econ = economy();
+      pushLog(
+        econ
+          ? "All questions written — start the block. Economy mode will generate each explanation when you submit."
+          : "All questions written — you can start the block. Explanations are still being written in the background.",
+      );
+      log.step(`Questions ready: ${finalReady}${failedN ? `, ${failedN} slot(s) failed` : ""} in ${((Date.now() - now) / 1000).toFixed(1)}s${econ ? " (explanations on demand)" : " — explanations continue in the background"}`);
       upsertBackgroundJob({
         id: "create",
         kind: "create",
         title: `Ready: ${block.title}`,
-        detail: `${finalReady} question(s) ready — explanations being written`,
+        detail: econ ? `${finalReady} question(s) ready — explanations on demand` : `${finalReady} question(s) ready — explanations being written`,
         status: "done",
         href: "/create/",
         done: finalReady,

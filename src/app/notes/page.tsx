@@ -2,15 +2,21 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
+import { openSettings } from "@/components/AppShell";
+import { FlashcardMaker, type FlashcardSourceMeta } from "@/components/notes/FlashcardMaker";
 import { GuidelineCheckBadge, GuidelineStyleToggle } from "@/components/ui/GuidelineCheckBadge";
 import { Markdown } from "@/components/ui/Markdown";
 import { ClinicalLinksButton } from "@/components/ward/ClinicalLinksButton";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { btn, card, input, inputBase } from "@/components/ui/buttons";
+import { hasKey, helperAiConfig } from "@/lib/ai/client";
+import { callText } from "@/lib/ai/providers";
+import { conceptId } from "@/lib/conceptStore";
 import { getAll } from "@/lib/db/qbankDb";
 import { hasClozeSyntax, revealClozeAnswer } from "@/lib/flashcards/medicalPipeline";
-import { NOTES_CHANGED_EVENT, allNotes, createNote, deleteFlashcard, deleteNote, updateFlashcard, updateNote } from "@/lib/notes";
+import { conceptLabel } from "@/lib/media/semantic";
+import { NOTES_CHANGED_EVENT, allNotes, createNote, deleteFlashcard, deleteNote, titleFrom, updateFlashcard, updateNote } from "@/lib/notes";
+import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
 import { formatInterval } from "@/lib/srs/fsrs";
 import {
   COGNITIVE_LEVEL_META,
@@ -21,16 +27,29 @@ import {
   type FlashcardDeck,
   type FlashcardTier,
   type Note,
+  type PdfDoc,
+  type PdfHighlight,
   type Question,
   type SrsCard,
 } from "@/lib/types";
 
-type Filter = "all" | "starred" | "pdf" | "user" | "tutor" | "insight" | "ward";
+type Filter = "all" | "inbox" | "starred" | "pdf" | "highlights" | "user" | "tutor" | "insight" | "ward";
 const SOURCE_LABEL: Record<Note["source"], string> = { user: "My note", tutor: "Tutor reply", insight: "Insight", ward: "Ward", pdf: "PDF note" };
+
+function displayConceptTitle(cid: string, sample: Note): string {
+  if (cid.startsWith("concept:")) {
+    const lbl = conceptLabel(cid.slice(8));
+    return lbl.charAt(0).toUpperCase() + lbl.slice(1);
+  }
+  return sample.topic || sample.chapterTitle || sample.title || "General";
+}
 
 export default function NotesPage() {
   const [tab, setTab] = useState<"notes" | "cards">("notes");
+  const [notesView, setNotesView] = useState<"feed" | "concepts">("feed");
   const [notes, setNotes] = useState<Note[]>([]);
+  const [highlights, setHighlights] = useState<PdfHighlight[]>([]);
+  const [pdfDocs, setPdfDocs] = useState<Map<string, PdfDoc>>(new Map());
   const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
   const [cards, setCards] = useState<Map<string, SrsCard>>(new Map());
   const [questions, setQuestions] = useState<Map<string, Question>>(new Map());
@@ -40,13 +59,23 @@ export default function NotesPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [editTitle, setEditTitle] = useState("");
-  const [maker, setMaker] = useState<{ open: boolean; note?: Note }>({ open: false });
+  const [maker, setMaker] = useState<{ open: boolean; note?: Note; sourceMeta?: FlashcardSourceMeta }>({ open: false });
   const [newNote, setNewNote] = useState("");
+  const [condensingCid, setCondensingCid] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [n, fc, cs, qs] = await Promise.all([allNotes(), getAll("flashcards"), getAll("cards"), getAll("questions")]);
+    const [n, hls, docs, fc, cs, qs] = await Promise.all([
+      allNotes(),
+      getAll("pdfHighlights").catch(() => [] as PdfHighlight[]),
+      getAll("pdfDocs").catch(() => [] as PdfDoc[]),
+      getAll("flashcards"),
+      getAll("cards"),
+      getAll("questions"),
+    ]);
     setNotes(n);
+    setHighlights(hls.sort((a, b) => b.createdAt - a.createdAt));
+    setPdfDocs(new Map(docs.map((d) => [d.id, d])));
     setFlashcards(fc.sort((a, b) => b.createdAt - a.createdAt));
     setCards(new Map(cs.filter((c) => c.flashcardId).map((c) => [c.flashcardId!, c])));
     setQuestions(new Map(qs.map((q) => [q.id, q])));
@@ -54,18 +83,97 @@ export default function NotesPage() {
   useEffect(() => {
     void load();
     window.addEventListener(NOTES_CHANGED_EVENT, load);
-    return () => window.removeEventListener(NOTES_CHANGED_EVENT, load);
+    window.addEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, load);
+    return () => {
+      window.removeEventListener(NOTES_CHANGED_EVENT, load);
+      window.removeEventListener(PDF_HIGHLIGHTS_CHANGED_EVENT, load);
+    };
   }, [load]);
 
+  const inboxCount = useMemo(() => notes.filter((n) => !n.flashcardIds?.length).length, [notes]);
+
   const shown = useMemo(() => {
+    if (filter === "highlights") return [];
     const needle = query.trim().toLowerCase();
     return notes.filter((n) => {
+      if (filter === "inbox" && n.flashcardIds?.length) return false;
       if (filter === "starred" && !n.starred) return false;
-      if (filter !== "all" && filter !== "starred" && n.source !== filter) return false;
+      if (!["all", "inbox", "starred", "highlights"].includes(filter) && n.source !== filter) return false;
       if (needle && !`${n.title} ${n.text} ${n.topic ?? ""} ${n.chapterTitle ?? ""} ${(n.tags ?? []).join(" ")} ${n.sourceRef?.docName ?? ""}`.toLowerCase().includes(needle)) return false;
       return true;
     });
   }, [notes, filter, query]);
+
+  const shownHighlights = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return highlights.filter((h) => {
+      if (!needle) return true;
+      const docName = pdfDocs.get(h.docId)?.name ?? "";
+      return `${h.text} ${h.note ?? ""} ${docName}`.toLowerCase().includes(needle);
+    });
+  }, [highlights, pdfDocs, query]);
+
+  const conceptSheets = useMemo(() => {
+    const bySystem = new Map<string, Map<string, { cid: string; label: string; system: string; items: Note[] }>>();
+    for (const n of shown) {
+      const sys = n.system || "General / Unsorted";
+      const cid = conceptId(n);
+      if (!bySystem.has(sys)) bySystem.set(sys, new Map());
+      const sysMap = bySystem.get(sys)!;
+      if (!sysMap.has(cid)) {
+        sysMap.set(cid, { cid, label: displayConceptTitle(cid, n), system: sys, items: [] });
+      }
+      sysMap.get(cid)!.items.push(n);
+    }
+    return [...bySystem.entries()]
+      .sort(([a], [b]) => (a === "General / Unsorted" ? 1 : b === "General / Unsorted" ? -1 : a.localeCompare(b)))
+      .map(([system, map]) => ({
+        system,
+        concepts: [...map.values()].sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label)),
+      }));
+  }, [shown]);
+
+  const condenseConcept = async (sheet: { cid: string; label: string; system: string; items: Note[] }) => {
+    if (!hasKey()) {
+      openSettings();
+      return;
+    }
+    setCondensingCid(sheet.cid);
+    try {
+      const combined = sheet.items
+        .slice(0, 12)
+        .map((n, i) => `${i + 1}. [${SOURCE_LABEL[n.source]}] ${n.title}: ${n.text}`)
+        .join("\n\n")
+        .slice(0, 6000);
+      const pearl = await callText(helperAiConfig(), {
+        label: "notes:condense-concept",
+        system:
+          "You are a senior attending physician distilling a clinician's scattered study notes into ONE razor-sharp, board-ready Concept Pearl. Output <= 110 words in markdown with 3 short bullets: (1) Mechanism/Rule, (2) Key Discriminator vs Mimic, (3) Action/Exam Trap. Preserve exact numbers, drugs, and facts from the notes; never invent unsupported details.",
+        prompt: `Concept: ${sheet.label} (${sheet.system})\n\nNotes to distill:\n${combined}`,
+        maxTokens: 600,
+        thinkingBudget: 0,
+        reasoningEffort: "low",
+      });
+      if (pearl.trim()) {
+        await createNote({
+          title: `${sheet.label} — Distilled Pearl`,
+          text: pearl.trim(),
+          source: "insight",
+          topic: sheet.label,
+          system: sheet.items[0]?.system,
+          sourceRef: sheet.items.find((n) => n.sourceRef)?.sourceRef,
+          tags: ["distilled-pearl"],
+          starred: true,
+        });
+        setMsg(`Created distilled clinical pearl for ${sheet.label}.`);
+        setTimeout(() => setMsg(null), 3500);
+      }
+    } catch (e) {
+      setMsg((e as Error).message || "Could not condense notes.");
+    } finally {
+      setCondensingCid(null);
+    }
+  };
 
   const deckCounts = useMemo(() => {
     const c: Record<FlashcardDeck, number> = { qbank: 0, clinical_pearls: 0, my_insights: 0, ward_dominoes: 0 };
@@ -94,8 +202,8 @@ export default function NotesPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Notes & flashcards</h1>
-          <p className="mt-1 text-sm text-app-muted">Your PDF page notes, ward debriefs, clinical pearls and extracted insights. Organize flashcards into separate decks — all scheduled by FSRS.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Notes &amp; flashcards</h1>
+          <p className="mt-1 text-sm text-app-muted">Your First Aid page notes, PDF highlights, ward debriefs, and living Concept Sheets — linked to FSRS flashcards.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <GuidelineStyleToggle />
@@ -110,22 +218,53 @@ export default function NotesPage() {
       {msg && <p className="rounded-lg bg-app-accent-soft px-3 py-2 text-sm text-app-accent">{msg}</p>}
 
       <div className="flex flex-wrap items-center gap-2">
-        {tab === "notes" &&
-          (
-            [
-              ["all", "All"],
-              ["starred", "★ Starred"],
-              ["pdf", "PDF Notes"],
-              ["ward", "Ward"],
-              ["user", "My notes"],
-              ["tutor", "Tutor replies"],
-              ["insight", "Insights"],
-            ] as [Filter, string][]
-          ).map(([id, label]) => (
-            <button key={id} className={chip(filter === id)} onClick={() => setFilter(id)}>
-              {label}
-            </button>
-          ))}
+        {tab === "notes" && (
+          <>
+            <div className="inline-flex overflow-hidden rounded-lg border border-app-border bg-app-surface text-xs" role="group" aria-label="Notes layout">
+              <button
+                type="button"
+                onClick={() => setNotesView("feed")}
+                className={`px-2.5 py-1.5 font-semibold ${notesView === "feed" ? "bg-app-accent text-white" : "text-app-muted hover:text-app-text"}`}
+              >
+                Feed
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNotesView("concepts");
+                  if (filter === "highlights") setFilter("all");
+                }}
+                className={`border-l border-app-border px-2.5 py-1.5 font-semibold ${notesView === "concepts" ? "bg-app-accent text-white" : "text-app-muted hover:text-app-text"}`}
+              >
+                Concept Sheets
+              </button>
+            </div>
+            {(
+              [
+                ["all", "All"],
+                ["inbox", `Inbox · 0 cards (${inboxCount})`],
+                ["starred", "★ Starred"],
+                ["pdf", "PDF Notes"],
+                ["highlights", `PDF Highlights (${highlights.length})`],
+                ["ward", "Ward"],
+                ["user", "My notes"],
+                ["tutor", "Tutor replies"],
+                ["insight", "Insights"],
+              ] as [Filter, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                className={chip(filter === id)}
+                onClick={() => {
+                  setFilter(id);
+                  if (id === "highlights") setNotesView("feed");
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </>
+        )}
         {tab === "cards" && (
           <>
             <button className={chip(deckFilter === "all")} onClick={() => setDeckFilter("all")}>
@@ -138,7 +277,7 @@ export default function NotesPage() {
             ))}
           </>
         )}
-        <input className={`${inputBase} w-full max-w-xs sm:w-72`} placeholder="Search notes, chapters, #tags…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className={`${inputBase} w-full max-w-xs sm:w-72`} placeholder="Search notes, concepts, chapters, #tags…" value={query} onChange={(e) => setQuery(e.target.value)} />
         <span className="flex-1" />
         {tab === "cards" && (
           <button className={btn.primary} onClick={() => setMaker({ open: true })}>
@@ -164,9 +303,142 @@ export default function NotesPage() {
               </button>
             </div>
           </div>
-          {shown.length === 0 ? (
+
+          {filter === "highlights" ? (
+            shownHighlights.length === 0 ? (
+              <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>
+                No PDF highlights yet. Select text in <strong>PDF Library</strong> to highlight and annotate passages.
+              </p>
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-2">
+                {shownHighlights.map((hl) => {
+                  const doc = pdfDocs.get(hl.docId);
+                  const pLabel = hl.printedPage ?? hl.page;
+                  const ref = { docId: hl.docId, docName: doc?.name ?? "PDF", pdfPage: hl.page, printedPage: hl.printedPage };
+                  return (
+                    <article key={hl.id} className={`${card} flex flex-col gap-2 p-4 text-sm`}>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-app-muted">
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold uppercase text-amber-700 dark:text-amber-300">
+                          PDF Highlight
+                        </span>
+                        <SourceAnchorLink sourceRef={ref} titleHint={doc?.name} compact />
+                        <span className="flex-1" />
+                        <span>{new Date(hl.createdAt).toLocaleDateString()}</span>
+                      </div>
+                      <blockquote className="border-l-2 border-app-accent pl-3 text-sm text-app-text">{hl.text}</blockquote>
+                      {hl.note && <p className="rounded bg-app-bg px-2.5 py-1.5 text-xs text-app-muted">Note: {hl.note}</p>}
+                      <div className="mt-auto flex flex-wrap gap-2 pt-2 text-xs">
+                        <button
+                          type="button"
+                          className={btn.ghost}
+                          onClick={async () => {
+                            await createNote({
+                              title: titleFrom(hl.note || hl.text, `Highlight p.${pLabel}`),
+                              text: hl.note ? `> ${hl.text}\n\n${hl.note}` : hl.text,
+                              source: "pdf",
+                              topic: doc?.name?.replace(/\.pdf$/i, ""),
+                              sourceRef: ref,
+                            });
+                            setMsg(`Promoted highlight (p.${pLabel}) into Notes.`);
+                            setTimeout(() => setMsg(null), 3000);
+                          }}
+                        >
+                          Promote to Note
+                        </button>
+                        <button
+                          type="button"
+                          className={btn.ghost}
+                          onClick={() =>
+                            setMaker({
+                              open: true,
+                              sourceMeta: {
+                                title: `Highlight · p.${pLabel}`,
+                                topic: doc?.name?.replace(/\.pdf$/i, ""),
+                                sourceRef: ref,
+                                sourceType: "pdf",
+                                parentSourceId: `${hl.docId}:hl:${hl.id}`,
+                              },
+                            })
+                          }
+                        >
+                          Make flashcard
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )
+          ) : notesView === "concepts" ? (
+            conceptSheets.length === 0 ? (
+              <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>No matching notes to group into Concept Sheets.</p>
+            ) : (
+              <div className="space-y-6">
+                {conceptSheets.map((group) => (
+                  <section key={group.system} className="space-y-3">
+                    <h2 className="text-sm font-semibold uppercase tracking-wide text-app-muted">
+                      {group.system} ({group.concepts.length} {group.concepts.length === 1 ? "concept" : "concepts"})
+                    </h2>
+                    <div className="grid gap-4 lg:grid-cols-2">
+                      {group.concepts.map((sheet) => {
+                        const firstRef = sheet.items.find((n) => n.sourceRef)?.sourceRef;
+                        const totalCards = sheet.items.reduce((sum, n) => sum + (n.flashcardIds?.length ?? 0), 0);
+                        return (
+                          <article key={sheet.cid} className={`${card} flex flex-col gap-3 p-4`}>
+                            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-app-border pb-2.5">
+                              <div>
+                                <h3 className="font-semibold text-app-text">{sheet.label}</h3>
+                                <p className="text-xs text-app-muted">
+                                  {sheet.items.length} note{sheet.items.length === 1 ? "" : "s"} · {totalCards} flashcard{totalCards === 1 ? "" : "s"}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {firstRef && <SourceAnchorLink sourceRef={firstRef} titleHint={sheet.label} compact />}
+                                <Link
+                                  href={`/ward/?topic=${encodeURIComponent(sheet.label)}&mode=speed_hx`}
+                                  className={`${btn.ghost} px-2 py-1 text-xs`}
+                                >
+                                  3-min Ward
+                                </Link>
+                                <button
+                                  type="button"
+                                  disabled={condensingCid === sheet.cid}
+                                  onClick={() => void condenseConcept(sheet)}
+                                  className={`${btn.secondary} px-2.5 py-1 text-xs`}
+                                >
+                                  {condensingCid === sheet.cid ? "Distilling…" : "Condense into 1 pearl (AI)"}
+                                </button>
+                              </div>
+                            </div>
+                            <div className="space-y-2.5">
+                              {sheet.items.map((n) => (
+                                <div key={n.id} className="rounded-lg bg-app-bg/70 p-2.5 text-xs">
+                                  <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] text-app-muted">
+                                    <span className="rounded bg-app-surface px-1.5 py-0.5 font-semibold uppercase">{SOURCE_LABEL[n.source]}</span>
+                                    {n.starred && <span className="text-amber-500">★</span>}
+                                    <span className="font-medium text-app-text">{n.title}</span>
+                                    <span className="flex-1" />
+                                    <button type="button" className="text-app-accent hover:underline" onClick={() => setMaker({ open: true, note: n })}>
+                                      {n.flashcardIds.length ? `${n.flashcardIds.length} card(s) +` : "Make card"}
+                                    </button>
+                                  </div>
+                                  <Markdown text={n.text} className="text-xs [&_p:last-child]:mb-0" />
+                                </div>
+                              ))}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            )
+          ) : shown.length === 0 ? (
             <p className={`${card} px-5 py-8 text-center text-sm text-app-muted`}>
-              No notes yet. Take page-linked notes while reading in <strong>PDF Library</strong>, save replies from the <strong>Socratic Tutor</strong>, or use <strong>☆ Save debrief</strong> in the Ward.
+              {filter === "inbox"
+                ? "Inbox zero — every note has at least one flashcard linked."
+                : "No notes yet. Take page-linked notes while reading in PDF Library, save replies from the Socratic Tutor, or use ☆ Save debrief in the Ward."}
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-2">
@@ -281,6 +553,7 @@ export default function NotesPage() {
       <FlashcardMaker
         open={maker.open}
         note={maker.note}
+        sourceMeta={maker.sourceMeta}
         q={maker.note?.questionId ? questions.get(maker.note.questionId) : undefined}
         initialDeck={deckFilter !== "all" ? deckFilter : undefined}
         onClose={() => setMaker({ open: false })}

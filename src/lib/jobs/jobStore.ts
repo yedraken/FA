@@ -492,6 +492,8 @@ export interface SvgCreatorSessionState {
   draft?:boolean;
   living?: import("../media/living").Living;
   reaction?: import("../media/graphTypes").MetabolicCycleSpec;
+  pathway?: import("../media/biochemPathway").BiochemPathwaySpec;
+  pathwayLens?: import("../media/biochemPathway").PathwayLens;
   system?: import("../types").OrganSystem;
   tags?:string;
   prompt: string;

@@ -12,6 +12,8 @@ import {searchPdf,getPageTexts} from "@/lib/pdf/pdfLibrary"
 import {LivingEditor} from './LivingEditor'
 import {parseLiving,renderLiving,type Living} from '@/lib/media/living'
 import {ReactionEditor} from "./ReactionEditor"
+import {renderBiochemPathwayElk, type BiochemPathwaySpec, type PathwayLens} from "@/lib/media/biochemPathway"
+import {matchCanonicalPathway} from "@/lib/media/canonicalPathways"
 import {renderGraphSvg} from "@/lib/media/graphEngine"
 import {ZoomImage} from "./ZoomImage";
 import {SceneTools} from "./SceneTools";
@@ -186,6 +188,13 @@ export function CustomSvgCreator({
   const reaction=compact?localReaction:shared.reaction
   const setReaction=(r:CustomSvgResult["reaction"])=>compact?changeLocal(r):updateSvgCreatorSession({reaction:r})
 
+  const [localPathway, setLocalPathway] = useState<BiochemPathwaySpec | undefined>()
+  const [localPathwayLens, setLocalPathwayLens] = useState<PathwayLens>({})
+  const pathway = compact ? localPathway : shared.pathway
+  const pathwayLens = compact ? localPathwayLens : (shared.pathwayLens ?? {})
+  const setPathway = (p?: BiochemPathwaySpec) => (compact ? setLocalPathway(p) : updateSvgCreatorSession({ pathway: p }))
+  const setPathwayLens = (l: PathwayLens) => (compact ? setLocalPathwayLens(l) : updateSvgCreatorSession({ pathwayLens: l }))
+
   const [archetype, setArchetype] = useState<"" | DiagramArchetype>("");
   const [books,booksSet]=useState<Awaited<ReturnType<typeof listPdfDocs>>>([])
   const [book,chooseBook]=useState("")
@@ -311,6 +320,19 @@ export function CustomSvgCreator({
   const organState=organPlate?.states.find(x=>x.id===organ?.stateId)
   const plateName=renal?"glomerulus":organPlate?`${organPlate.organ.toLowerCase()} plate`:"kidney plate"
   const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&(renal||kidneyRequest(prompt)||!!organ)
+  const canonicalMatch = useMemo(
+    () =>
+      !plate &&
+      prefs.accuracy !== "Reference-guided" &&
+      choice !== "freeform" &&
+      choice !== "living" &&
+      choice !== "reaction" &&
+      !hasRef &&
+      !book
+        ? matchCanonicalPathway(prompt)
+        : null,
+    [plate, prefs.accuracy, choice, hasRef, book, prompt],
+  );
   const requested=choice==="auto"&&prefs.view!=="Auto"?prompt+" "+prefs.view+" anatomy":prompt
   const mode = drawingMode(requested, choice, hasRef);
   const structural = mode === "living";
@@ -328,7 +350,7 @@ export function CustomSvgCreator({
   const showResult = (res: CustomSvgResult) => {
     if(res.draft!==undefined)setDraft(res.draft)
 
-    setCheckNote(res.reviewSummary??null);setLiving(res.living);setReaction(res.reaction);setSavedMsg(null);setSvg(res.svg);
+    setCheckNote(res.reviewSummary??null);setLiving(res.living);setReaction(res.reaction);setPathway(res.pathway);setPathwayLens(res.pathwayLens??{});setSavedMsg(null);setSvg(res.svg);
     setDataUrl(res.dataUrl);
     setScene(res.scene ?? null);
     setResultEngine(res.engine);
@@ -337,6 +359,20 @@ export function CustomSvgCreator({
     setAuditIssues((res.audit?.issues ?? []).filter((x) => x.kind !== "missing_words"));
     if (res.groundedOn !== undefined) setGroundedOn(res.groundedOn ?? null);
     if (res.archetype !== undefined) setUsedArchetype(res.archetype ?? null);
+  };
+
+  const applyPathwayLens = async (nextLens: PathwayLens) => {
+    if (!pathway) return;
+    setPathwayLens(nextLens);
+    try {
+      const rendered = await renderBiochemPathwayElk(pathway, nextLens);
+      const safe = sanitizeMedicalSvg(rendered.svg);
+      setSvg(safe);
+      setDataUrl(svgToDataUrl(safe));
+      setSavedMsg(null);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
   };
 
   const loadImageFile = async (file: File) => {
@@ -356,7 +392,7 @@ export function CustomSvgCreator({
 
   const [repairPart,selectPart]=useState("")
   const [prior,previous]=useState<CustomSvgResult>()
-  const runGenerate = async (repair=false) => {
+  const runGenerate = async (repair=false, forceAiPathway=false) => {
     const p = prompt.trim() || (hasRef ? "Recreate this diagram exactly." : "");
     if (!p) return;
     if(refMediaId&&selectedRef?.id!==refMediaId){setErr("Reference still loading. Wait or choose a different figure.");return}
@@ -368,6 +404,35 @@ export function CustomSvgCreator({
      if(organState)setTags([organPlate!.organ.toLowerCase(),...organState.tags.slice(0,5)].join(", "))
      showResult({draft:false,svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:organPlate?`Built-in ${organPlate.organ.toLowerCase()} plate (${organState?.name ?? "Normal"}) · no AI call`:renal?"Two-scale glomerulus · schematic · no AI call":"Built-in kidney plate · no AI call"})
      return
+    }
+    if (!repair && !forceAiPathway && canonicalMatch && !suggested) {
+      previous(undefined);
+      setSystem(canonicalMatch.entry.spec.system ?? "Biochemistry");
+      const lens: PathwayLens = canonicalMatch.focusTerms.length ? { focusTerms: canonicalMatch.focusTerms } : {};
+      const rendered = await renderBiochemPathwayElk(canonicalMatch.entry.spec, lens);
+      const safe = sanitizeMedicalSvg(rendered.svg);
+      setActiveRef(null);
+      setActiveRefUrl(null);
+      setActiveSourceContext(null);
+      setErr(null);
+      setIssues([]);
+      setTitle(canonicalMatch.entry.spec.title);
+      setTags((canonicalMatch.entry.spec.tags ?? []).join(", "));
+      setShowCode(false);
+      setUsedArchetype(canonicalMatch.entry.spec.layout === "cycle" || canonicalMatch.entry.spec.layout === "split_cycle" || canonicalMatch.entry.spec.layout === "dual_ring" ? "cycle" : "pathway");
+      setGroundedOn(null);
+      showResult({
+        draft: false,
+        svg: safe,
+        dataUrl: svgToDataUrl(safe),
+        engine: "structured",
+        pathway: canonicalMatch.entry.spec,
+        pathwayLens: lens,
+        issues: [],
+        warnings: [],
+        reviewSummary: `Curated First Aid pathway · ${canonicalMatch.entry.spec.reactions.length} verified reactions${canonicalMatch.focusTerms.length ? ` · Focus: ${canonicalMatch.focusTerms.join(", ")}` : ""} · no AI call`,
+      });
+      return;
     }
     if (!hasKey()) {
       openSettings();
@@ -410,6 +475,7 @@ export function CustomSvgCreator({
         sourceContext: sourceContext ?? undefined,
         engine,reactionMap:!repair&&sequence,structure:repair||structural?style:undefined,examples:structural&&reuse?library.flatMap(m=>{try{return [parseLiving(m.living)]}catch{return []}}):[],
         preferences:prefs,
+        forceAiPathway,
         signal: ctrl.signal,
         onStatus: setStatus,
       });
@@ -796,10 +862,36 @@ export function CustomSvgCreator({
           <button type="button" className={btn.ghost} onClick={()=>configure(defaults)}>Reset drawing options</button>
           </div></details>
           <p className="text-app-muted">{prefs.accuracy==='Fast'?'Local checks only.':"AI review can send the drawing and source to your configured reader and retry once (up to two generation and two review passes). Verified requires visual review. Reference-guided also requires a source."}</p>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <button type="button" className={`${btn.primary} flex-1`} disabled={busy || (!prompt.trim() && !hasRef)} onClick={() => void runGenerate()}>
-              {busy ? "Working…" : plate&&!suggested?(renal?"Draw glomerulus":organPlate?`Draw built-in ${plateName}`:"Draw built-in kidney"):sequence?"Build reaction map":structural?"Draw anatomy & structures":hasRef ? "Copy reference" : "Generate SVG Diagram"}
+              {busy
+                ? "Working…"
+                : plate && !suggested
+                  ? renal
+                    ? "Draw glomerulus"
+                    : organPlate
+                      ? `Draw built-in ${plateName}`
+                      : "Draw built-in kidney"
+                  : canonicalMatch && !suggested
+                    ? `Open curated ${canonicalMatch.entry.spec.title.split(" ")[0]} pathway`
+                    : sequence
+                      ? "Build reaction map"
+                      : structural
+                        ? "Draw anatomy & structures"
+                        : hasRef
+                          ? "Copy reference"
+                          : "Generate SVG Diagram"}
             </button>
+            {canonicalMatch && !suggested && !busy && (
+              <button
+                type="button"
+                className={btn.secondary}
+                title="Ignore the built-in curated pathway and ask AI to draft a custom reaction graph"
+                onClick={() => void runGenerate(false, true)}
+              >
+                Custom AI
+              </button>
+            )}
             {busy ? (
               <button type="button" className={btn.ghost} onClick={() => getAbortCtrl()?.abort()}>
                 Stop
@@ -812,7 +904,7 @@ export function CustomSvgCreator({
                 onClick={() => {
                   setUploadedRef(null);
                   setRefMediaId("");
-                  setDraft(false);pickEngine("auto");chooseBook("");pageSet("");allowRef("");setLiving(undefined);setReaction(undefined);setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null);editTemplate(false);
+                  setDraft(false);pickEngine("auto");chooseBook("");pageSet("");allowRef("");setLiving(undefined);setReaction(undefined);setPathway(undefined);setPathwayLens({});setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setGroundedOn(null);setUsedArchetype(null);editTemplate(false);
                   if (compact) {
                     setPrompt("");
                     setTitle("");
@@ -844,10 +936,67 @@ export function CustomSvgCreator({
             <b className="min-w-0 break-words text-sm">{title||"Diagram preview"}</b>
             <button type="button" className={btn.secondary} disabled={busy} onClick={()=>{
               if(!savedMsg && !window.confirm("Discard this unsaved diagram and return to the library?"))return
-              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);setDraft(false);pickEngine("auto");setLiving(undefined);editTemplate(false);setShowCode(false)
+              setUploadedRef(null);setRefMediaId("");setSvg(null);setDataUrl(null);setScene(null);setTitle("");setPrompt("");setTags("");setSavedMsg(null);setErr(null);setDraft(false);pickEngine("auto");setLiving(undefined);setPathway(undefined);setPathwayLens({});editTemplate(false);setShowCode(false)
               if(!compact)resetSvgCreatorSession()
             }}>← Diagram library</button>
           </div>
+          {pathway && !busy && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-app-border bg-app-surface px-3 py-2 text-xs">
+              <span className="font-semibold text-app-text">Pathway Lens:</span>
+              <input
+                className={`${input} w-44 flex-none py-1 text-xs`}
+                placeholder="Highlight enzyme, drug, block…"
+                aria-label="Highlight pathway terms"
+                value={(pathwayLens.focusTerms ?? []).join(", ")}
+                onChange={(e) => {
+                  const terms = e.target.value
+                    .split(/[,;]+/)
+                    .map((t) => t.trim())
+                    .filter(Boolean);
+                  void applyPathwayLens({ ...pathwayLens, focusTerms: terms });
+                }}
+              />
+              <select
+                className={`${input} w-auto flex-none py-1 text-xs`}
+                aria-label="Active-recall blind mode"
+                value={pathwayLens.blind ?? "none"}
+                onChange={(e) =>
+                  void applyPathwayLens({
+                    ...pathwayLens,
+                    blind: e.target.value as NonNullable<PathwayLens["blind"]>,
+                  })
+                }
+              >
+                <option value="none">Show all labels</option>
+                <option value="enzymes">Blind enzymes</option>
+                <option value="metabolites">Blind metabolites</option>
+                <option value="deficiencies">Blind deficiencies</option>
+                <option value="all">Blind all</option>
+              </select>
+              {(
+                [
+                  ["showCofactors", "Cofactors"],
+                  ["showRegulators", "Drugs / Regs"],
+                  ["showDeficiencies", "Deficiencies"],
+                  ["showPearls", "Pearls"],
+                ] as const
+              ).map(([k, lbl]) => (
+                <label key={k} className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-app-muted">
+                  <input
+                    type="checkbox"
+                    checked={pathwayLens[k] !== false}
+                    onChange={(e) => void applyPathwayLens({ ...pathwayLens, [k]: e.target.checked })}
+                  />
+                  {lbl}
+                </label>
+              ))}
+              {((pathwayLens.focusTerms?.length ?? 0) > 0 || (pathwayLens.blind && pathwayLens.blind !== "none")) && (
+                <button type="button" className={`${btn.ghost} px-2 py-0.5 text-[11px]`} onClick={() => void applyPathwayLens({})}>
+                  Reset lens
+                </button>
+              )}
+            </div>
+          )}
           {(groundedOn || usedArchetype) && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {groundedOn && (

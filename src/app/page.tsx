@@ -15,8 +15,10 @@ import { MSRA_DEMO_BLOCK_ID, STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
 import { listPdfDocs, renameBlock } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
 import { blockScore, buildAttempts, summarize, type Attempt, type StatsSummary } from "@/lib/stats";
+import { dueAtomicFlashcards } from "@/lib/srs/deck";
 import { computeDailyProgress, DEFAULT_STUDY_GOAL, loadStudyGoal, saveStudyGoal, type StudyGoalConfig } from "@/lib/studyPlan";
-import { EXAM_LABELS, examOf, type Block, type Question, type Session } from "@/lib/types";
+import { EXAM_LABELS, examOf, type Block, type Question, type ReviewLog, type Session } from "@/lib/types";
+import type { WardEncounter } from "@/lib/ward/types";
 
 export default function Dashboard() {
   const ai = useAiSettings();
@@ -26,6 +28,8 @@ export default function Dashboard() {
   const exam = useExam();
   const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const [allSessions, setAllSessions] = useState<Session[]>([]);
+  const [reviewLogs, setReviewLogs] = useState<ReviewLog[]>([]);
+  const [wardCases, setWardCases] = useState<WardEncounter[]>([]);
   const examAttempts = attempts ? attempts.filter((a) => examOf(a.q) === exam) : [];
   const stats: StatsSummary | null = attempts ? summarize(examAttempts, allSessions) : null;
   const demoId = exam === "msra_cps" ? MSRA_DEMO_BLOCK_ID : exam === "step2ck" ? STEP2_DEMO_BLOCK_ID : DEMO_BLOCK_ID;
@@ -66,11 +70,13 @@ export default function Dashboard() {
       setQmap(qm);
       setAttempts(buildAttempts(s, qm));
       setAllSessions(scoped.sessions);
+      setReviewLogs(study.logs);
+      setWardCases(study.ward);
       setPriority(scoped.rows.find(t=>t.tries.length||t.cases.length||t.due.length));
       const ids=new Set(b.filter(x=>x.fa).flatMap(x=>x.questionIds));
       const reviews=study.logs.filter(l=>ids.has(l.questionId));
       setRecall([reviews.filter(l=>l.rating>=3).length,reviews.length]);
-      setDue(scoped.cards.filter((c) => !c.suspended && c.due <= Date.now()).length);
+      setDue(dueAtomicFlashcards(scoped.cards).length);
       setPdfCount(pdfs.length);
       setMediaCount(media);
       prefetchRecall(scoped,exam);
@@ -85,7 +91,11 @@ export default function Dashboard() {
   const keyed = hasKey(ai);
   const examBlocks = blocks.filter((b) => examOf(b) === exam);
   const inProgress = examBlocks.filter((b) => sessions.get(b.id)?.status === "in_progress");
-  const daily = computeDailyProgress(examAttempts, goal.dailyTarget, goal.examDates[exam]);
+  const daily = computeDailyProgress(examAttempts, goal.dailyTarget, goal.examDates[exam], undefined, {
+    reviewLogs,
+    wardEncounters: wardCases,
+    faBlocks: examBlocks.filter((b) => !!b.fa),
+  });
   const weakSystems = (stats?.bySystem ?? []).filter((b) => b.total >= 2 && b.pct<80).slice(0, 3);
 
   // Context-aware primary next action for today's study session
@@ -95,7 +105,7 @@ export default function Dashboard() {
         label: `Resume "${inProgress[0].title.slice(0, 28)}${inProgress[0].title.length > 28 ? "…" : ""}"`,
         hint: "Pick up right where you left off",
       }
-    : priority && priority.exam===exam && priority.action!=="maintain" ? {href:focusHref(priority),label:"Fix my weaknesses →",hint:actions[priority.action]+" · "+priority.title} : due >= 5
+    : priority && priority.exam===exam && priority.action!=="maintain" ? {href:focusHref(priority),label:"Start Today's Plan →",hint:actions[priority.action]+" · "+priority.title} : due >= 5
       ? {
           href: "/review/",
           label: `Review ${due} Due FSRS Cards`,
@@ -160,7 +170,6 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      {exam==="step1"&&<StudyHome recall={recall} blocks={examBlocks} sessions={sessions} questions={qmap}/>}
       <section className="study-hero overflow-hidden rounded-2xl">
         <div className="grid grid-cols-1 gap-5 p-4 sm:p-5 md:grid-cols-[1.4fr_1fr] md:p-6">
           <div className="min-w-0 space-y-3">
@@ -188,10 +197,10 @@ export default function Dashboard() {
             <div className="flex flex-wrap gap-2 pt-1">
               <Link className="inline-flex min-h-11 max-w-full items-center rounded-xl bg-teal-200 px-4 text-sm font-bold text-slate-950" href={smartAction.href}><span className="truncate">{smartAction.label}</span></Link>
               <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/recall/">Quick Recall · Start now</Link>
-              <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/quick/">Quick Study · 1–10 min</Link>
+              <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/ward/">3-min Ward</Link>
             </div>
             <div className="flex flex-wrap gap-4 text-sm font-medium text-teal-50">
-             <Link href="/create/">Create block</Link><Link href="/blocks/">Blocks</Link><Link href="/stats/">Stats ↗</Link>
+             <Link href="/create/">Create block</Link><Link href="/blocks/">Blocks</Link><Link href="/quick/">Quick Study</Link><Link href="/stats/">Stats ↗</Link>
              {!examBlocks.length&&<Link href={`/exam/?id=${demoId}`}>Try demo</Link>}
             </div>
           </div>
@@ -199,7 +208,7 @@ export default function Dashboard() {
           <div className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-app-border bg-app-surface p-4 text-app-text">
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span id="goals" className="scroll-mt-24 text-xs font-semibold uppercase tracking-wider text-app-muted">Today&apos;s Goal</span>
+                <span id="goals" className="scroll-mt-24 text-xs font-semibold uppercase tracking-wider text-app-muted">Today&apos;s Study Goal</span>
                 <button
                   type="button"
                   onClick={() => setEditingGoal((v) => !v)}
@@ -210,7 +219,7 @@ export default function Dashboard() {
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-2xl font-bold tabular-nums">
-                  {daily.todayCount} <span className="text-sm font-normal text-app-muted">/ {daily.dailyTarget} Qs</span>
+                  {daily.todayCount} <span className="text-sm font-normal text-app-muted">/ {daily.dailyTarget} units</span>
                 </span>
                 <span className={`text-xs font-semibold tabular-nums ${daily.pctOfGoal >= 100 ? "text-app-good" : "text-app-muted"}`}>
                   {daily.pctOfGoal}%
@@ -221,6 +230,12 @@ export default function Dashboard() {
                   className={`h-full transition-all ${daily.pctOfGoal >= 100 ? "bg-app-good" : "bg-app-accent"}`}
                   style={{ width: `${Math.max(daily.todayCount ? 4 : 0, daily.pctOfGoal)}%` }}
                 />
+              </div>
+              <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-app-muted">
+                <span>{daily.todayQuestions} Qs</span>
+                <span>· {daily.todayReviews} cards</span>
+                <span>· {daily.todayWardCases} ward</span>
+                {daily.todayFaPages > 0 && <span>· {daily.todayFaPages} FA pp</span>}
               </div>
 
               {editingGoal && (
@@ -327,6 +342,8 @@ export default function Dashboard() {
           </div>
         </Link>
       </div>
+
+      {exam === "step1" && <StudyHome recall={recall} blocks={examBlocks} sessions={sessions} questions={qmap} />}
 
       {inProgress.length > 0 && (
         <section className={card}>

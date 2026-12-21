@@ -39,7 +39,7 @@ import {
   useReviewBatchSession,
 } from "@/lib/jobs/jobStore";
 import { addFlashcards, allFlashcards, deleteFlashcard, quickDraftQuestionFlashcards, updateFlashcard } from "@/lib/notes";
-import { loadDeck, recordReview, syncMistakeCards, dueCards } from "@/lib/srs/deck";
+import { applySrsGuardrails, dueCards, isLeech, loadDeck, loadSrsDailyCaps, recordReview, saveSrsDailyCaps, syncMistakeCards } from "@/lib/srs/deck";
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
 import { summarizeSrs } from "@/lib/stats";
 import {
@@ -111,7 +111,9 @@ export default function ReviewPage() {
   const [fcs, setFcs] = useState<Map<string, Flashcard>>(new Map());
   const [loaded, setLoaded] = useState(false);
 
-  const [deckMode, setDeckMode] = useState<DeckMode>("all");
+  const [deckMode, setDeckMode] = useState<DeckMode>("flashcards");
+  const [dailyCaps, setDailyCaps] = useState(() => loadSrsDailyCaps());
+  const [burySiblings, setBurySiblings] = useState(true);
   const [deckFilter, setDeckFilter] = useState<FlashcardDeck | "all">("all");
   const [formatFilter, setFormatFilter] = useState<FlashcardType | "all">("all");
   const [cognitiveFilter, setCognitiveFilter] = useState<FlashcardCognitiveLevel | "all">("all");
@@ -234,7 +236,30 @@ export default function ReviewPage() {
 
   const filteredAllCards = useMemo(() => cards.filter((c) => matchesFilter(c)), [cards, matchesFilter]);
   const activeFilteredCards = useMemo(() => filteredAllCards.filter((c) => !c.suspended), [filteredAllCards]);
-  const filteredDue = useMemo(() => dueCards(activeFilteredCards), [activeFilteredCards]);
+  const rawFilteredDue = useMemo(() => dueCards(activeFilteredCards), [activeFilteredCards]);
+  const todayStats = useMemo(() => {
+    const todayStr = new Date().toDateString();
+    let reviewedToday = 0;
+    let newToday = 0;
+    for (const l of logs) {
+      if (new Date(l.reviewedAt).toDateString() === todayStr) {
+        reviewedToday++;
+        if (l.stateBefore === "new") newToday++;
+      }
+    }
+    return { reviewedToday, newToday };
+  }, [logs]);
+  const guardedDue = useMemo(
+    () =>
+      applySrsGuardrails(rawFilteredDue, fcs, {
+        reviewedToday: todayStats.reviewedToday,
+        newToday: todayStats.newToday,
+        caps: dailyCaps,
+        burySiblings,
+      }),
+    [rawFilteredDue, fcs, todayStats, dailyCaps, burySiblings],
+  );
+  const filteredDue = guardedDue.queue;
   const due = useMemo(() => dueCards(cards), [cards]);
   const summary = useMemo(() => summarizeSrs(cards, logs), [cards, logs]);
 
@@ -322,14 +347,19 @@ export default function ReviewPage() {
   );
 
   const nextDue = useCallback(
-    (pool: SrsCard[]) => {
+    (pool: SrsCard[], nextReviewedToday?: number, nextNewToday?: number) => {
       const filteredPool = pool.filter((c) => !c.suspended && matchesFilter(c));
-      const d = dueCards(filteredPool);
+      const d = applySrsGuardrails(dueCards(filteredPool), fcs, {
+        reviewedToday: nextReviewedToday ?? todayStats.reviewedToday,
+        newToday: nextNewToday ?? todayStats.newToday,
+        caps: dailyCaps,
+        burySiblings,
+      }).queue;
       setCurrent(d[0] ?? null);
       setPicked(undefined);
       setShown(false);
     },
-    [matchesFilter],
+    [matchesFilter, fcs, todayStats, dailyCaps, burySiblings],
   );
 
   const startStudy = (mode: "due" | "cram") => {
@@ -402,7 +432,7 @@ export default function ReviewPage() {
         setPicked(undefined);
         setShown(false);
       } else {
-        nextDue(pool);
+        nextDue(pool, todayStats.reviewedToday + 1, todayStats.newToday + (current.state === "new" ? 1 : 0));
       }
     } finally {
       ratingBusyRef.current = false;
@@ -700,6 +730,29 @@ export default function ReviewPage() {
                 </button>
               </div>
               <div className="px-6 py-8">
+                {isLeech(current) && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                    <span>
+                      <strong>Leech ({current.lapses} lapses)</strong> — re-learn the underlying mechanism before drilling again:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(fc.sourceRef ?? origQ?.sourceFact.ref) && (
+                        <SourceAnchorLink sourceRef={fc.sourceRef ?? origQ?.sourceFact.ref} titleHint={fc.topic ?? origQ?.sourceFact.title} compact />
+                      )}
+                      {fc.topic && (
+                        <Link
+                          href={`/ward/?topic=${encodeURIComponent(fc.topic)}&mode=speed_hx`}
+                          className="font-semibold underline"
+                        >
+                          3-min Ward case
+                        </Link>
+                      )}
+                      <button type="button" className="font-semibold underline" onClick={() => setEditingCard(fc)}>
+                        Rewrite card
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {leaks.length > 0 && (
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-app-amber/40 bg-app-amber-soft/60 px-3 py-2 text-xs text-app-amber">
                     <span>Context leak in front ({leaks.join(", ")}) — rewrite so this card stands alone.</span>
@@ -1025,6 +1078,63 @@ export default function ReviewPage() {
                 </button>
               )}
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-app-border bg-app-bg/50 px-3 py-1.5 text-xs text-app-muted">
+            <span className="font-semibold text-app-text">FSRS guardrails:</span>
+            <label className="inline-flex items-center gap-1">
+              Daily cap
+              <select
+                aria-label="Daily review cap"
+                className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-xs text-app-text"
+                value={dailyCaps.maxReviewsPerDay}
+                onChange={(e) => {
+                  const next = { ...dailyCaps, maxReviewsPerDay: Number(e.target.value) };
+                  setDailyCaps(next);
+                  saveSrsDailyCaps(next);
+                }}
+              >
+                {[30, 50, 80, 120, 0].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? "Unlimited" : `${n}/day`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1">
+              New/day
+              <select
+                aria-label="Daily new card cap"
+                className="rounded border border-app-border bg-app-surface px-1.5 py-0.5 text-xs text-app-text"
+                value={dailyCaps.maxNewPerDay}
+                onChange={(e) => {
+                  const next = { ...dailyCaps, maxNewPerDay: Number(e.target.value) };
+                  setDailyCaps(next);
+                  saveSrsDailyCaps(next);
+                }}
+              >
+                {[10, 20, 25, 40, 0].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? "Unlimited" : `${n}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input type="checkbox" checked={burySiblings} onChange={(e) => setBurySiblings(e.target.checked)} />
+              Bury same-source siblings
+            </label>
+            {(guardedDue.buriedCount > 0 || guardedDue.cappedCount > 0) && (
+              <span className="text-[11px] text-app-accent">
+                {guardedDue.buriedCount > 0 ? `${guardedDue.buriedCount} sibling(s) buried` : ""}
+                {guardedDue.buriedCount > 0 && guardedDue.cappedCount > 0 ? " · " : ""}
+                {guardedDue.cappedCount > 0 ? `${guardedDue.cappedCount} deferred by cap` : ""}
+              </span>
+            )}
+            <span className="flex-1" />
+            <Link href="/recall/" className="font-semibold text-app-accent hover:underline">
+              Open rapid Daily Recall →
+            </Link>
           </div>
 
           {deckMode !== "questions" && (

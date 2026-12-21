@@ -1,6 +1,7 @@
-import type { Note, Exam, Flashcard, Question, SrsCard, MissReason } from "./types";
+import type { Note, Exam, Flashcard, Question, SourceRef, SrsCard, MissReason } from "./types";
 import type { planStudy } from "./planner";
 import { maskClozeFront, revealClozeAnswer } from "./flashcards/medicalPipeline";
+import { isLeech } from "./srs/deck";
 const weights = { Due: 40, Miss: 25, Weak: 15, Visual: 10, Pearl: 10 };
 export type Bucket = keyof typeof weights;
 export type Task = {
@@ -18,6 +19,9 @@ export type Task = {
   reason?: MissReason;
   priority: number;
   group: string;
+  leech?: boolean;
+  sourceRef?: SourceRef;
+  questionId?: string;
 };
 export type Pace = Record<string, number>;
 const words = (s: string) => s.trim().split(/\s+/).length;
@@ -34,10 +38,13 @@ export function nextTask(
   pace: Pace,
   counts: Partial<Record<Bucket, number>>,
   last: string,
+  buriedGroups?: Set<string>,
 ) {
   const fit = tasks.filter((t) => estimate(t, pace) <= seconds);
-  const overdue = fit.filter((t) => t.card && t.card.due < Date.now() - 86400000);
-  const pool = overdue.length ? overdue : fit;
+  const unburied = buriedGroups?.size ? fit.filter((t) => !buriedGroups.has(t.group)) : fit;
+  const active = unburied.length ? unburied : fit;
+  const overdue = active.filter((t) => t.card && t.card.due < Date.now() - 86400000);
+  const pool = overdue.length ? overdue : active;
   const different = pool.filter((t) => t.group !== last);
   const sum = Object.values(counts).reduce((a, b) => a + b, 0) + 1;
   const score = (t: Task) => weights[t.bucket] * sum - (counts[t.bucket] || 0) * 100 + t.priority;
@@ -67,6 +74,7 @@ export function mistakes(q: Question, wrong: string | undefined, exam: Exam, rea
       questionId: q.id,
       sourceType: "question",
       parentSourceId: q.id,
+      ...(q.sourceFact.ref ? { sourceRef: q.sourceFact.ref } : {}),
       createdAt: Date.now(),
       tags: ["micro", kind],
       cardType: "qa",
@@ -88,8 +96,6 @@ export function mistakes(q: Question, wrong: string | undefined, exam: Exam, rea
     !/following|except|least likely|figure|image|exhibit/i.test(q.leadIn + " " + q.stem)
   )
     add("application", q.stem + " " + q.leadIn, right, fact);
-  if (!drafts.length && fact && topic && topic !== q.system && fact !== topic)
-    add("pearl", "What is the key point from your missed question on " + topic + "?", fact);
   const preferred =
     reason === "trap" || reason === "second_guessed"
       ? "contrast"
@@ -105,6 +111,7 @@ export function pack(
   now = Date.now(),
   notes: Note[] = [],
 ) {
+  void notes; // Notes are converted explicitly into quality-gated flashcards via Notes Inbox / FlashcardMaker
   const tasks: Task[] = [],
     existing = new Set(plan.fc.keys()),
     seen = new Set<string>();
@@ -127,7 +134,7 @@ export function pack(
             : "Recall";
     tasks.push({
       id: f.id,
-      group: f.questionId || f.topic || f.id,
+      group: f.questionId || f.parentSourceId || f.topic || f.id,
       bucket,
       kind,
       topic: f.topic || f.system || "Recall",
@@ -142,6 +149,9 @@ export function pack(
       locate: f.locate,
       card,
       draft: card ? undefined : f,
+      leech: isLeech(card),
+      ...(f.sourceRef ? { sourceRef: f.sourceRef } : {}),
+      ...(f.questionId ? { questionId: f.questionId } : {}),
     });
   }
   for (const c of plan.cards
@@ -174,36 +184,6 @@ export function pack(
           why,
         );
     });
-  }
-  const inScope = new Set(plan.questions.map((q) => q.id));
-  for (const n of notes) {
-    if (
-      !n.starred ||
-      !n.questionId ||
-      !inScope.has(n.questionId) ||
-      blocked.has(n.questionId) ||
-      n.flashcardIds?.length ||
-      words(n.text) > 55
-    )
-      continue;
-    const id = "micro_note_" + exam + "_" + n.id;
-    if (existing.has(id) || !n.topic || n.topic === n.text) continue;
-    push(
-      {
-        id,
-        front: "Recall your starred insight on " + n.topic + ".",
-        back: n.text,
-        system: n.system,
-        exam,
-        questionId: n.questionId,
-        noteId: n.id,
-        topic: n.topic,
-        createdAt: now,
-        sourceType: n.source === "tutor" ? "tutor" : "note",
-      },
-      "Pearl",
-      1,
-    );
   }
   return tasks;
 }

@@ -1,6 +1,7 @@
 // Notes, saved tutor insights and flashcards. Flashcards are reviewed in the same FSRS deck as missed questions.
 
 import { deleteOne, getAll, getByIndex, getOne, putOne } from "./db/qbankDb";
+import { conceptId } from "./conceptStore";
 import type { Flashcard, FlashcardDeck, FlashcardTier, Note, OrganSystem, PdfDoc, Question, SourceRef, SrsCard } from "./types";
 import { uid } from "./util/id";
 import {getExam} from "./exam";
@@ -68,6 +69,17 @@ export async function deleteNote(id: string): Promise<void> {
 
 export async function notesForQuestion(questionId: string): Promise<Note[]> {
   return (await getByIndex("notes", "questionId", questionId)).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Returns notes tied directly to a question PLUS notes from PDFs, Ward, and other items on the same canonical concept. */
+export async function notesForConcept(q: Question): Promise<{ direct: Note[]; related: Note[] }> {
+  const [direct, all] = await Promise.all([notesForQuestion(q.id), getAll("notes")]);
+  const directIds = new Set(direct.map((n) => n.id));
+  const targetCid = conceptId(q);
+  const related = all
+    .filter((n) => !directIds.has(n.id) && conceptId(n) === targetCid)
+    .sort((a, b) => Number(b.starred) - Number(a.starred) || b.updatedAt - a.updatedAt);
+  return { direct, related };
 }
 
 export async function notesForPdfDoc(docOrId: string | Pick<PdfDoc, "id" | "name" | "fingerprint">): Promise<Note[]> {
@@ -182,6 +194,7 @@ export async function addFlashcards(
     questionId?: string;
     topic?: string;
     system?: OrganSystem;
+    exam?: import("./types").Exam;
     sourceRef?: SourceRef;
     sourceType?: import("./types").FlashcardSourceType;
     parentSourceId?: string;
@@ -240,6 +253,11 @@ export async function addFlashcards(
           updatedAt: now,
         };
         await putOne("flashcards", enriched);
+        // Nudge FSRS due date closer if this enriched card wasn't scheduled for > 2 days so the new contrast is reviewed
+        const srs = await getOne("cards", `card_fc_${existing.id}`);
+        if (srs && (srs.suspended || srs.due > now + 2 * 86400000)) {
+          await putOne("cards", { ...srs, suspended: false, due: now });
+        }
         out.push(enriched);
         continue;
       }
@@ -252,7 +270,7 @@ export async function addFlashcards(
     const fc: Flashcard = {
       id: uid("fc"),
       front: cleanFront,
-      exam:getExam(),
+      exam: from.exam ?? getExam(),
       diagram:c.diagram,locate:c.locate,
       back: isCloze ? cleanBack : cleanBack,
       cardType: isCloze ? "cloze" : "qa",

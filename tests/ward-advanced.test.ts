@@ -176,18 +176,47 @@ describe("Feature 1: NEWS2/MEWS, dynamic physiology, branched clock & serial rep
     assert.ok(getVitalsLog(stabilized)[1].news2 < getVitalsLog(stabilized)[0].news2);
   });
 
-  it("applies immediate treatment physiology to vitalsLog", () => {
+  it("applies ONLY explicit case-grounded vitalsDelta and never fabricates vital shifts from drug regexes or safety strings", () => {
     const base = makeDkaEncounter();
-    const afterFluids = applyTreatmentPhysiology(base, "IV crystalloid bolus 500 mL");
-    assert.ok(afterFluids.revealedVitals!.hr < base.revealedVitals!.hr);
-    assert.ok(getVitalsLog(afterFluids).length === 2);
+    // Without explicit vitalsDelta, drug-name text MUST NOT fabricate vital changes (e.g. fluids in pulmonary edema would be dangerous!)
+    const noDeltaFluids = applyTreatmentPhysiology(base, "IV crystalloid bolus 500 mL");
+    assert.deepEqual(noDeltaFluids.revealedVitals, base.revealedVitals);
+    assert.equal(getVitalsLog(noDeltaFluids).length, 1);
 
-    const afterDanger = applyTreatmentPhysiology(base, "Wrong drug", { safety: "Nurse: that is contraindicated!" });
-    assert.ok(afterDanger.revealedVitals!.hr > base.revealedVitals!.hr);
+    // Without explicit vitalsDelta, safety string alone MUST NOT fabricate HR/BP drop
+    const noDeltaDanger = applyTreatmentPhysiology(base, "Wrong drug", { safety: "Nurse: that is contraindicated!" });
+    assert.deepEqual(noDeltaDanger.revealedVitals, base.revealedVitals);
+    assert.equal(getVitalsLog(noDeltaDanger).length, 1);
+
+    // With explicit case-grounded vitalsDelta from the AI resolver, vitals update accurately and log a row
+    const grounded = applyTreatmentPhysiology(base, "IV crystalloid bolus 500 mL", {
+      vitalsDelta: { hr: 108, bp: "106/68" },
+    });
+    assert.equal(grounded.revealedVitals!.hr, 108);
+    assert.equal(grounded.revealedVitals!.bp, "106/68");
+    assert.equal(getVitalsLog(grounded).length, 2);
+
+    // Explicit AI-returned turn.stabilized overrides keyword heuristics
+    const explicitUnstable: WardEncounter = {
+      ...base,
+      turns: [
+        ...base.turns,
+        { id: "t1", atMin: 10, kind: "treat", input: "IV crystalloid bolus + IV KCl + insulin", reply: "Started.", stabilized: false },
+      ],
+    };
+    assert.equal(isPatientStabilized(explicitUnstable), false);
+    const explicitStable: WardEncounter = {
+      ...base,
+      turns: [
+        ...base.turns,
+        { id: "t1", atMin: 10, kind: "treat", input: "Targeted therapy", reply: "Stabilizing.", stabilized: true },
+      ],
+    };
+    assert.equal(isPatientStabilized(explicitStable), true);
   });
 
-  it("trends serial repeat labs dynamically (DKA insulin without K+ crashes K+ into critical arrhythmia warning)", () => {
-    // 1. Order initial VBG, start insulin WITHOUT potassium, then repeat VBG -> K+ crashes!
+  it("never fabricates hardcoded serial blood/lab numbers and queues repeat labs for case-grounded AI reports (while repeat Observations return live vitals)", () => {
+    // 1. Repeat VBG queues cleanly as a pending case-grounded repeat report with zero fabricated K+/glucose math
     let enc = makeDkaEncounter();
     enc = placeOrder(enc, "VBG / ABG");
     enc = {
@@ -195,47 +224,46 @@ describe("Feature 1: NEWS2/MEWS, dynamic physiology, branched clock & serial rep
       turns: [...enc.turns, { id: "t_ins", atMin: 15, kind: "treat", input: "Start insulin infusion", reply: "Started." }],
     };
     enc = placeOrder(enc, "VBG / ABG");
-    const repeat1 = enc.orders[enc.orders.length - 1];
-    assert.equal(repeat1.repeatNumber, 2);
-    assert.ok(repeat1.result?.includes("CRITICAL HYPOKALEMIA"), `Expected critical hypokalemia warning, got: ${repeat1.result}`);
-    assert.equal(repeat1.abnormal, true);
+    const repeatVbg = enc.orders[enc.orders.length - 1];
+    assert.equal(repeatVbg.repeatNumber, 2);
+    assert.equal(repeatVbg.result, "Pending case-grounded repeat report.");
+    assert.ok(!repeatVbg.result?.includes("CRITICAL HYPOKALEMIA"));
 
-    // 2. With KCl replacement + fluids + insulin -> K+ stays protected & glucose improves!
-    let safeEnc = makeDkaEncounter();
-    safeEnc = placeOrder(safeEnc, "VBG / ABG");
-    safeEnc = {
-      ...safeEnc,
-      turns: [
-        ...safeEnc.turns,
-        { id: "t_f", atMin: 10, kind: "treat", input: "IV crystalloid bolus 1L", reply: "Started." },
-        { id: "t_k", atMin: 12, kind: "treat", input: "IV KCl potassium replacement", reply: "Started." },
-        { id: "t_i", atMin: 15, kind: "treat", input: "Start insulin infusion", reply: "Started." },
-      ],
-    };
-    safeEnc = placeOrder(safeEnc, "VBG / ABG");
-    const safeRepeat = safeEnc.orders[safeEnc.orders.length - 1];
-    assert.ok(safeRepeat.result?.includes("stable with K⁺ replacement"), `Expected protected K+, got: ${safeRepeat.result}`);
-    assert.ok(!safeRepeat.result?.includes("CRITICAL HYPOKALEMIA"));
-
-    // 3. Sepsis lactate clears with fluids + abx, rises without
+    // 2. Repeat lactate & troponin also never fabricate local exponential math
     let sep = makeDkaEncounter();
     sep = placeOrder(sep, "Serum lactate");
     sep = advanceClock(sep, 40);
     sep = placeOrder(sep, "Serum lactate");
-    const risingLac = sep.orders[sep.orders.length - 1];
-    assert.ok(risingLac.result?.includes("rising"));
+    const repeatLac = sep.orders[sep.orders.length - 1];
+    assert.equal(repeatLac.repeatNumber, 2);
+    assert.equal(repeatLac.result, "Pending case-grounded repeat report.");
 
-    sep = {
-      ...sep,
-      turns: [
-        ...sep.turns,
-        { id: "t_fl", atMin: 45, kind: "treat", input: "IV crystalloid bolus 1L", reply: "Started." },
-        { id: "t_ab", atMin: 46, kind: "treat", input: "Broad-spectrum IV antibiotics ceftriaxone", reply: "Started." },
-      ],
-    };
-    sep = placeOrder(sep, "Serum lactate");
-    const clearingLac = sep.orders[sep.orders.length - 1];
-    assert.ok(clearingLac.result?.includes("clearing"));
+    // 3. Repeat Observations returns the real live revealedVitals snapshot
+    let obs = makeDkaEncounter();
+    obs = placeOrder(obs, "Repeat observations");
+    obs = placeOrder(obs, "Repeat observations");
+    const repeatObs = obs.orders[obs.orders.length - 1];
+    assert.ok(repeatObs.result?.includes("HR 122") && repeatObs.result?.includes("BP 94/60"));
+  });
+
+  it("never fabricates vital drift on clock branches that omit vitalsDelta", () => {
+    const noDeltaClock = makeDkaEncounter();
+    noDeltaClock.truth!.clock = [
+      {
+        atMin: 60,
+        label: "1-hour review",
+        event: "Nurse checks in",
+        findings: ["Still nauseated"],
+        expectedActions: ["IV crystalloid bolus"],
+        ifMissed: {
+          event: "Patient still uncomfortable",
+          findings: ["No change yet"],
+        },
+      },
+    ];
+    const next = advanceClock(noDeltaClock, 65);
+    assert.deepEqual(next.revealedVitals, noDeltaClock.revealedVitals);
+    assert.equal(getVitalsLog(next).length, 1);
   });
 
   it("stays backwards-compatible with legacy clock nodes lacking ifStabilized/ifMissed", () => {
@@ -515,10 +543,12 @@ describe("Large-PDF memory guards & stress tests", () => {
     assert.equal(stats.encounters, 250);
     assert.equal(blind.totalCases, 250);
 
-    // 20 rapid serial orders + physiology shifts
+    // 20 rapid serial orders + explicit case-grounded physiology shifts
     let enc = makeDkaEncounter();
     for (let k = 0; k < 20; k++) {
-      enc = applyTreatmentPhysiology(enc, k % 2 === 0 ? "IV crystalloid bolus 500 mL" : "Oxygen 4L via nasal cannula");
+      enc = applyTreatmentPhysiology(enc, k % 2 === 0 ? "IV crystalloid bolus 500 mL" : "Oxygen 4L via nasal cannula", {
+        vitalsDelta: { hr: 120 - (k % 15), spo2: k % 2 === 0 ? 97 : 99 },
+      });
       enc = placeOrder(enc, k % 2 === 0 ? "VBG / ABG" : "Serum lactate");
       enc = advanceClock(enc, 15, true);
     }

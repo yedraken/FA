@@ -29,21 +29,31 @@ export function settings(value: unknown): Settings {
   }
   return out;
 }
-export function brief(o: Settings) {
+export function brief(o: Settings, kind: "anatomy" | "pathway" | "structured" = "anatomy") {
+  const isPathway = kind === "pathway";
+  const isStructured = kind === "structured";
   return [
     o.detail +
       " detail, " +
       { Essential: "up to 6", Standard: "up to 12", Comprehensive: "up to 24" }[o.detail] +
       " primary elements.",
-    o.appearance + " illustration.",
-    o.view === "Auto" ? "Choose an informative view." : o.view + " view.",
+    isPathway ? "First Aid biochemical pathway schematic." : o.appearance + " illustration.",
+    isPathway || isStructured
+      ? ""
+      : o.view === "Auto"
+        ? "Choose an informative view."
+        : o.view + " view.",
     o.annotations + " visible annotations. Preserve internal names for editing.",
     o.canvas + " layout.",
-    o.clinical
-      ? "Include relevant clinical correlations when supported."
-      : "Omit extra clinical correlations, pathology, drugs or obstructions unless specifically requested.",
+    isPathway
+      ? "Include compartments, rate-limiting enzymes, key cofactors, and canonical allosteric/drug/deficiency blocks."
+      : o.clinical
+        ? "Include relevant clinical correlations when supported."
+        : "Omit extra clinical correlations, pathology, drugs or obstructions unless specifically requested.",
     "Only connect named endpoints. Check direction, missing intermediate structures and physical continuity. Never use an inhibitory bar for normal flow. Omit unsupported arrows.",
-  ].join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 const tokens = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
 export function bestReference(prompt: string, items: MediaItem[]) {
@@ -79,13 +89,21 @@ export function bestReference(prompt: string, items: MediaItem[]) {
 }
 const intervention =
   /\b(inhibit\w*|block\w*|obstruct\w*|drug\w*|antagonis\w*|pharmac\w*|treat\w*|feedback|suppres\w*|diuretic\w*)\b/i;
+const biochemRequest =
+  /\b(pathway|cycle|synthesis|metabolism|glycolysis|gluconeogenesis|porphyria|heme|urea|tca|krebs|ketogenesis|steroidogenesis|shunt|oxidation|cascade|enzyme|allosteric|biochem\w*|deficienc\w*)\b/i;
+const BIOCHEM_ROLES = new Set(["substrate", "intermediate", "product", "enzyme", "ratelimiting", "cofactor", "toxin", "disease", "deficiency"]);
+function isBiochemScene(scene: DiagramScene, request: string): boolean {
+  if (biochemRequest.test(request)) return true;
+  return scene.nodes.some((n) => !!n.role && BIOCHEM_ROLES.has(n.role));
+}
 export function graphFlags(scene: DiagramScene, request: string) {
   const ids = new Set([...scene.nodes, ...scene.edges].map((n) => n.id));
+  const allowInhibition = intervention.test(request) || isBiochemScene(scene, request);
   const flags: string[] = [];
   for (const e of scene.edges) {
     if (!ids.has(e.from) || !ids.has(e.to) || e.from === e.to || e.id === e.from || e.id === e.to)
       flags.push("Invalid connection " + e.id);
-    if ((e.type === "inhibit" || e.sign === "-") && !intervention.test(request))
+    if ((e.type === "inhibit" || e.sign === "-") && !allowInhibition)
       flags.push("Check unrequested inhibition " + e.from + " → " + e.to);
   }
   return flags;

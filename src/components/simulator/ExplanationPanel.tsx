@@ -11,6 +11,8 @@ import { Markdown } from "@/components/ui/Markdown";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { CLINICAL_PIVOTS, TASK_SHORT } from "@/lib/data/step2Blueprint";
+import type { DraftFlashcard } from "@/lib/ai/service";
+import { draftIssues, type MedicalCardDraft } from "@/lib/flashcards/medicalPipeline";
 import { addFlashcards, quickDraftQuestionFlashcards } from "@/lib/notes";
 import { FACT_KIND_META, IMPORT_SOURCE_LABELS, MISS_REASON_META, examOf, isImported } from "@/lib/types";
 import type { MissReason, Question } from "@/lib/types";
@@ -90,6 +92,7 @@ export function ExplanationPanel({
 }) {
   const [showSource, setShowSource] = useState(false);
   const [fcOpen, setFcOpen] = useState(false);
+  const [fcInitialDrafts, setFcInitialDrafts] = useState<DraftFlashcard[] | undefined>(undefined);
   const [fcToast, setFcToast] = useState<string | null>(null);
   const [quickSaved, setQuickSaved] = useState(false);
   const [regenOpen, setRegenOpen] = useState(false);
@@ -114,10 +117,41 @@ export function ExplanationPanel({
     if (quickSaved) return;
     const drafts = quickDraftQuestionFlashcards(q, selected && !correct ? selected : undefined);
     const first = drafts[0];
-    if (!first) { setFcOpen(true); return; }
-    await addFlashcards([first],{ questionId:q.id,topic:q.msra?.header||q.sourceFact.title,system:q.system,deck:"clinical_pearls",sourceType:"question",parentSourceId:q.id });
+    if (!first) {
+      setFcInitialDrafts(undefined);
+      setFcOpen(true);
+      return;
+    }
+    const candidate: MedicalCardDraft = {
+      action: "create",
+      targetCardId: null,
+      cardType: first.cardType ?? "qa",
+      front: first.front,
+      back: first.back,
+      mechanismPearl: first.mechanismPearl ?? first.context ?? "",
+      distractorContrast: first.distractorContrast ?? "",
+      cognitiveLevel: first.cognitiveLevel ?? (selected && !correct ? "differentiator" : "mechanism"),
+      tags: first.tags ?? [],
+      tier: first.tier ?? "key_fact",
+      deck: first.deck ?? "clinical_pearls",
+      context: first.context,
+    };
+    if (draftIssues(candidate).length > 0) {
+      setFcInitialDrafts(drafts);
+      setFcOpen(true);
+      return;
+    }
+    await addFlashcards([first], {
+      questionId: q.id,
+      topic: q.msra?.header || q.sourceFact.title,
+      system: q.system,
+      exam: examOf(q),
+      deck: "clinical_pearls",
+      sourceType: "question",
+      parentSourceId: q.id,
+    });
     setQuickSaved(true);
-    setFcToast("Saved 1 pearl card straight to FSRS Review");
+    setFcToast("Saved 1 verified pearl card to FSRS Review");
     window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
   };
 
@@ -178,7 +212,7 @@ export function ExplanationPanel({
       {!pending && (ex.educationalObjective || ex.choiceBreakdown?.length>0 || q.sourceExplanation) && (
         <div key={q.id} className="rounded-lg border border-ex-border p-3 text-sm space-y-2">
           <strong>{correct?"Can you explain the deciding clue?":selected?"What would change your choice next time?":"Which clue narrows the options?"}</strong>
-          <ReasoningCheck q={q} selected={selected}/>
+          <ReasoningCheck q={q} selected={selected} onDiscussInTutor={onOpenTutor} />
           <details>
             <summary className="cursor-pointer font-semibold">Compare with answer key</summary>
             {ex.educationalObjective ? <Markdown text={ex.educationalObjective}/> : !ex.choiceBreakdown?.length && q.sourceExplanation ? <Markdown text={q.sourceExplanation}/> : null}
@@ -187,7 +221,7 @@ export function ExplanationPanel({
               return reason?<div key={id} className="my-2 border-l-2 border-ex-border pl-2"><b>{id===q.correctChoiceId?"Why the key fits":"Why your choice falls short"} · {q.choices.find(c=>c.id===id)?.text||id}</b><Markdown text={reason}/></div>:null
             })}
             <p>What single change would make {selected&&!correct?"your choice":"a competing answer"} more likely?</p>
-            <button className="my-2 rounded border border-ex-border p-2" onClick={()=>setFcOpen(true)}>Turn this decision into cards</button>
+            <button className="my-2 rounded border border-ex-border p-2" onClick={() => { setFcInitialDrafts(undefined); setFcOpen(true); }}>Turn this decision into cards</button>
           </details>
         </div>
       )}
@@ -339,78 +373,45 @@ export function ExplanationPanel({
             </ul>
           </details>
         )}
-        {step2 && q.format !== "abstract" && (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-sky-400/50 bg-sky-500/10 px-4 py-3 text-sm">
-            <span className="font-semibold">Flip the clinical pivot:</span>
-            <select
-              value={pivot}
-              onChange={(e) => setPivot(e.target.value)}
-              className="max-w-full rounded border border-ex-border bg-ex-bg px-1.5 py-1.5 text-sm text-ex-text"
-              aria-label="Clinical pivot"
-            >
-              {CLINICAL_PIVOTS.map((p) => (
-                <option key={p}>{p}</option>
-              ))}
-              <option value="custom">Something else…</option>
-            </select>
-            {pivot === "custom" && (
-              <input
-                value={customPivot}
-                onChange={(e) => setCustomPivot(e.target.value)}
-                onKeyDown={(e) => e.stopPropagation()}
-                placeholder="e.g. The patient is on warfarin"
-                className="min-w-56 flex-1 rounded border border-ex-border bg-ex-bg px-2 py-1.5 text-sm text-ex-text"
-              />
-            )}
-            <button
-              onClick={() => onSimilar(1, pivot === "custom" ? customPivot.trim() : pivot)}
-              disabled={similarState.busy || (pivot === "custom" && !customPivot.trim())}
-              className="rounded-md bg-sky-700 px-3 py-1.5 font-semibold text-white hover:brightness-110 disabled:opacity-60"
-            >
-              Write the sister vignette
-            </button>
-            <span className="basis-full text-xs text-ex-muted">Same condition, one variable changed — trains the algorithm branch, not just the fact.</span>
-          </div>
-        )}
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-ex-border bg-ex-panel px-4 py-3">
+        {/* Primary 3-Action Bar */}
+        <div className="flex flex-wrap items-center gap-2.5 rounded-md border border-ex-border bg-ex-panel px-4 py-3">
           <button
-            onClick={() => onSimilar(1)}
-            disabled={similarState.busy}
-            className="rounded-md bg-ex-nav-active px-4 py-2 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-60"
+            type="button"
+            onClick={onOpenTutor}
+            className="rounded-md bg-ex-nav-active px-4 py-2 text-sm font-semibold text-white hover:brightness-110"
           >
-            Test me again (different angle)
+            Debrief with Tutor
           </button>
-          <span className="flex items-center gap-2 text-sm">
-            <button onClick={() => onSimilar(count)} disabled={similarState.busy} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 font-medium hover:brightness-95 disabled:opacity-60">
-              Generate similar questions
-            </button>
-            <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="rounded border border-ex-border bg-ex-bg px-1.5 py-1.5 text-sm text-ex-text" aria-label="How many similar questions">
-              {[2, 3, 5, 8, 10].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </span>
-          <button onClick={onOpenTutor} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
-            Debrief with tutor
+          <button
+            type="button"
+            onClick={() => {
+              setFcInitialDrafts(undefined);
+              setFcOpen(true);
+            }}
+            className="rounded-md border border-ex-border bg-ex-bg px-3.5 py-2 text-sm font-semibold hover:brightness-95"
+          >
+            Make Pivot Cards
           </button>
-          {onOpenVisuals && (
-            <button onClick={onOpenVisuals} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
-              Find / Swap images
-            </button>
-          )}
-          <button onClick={() => setFcOpen(true)} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95">
-            Make key-fact flashcards
+          <Link
+            href={`/ward/?start=1&q=${encodeURIComponent(q.id)}&topic=${encodeURIComponent(ex.faFactTag || q.sourceFact.title)}&mode=speed_hx`}
+            prefetch={false}
+            className="rounded-md border border-ex-border bg-ex-bg px-3.5 py-2 text-sm font-semibold hover:brightness-95"
+          >
+            3-Min Ward Patient
+          </Link>
+          <button
+            type="button"
+            onClick={onAddToDeck}
+            disabled={inDeck}
+            className="ml-auto rounded-md border border-ex-border bg-ex-bg px-3 py-1.5 text-xs font-medium text-ex-muted hover:text-ex-text disabled:opacity-60"
+          >
+            {inDeck ? "✓ In review deck" : "+ Review deck"}
           </button>
-          <button onClick={onAddToDeck} disabled={inDeck} className="rounded-md border border-ex-border bg-ex-bg px-3 py-2 text-sm font-medium hover:brightness-95 disabled:opacity-60">
-            {inDeck ? "✓ In review deck" : "Add to review deck"}
-          </button>
-          {fcToast && <span className="text-sm font-medium text-green-700 dark:text-green-400">✓ {fcToast}</span>}
-          {similarState.busy && <span className="text-sm text-ex-muted">Writing {similarState.count ?? 1} new item(s) from fresh angles…</span>}
-          {similarState.error && <span className="text-sm text-red-600">{similarState.error}</span>}
+          {fcToast && <span className="basis-full text-xs font-medium text-green-700 dark:text-green-400">✓ {fcToast}</span>}
+          {similarState.busy && <span className="basis-full text-xs text-ex-muted">Writing {similarState.count ?? 1} new item(s) from fresh angles…</span>}
+          {similarState.error && <span className="basis-full text-xs text-red-600">{similarState.error}</span>}
           {similarState.blockId && !similarState.busy && (
-            <span className="text-sm">
+            <span className="basis-full text-xs">
               {similarState.made} new item(s) ready —{" "}
               <Link href={`/exam/?id=${similarState.blockId}`} prefetch={false} className="font-semibold text-ex-nav-active underline">
                 open block
@@ -420,119 +421,244 @@ export function ExplanationPanel({
           )}
         </div>
 
-        {/* Question Quality & Repair Controls (Regenerate in-place, Quick Edit, Undo, Remove) */}
-        {(onRegenerate || onQuickEdit || onRemoveQuestion || canUndoEdit) && (
-          <div className="space-y-2 rounded-md border border-ex-border bg-ex-bg px-4 py-3 text-xs">
+        <StudyBridge blockId={blockId} key={q.id} q={q} />
+
+        {/* Secondary tools tucked cleanly out of the main review flow */}
+        <details className="rounded-md border border-ex-border bg-ex-bg/50 px-4 py-2.5 text-xs">
+          <summary className="cursor-pointer font-semibold text-ex-muted hover:text-ex-text">
+            More practice &amp; question tools (Similar Qs{step2 ? ", Flip Pivot" : ""}, Ward roles, Images, Edit, Tags)
+          </summary>
+          <div className="mt-3 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-ex-muted">Question quality:</span>
-              {onRegenerate && (
+              <button
+                type="button"
+                onClick={() => onSimilar(1)}
+                disabled={similarState.busy}
+                className="rounded border border-ex-border bg-ex-panel px-3 py-1.5 font-semibold text-ex-text hover:border-ex-nav-active disabled:opacity-60"
+              >
+                Test me again (different angle)
+              </button>
+              <span className="inline-flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={regenState?.busy}
-                  onClick={() => setRegenOpen((v) => !v)}
-                  className="rounded border border-ex-border bg-ex-panel px-2.5 py-1 font-semibold text-ex-text hover:border-ex-nav-active disabled:opacity-50"
+                  onClick={() => onSimilar(count)}
+                  disabled={similarState.busy}
+                  className="rounded border border-ex-border bg-ex-panel px-2.5 py-1.5 font-medium hover:border-ex-nav-active disabled:opacity-60"
                 >
-                  {regenState?.busy ? "Regenerating question…" : "↻ Regenerate this question"}
+                  Generate similar
                 </button>
-              )}
-              {onQuickEdit && (
-                <button
-                  type="button"
-                  onClick={() => setEditOpen(true)}
-                  className="rounded border border-ex-border bg-ex-panel px-2.5 py-1 font-medium text-ex-text hover:border-ex-nav-active"
-                >
-                  Quick edit
+                <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="rounded border border-ex-border bg-ex-panel px-1.5 py-1 text-xs text-ex-text" aria-label="How many similar questions">
+                  {[2, 3, 5, 8, 10].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </span>
+              {onOpenVisuals && (
+                <button type="button" onClick={onOpenVisuals} className="rounded border border-ex-border bg-ex-panel px-2.5 py-1.5 font-medium hover:border-ex-nav-active">
+                  Find / Swap images
                 </button>
-              )}
-              {canUndoEdit && onUndoEdit && (
-                <button
-                  type="button"
-                  onClick={onUndoEdit}
-                  className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                >
-                  Undo last change
-                </button>
-              )}
-              {onRemoveQuestion && (
-                confirmRemove ? (
-                  <span className="ml-auto flex items-center gap-1.5">
-                    <span className="text-red-600">Remove from this block?</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmRemove(false);
-                        onRemoveQuestion();
-                      }}
-                      className="rounded bg-red-600 px-2 py-0.5 font-semibold text-white hover:bg-red-700"
-                    >
-                      Confirm remove
-                    </button>
-                    <button type="button" onClick={() => setConfirmRemove(false)} className="px-1.5 py-0.5 text-ex-muted hover:text-ex-text">
-                      Cancel
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRemove(true)}
-                    className="ml-auto rounded px-2 py-1 text-ex-muted hover:bg-red-500/10 hover:text-red-600"
-                  >
-                    Remove from block
-                  </button>
-                )
               )}
             </div>
 
-            {regenState?.error && <p className="text-xs text-red-600">{regenState.error}</p>}
-
-            {regenOpen && onRegenerate && (
-              <div className="space-y-2 border-t border-ex-border pt-2.5">
-                <div className="text-ex-muted">
-                  Rewrites this question in-place on the same underlying fact and resets your attempt so it doesn&apos;t go to waste.
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {REGEN_ISSUE_CHIPS.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => setRegenIssue(chip)}
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                        regenIssue === chip
-                          ? "border-ex-nav-active bg-ex-nav-active/15 text-ex-nav-active"
-                          : "border-ex-border bg-ex-panel text-ex-muted hover:text-ex-text"
-                      }`}
-                    >
-                      {chip}
-                    </button>
+            {step2 && q.format !== "abstract" && (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-sky-400/50 bg-sky-500/10 px-3 py-2">
+                <span className="font-semibold">Flip the clinical pivot:</span>
+                <select
+                  value={pivot}
+                  onChange={(e) => setPivot(e.target.value)}
+                  className="max-w-full rounded border border-ex-border bg-ex-bg px-1.5 py-1 text-xs text-ex-text"
+                  aria-label="Clinical pivot"
+                >
+                  {CLINICAL_PIVOTS.map((p) => (
+                    <option key={p}>{p}</option>
                   ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
+                  <option value="custom">Something else…</option>
+                </select>
+                {pivot === "custom" && (
                   <input
-                    value={regenIssue}
-                    onChange={(e) => setRegenIssue(e.target.value)}
+                    value={customPivot}
+                    onChange={(e) => setCustomPivot(e.target.value)}
                     onKeyDown={(e) => e.stopPropagation()}
-                    placeholder="Optional note: what didn't make sense? (e.g. 'vitals contradict diagnosis')"
-                    className="min-w-48 flex-1 rounded border border-ex-border bg-ex-panel px-2.5 py-1.5 text-xs text-ex-text"
+                    placeholder="e.g. The patient is on warfarin"
+                    className="min-w-48 flex-1 rounded border border-ex-border bg-ex-bg px-2 py-1 text-xs text-ex-text"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSimilar(1, pivot === "custom" ? customPivot.trim() : pivot)}
+                  disabled={similarState.busy || (pivot === "custom" && !customPivot.trim())}
+                  className="rounded bg-sky-700 px-2.5 py-1 font-semibold text-white hover:brightness-110 disabled:opacity-60"
+                >
+                  Write sister vignette
+                </button>
+              </div>
+            )}
+
+            {onOpenWard && onOpenPersona && (
+              <WardLaunchBar questionId={q.id} topic={ex.faFactTag || q.sourceFact.title} onOpenWard={onOpenWard} onOpenPersona={onOpenPersona} />
+            )}
+
+            {(onRegenerate || onQuickEdit || onRemoveQuestion || canUndoEdit) && (
+              <div className="space-y-2 rounded-md border border-ex-border bg-ex-panel/50 px-3 py-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-ex-muted">Question quality:</span>
+                  {onRegenerate && (
+                    <button
+                      type="button"
+                      disabled={regenState?.busy}
+                      onClick={() => setRegenOpen((v) => !v)}
+                      className="rounded border border-ex-border bg-ex-bg px-2.5 py-1 font-semibold text-ex-text hover:border-ex-nav-active disabled:opacity-50"
+                    >
+                      {regenState?.busy ? "Regenerating question…" : "↻ Regenerate this question"}
+                    </button>
+                  )}
+                  {onQuickEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setEditOpen(true)}
+                      className="rounded border border-ex-border bg-ex-bg px-2.5 py-1 font-medium text-ex-text hover:border-ex-nav-active"
+                    >
+                      Quick edit
+                    </button>
+                  )}
+                  {canUndoEdit && onUndoEdit && (
+                    <button
+                      type="button"
+                      onClick={onUndoEdit}
+                      className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      Undo last change
+                    </button>
+                  )}
+                  {onRemoveQuestion && (
+                    confirmRemove ? (
+                      <span className="ml-auto flex items-center gap-1.5">
+                        <span className="text-red-600">Remove from this block?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmRemove(false);
+                            onRemoveQuestion();
+                          }}
+                          className="rounded bg-red-600 px-2 py-0.5 font-semibold text-white hover:bg-red-700"
+                        >
+                          Confirm remove
+                        </button>
+                        <button type="button" onClick={() => setConfirmRemove(false)} className="px-1.5 py-0.5 text-ex-muted hover:text-ex-text">
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemove(true)}
+                        className="ml-auto rounded px-2 py-1 text-ex-muted hover:bg-red-500/10 hover:text-red-600"
+                      >
+                        Remove from block
+                      </button>
+                    )
+                  )}
+                </div>
+
+                {regenState?.error && <p className="text-xs text-red-600">{regenState.error}</p>}
+
+                {regenOpen && onRegenerate && (
+                  <div className="space-y-2 border-t border-ex-border pt-2.5">
+                    <div className="text-ex-muted">
+                      Rewrites this question in-place on the same underlying fact and resets your attempt so it doesn&apos;t go to waste.
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {REGEN_ISSUE_CHIPS.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => setRegenIssue(chip)}
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                            regenIssue === chip
+                              ? "border-ex-nav-active bg-ex-nav-active/15 text-ex-nav-active"
+                              : "border-ex-border bg-ex-bg text-ex-muted hover:text-ex-text"
+                          }`}
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={regenIssue}
+                        onChange={(e) => setRegenIssue(e.target.value)}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        placeholder="Optional note: what didn't make sense? (e.g. 'vitals contradict diagnosis')"
+                        className="min-w-48 flex-1 rounded border border-ex-border bg-ex-bg px-2.5 py-1.5 text-xs text-ex-text"
+                      />
+                      <button
+                        type="button"
+                        disabled={regenState?.busy}
+                        onClick={() => {
+                          setRegenOpen(false);
+                          onRegenerate(regenIssue.trim() || undefined);
+                        }}
+                        className="rounded bg-ex-nav-active px-3 py-1.5 font-semibold text-white hover:brightness-110 disabled:opacity-50"
+                      >
+                        {regenState?.busy ? "Rewriting…" : "Rewrite in-place"}
+                      </button>
+                      <button type="button" onClick={() => setRegenOpen(false)} className="px-2 py-1 text-ex-muted hover:text-ex-text">
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {onUpdateTags && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-ex-border bg-ex-panel/50 px-3 py-2">
+                <span className="font-semibold text-ex-muted">Tags:</span>
+                {qTags.map((t) => (
+                  <span key={t} className="inline-flex items-center gap-1 rounded-full border border-ex-border bg-ex-bg px-2 py-0.5 text-ex-text">
+                    #{t}
+                    <button
+                      type="button"
+                      onClick={() => onUpdateTags(qTags.filter((x) => x !== t))}
+                      className="text-ex-muted hover:text-red-500"
+                      aria-label={`Remove tag ${t}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <form
+                  className="inline-flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const added = normalizeQuestionTags(tagDraft);
+                    if (!added.length) return;
+                    onUpdateTags([...qTags, ...added]);
+                    setTagDraft("");
+                  }}
+                >
+                  <input
+                    value={tagDraft}
+                    onChange={(e) => setTagDraft(e.target.value)}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    placeholder="+ Add tag (e.g. high-yield)…"
+                    className="w-44 rounded border border-ex-border bg-ex-bg px-2 py-0.5 text-xs text-ex-text focus:outline-none"
+                    aria-label="Add custom tag"
                   />
                   <button
-                    type="button"
-                    disabled={regenState?.busy}
-                    onClick={() => {
-                      setRegenOpen(false);
-                      onRegenerate(regenIssue.trim() || undefined);
-                    }}
-                    className="rounded bg-ex-nav-active px-3 py-1.5 font-semibold text-white hover:brightness-110 disabled:opacity-50"
+                    type="submit"
+                    disabled={!tagDraft.trim()}
+                    className="rounded border border-ex-border bg-ex-bg px-2 py-0.5 font-medium hover:brightness-95 disabled:opacity-50"
                   >
-                    {regenState?.busy ? "Rewriting…" : "Rewrite in-place"}
+                    Add
                   </button>
-                  <button type="button" onClick={() => setRegenOpen(false)} className="px-2 py-1 text-ex-muted hover:text-ex-text">
-                    Cancel
-                  </button>
-                </div>
+                </form>
               </div>
             )}
           </div>
-        )}
+        </details>
 
         {editOpen && onQuickEdit && (
           <QuickEditQuestionModal
@@ -541,52 +667,6 @@ export function ExplanationPanel({
             onClose={() => setEditOpen(false)}
             onSave={onQuickEdit}
           />
-        )}
-        <StudyBridge blockId={blockId} key={q.id} q={q}/>
-        {onOpenWard && onOpenPersona && <WardLaunchBar questionId={q.id} topic={ex.faFactTag || q.sourceFact.title} onOpenWard={onOpenWard} onOpenPersona={onOpenPersona} />}
-        {onUpdateTags && (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs">
-            <span className="font-semibold text-ex-muted">Tags:</span>
-            {qTags.map((t) => (
-              <span key={t} className="inline-flex items-center gap-1 rounded-full border border-ex-border bg-ex-bg px-2 py-0.5 text-ex-text">
-                #{t}
-                <button
-                  type="button"
-                  onClick={() => onUpdateTags(qTags.filter((x) => x !== t))}
-                  className="text-ex-muted hover:text-red-500"
-                  aria-label={`Remove tag ${t}`}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-            <form
-              className="inline-flex items-center gap-1"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const added = normalizeQuestionTags(tagDraft);
-                if (!added.length) return;
-                onUpdateTags([...qTags, ...added]);
-                setTagDraft("");
-              }}
-            >
-              <input
-                value={tagDraft}
-                onChange={(e) => setTagDraft(e.target.value)}
-                onKeyDown={(e) => e.stopPropagation()}
-                placeholder="+ Add tag (e.g. high-yield)…"
-                className="w-44 rounded border border-ex-border bg-ex-bg px-2 py-0.5 text-xs text-ex-text focus:outline-none"
-                aria-label="Add custom tag"
-              />
-              <button
-                type="submit"
-                disabled={!tagDraft.trim()}
-                className="rounded border border-ex-border bg-ex-bg px-2 py-0.5 font-medium hover:brightness-95 disabled:opacity-50"
-              >
-                Add
-              </button>
-            </form>
-          </div>
         )}
         {(q.images ?? []).some((im) => im.attribution || im.sourceRef) && (
           <div className="rounded-md border border-ex-border bg-ex-panel/60 px-3 py-2 text-xs text-ex-muted">
@@ -603,7 +683,11 @@ export function ExplanationPanel({
         open={fcOpen}
         q={q}
         missedChoiceId={selected && selected !== q.correctChoiceId ? selected : undefined}
-        onClose={() => setFcOpen(false)}
+        initialCards={fcInitialDrafts}
+        onClose={() => {
+          setFcOpen(false);
+          setFcInitialDrafts(undefined);
+        }}
         onDone={(n) => {
           setFcToast(`Added ${n} key-fact card${n === 1 ? "" : "s"} to Review`);
           setTimeout(() => setFcToast(null), 3500);

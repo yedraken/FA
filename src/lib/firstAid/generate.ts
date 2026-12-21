@@ -3,6 +3,7 @@ import { callJson } from "../ai/providers";
 import { extract, similar, write } from "../ai/service";
 import { addVariety } from "../ai/blueprint";
 import { buildDirectPlans } from "../ai/pipeline";
+import { canonicalTopicId } from "../conceptStore";
 import { getOne, saveBlockWithQuestions } from "../db/qbankDb";
 import { uid } from "../util/id";
 import { extractBestExcerpt } from "../util/sourceRef";
@@ -174,12 +175,7 @@ export async function generateSection(
           ...result.questions[0],
           faTier: tier,
           blockId: block.id,
-          conceptId: [
-            "fa",
-            fa.edition,
-            fact.sourceRef?.pdfPage,
-            normalise(fact.title),
-          ].join("|"),
+          conceptId: canonicalTopicId(fact.title) || "topic:" + normalise(fact.title),
         };
       }
       const problem = await verify(q, signal);

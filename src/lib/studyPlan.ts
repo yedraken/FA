@@ -41,8 +41,18 @@ export function saveStudyGoal(goal: StudyGoalConfig): void {
   }
 }
 
+export interface DailyActivityExtras {
+  reviewLogs?: readonly { reviewedAt: number }[];
+  wardEncounters?: readonly { status: string; updatedAt: number }[];
+  faBlocks?: readonly { fa?: { start: number; end: number; completedPages?: number[] }; createdAt: number }[];
+}
+
 export interface DailyProgressSummary {
   todayCount: number;
+  todayQuestions: number;
+  todayReviews: number;
+  todayWardCases: number;
+  todayFaPages: number;
   dailyTarget: number;
   pctOfGoal: number;
   streakDays: number;
@@ -54,32 +64,69 @@ function localDayKey(ts: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-/** Pure daily goal, streak, and exam countdown computation. */
+/** Pure daily goal, streak, and exam countdown computation (credits QBank + optional FSRS reviews, Ward cases, and FA pages). */
 export function computeDailyProgress(
   attempts: readonly Attempt[],
   dailyTarget: number,
   examDateIso?: string,
   now = Date.now(),
+  extras?: DailyActivityExtras,
 ): DailyProgressSummary {
   const safeTarget = Math.max(1, dailyTarget || 20);
-  const byDay = new Map<string, number>();
+  const qByDay = new Map<string, number>();
+  const activeDays = new Set<string>();
   for (const a of attempts) {
     const k = localDayKey(a.at);
-    byDay.set(k, (byDay.get(k) ?? 0) + 1);
+    qByDay.set(k, (qByDay.get(k) ?? 0) + 1);
+    activeDays.add(k);
+  }
+
+  const revByDay = new Map<string, number>();
+  for (const l of extras?.reviewLogs ?? []) {
+    if (!l.reviewedAt) continue;
+    const k = localDayKey(l.reviewedAt);
+    revByDay.set(k, (revByDay.get(k) ?? 0) + 1);
+    activeDays.add(k);
+  }
+
+  const wardByDay = new Map<string, number>();
+  for (const w of extras?.wardEncounters ?? []) {
+    if (w.status !== "done" || !w.updatedAt) continue;
+    const k = localDayKey(w.updatedAt);
+    wardByDay.set(k, (wardByDay.get(k) ?? 0) + 1);
+    activeDays.add(k);
+  }
+
+  const faPagesByDay = new Map<string, number>();
+  for (const b of extras?.faBlocks ?? []) {
+    if (!b.fa || !b.createdAt) continue;
+    const pages = Math.max(1, b.fa.completedPages?.length || b.fa.end - b.fa.start + 1);
+    const k = localDayKey(b.createdAt);
+    faPagesByDay.set(k, (faPagesByDay.get(k) ?? 0) + pages);
+    activeDays.add(k);
   }
 
   const todayStr = localDayKey(now);
-  const todayCount = byDay.get(todayStr) ?? 0;
+  const todayQuestions = qByDay.get(todayStr) ?? 0;
+  const todayReviews = revByDay.get(todayStr) ?? 0;
+  const todayWardCases = wardByDay.get(todayStr) ?? 0;
+  const todayFaPages = faPagesByDay.get(todayStr) ?? 0;
+
+  // Weighted unified study units: 1 Q = 1 unit, 5 FSRS reviews = 1 unit, 1 Ward case = 3 units, 2 FA pages = 1 unit
+  const reviewUnits = Math.floor(todayReviews / 5);
+  const wardUnits = todayWardCases * 3;
+  const faUnits = todayFaPages > 0 ? Math.max(1, Math.ceil(todayFaPages / 2)) : 0;
+  const todayCount = todayQuestions + reviewUnits + wardUnits + faUnits;
   const pctOfGoal = Math.min(100, Math.round((todayCount / safeTarget) * 100));
 
   // Consecutive active study days ending today (or yesterday if not started today yet)
   let streakDays = 0;
   const cursor = new Date(now);
   cursor.setHours(12, 0, 0, 0);
-  if (!byDay.has(localDayKey(cursor.getTime()))) {
+  if (!activeDays.has(localDayKey(cursor.getTime()))) {
     cursor.setDate(cursor.getDate() - 1);
   }
-  while (byDay.has(localDayKey(cursor.getTime()))) {
+  while (activeDays.has(localDayKey(cursor.getTime()))) {
     streakDays++;
     cursor.setDate(cursor.getDate() - 1);
   }
@@ -95,6 +142,10 @@ export function computeDailyProgress(
 
   return {
     todayCount,
+    todayQuestions,
+    todayReviews,
+    todayWardCases,
+    todayFaPages,
     dailyTarget: safeTarget,
     pctOfGoal,
     streakDays,

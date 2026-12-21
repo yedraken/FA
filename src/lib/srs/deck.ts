@@ -93,3 +93,105 @@ export async function loadDeck(): Promise<{ cards: SrsCard[]; questions: Map<str
 export function dueCards(cards: SrsCard[], now = Date.now()): SrsCard[] {
   return cards.filter((c) => !c.suspended && c.due <= now).sort((a, b) => a.due - b.due);
 }
+
+/** Only atomic flashcards that are due (excludes full missed MCQ stems so badge counts stay accurate). */
+export function dueAtomicFlashcards(cards: SrsCard[], now = Date.now()): SrsCard[] {
+  return cards.filter((c) => !!c.flashcardId && !c.suspended && c.due <= now).sort((a, b) => a.due - b.due);
+}
+
+export const LEECH_LAPSE_THRESHOLD = 4;
+
+/** True when a card has been repeatedly lapsed and needs conceptual remediation rather than rote drilling. */
+export function isLeech(card?: SrsCard | null): boolean {
+  return !!card && (card.lapses ?? 0) >= LEECH_LAPSE_THRESHOLD;
+}
+
+export interface SrsDailyCaps {
+  /** Maximum total reviews per day (0 = unlimited). */
+  maxReviewsPerDay: number;
+  /** Maximum new (unreviewed) cards introduced per day (0 = unlimited). */
+  maxNewPerDay: number;
+}
+
+export const DEFAULT_SRS_DAILY_CAPS: SrsDailyCaps = {
+  maxReviewsPerDay: 80,
+  maxNewPerDay: 25,
+};
+
+const CAPS_KEY = "fa:srs:daily-caps";
+
+export function loadSrsDailyCaps(): SrsDailyCaps {
+  if (typeof window === "undefined") return DEFAULT_SRS_DAILY_CAPS;
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(CAPS_KEY) || "null") as Partial<SrsDailyCaps> | null;
+    if (!raw || typeof raw !== "object") return DEFAULT_SRS_DAILY_CAPS;
+    const maxReviewsPerDay = Number.isFinite(raw.maxReviewsPerDay) && (raw.maxReviewsPerDay ?? 0) >= 0 ? Math.round(raw.maxReviewsPerDay!) : DEFAULT_SRS_DAILY_CAPS.maxReviewsPerDay;
+    const maxNewPerDay = Number.isFinite(raw.maxNewPerDay) && (raw.maxNewPerDay ?? 0) >= 0 ? Math.round(raw.maxNewPerDay!) : DEFAULT_SRS_DAILY_CAPS.maxNewPerDay;
+    return { maxReviewsPerDay, maxNewPerDay };
+  } catch {
+    return DEFAULT_SRS_DAILY_CAPS;
+  }
+}
+
+export function saveSrsDailyCaps(caps: SrsDailyCaps): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CAPS_KEY, JSON.stringify(caps));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Applies shift-friendly FSRS guardrails to a sorted due queue:
+ * 1. Sibling burying: holds back extra cards from the same questionId / parentSourceId so they don't cue each other.
+ * 2. Daily caps: limits new cards and total reviews per day so backlogs never snowball into burnout.
+ */
+export function applySrsGuardrails(
+  due: SrsCard[],
+  flashcards: Map<string, Flashcard>,
+  opts: {
+    reviewedToday?: number;
+    newToday?: number;
+    caps?: SrsDailyCaps;
+    burySiblings?: boolean;
+  } = {},
+): { queue: SrsCard[]; buriedCount: number; cappedCount: number } {
+  const caps = opts.caps ?? DEFAULT_SRS_DAILY_CAPS;
+  const bury = opts.burySiblings !== false;
+  let remReviews = caps.maxReviewsPerDay > 0 ? Math.max(0, caps.maxReviewsPerDay - (opts.reviewedToday ?? 0)) : Infinity;
+  let remNew = caps.maxNewPerDay > 0 ? Math.max(0, caps.maxNewPerDay - (opts.newToday ?? 0)) : Infinity;
+
+  const seenGroups = new Set<string>();
+  const queue: SrsCard[] = [];
+  let buriedCount = 0;
+  let cappedCount = 0;
+
+  for (const card of due) {
+    if (remReviews <= 0) {
+      cappedCount++;
+      continue;
+    }
+    const isNew = card.reps === 0;
+    if (isNew && remNew <= 0) {
+      cappedCount++;
+      continue;
+    }
+    if (bury && card.flashcardId) {
+      const fc = flashcards.get(card.flashcardId);
+      const siblingKey = fc?.questionId ? `q:${fc.questionId}` : fc?.parentSourceId ? `p:${fc.parentSourceId}` : "";
+      if (siblingKey) {
+        if (seenGroups.has(siblingKey)) {
+          buriedCount++;
+          continue;
+        }
+        seenGroups.add(siblingKey);
+      }
+    }
+    queue.push(card);
+    remReviews--;
+    if (isNew) remNew--;
+  }
+
+  return { queue, buriedCount, cappedCount };
+}

@@ -1,17 +1,41 @@
 import type { Question, Session, ReviewLog, SrsCard, Flashcard, Note, MediaItem } from "./types";
 import type { WardEncounter } from "./ward/types";
+import { expandConcepts } from "./media/semantic";
+
 type Resource = Question | Flashcard | Note | MediaItem | WardEncounter;
-export function conceptId(r: Resource) {
+
+/** Maps free-text medical topics/synonyms (e.g. "CHF", "HFrEF", "Heart failure") onto a single canonical ID. */
+export function canonicalTopicId(rawTopic: string): string {
+  const cleaned = rawTopic.normalize("NFKC").trim().replace(/\s+/g, " ");
+  if (!cleaned) return "";
+  const matched = expandConcepts(cleaned);
+  if (matched.size === 1) {
+    const [only] = matched;
+    return "concept:" + only;
+  }
+  return "topic:" + cleaned.toLowerCase();
+}
+
+export function conceptId(r: Resource): string {
+  if (r.conceptId) {
+    // Heal legacy First Aid reading-quiz IDs ("fa|edition|page|title") so they join the unified concept graph
+    if (r.conceptId.startsWith("fa|")) {
+      const legacyTitle = r.conceptId.split("|").slice(3).join("|").trim();
+      if (legacyTitle) return canonicalTopicId(legacyTitle);
+    }
+    // Canonicalize legacy exact-match "topic:..." IDs so synonyms unify without requiring DB migration
+    if (r.conceptId.startsWith("topic:")) {
+      const raw = r.conceptId.slice(6).trim();
+      if (raw) return canonicalTopicId(raw);
+    }
+    return r.conceptId;
+  }
   const topic =
     "sourceFact" in r
       ? (r.origin === "imported" && r.explanation.faFactTag) || r.sourceFact.title || r.explanation.faFactTag
       : ("topic" in r && r.topic) || ("title" in r && r.title) || "";
-  return (
-    r.conceptId ||
-    (topic.trim()
-      ? "topic:" + topic.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ")
-      : "id:" + r.id)
-  );
+  const canonical = canonicalTopicId(topic || "");
+  return canonical || "id:" + r.id;
 }
 export function linked<T>(store: string, v: T): T {
   if (!["questions", "notes", "wardEncounters", "flashcards", "media"].includes(store)) return v;

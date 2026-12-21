@@ -1,5 +1,7 @@
 import { mechanisms } from "./mechanisms";
 import { BUILTIN_ATLAS } from "./atlasDiagrams";
+import { CANONICAL_PATHWAYS } from "./canonicalPathways";
+import { renderBiochemPathwaySync } from "./biochemPathway";
 import { GRAPH_PRESETS } from "./graphPresets";
 import { renderGraphSvg } from "./graphEngine";
 import { examFigures, renderExamFigure } from "./examFigures";
@@ -37,6 +39,26 @@ const systems: Record<keyof typeof GOLDEN_EXAMPLES, OrganSystem> = {
   composite: "Cardiovascular",
 };
 export const catalog: Template[] = [
+  ...CANONICAL_PATHWAYS.map((entry): Template => ({
+    name: entry.spec.title,
+    group: "Biochem pathways",
+    system: entry.spec.system ?? "Biochemistry",
+    tags: [...(entry.spec.tags ?? []), ...entry.aliases.slice(0, 6)],
+    teaching: entry.spec.pearls?.[0],
+    variants: ["Full pathway", "Blind enzymes", "Blind metabolites", "Blind deficiencies"],
+    variantNames: true,
+    build: (v) => {
+      const blind = (["none", "enzymes", "metabolites", "deficiencies"] as const)[v] ?? "none";
+      const out = renderBiochemPathwaySync(entry.spec, { blind });
+      return {
+        ...freeformResult(out.svg),
+        engine: "structured",
+        pathway: entry.spec,
+        pathwayLens: { blind },
+        reviewSummary: `Curated First Aid pathway · ${entry.spec.reactions.length} reactions · no AI call`,
+      };
+    },
+  })),
   ...examFigures.map((f): Template => ({
     ...f,
     group: "Exam figures",

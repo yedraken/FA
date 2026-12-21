@@ -100,11 +100,14 @@ export function WardHub() {
     [router,level,style],
   );
 
-  // Deep links: ?id=<encounter> or ?start=1&topic=…
+  // Deep links: ?id=<encounter>, ?start=1&topic=…, or ?topic=…&mode=speed_hx (from Notes / Recall / PDF drawer)
   // Uses resolveWardHubTarget so exiting ("← All encounters", sidebar "Ward", or Back) NEVER snaps back!
   const id = search.get("id");
   const start = search.get("start");
-  const startKey = start ? search.toString() : null;
+  const topicParam = search.get("topic");
+  const modeParam = search.get("mode");
+  const shouldAutoStart = !!start || (!!topicParam && !!modeParam);
+  const startKey = shouldAutoStart ? search.toString() : null;
   const startedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -115,7 +118,7 @@ export function WardHub() {
     const decision = resolveWardHubTarget({
       urlId: id,
       prevUrlId: prevUrlIdRef.current,
-      hasStartParam: !!start,
+      hasStartParam: shouldAutoStart,
       exitingId: exitingIdRef.current,
       persistedActiveId: wardSession.activeEncounterId,
       isInitialMount,
@@ -164,9 +167,9 @@ export function WardHub() {
     return () => {
       alive = false;
     };
-    // Intentionally keyed on URL params (`id`, `start`) — NEVER on `wardSession.activeEncounterId` so exiting never re-triggers!
+    // Intentionally keyed on URL params (`id`, `shouldAutoStart`) — NEVER on `wardSession.activeEncounterId` so exiting never re-triggers!
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, start, router]);
+  }, [id, shouldAutoStart, router]);
 
   // Reload active encounter live whenever a background turn, huddle, compile, or grade finishes
   useEffect(() => {
@@ -517,7 +520,7 @@ function EncountersTab({
               <span className="mb-1 block font-medium">Format</span>
               <select className={input} value={mode} onChange={(e) => setMode(e.target.value as "disclosure" | "trajectory_48h" | "speed_hx")}>
                 <option value="disclosure">Single encounter (progressive disclosure)</option>
-                <option value="speed_hx">2-min History-Only Speed Drill (5 Hx + 2 Exam)</option>
+                <option value="speed_hx">3-min Bleep Consult (5 Hx + 2 Exam, no labs)</option>
                 <option value="trajectory_48h">⏱ 48-hour call shift</option>
               </select>
             </label>

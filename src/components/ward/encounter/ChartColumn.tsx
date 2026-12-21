@@ -1,7 +1,7 @@
 /** Chart column: live vitals with the NEWS2/MEWS flowsheet, the illness script, bedside exhibits to read, and results. */
 import { btn, card } from "@/components/ui/buttons";
 import { fmtClock, fmtDuration, isSerializableOrder, saveOrderStudentRead } from "@/lib/ward/engine";
-import { missingReport, reportKind } from "@/lib/ward/reports";
+import { isPendingRepeatOrder, missingReport, reportKind } from "@/lib/ward/reports";
 import { computeNews2 } from "@/lib/ward/scoring";
 import { ImagingGuide } from "../ImagingGuide";
 import { BedsideExhibitVisual } from "./BedsideExhibitVisual";
@@ -213,12 +213,49 @@ export function ChartColumn({ w }: { w: EncounterWorkspaceState }) {
                     {o.label}
                     {o.repeatNumber && o.repeatNumber > 1 ? ` (#${o.repeatNumber})` : ""}:
                   </span>{" "}
-                  {reportKind(o.label)?<div className="mt-1 rounded-lg border border-app-border bg-app-surface p-3 text-sm [overflow-wrap:anywhere]">
-                    <b>{reportKind(o.label)} · Simulated report</b>
-                    {missingReport(o)?<><p>No detailed report saved.</p>{!done&&<button type="button" disabled={!!busy} className={btn.secondary+" mt-2"} onClick={()=>void fillReport(o)}>Generate baseline report · 1 AI call</button>}</>:
-                     <><p className="mt-2 whitespace-pre-line tabular-nums">{o.result?.replace(/;\s*|\s+(?=Impression:)/gi,"\n")}</p>
-                     <p className="mt-2 text-xs text-app-muted">{o.exhibitKind==="abg"||/blood gas/i.test(o.label)?"What is the primary disturbance? Is compensation appropriate?":"Which finding changes your differential?"}</p></>}
-                   </div>:o.result}
+                  {isPendingRepeatOrder(o) ? (
+                    <div className="mt-1 rounded-lg border border-app-border bg-app-surface p-2.5 text-xs [overflow-wrap:anywhere]">
+                      <b>Repeat #{o.repeatNumber ?? 2} · Case-grounded trend</b>
+                      <p className="mt-1 text-app-muted">
+                        Pending case-grounded repeat result (calculated from this patient&apos;s diagnosis, live vitals, and treatments given — no hardcoded lab formulas).
+                      </p>
+                      {!done && (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          className={btn.secondary + " mt-2 text-xs"}
+                          onClick={() => void fillReport(o)}
+                        >
+                          Generate simulated repeat · 1 AI call
+                        </button>
+                      )}
+                    </div>
+                  ) : reportKind(o.label) ? (
+                    <div className="mt-1 rounded-lg border border-app-border bg-app-surface p-3 text-sm [overflow-wrap:anywhere]">
+                      <b>{reportKind(o.label)} · Simulated report</b>
+                      {missingReport(o) ? (
+                        <>
+                          <p>No detailed report saved.</p>
+                          {!done && (
+                            <button type="button" disabled={!!busy} className={btn.secondary + " mt-2"} onClick={() => void fillReport(o)}>
+                              Generate baseline report · 1 AI call
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <p className="mt-2 whitespace-pre-line tabular-nums">{o.result?.replace(/;\s*|\s+(?=Impression:)/gi, "\n")}</p>
+                          <p className="mt-2 text-xs text-app-muted">
+                            {o.exhibitKind === "abg" || /blood gas/i.test(o.label)
+                              ? "What is the primary disturbance? Is compensation appropriate?"
+                              : "Which finding changes your differential?"}
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    o.result
+                  )}
                   {o.hypothesis && <div className="mt-0.5 text-[10px] font-medium text-app-muted">Hypothesis: {o.hypothesis}</div>}
                   {o.trendNote && <div className="mt-0.5 text-[10px] font-semibold text-app-accent">Trend: {o.trendNote}</div>}
                 </div>

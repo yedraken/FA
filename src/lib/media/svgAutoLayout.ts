@@ -560,14 +560,30 @@ function layoutPathway(
   const edgeMap = new Map(spec.edges.map((e) => [e.id, e]));
   const nodeIds = new Set(nodes.map((n) => n.id));
 
-  // Separate backbone nodes from satellite nodes (drugs, inhibitors, cofactors, diseases targeting an edge or single node)
+  // Separate backbone nodes from satellite nodes (drugs, inhibitors, cofactors, diseases, or edge-docked enzyme/RLS callouts)
   const satellites = new Set<string>();
+  const dockedEdgeIds = new Map<string, string>();
   for (const n of nodes) {
-    if (!isSatelliteRole(n)) continue;
     const touches = spec.edges.filter((e) => e.from === n.id || e.to === n.id);
     const targetsEdge = touches.some((e) => edgeMap.has(e.to) || edgeMap.has(e.from));
+    const onlyTargetsEdges = touches.length > 0 && touches.every((e) => edgeMap.has(e.to) || edgeMap.has(e.from));
+    const isEdgeEnzyme = onlyTargetsEdges && ["enzyme", "ratelimiting"].includes(n.role ?? "");
+    if (isEdgeEnzyme) {
+      satellites.add(n.id);
+      const targetEdgeId = touches.map((e) => (edgeMap.has(e.to) ? e.to : e.from)).find((id) => edgeMap.has(id));
+      if (targetEdgeId) dockedEdgeIds.set(targetEdgeId, n.text.toLowerCase().trim());
+      continue;
+    }
+    if (!isSatelliteRole(n)) continue;
     const isInhibitor = touches.every((e) => e.type === "inhibit" || e.dashed || e.sign != null);
     if (targetsEdge || isInhibitor || touches.length <= 1) satellites.add(n.id);
+  }
+  // Avoid duplicating the identical enzyme name both on the edge and in an edge-docked enzyme badge
+  for (const e of rawEdges) {
+    const dockedText = dockedEdgeIds.get(String(e.id));
+    if (dockedText && typeof e.label === "string" && e.label.toLowerCase().trim() === dockedText) {
+      delete e.label;
+    }
   }
   // A standalone vessel stamp puts the label below an empty tube. In a pathway
   // its footprint can consume the whole connector. Keep named steps inside nodes.

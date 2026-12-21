@@ -9,7 +9,8 @@ import { uid } from "../util/id";
 import { buildBedsideGraphSpec, defaultBedsideExhibitCaption, detectBedsideExhibitKind } from "./bedsideExhibits";
 import { curatedLinksFor, CURATED_LINKS } from "./ddxCatalog";
 import { ORDER_CATALOG, findResult, orderDef } from "./orderCatalog";
-import { computeMews, computeNews2, parseDiastolicBp, parseSystolicBp, rollModifier, sameDiagnosis } from "./scoring";
+import { PENDING_REPEAT_RESULT } from "./reports";
+import { computeMews, computeNews2, parseSystolicBp, rollModifier, sameDiagnosis } from "./scoring";
 import { compileWardEncounter, formatClinicalItem, questionTopic } from "./service";
 import { getBridge, loadCatalog, putEncounter } from "./store";
 import type {
@@ -97,12 +98,6 @@ export function applyVitalsDelta(base: WardVitals, delta?: Partial<WardVitals>):
   };
 }
 
-function shiftBp(bp: string, dSys: number, dDia: number): string {
-  const sys = clamp(Math.round(parseSystolicBp(bp) + dSys), 55, 240);
-  const dia = clamp(Math.round(parseDiastolicBp(bp) + dDia), 30, 140);
-  return `${sys}/${Math.min(dia, sys - 15)}`;
-}
-
 async function findLink(linkId?: string, chainId?: string, ddxSchemaLinks: CausalLink[] = []): Promise<CausalLink | undefined> {
   if (!linkId) return undefined;
   const cur = CURATED_LINKS.find((l) => l.id === linkId);
@@ -139,6 +134,7 @@ export async function startEncounter(o: StartOptions): Promise<WardEncounter> {
     mode: o.mode,
     modifier,
     topic,
+    level,
     context: [o.challenge,level+" difficulty: "+["cooperative history, distinct alternatives, clear findings","realistic overlapping differentials","incomplete history, conflicting findings, time pressure","competing pathology and complex priorities"][levels.indexOf(level)],
     "Use timed branches reflecting partial treatment, delayed responses and possible complications despite care.",
     retry?"Change the presentation, decisive findings and management challenge substantially.":"",qt?.context, schema ? `Presenting problem: ${schema.presentingProblem}` : ""].filter(Boolean).join("\n") || undefined,
@@ -226,13 +222,24 @@ function dangerousActionTriggered(enc: WardEncounter, danger: string, studentBlo
 }
 
 /**
- * Determines whether the student has meaningfully stabilized the patient before a clock milestone:
- * checks matches against truth.keyActions / node.expectedActions and penalizes safety-flagged dangerous actions.
+ * Determines whether the clinician has meaningfully stabilized the patient before a clock milestone:
+ * trusts explicit case-grounded `turn.stabilized` from the turn resolver first (unless superseded by a later safety flag),
+ * falling back to keyActions/expectedActions matching for offline/legacy encounters.
  */
 export function isPatientStabilized(enc: WardEncounter, node?: WardClockNode): boolean {
   const truth = enc.truth;
   if (!truth) return false;
-  const actionTurns = (enc.turns ?? []).filter((t) => t.kind === "treat" || t.kind === "escalate" || t.kind === "medrec" || t.kind === "order");
+  const turns = enc.turns ?? [];
+  const explicitIdx = [...turns]
+    .map((t, i) => ({ t, i }))
+    .reverse()
+    .find(({ t }) => (t.kind === "treat" || t.kind === "escalate") && typeof t.stabilized === "boolean");
+  if (explicitIdx) {
+    const laterDanger = turns.slice(explicitIdx.i + 1).some((t) => !!t.safety);
+    return laterDanger ? false : Boolean(explicitIdx.t.stabilized);
+  }
+
+  const actionTurns = turns.filter((t) => t.kind === "treat" || t.kind === "escalate" || t.kind === "medrec" || t.kind === "order");
   const studentBlob = [
     ...actionTurns.map((t) => t.input),
     ...(enc.orders ?? []).map((o) => o.label),
@@ -248,11 +255,14 @@ export function isPatientStabilized(enc: WardEncounter, node?: WardClockNode): b
   if (!targets.length) return actionTurns.some((t) => t.kind === "treat" || t.kind === "escalate");
 
   const matched = targets.filter((t) => actionMatches(studentBlob, t)).length;
-  const hasTreat = (enc.turns ?? []).some((t) => t.kind === "treat" || t.kind === "escalate" || t.kind === "medrec");
+  const hasTreat = turns.some((t) => t.kind === "treat" || t.kind === "escalate" || t.kind === "medrec");
   return hasTreat && matched >= Math.min(2, targets.length);
 }
 
-/** Updates live vitals & appends a flowsheet row when a treatment or dangerous action occurs. */
+/**
+ * Updates live vitals & appends a flowsheet row ONLY when an explicit, case-grounded `vitalsDelta` is supplied.
+ * Never fabricates vital-sign responses from drug-name regexes or generic safety flags.
+ */
 export function applyTreatmentPhysiology(
   enc: WardEncounter,
   inputText: string,
@@ -260,101 +270,49 @@ export function applyTreatmentPhysiology(
 ): WardEncounter {
   const cur = enc.revealedVitals ?? enc.truth?.vitals;
   if (!cur) return enc;
-
-  let nextV: WardVitals = { ...cur };
-  let changed = false;
-  let note = inputText.slice(0, 40);
-
-  if (opts?.vitalsDelta && Object.keys(opts.vitalsDelta).length > 0) {
-    nextV = applyVitalsDelta(cur, opts.vitalsDelta);
-    changed = true;
-  } else {
-    const s = inputText.toLowerCase();
-    const sbp = parseSystolicBp(cur.bp);
-    if (opts?.safety) {
-      nextV = {
-        ...nextV,
-        hr: clamp(cur.hr + 12, 35, 200),
-        bp: shiftBp(cur.bp, -10, -6),
-      };
-      note = `⚠ ${inputText.slice(0, 32)}`;
-      changed = true;
-    } else {
-      if (/fluid|bolus|saline|crystalloid|hartmann|ringer|lactated|plasmalyte|ivf|resuscitat/.test(s)) {
-        if (sbp < 115) nextV.bp = shiftBp(nextV.bp, 12, 6);
-        if (nextV.hr > 95) nextV.hr = clamp(nextV.hr - 10, 60, 200);
-        changed = true;
-      }
-      if (/oxygen|\bo2\b|nasal cannula|non[- ]rebreather|mask|venturi|hfnc|niv|bipap|cpap/.test(s)) {
-        nextV.o2 = true;
-        if (nextV.spo2 < 96) nextV.spo2 = clamp(nextV.spo2 + 5, 60, 98);
-        if (nextV.rr > 20) nextV.rr = clamp(nextV.rr - 3, 12, 44);
-        changed = true;
-      }
-      if (/paracetamol|acetaminophen|ibuprofen|antipyretic|cooling/.test(s) && nextV.temp >= 37.8) {
-        nextV.temp = clamp(Math.round((nextV.temp - 0.7) * 10) / 10, 36.2, 42);
-        changed = true;
-      }
-      if (/beta[- ]?blocker|metoprolol|esmolol|bisoprolol|diltiazem|verapamil|adenosine|amiodarone|digoxin|cardiover/.test(s) && nextV.hr > 105) {
-        nextV.hr = clamp(nextV.hr - 22, 55, 200);
-        changed = true;
-      }
-      if (/norepinephrine|noradrenaline|epinephrine|adrenaline|vasopressor|dopamine|phenylephrine/.test(s) && sbp < 100) {
-        nextV.bp = shiftBp(nextV.bp, 18, 10);
-        changed = true;
-      }
-      if (/furosemide|frusemide|diuretic|nitroglycerin|gtn|nitrate/.test(s)) {
-        if (sbp > 140) nextV.bp = shiftBp(nextV.bp, -14, -8);
-        if (nextV.spo2 < 95) nextV.spo2 = clamp(nextV.spo2 + 3, 60, 98);
-        changed = true;
-      }
-      if (/antibiotic|ceftriaxone|piperacillin|tazocin|meropenem|vancomycin|co-amoxiclav|amoxicillin|sepsis/.test(s)) {
-        if (nextV.temp > 38.0) nextV.temp = clamp(Math.round((nextV.temp - 0.4) * 10) / 10, 36.5, 42);
-        changed = true;
-      }
-    }
+  if (!opts?.vitalsDelta || Object.keys(opts.vitalsDelta).length === 0) {
+    return enc;
   }
 
-  if (!changed) return enc;
+  const nextV = applyVitalsDelta(cur, opts.vitalsDelta);
+  const unchanged =
+    nextV.hr === cur.hr &&
+    nextV.bp === cur.bp &&
+    nextV.rr === cur.rr &&
+    nextV.spo2 === cur.spo2 &&
+    nextV.temp === cur.temp &&
+    nextV.gcs === cur.gcs &&
+    nextV.o2 === cur.o2;
+  if (unchanged) return enc;
+
+  const note = opts.safety ? `⚠ ${inputText.slice(0, 32)}` : inputText.slice(0, 40);
   const log = [...getVitalsLog(enc), toVitalsEntry(nextV, enc.clockMin, note)];
   return { ...enc, revealedVitals: nextV, vitalsLog: log };
 }
 
 // ---------------------------------------------------------------------------------------------
-// Serial Repeat-Lab Trending (Feature 1)
+// Serial Repeat-Lab Trending (Case-Grounded Only — zero hardcoded lab math)
 
 export function isSerializableOrder(label: string): boolean {
   return /\b(vbg|abg|blood gas|bmp|u&e|chem|electrolyte|potassium|glucose|cbg|capillary|lactate|troponin|fbc|cbc|observations|vitals|ketone)\b/i.test(label);
 }
 
-function parseNumNear(text: string, pattern: RegExp): number | null {
-  const m = text.match(pattern);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isFinite(n) ? n : null;
-}
-
+/**
+ * Resolves a repeat serializable order without ever fabricating local lab numbers:
+ * - Repeat Observations / Vitals return the live `revealedVitals` snapshot.
+ * - All repeat bloods/labs queue cleanly as `PENDING_REPEAT_RESULT` for the AI report generator
+ *   grounded in the truth sheet, prior result, live vitals, and exact treatments given.
+ */
 export function computeSerialLabTrend(
   enc: WardEncounter,
   label: string,
-  baseResult: string,
-  baseAbnormal: boolean,
+  _baseResult: string,
+  _baseAbnormal: boolean,
   repeatNumber: number,
 ): { result: string; abnormal: boolean; trendNote: string } {
   const l = label.toLowerCase();
-  const treats = (enc.turns ?? [])
-    .filter((t) => t.kind === "treat" || t.kind === "medrec")
-    .map((t) => t.input.toLowerCase())
-    .join(" | ");
-  const diag = `${enc.truth?.diagnosis ?? ""} ${enc.truth?.secondaryDiagnosis ?? ""} ${baseResult}`.toLowerCase();
 
-  const gaveInsulin = /insulin|actrapid|vrrii|friii/.test(treats);
-  const gaveK = /potassium|\bkcl\b|k\+|replete k|k replacement|sando-k/.test(treats);
-  const gaveFluids = /fluid|bolus|saline|crystalloid|hartmann|ringer|ivf/.test(treats);
-  const gaveAbx = /antibiotic|ceftriaxone|pip|tazocin|meropenem|vancomycin|co-amoxiclav|amoxicillin|gentamicin|sepsis/.test(treats);
-  const step = Math.max(1, repeatNumber - 1);
-
-  // Repeat observations -> live vitals snapshot
+  // Repeat observations -> live vitals snapshot (no fabrication)
   if (/observations|vitals/.test(l)) {
     const v = enc.revealedVitals ?? enc.truth?.vitals;
     if (v) {
@@ -368,124 +326,10 @@ export function computeSerialLabTrend(
     }
   }
 
-  // VBG / ABG / BMP / Potassium / Glucose trending (especially DKA & metabolic derangements)
-  if (/vbg|abg|blood gas|bmp|u&e|electrolyte|potassium|glucose|cbg|capillary/.test(l)) {
-    const isDkaOrHyperglyc = /dka|ketoacid|hyperglyc|glucose\s*[:=]?\s*(?:[2-9]\d\d|1[5-9]\.\d|[2-4]\d\.\d)/.test(diag);
-    const kBase = parseNumNear(baseResult, /\bk\+?\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
-    const gluMg = parseNumNear(baseResult, /glucose\s*[:=]?\s*(\d{3}(?:\.\d+)?)\s*mg/i);
-    const gluMmol = parseNumNear(baseResult, /glucose\s*[:=]?\s*(\d{1,2}(?:\.\d+)?)\s*mmol/i);
-    const phBase = parseNumNear(baseResult, /\bph\s*[:=]?\s*(6\.\d+|7\.\d+)/i);
-    const bicarbBase = parseNumNear(baseResult, /(?:hco[3₃][-⁻]?|bicarb(?:onate)?)\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
-    const lacBase = parseNumNear(baseResult, /lactate\s*[:=]?\s*(\d+(?:\.\d+)?)/i);
-
-    if (isDkaOrHyperglyc || gaveInsulin) {
-      const notes: string[] = [];
-      const parts: string[] = [];
-      let abnormal = baseAbnormal;
-
-      if (gluMg != null) {
-        const nextGlu = gaveInsulin
-          ? Math.max(95, Math.round(gluMg * Math.pow(0.72, step)))
-          : gaveFluids
-            ? Math.max(180, Math.round(gluMg * Math.pow(0.9, step)))
-            : Math.round(gluMg * Math.pow(1.08, step));
-        parts.push(`Glucose ${nextGlu} mg/dL (was ${gluMg})`);
-        notes.push(gaveInsulin ? "↓ on insulin" : "↑ unaddressed");
-      } else if (gluMmol != null) {
-        const nextGlu = gaveInsulin
-          ? Math.max(5.5, Math.round(gluMmol * Math.pow(0.72, step) * 10) / 10)
-          : gaveFluids
-            ? Math.max(10.0, Math.round(gluMmol * Math.pow(0.9, step) * 10) / 10)
-            : Math.round(gluMmol * Math.pow(1.08, step) * 10) / 10;
-        parts.push(`Glucose ${nextGlu} mmol/L (was ${gluMmol})`);
-        notes.push(gaveInsulin ? "↓ on insulin" : "↑ unaddressed");
-      }
-
-      const effectiveKBase = kBase ?? (gaveInsulin ? 4.1 : null);
-      if (effectiveKBase != null) {
-        if (gaveInsulin && !gaveK) {
-          const nextK = Math.max(2.1, Math.round((effectiveKBase - 0.9 * step) * 10) / 10);
-          parts.push(`K⁺ ${nextK.toFixed(1)} (was ${effectiveKBase.toFixed(1)})`);
-          if (nextK <= 3.3) {
-            parts.push("⚠ CRITICAL HYPOKALEMIA — insulin shifted K⁺ intracellularly without K⁺ replacement (arrhythmia / U-wave risk!)");
-            abnormal = true;
-            notes.push("K⁺ crashed — no K⁺ repletion!");
-          } else {
-            notes.push("K⁺ falling on insulin");
-          }
-        } else if (gaveInsulin && gaveK) {
-          const nextK = clamp(Math.round((effectiveKBase - 0.2 * step) * 10) / 10, 3.8, 4.6);
-          parts.push(`K⁺ ${nextK.toFixed(1)} (stable with K⁺ replacement)`);
-          notes.push("K⁺ protected");
-        } else {
-          const nextK = Math.min(6.8, Math.round((effectiveKBase + 0.2 * step) * 10) / 10);
-          parts.push(`K⁺ ${nextK.toFixed(1)} (was ${effectiveKBase.toFixed(1)})`);
-        }
-      }
-
-      if (phBase != null) {
-        const nextPh = gaveInsulin && gaveFluids ? Math.min(7.38, Math.round((phBase + 0.08 * step) * 100) / 100) : Math.max(6.85, Math.round((phBase - 0.05 * step) * 100) / 100);
-        parts.push(`pH ${nextPh.toFixed(2)} (was ${phBase.toFixed(2)})`);
-        if (nextPh >= 7.34 && !parts.some((p) => p.includes("CRITICAL"))) abnormal = false;
-      }
-      if (bicarbBase != null) {
-        const nextHco3 = gaveInsulin && gaveFluids ? Math.min(22, Math.round(bicarbBase + 4 * step)) : Math.max(4, Math.round(bicarbBase - 2 * step));
-        parts.push(`HCO₃⁻ ${nextHco3} (was ${bicarbBase})`);
-      }
-      if (lacBase != null) {
-        const nextLac = gaveFluids ? Math.max(1.0, Math.round(lacBase * Math.pow(0.75, step) * 10) / 10) : Math.round((lacBase + 0.8 * step) * 10) / 10;
-        parts.push(`Lactate ${nextLac} mmol/L`);
-      }
-
-      if (parts.length) {
-        return {
-          result: `[Repeat #${repeatNumber}] ${parts.join(" · ")}`,
-          abnormal,
-          trendNote: notes.join("; ") || `Repeat #${repeatNumber}`,
-        };
-      }
-    }
-  }
-
-  // Lactate trend (sepsis / shock / ischemia)
-  if (/lactate/.test(l)) {
-    const lacBase = parseNumNear(baseResult, /(\d+(?:\.\d+)?)/) ?? 3.6;
-    const improving = gaveFluids && (gaveAbx || isPatientStabilized(enc));
-    const nextLac = improving
-      ? Math.max(0.9, Math.round(lacBase * Math.pow(0.68, step) * 10) / 10)
-      : Math.round((lacBase + 1.1 * step) * 10) / 10;
-    return {
-      result: `[Repeat #${repeatNumber}] Lactate ${nextLac.toFixed(1)} mmol/L (was ${lacBase.toFixed(1)} mmol/L — ${improving ? "clearing with resuscitation" : "rising; persistent hypoperfusion"})`,
-      abnormal: nextLac > 2.0,
-      trendNote: improving ? "↓ Lactate clearing" : "↑ Lactate rising",
-    };
-  }
-
-  // Serial troponin trend
-  if (/troponin/.test(l)) {
-    const tropBase = parseNumNear(baseResult, /(\d+(?:\.\d+)?)/);
-    const isAcs = baseAbnormal || /mi|stemi|nstemi|acs|infarct|myocard/.test(diag);
-    if (isAcs && tropBase != null) {
-      const nextTrop = Math.round(tropBase * Math.pow(2.4, step));
-      return {
-        result: `[Repeat #${repeatNumber}] High-sensitivity Troponin ${nextTrop} (rising delta from ${tropBase} — consistent with acute myocardial injury)`,
-        abnormal: true,
-        trendNote: "↑ Rising delta troponin",
-      };
-    }
-    return {
-      result: `[Repeat #${repeatNumber}] ${baseResult} (flat / no significant serial delta)`,
-      abnormal: baseAbnormal,
-      trendNote: "Flat serial troponin",
-    };
-  }
-
-  // Generic serial lab trend
-  const stabilized = isPatientStabilized(enc);
   return {
-    result: `[Repeat #${repeatNumber}] ${baseResult} (${stabilized ? "trending toward stabilization after treatment" : "persistently abnormal / unchanged without definitive treatment"})`,
-    abnormal: baseAbnormal && !stabilized,
-    trendNote: stabilized ? "Improving on repeat" : "Unchanged / persistent",
+    result: PENDING_REPEAT_RESULT,
+    abnormal: false,
+    trendNote: `Repeat #${repeatNumber} — generate case-grounded report when ready`,
   };
 }
 
@@ -548,7 +392,8 @@ export function placeOrder(enc: WardEncounter, label: string, hypothesis?: strin
     trendNote = trended.trendNote;
   }
 
-  const exhibitKind = missingReport ? undefined : detectBedsideExhibitKind(canonicalLabel);
+  const pendingRepeat = result === PENDING_REPEAT_RESULT;
+  const exhibitKind = missingReport || pendingRepeat ? undefined : detectBedsideExhibitKind(canonicalLabel);
   const twoStageVisual = exhibitKind != null && exhibitKind !== "abg";
   const exhibitReadyAtMin = twoStageVisual ? enc.clockMin + 5 : exhibitKind === "abg" ? enc.clockMin + turnaround : undefined;
   const formalReadyAtMin = twoStageVisual ? enc.clockMin + Math.max(45, turnaround) : undefined;
@@ -562,7 +407,7 @@ export function placeOrder(enc: WardEncounter, label: string, hypothesis?: strin
         canonicalLabel,
       )
     : null;
-  if (!r && builtGraph?.formalReportFallback) {
+  if (!r && !pendingRepeat && builtGraph?.formalReportFallback) {
     result = builtGraph.formalReportFallback;
   }
 
@@ -835,26 +680,8 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
 
       if (delta && Object.keys(delta).length > 0) {
         liveVitals = applyVitalsDelta(liveVitals, delta);
-      } else if (branch) {
-        // Gentle physiological drift reflecting trajectory if explicit vitalsDelta was omitted
-        const sbp = parseSystolicBp(liveVitals.bp);
-        liveVitals = stabilized
-          ? {
-              ...liveVitals,
-              hr: liveVitals.hr > 95 ? clamp(liveVitals.hr - 10, 65, 200) : liveVitals.hr,
-              bp: sbp < 105 ? shiftBp(liveVitals.bp, 12, 6) : liveVitals.bp,
-              rr: liveVitals.rr > 20 ? clamp(liveVitals.rr - 3, 14, 44) : liveVitals.rr,
-              spo2: liveVitals.spo2 < 95 ? clamp(liveVitals.spo2 + 3, 60, 98) : liveVitals.spo2,
-            }
-          : {
-              ...liveVitals,
-              hr: clamp(liveVitals.hr + 12, 40, 210),
-              bp: shiftBp(liveVitals.bp, -12, -7),
-              rr: clamp(liveVitals.rr + 4, 10, 44),
-              spo2: clamp(liveVitals.spo2 - 3, 72, 100),
-            };
+        vitalsLog.push(toVitalsEntry(liveVitals, node.atMin, node.label || (stabilized ? "Stabilizing" : "Deteriorating")));
       }
-      vitalsLog.push(toVitalsEntry(liveVitals, node.atMin, node.label || (stabilized ? "Stabilizing" : "Deteriorating")));
 
       const branchTag = branch ? (stabilized ? " [Stabilizing]" : " [⚠ Deteriorating]") : "";
       turns.push({

@@ -146,37 +146,43 @@ export function StudyBridge({ q, blockId }: { q: Question; blockId?: string }) {
     }
   }
   return (
-    <section className="my-3 space-y-2 rounded-lg border border-ex-border p-3 text-sm">
-      <div>{summary?.text}</div>
-      {summary?.history&&<p>{summary.history}</p>}
-      {summary?.href&&<Link className="underline" href={summary.href}>Practise this topic →</Link>}
-      {summary && summary.misses >= 2 && (
-        <p>Repeated misses · Try this concept with a patient.</p>
-      )}
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          disabled={busy || !summary}
-          className="rounded bg-ex-bar px-3 py-2 text-ex-bar-text"
-          onClick={start}
-        >
-          {busy
-            ? "Preparing patient…"
-            : summary?.active
-              ? "Resume patient"
-              : "Start bedside history · AI"}
-        </button>
-        {summary?.latest && (
-          <button onClick={() => show(summary.latest)}>Last debrief</button>
-        )}
-        <Link href="/quick/">Quick Study →</Link>
+    <section className="my-3 space-y-2 rounded-lg border border-ex-border bg-ex-panel/50 p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-ex-text">{summary?.text || "Loading concept mastery…"}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {summary?.href && (
+            <Link className="font-medium text-ex-nav-active underline" href={summary.href}>
+              Focus topic →
+            </Link>
+          )}
+          {summary?.active && (
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded border border-ex-border bg-ex-bg px-2 py-0.5 font-semibold text-ex-text hover:border-ex-nav-active"
+              onClick={start}
+            >
+              Resume active patient
+            </button>
+          )}
+          {summary?.latest && (
+            <button
+              type="button"
+              className="rounded border border-ex-border bg-ex-bg px-2 py-0.5 font-medium text-ex-muted hover:text-ex-text"
+              onClick={() => show(summary.latest)}
+            >
+              Last Ward debrief
+            </button>
+          )}
+        </div>
       </div>
-      {summary?.notes.map((text, i) => (
-        <details key={i}>
-          <summary>Related note {i + 1}</summary>
-          <Markdown text={text} />
-        </details>
-      ))}
-      {error && <p role="alert">{error}</p>}
+      {summary?.history && <p className="text-ex-muted">{summary.history}</p>}
+      {summary && summary.misses >= 2 && (
+        <p className="font-medium text-amber-700 dark:text-amber-300">
+          Repeated misses on this concept — try a 3-min Ward patient or pivot flashcards above.
+        </p>
+      )}
+      {error && <p role="alert" className="text-red-600">{error}</p>}
       {patient && (
         <div
           className="fixed inset-0 z-[100] overflow-auto bg-app-bg p-3 text-app-text"

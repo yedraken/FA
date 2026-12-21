@@ -225,6 +225,8 @@ export interface WardTurn {
   reply: string;
   revealed?: string[];
   safety?: string;
+  /** Case-grounded stabilization verdict returned by the turn resolver on treat/escalate turns */
+  stabilized?: boolean;
   /** Post-case signal-to-noise annotation (Feature #11) */
   signal?: WardTurnSignal;
 }

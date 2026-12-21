@@ -2,7 +2,8 @@
 import { useState, useEffect } from "react";
 import { callJson } from "@/lib/ai/providers";
 import { helperAiConfig } from "@/lib/ai/client";
-import { getOne, putOne } from "@/lib/db/qbankDb";
+import { cacheGet, cacheSet } from "@/lib/db/cacheDb";
+import { getOne } from "@/lib/db/qbankDb";
 import type { Question } from "@/lib/types";
 import { btn } from "./ui/buttons";
 type Idea = {
@@ -57,12 +58,12 @@ function PredictionForPage({ q, docId, page, selected, passageText }: Prediction
           JSON.stringify([passage, fact, selected, questionId]),
         ),
       );
-      const id = "idea-" + Array.from(new Uint8Array(hash)).join("-");
-      const saved = await getOne("sources", id);
+      const id = "prediction:idea-" + Array.from(new Uint8Array(hash)).join("-");
+      const saved = await cacheGet<Idea>(id);
       if (alive) {
         read(passage);
         cache(id);
-        if (saved) set(JSON.parse(saved.text));
+        if (saved) set(saved);
       }
     })().catch(() => {
       if (alive) status("Open the indexed passage to review this concept.");
@@ -101,14 +102,7 @@ function PredictionForPage({ q, docId, page, selected, passageText }: Prediction
         ].every((x) => typeof x === "string" && x.trim())
       )
         throw Error();
-      await putOne("sources", {
-        id: key,
-        title: "Prediction · page " + page,
-        createdAt: Date.now(),
-        text: JSON.stringify(result),
-        imageCount: 0,
-        facts: [],
-      });
+      await cacheSet(key, result);
       set(result);
       status("");
     } catch {

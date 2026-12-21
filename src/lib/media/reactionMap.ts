@@ -112,7 +112,19 @@ export function renderReactions(s: MetabolicCycleSpec) {
   y += 24;
   const start = y;
   let rows = "";
+  let prevCompartment = "";
   steps.forEach((step, i) => {
+    const comp = step.compartment?.trim() ?? "";
+    if (comp && comp !== prevCompartment) {
+      const isMito = /mito/i.test(comp);
+      const bandFill = isMito ? "#fef3c7" : "#e0f2fe";
+      const bandText = isMito ? "#92400e" : "#1e40af";
+      rows +=
+        rect(cycle ? 84 : 36, y, cycle ? 882 : 930, 30, bandFill, 8) +
+        label((cycle ? 84 : 36) + 14, y + 20, comp.toUpperCase(), 14, bandText, true);
+      y += 38;
+      prevCompartment = comp;
+    }
     const last = i === steps.length - 1,
       terminal = last && !cycle;
     const title = lines(name(i), 330, 21);
@@ -136,6 +148,7 @@ export function renderReactions(s: MetabolicCycleSpec) {
       );
     add(step.entry && "In   ·   " + step.entry, teal);
     add(step.exit && "Out   ·   " + step.exit, "#96551a");
+    add(step.branch && "Branch   ·   " + step.branch, "#6d28d9", 18, true);
     add(step.defect && "Block   ·   " + step.defect, red, 18, true);
     add(step.reason, muted);
     const bh = title.length * 26 + 26;

@@ -54,3 +54,35 @@ test("variety: every slot gets a patient hint; a repeated fact gets different an
   assert.equal(new Set(angles).size, 3);
   assert.equal(out[3].angle, undefined);
 });
+
+test("blind-solve stripping removes answer key, explanation and metadata; critic receives disagreement and source excerpt", async () => {
+  const { stripDraftForBlindSolve } = await import("../src/lib/ai/pipeline");
+  const { criticPrompt } = await import("../src/lib/ai/prompts/critic");
+  const stripped = stripDraftForBlindSolve(draft);
+  assert.equal("correctChoiceId" in stripped, false);
+  assert.equal("explanation" in stripped, false);
+  assert.equal(stripped.choices.length, 5);
+  assert.equal(stripped.leadIn, draft.leadIn);
+
+  const prompt = criticPrompt(draft, [], "vignette", "free120", undefined, undefined, {
+    hiddenDiagnosis: "Iron deficiency anemia",
+    sourceExcerpt: "Iron deficiency causes microcytic hypochromic anemia with low ferritin.",
+    blindSolve: { answer: "B", ambiguous: true, reason: "MCV could fit thalassemia trait", disagreed: true },
+  });
+  assert.match(prompt, /INDEPENDENT BLIND SOLVE DISAGREED/);
+  assert.match(prompt, /Ground-truth source excerpt/);
+  assert.match(prompt, /verify independently/);
+});
+
+test("canonical conceptId unifies medical synonyms and heals legacy First Aid fa|... IDs", async () => {
+  const { canonicalTopicId, conceptId } = await import("../src/lib/conceptStore");
+  assert.equal(canonicalTopicId("CHF"), canonicalTopicId("Heart failure"));
+  assert.equal(canonicalTopicId("HFrEF"), canonicalTopicId("Congestive heart failure"));
+  assert.equal(canonicalTopicId("DKA"), canonicalTopicId("Diabetic ketoacidosis"));
+
+  const legacyFaQ = { id: "q1", conceptId: "fa|2025|312|Heart Failure", sourceFact: { title: "Heart Failure" }, explanation: { faFactTag: "" } } as unknown as import("../src/lib/types").Question;
+  const noteChf = { id: "n1", topic: "CHF", title: "CHF pearl" } as unknown as import("../src/lib/types").Note;
+  const wardHfref = { id: "w1", topic: "HFrEF exacerbation" } as unknown as import("../src/lib/ward/types").WardEncounter;
+  assert.equal(conceptId(legacyFaQ), conceptId(noteChf));
+  assert.equal(conceptId(noteChf), conceptId(wardHfref));
+});
