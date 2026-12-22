@@ -5,7 +5,10 @@ import type { BiochemPathwaySpec } from "./biochemPathway";
 
 export interface CanonicalPathwayEntry {
   id: string;
+  /** Names of the pathway itself */
   aliases: string[];
+  /** Enzymes, drugs and diseases in it. They turn up in other topics too, so on their own they only count when the prompt is about little else. */
+  parts: string[];
   spec: BiochemPathwaySpec;
 }
 
@@ -13,20 +16,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 1. Glycolysis & Gluconeogenesis
   {
     id: "glycolysis_gluconeogenesis",
-    aliases: [
-      "glycolysis",
-      "gluconeogenesis",
-      "pfk-1",
-      "pfk1",
-      "phosphofructokinase",
-      "pyruvate kinase",
-      "hexokinase",
-      "glucokinase",
-      "fructose-2,6-bisphosphate",
-      "pepck",
-      "pyruvate carboxylase",
-      "embden-meyerhof",
-    ],
+    aliases: ["glycolysis", "gluconeogenesis", "embden-meyerhof"],
+    parts: ["pfk-1", "pfk1", "phosphofructokinase", "pyruvate kinase", "hexokinase", "glucokinase", "fructose-2,6-bisphosphate", "pepck", "pyruvate carboxylase"],
     spec: {
       id: "glycolysis_gluconeogenesis",
       title: "Glycolysis & Gluconeogenesis",
@@ -173,16 +164,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 2. TCA (Citric Acid / Krebs) Cycle
   {
     id: "tca_cycle",
-    aliases: [
-      "tca cycle",
-      "citric acid cycle",
-      "krebs cycle",
-      "tricarboxylic acid",
-      "isocitrate dehydrogenase",
-      "alpha-ketoglutarate dehydrogenase",
-      "succinate dehydrogenase",
-      "pyruvate dehydrogenase",
-    ],
+    aliases: ["tca cycle", "citric acid cycle", "krebs", "tricarboxylic acid"],
+    parts: ["isocitrate dehydrogenase", "alpha-ketoglutarate dehydrogenase", "succinate dehydrogenase", "pyruvate dehydrogenase"],
     spec: {
       id: "tca_cycle",
       title: "TCA (Citric Acid / Krebs) Cycle",
@@ -258,18 +241,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 3. Urea Cycle & Hyperammonemia (2-compartment Split Cycle!)
   {
     id: "urea_cycle",
-    aliases: [
-      "urea cycle",
-      "hyperammonemia",
-      "ornithine transcarbamylase",
-      "otc deficiency",
-      "carbamoyl phosphate synthetase",
-      "cps-1",
-      "cps1",
-      "n-acetylglutamate",
-      "argininosuccinate",
-      "arginase",
-    ],
+    aliases: ["urea cycle"],
+    parts: ["hyperammonemia", "ornithine transcarbamylase", "otc deficiency", "carbamoyl phosphate synthetase", "cps-1", "cps1", "n-acetylglutamate", "argininosuccinate", "arginase"],
     spec: {
       id: "urea_cycle",
       title: "Urea Cycle & Hyperammonemia",
@@ -350,20 +323,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 4. Heme Synthesis & Porphyrias
   {
     id: "heme_synthesis",
-    aliases: [
-      "heme synthesis",
-      "haem synthesis",
-      "porphyria",
-      "ala synthase",
-      "ala dehydratase",
-      "pbg deaminase",
-      "porphobilinogen",
-      "uroporphyrinogen",
-      "ferrochelatase",
-      "lead poisoning heme",
-      "acute intermittent porphyria",
-      "porphyria cutanea tarda",
-    ],
+    aliases: ["heme synthesis", "haem synthesis", "porphyria", "acute intermittent porphyria", "porphyria cutanea tarda", "lead poisoning heme"],
+    parts: ["ala synthase", "ala dehydratase", "pbg deaminase", "porphobilinogen", "uroporphyrinogen", "ferrochelatase"],
     spec: {
       id: "heme_synthesis",
       title: "Heme Synthesis & Porphyrias",
@@ -459,16 +420,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 5. HMP Shunt (Pentose Phosphate Pathway)
   {
     id: "hmp_shunt",
-    aliases: [
-      "hmp shunt",
-      "pentose phosphate",
-      "hexose monophosphate",
-      "g6pd",
-      "glucose-6-phosphate dehydrogenase",
-      "transketolase",
-      "glutathione reductase",
-      "nadph",
-    ],
+    aliases: ["hmp shunt", "pentose phosphate", "hexose monophosphate"],
+    parts: ["g6pd", "glucose-6-phosphate dehydrogenase", "transketolase", "glutathione reductase", "nadph"],
     spec: {
       id: "hmp_shunt",
       title: "HMP Shunt (Pentose Phosphate Pathway)",
@@ -551,18 +504,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 6. Glycogen Metabolism & Storage Diseases
   {
     id: "glycogen_metabolism",
-    aliases: [
-      "glycogen",
-      "glycogenolysis",
-      "glycogenesis",
-      "glycogen storage",
-      "von gierke",
-      "pompe",
-      "cori disease",
-      "mcardle",
-      "glycogen synthase",
-      "glycogen phosphorylase",
-    ],
+    aliases: ["glycogen metabolism", "glycogen synthesis", "glycogenolysis", "glycogenesis", "glycogen storage"],
+    parts: ["glycogen", "von gierke", "pompe", "cori disease", "mcardle", "glycogen synthase", "glycogen phosphorylase"],
     spec: {
       id: "glycogen_metabolism",
       title: "Glycogen Metabolism & Storage Diseases",
@@ -657,19 +600,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 7. Fatty Acid Synthesis & β-Oxidation (Carnitine Shuttle)
   {
     id: "fatty_acid_metabolism",
-    aliases: [
-      "fatty acid synthesis",
-      "beta oxidation",
-      "beta-oxidation",
-      "β-oxidation",
-      "carnitine shuttle",
-      "cpt-1",
-      "cpt1",
-      "acetyl-coa carboxylase",
-      "malonyl-coa",
-      "mcad",
-      "citrate shuttle",
-    ],
+    aliases: ["fatty acid synthesis", "fatty acid oxidation", "fatty acid metabolism", "beta oxidation", "beta-oxidation", "β-oxidation", "carnitine shuttle", "citrate shuttle"],
+    parts: ["cpt-1", "cpt1", "acetyl-coa carboxylase", "malonyl-coa", "mcad"],
     spec: {
       id: "fatty_acid_metabolism",
       title: "Fatty Acid Synthesis & β-Oxidation (Carnitine Shuttle)",
@@ -759,7 +691,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 8. Ketogenesis & Ketolysis
   {
     id: "ketogenesis",
-    aliases: ["ketogenesis", "ketolysis", "ketone bodies", "hmg-coa synthase", "hmg-coa lyase", "beta-hydroxybutyrate", "acetoacetate", "scot", "thiophorase"],
+    aliases: ["ketogenesis", "ketolysis"],
+    parts: ["ketone bodies", "ketone body", "hmg-coa synthase", "hmg-coa lyase", "beta-hydroxybutyrate", "acetoacetate", "scot", "thiophorase"],
     spec: {
       id: "ketogenesis",
       title: "Ketogenesis & Ketolysis",
@@ -831,23 +764,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 9. Purine & Pyrimidine Synthesis & Salvage
   {
     id: "nucleotide_metabolism",
-    aliases: [
-      "purine",
-      "pyrimidine",
-      "nucleotide synthesis",
-      "lesch-nyhan",
-      "hgprt",
-      "prpp",
-      "orotic aciduria",
-      "dhod",
-      "leflunomide",
-      "methotrexate",
-      "5-fu",
-      "hydroxyurea",
-      "allopurinol",
-      "adenosine deaminase",
-      "xanthine oxidase",
-    ],
+    aliases: ["nucleotide synthesis", "nucleotide metabolism", "purine synthesis", "purine salvage", "pyrimidine synthesis"],
+    parts: ["purine", "pyrimidine", "lesch-nyhan", "hgprt", "prpp", "orotic aciduria", "dhod", "leflunomide", "methotrexate", "5-fu", "hydroxyurea", "allopurinol", "adenosine deaminase", "xanthine oxidase"],
     spec: {
       id: "nucleotide_metabolism",
       title: "Purine & Pyrimidine Synthesis, Salvage & Drug Targets",
@@ -961,20 +879,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 10. Catecholamine & Phenylalanine/Tyrosine Metabolism
   {
     id: "catecholamine_synthesis",
-    aliases: [
-      "catecholamine",
-      "phenylalanine",
-      "tyrosine",
-      "pku",
-      "phenylketonuria",
-      "alkaptonuria",
-      "dopamine synthesis",
-      "norepinephrine synthesis",
-      "tyrosine hydroxylase",
-      "phenylethanolamine",
-      "comt",
-      "mao",
-    ],
+    aliases: ["catecholamine synthesis", "catecholamine metabolism", "dopamine synthesis", "norepinephrine synthesis", "phenylalanine metabolism", "tyrosine metabolism"],
+    parts: ["catecholamine", "phenylalanine", "tyrosine", "pku", "phenylketonuria", "alkaptonuria", "tyrosine hydroxylase", "phenylethanolamine", "comt", "mao"],
     spec: {
       id: "catecholamine_synthesis",
       title: "Phenylalanine, Tyrosine & Catecholamine Synthesis",
@@ -1059,19 +965,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 11. Folate, Vitamin B12 & Homocysteine (Coupled Dual-Ring Figure-8!)
   {
     id: "folate_b12_homocysteine",
-    aliases: [
-      "folate",
-      "vitamin b12",
-      "cobalamin",
-      "homocysteine",
-      "homocystinuria",
-      "methionine synthase",
-      "methyl trap",
-      "methylmalonic",
-      "cystathionine",
-      "thf",
-      "sam",
-    ],
+    aliases: ["folate cycle", "folate metabolism", "homocysteine metabolism", "methyl trap"],
+    parts: ["folate", "vitamin b12", "cobalamin", "homocysteine", "homocystinuria", "methionine synthase", "methylmalonic", "cystathionine", "thf"],
     spec: {
       id: "folate_b12_homocysteine",
       title: "Folate, Vitamin B₁₂ & Homocysteine Metabolism",
@@ -1152,7 +1047,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 12. Cholesterol Synthesis & Lipid Drugs
   {
     id: "cholesterol_synthesis",
-    aliases: ["cholesterol synthesis", "hmg-coa reductase", "statin", "mevalonate", "ezetimibe", "pcsk9"],
+    aliases: ["cholesterol synthesis", "mevalonate"],
+    parts: ["hmg-coa reductase", "statin", "ezetimibe", "pcsk9"],
     spec: {
       id: "cholesterol_synthesis",
       title: "Cholesterol Synthesis & Lipid-Lowering Targets",
@@ -1217,17 +1113,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 13. Adrenal Steroidogenesis (3-Zone Branching Grid)
   {
     id: "adrenal_steroidogenesis",
-    aliases: [
-      "adrenal steroidogenesis",
-      "steroidogenesis",
-      "congenital adrenal hyperplasia",
-      "cah",
-      "21-hydroxylase",
-      "11-beta-hydroxylase",
-      "17-alpha-hydroxylase",
-      "aldosterone synthesis",
-      "cortisol synthesis",
-    ],
+    aliases: ["adrenal steroidogenesis", "steroidogenesis", "congenital adrenal hyperplasia", "cortisol synthesis"],
+    parts: ["cah", "21-hydroxylase", "11-beta-hydroxylase", "17-alpha-hydroxylase", "aldosterone synthesis"],
     spec: {
       id: "adrenal_steroidogenesis",
       title: "Adrenal Steroidogenesis & CAH Deficiencies",
@@ -1319,7 +1206,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 14. Arachidonic Acid & Eicosanoid Cascade
   {
     id: "arachidonic_acid",
-    aliases: ["arachidonic acid", "eicosanoid", "prostaglandin", "leukotriene", "cox-1", "cox-2", "lipoxygenase", "nsaids", "zileuton", "montelukast", "phospholipase a2"],
+    aliases: ["arachidonic acid", "eicosanoid"],
+    parts: ["prostaglandin", "leukotriene", "cox-1", "cox-2", "lipoxygenase", "nsaid", "zileuton", "montelukast", "phospholipase a2"],
     spec: {
       id: "arachidonic_acid",
       title: "Arachidonic Acid & Eicosanoid Cascade",
@@ -1381,7 +1269,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 15. Electron Transport Chain & Oxidative Phosphorylation
   {
     id: "etc_oxphos",
-    aliases: ["electron transport chain", "oxidative phosphorylation", "oxphos", "atp synthase", "complex i", "complex iv", "cyanide", "rotenone", "oligomycin", "uncouplers", "2,4-dnp"],
+    aliases: ["electron transport chain", "oxidative phosphorylation", "oxphos"],
+    parts: ["atp synthase", "complex i", "complex iv", "cyanide", "rotenone", "oligomycin", "uncoupler", "2,4-dnp"],
     spec: {
       id: "etc_oxphos",
       title: "Electron Transport Chain & Oxidative Phosphorylation",
@@ -1462,6 +1351,7 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   {
     id: "cori_cahill_cycle",
     aliases: ["cori cycle", "cahill cycle", "glucose-alanine", "alanine cycle", "lactate shuttle"],
+    parts: [],
     spec: {
       id: "cori_cahill_cycle",
       title: "Cori (Lactate) & Cahill (Glucose-Alanine) Cycles",
@@ -1499,31 +1389,8 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 17. Lipid Transport (exogenous, endogenous and reverse cholesterol transport)
   {
     id: "lipid_transport",
-    aliases: [
-      "lipoprotein metabolism",
-      "lipoprotein transport",
-      "lipid transport",
-      "reverse cholesterol transport",
-      "lipoprotein lipase",
-      "lipoprotein",
-      "lipoproteins",
-      "apolipoprotein",
-      "apolipoproteins",
-      "chylomicron",
-      "chylomicrons",
-      "vldl",
-      "ldl receptor",
-      "familial hypercholesterolemia",
-      "familial dyslipidemias",
-      "abetalipoproteinemia",
-      "dysbetalipoproteinemia",
-      "hyperchylomicronemia",
-      "tangier disease",
-      "apoc-ii",
-      "abca1",
-      "cetp",
-      "lcat",
-    ],
+    aliases: ["lipoprotein metabolism", "lipoprotein transport", "lipid transport", "reverse cholesterol transport"],
+    parts: ["lipoprotein lipase", "lipoprotein", "apolipoprotein", "chylomicron", "vldl", "ldl receptor", "familial hypercholesterolemia", "familial dyslipidemia", "abetalipoproteinemia", "dysbetalipoproteinemia", "hyperchylomicronemia", "tangier disease", "apoc-ii", "abca1", "cetp", "lcat"],
     spec: {
       id: "lipid_transport",
       title: "Lipid Transport: Exogenous, Endogenous & Reverse",
@@ -1700,6 +1567,27 @@ const STOPWORDS = new Set([
   "please",
 ]);
 
+/** Words that say how to draw or study something, not what */
+const FILLER =
+  /^(?:about|act|across|between|boards?|clear|clinical|compare|create|detailed|does|effects?|exam|high|yield|high-yield|how|important|including|its|key|label+ed|make|mechanisms?|one|overview|showing|shows|simple|spanning|step1?|study|summary|syndrome|textbook|usmle|using|versus|what|where|which|works?|your|biochemistry|cardiovascular|endocrine|gastrointestinal|hematology|oncology|multisystem|neurology)$/;
+
+const mentions = (text: string, alias: string) => new RegExp(`(?<![a-z0-9])${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}s?(?![a-z0-9])`, "i").test(text);
+const wordsOf = (text: string) => (text.match(/[a-z0-9α-ωβγδ][a-z0-9α-ωβγδ,-]{2,}/gi) ?? []).map((w) => w.replace(/[,-]+$/, "")).filter((w) => !STOPWORDS.has(w) && !FILLER.test(w));
+
+const plateWords = new WeakMap<CanonicalPathwayEntry, Set<string>>();
+const singular = (w: string) => (w.length > 4 ? w.replace(/s$/, "") : w);
+/** Share of the words in the text that the plate has something to say about */
+function shareAbout(entry: CanonicalPathwayEntry, text: string): number {
+  let known = plateWords.get(entry);
+  if (!known) {
+    const { title, compartments = [], metabolites, reactions, tags } = entry.spec;
+    const said = JSON.stringify([entry.aliases, entry.parts, title, compartments.map((c) => c.label), metabolites.map((m) => m.name), reactions.map(({ id: _id, from: _from, to: _to, ...rx }) => rx), tags]).toLowerCase();
+    plateWords.set(entry, (known = new Set((said.match(/[a-z0-9α-ωβγδ][a-z0-9α-ωβγδ,-]*/g) ?? []).flatMap((w) => [w, ...w.split(/[,-]/)]).map((w) => singular(w.replace(/[,-]+$/, ""))))));
+  }
+  const words = wordsOf(text);
+  return words.length ? words.filter((w) => known.has(singular(w))).length / words.length : 1;
+}
+
 /** Matches a user prompt to a curated First Aid canonical pathway and extracts any specific focus terms (e.g. a drug, enzyme, or deficiency). */
 export function matchCanonicalPathway(
   prompt: string,
@@ -1712,27 +1600,18 @@ export function matchCanonicalPathway(
     return null;
   }
 
+  // The subject comes first; what follows a colon or full stop is detail ("Insulin release: GLUT2 → glucokinase → ↑ATP").
+  const subject = low.split(/[:;.](?=\s)|\n/).find((part) => wordsOf(part).length) ?? low;
   let best: { entry: CanonicalPathwayEntry; score: number; matchedAlias: string } | null = null;
   for (const entry of CANONICAL_PATHWAYS) {
-    let score = 0;
-    let matchedAlias = "";
-    for (const alias of entry.aliases) {
-      const a = alias.toLowerCase();
-      const escaped = a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const re = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "i");
-      if (re.test(low)) {
-        const pts = a.length >= 10 ? 12 : a.length >= 5 ? 8 : 5;
-        if (pts > score) {
-          score = pts;
-          matchedAlias = a;
-        } else {
-          score += 3;
-        }
-      }
-    }
-    if (score > 0 && (!best || score > best.score)) {
-      best = { entry, score, matchedAlias };
-    }
+    const names = entry.aliases.filter((a) => mentions(low, a));
+    const parts = entry.parts.filter((a) => mentions(low, a));
+    const named = names.some((a) => mentions(subject, a));
+    if (!named && !names.length && !parts.length) continue;
+    const share = shareAbout(entry, named || parts.some((a) => mentions(subject, a)) ? subject : low);
+    if (named ? share < 0.34 : share <= 0.5) continue;
+    const score = (named ? 20 : names.length ? 10 : 0) + 3 * (names.length + parts.length) + share;
+    if (!best || score > best.score) best = { entry, score, matchedAlias: [...names, ...parts].sort((x, y) => y.length - x.length)[0] };
   }
   if (!best) return null;
 

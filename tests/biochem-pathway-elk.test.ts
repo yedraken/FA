@@ -79,6 +79,34 @@ test("lipid transport prompts open their own plate, and a prompt listing everyth
   }
 });
 
+test("a curated plate opens only when the prompt is about it, not when one word turns up in passing", () => {
+  const opens = (prompt: string) => matchCanonicalPathway(prompt)?.entry.id;
+  const presets = Object.fromEntries(CUSTOM_SVG_PRESETS.map((p) => [p.label, opens(p.prompt)]).filter(([, id]) => id));
+  assert.deepEqual(presets, {
+    "Heme Synthesis & Porphyrias": "heme_synthesis",
+    "Cholesterol & Lipoprotein Transport": "lipid_transport",
+    "Catecholamine Synthesis & Metabolism": "catecholamine_synthesis",
+    "Folate, B12 & Homocysteine Methylation": "folate_b12_homocysteine",
+  });
+  // Every name, enzyme, drug and disease still opens its own plate, however the request is phrased.
+  for (const { id, aliases, parts, spec } of CANONICAL_PATHWAYS)
+    for (const name of [...aliases, ...parts, spec.title]) for (const prompt of [name, `Draw the ${name} pathway for my exam`, `${name} with key enzymes and drugs, First Aid step 1`]) assert.equal(opens(prompt), id, prompt);
+  for (const prompt of [
+    "glucose-stimulated insulin secretion from beta cells via glucokinase",
+    "neutrophil respiratory burst NADPH oxidase chronic granulomatous disease",
+    "insulin receptor tyrosine kinase signaling PI3K MAPK",
+    "Parkinson disease drugs levodopa carbidopa MAO-B COMT inhibitors",
+    "DKA pathophysiology: insulin deficiency, ketone bodies, anion gap acidosis",
+    "RAAS renin angiotensin aldosterone synthesis ACE inhibitors",
+    "NSAID gastric ulcer prostaglandin mucus parietal cell",
+    "thyroid hormone synthesis tyrosine iodination MIT DIT",
+    "systolic anterior motion SAM in HOCM",
+    "skeletal muscle contraction using ATP from glycolysis, creatine phosphate and calcium release",
+  ]) assert.equal(opens(prompt), undefined, prompt);
+  // The exam panel wraps the topic in drawing instructions.
+  assert.equal(opens("Clear textbook mechanism diagram for G6PD deficiency (Hematology/Oncology). Show biological compartments, key substrates/enzymes/receptors, and relevant pathology or drug inhibition sites. Source fact: X-linked recessive, bite cells."), "hmp_shunt");
+});
+
 test("the lipid transport plate gives IDL and LDL their routes to the liver and treats both LPL steps alike", () => {
   const { reactions, metabolites } = CANONICAL_PATHWAYS.find((p) => p.id === "lipid_transport")!.spec;
   const liver = new Set(metabolites.filter((m) => m.compartment === "liver2").map((m) => m.id));

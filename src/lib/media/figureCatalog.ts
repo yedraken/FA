@@ -43,7 +43,7 @@ export const catalog: Template[] = [
     name: entry.spec.title,
     group: "Biochem pathways",
     system: entry.spec.system ?? "Biochemistry",
-    tags: [...(entry.spec.tags ?? []), ...entry.aliases.slice(0, 6)],
+    tags: [...(entry.spec.tags ?? []), ...[...entry.aliases, ...entry.parts].slice(0, 6)],
     teaching: entry.spec.pearls?.[0],
     variants: ["Full pathway", "Blind enzymes", "Blind metabolites", "Blind deficiencies"],
     variantNames: true,
