@@ -1611,7 +1611,7 @@ export function matchCanonicalPathway(
     const share = shareAbout(entry, named || parts.some((a) => mentions(subject, a)) ? subject : low);
     if (named ? share < 0.34 : share <= 0.5) continue;
     const score = (named ? 20 : names.length ? 10 : 0) + 3 * (names.length + parts.length) + share;
-    if (!best || score > best.score) best = { entry, score, matchedAlias: [...names, ...parts].sort((x, y) => y.length - x.length)[0] };
+    if (!best || score > best.score) best = { entry, score, matchedAlias: (names.length ? names : parts).sort((x, y) => y.length - x.length)[0] };
   }
   if (!best) return null;
 
