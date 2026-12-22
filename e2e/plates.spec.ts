@@ -134,6 +134,7 @@ test("open-licence normals found online become normal references", async ({ page
       }),
     }),
   );
+  await page.route("https://en.wikipedia.org/**", (route) => route.fulfill({ headers: cors, contentType: "application/json", body: JSON.stringify({ query: { search: [] } }) }));
   await page.route("https://api.wellcomecollection.org/**", (route) => route.fulfill({ headers: cors, contentType: "application/json", body: JSON.stringify({ results: [] }) }));
   await page.route("https://openi.nlm.nih.gov/**", (route) => route.fulfill({ headers: cors, contentType: "application/json", body: JSON.stringify({ list: [] }) }));
   await page.route("https://upload.wikimedia.org/**", (route) => route.fulfill({ headers: cors, contentType: "image/png", body: PNG_1PX }));

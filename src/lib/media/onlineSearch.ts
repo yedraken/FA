@@ -1,11 +1,12 @@
-// Free online medical image search via Wikimedia Commons (including SVG→PNG textbook diagrams & CDC PHIL),
-// Wellcome Collection Open Medical Images API (CORS-enabled IIIF), and NIH/NLM Open-i (6s timeout fallback).
+// Free online medical image search: Wikimedia Commons (including SVG→PNG textbook diagrams & CDC PHIL), the pictures
+// Wikipedia's own article on the topic uses, Wellcome Collection, and NIH/NLM Open-i. onlineRank.ts puts them in order.
 
 import { imageAiConfig } from "../ai/client";
 import { fetchImageAsDataUrl, getText } from "../ai/transport";
 import type { MediaItem, MediaKind, MediaOrigin, OrganSystem } from "../types";
 import { defaultBlindedCaption, downscaleDataUrl, getMedia, newMediaId, normalizeTags, saveMedia, triageImageForQuestion } from "./reservoir";
 import { conceptKey, isBlockedByFeedback } from "./imageFeedback";
+import { commonsSearches, kindFromTopics, notEnglish, planSearch, rankForSearch, wordsIn, type SearchPlan } from "./onlineRank";
 
 export type OnlineSearchCategory =
   | "all"
@@ -18,16 +19,16 @@ export type OnlineSearchCategory =
   | "microbiology"
   | "pathology";
 
-export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind: MediaKind; queryBoost: string }[] = [
-  { id: "all", label: "All Medical", kind: "other", queryBoost: "" },
-  { id: "diagrams", label: "Diagrams & Anatomy", kind: "diagram", queryBoost: "diagram anatomy physiology illustration" },
-  { id: "wellcome", label: "Wellcome Medical", kind: "other", queryBoost: "" },
-  { id: "histology", label: "Histology", kind: "histology", queryBoost: "histopathology H&E stain" },
-  { id: "radiology", label: "Radiology", kind: "radiology", queryBoost: "radiograph CT MRI" },
-  { id: "ecg", label: "ECG", kind: "ecg", queryBoost: "ECG electrocardiogram" },
-  { id: "dermatology", label: "Derm / Clinical", kind: "dermatology", queryBoost: "rash lesion skin clinical" },
-  { id: "microbiology", label: "Micro / Smears", kind: "microbiology", queryBoost: "gram stain smear microscopy" },
-  { id: "pathology", label: "Gross Path", kind: "pathology", queryBoost: "gross pathology specimen" },
+export const ONLINE_CATEGORIES: { id: OnlineSearchCategory; label: string; kind: MediaKind }[] = [
+  { id: "all", label: "All Medical", kind: "other" },
+  { id: "diagrams", label: "Diagrams & Anatomy", kind: "diagram" },
+  { id: "wellcome", label: "Wellcome Medical", kind: "other" },
+  { id: "histology", label: "Histology", kind: "histology" },
+  { id: "radiology", label: "Radiology", kind: "radiology" },
+  { id: "ecg", label: "ECG", kind: "ecg" },
+  { id: "dermatology", label: "Derm / Clinical", kind: "dermatology" },
+  { id: "microbiology", label: "Micro / Smears", kind: "microbiology" },
+  { id: "pathology", label: "Gross Path", kind: "pathology" },
 ];
 
 export type OnlineImageSource = "wikimedia" | "wellcome" | "openi";
@@ -52,6 +53,18 @@ export interface OnlineImageHit {
   suggestedCaption: string;
   width?: number;
   height?: number;
+  /** Place in its own source's results, best first */
+  position?: number;
+  /** Commons categories the file is in, such as "CT images of pneumothorax" */
+  topics?: string;
+  /** Wikipedia article that uses the picture */
+  article?: string;
+  /** From the article Wikipedia puts first for the search */
+  leading?: boolean;
+  /** Voted a featured, quality or valued image */
+  praised?: boolean;
+  /** Set only when the title, description or categories say what kind of picture it is */
+  knownKind?: MediaKind;
 }
 
 export function stripHtml(html: string): string {
@@ -78,6 +91,13 @@ function inferKindFromText(text: string, fallback: MediaKind): MediaKind {
   return fallback;
 }
 
+/** What the file's own words say it is, or undefined when they don't */
+function kindOf(text: string, topics = "", isSvg = false): MediaKind | undefined {
+  if (isSvg) return /ecg|ekg|electrocardiogram/i.test(text) ? "ecg" : "diagram";
+  const said = kindFromTopics(topics) ?? inferKindFromText(text, "other");
+  return said === "other" ? undefined : said;
+}
+
 /**
  * Filters out non-clinical Wikimedia/scientific junk that is useless for medical exam questions:
  * 3D PDB protein crystal structures / ribbon diagrams, PyMOL renders, raw chemical skeletal formulas,
@@ -93,7 +113,7 @@ const PDB_ID_TITLE_RE = /(?:^|\b)(?:protein\s+[a-z0-9]+\s+pdb|pdb\s+[1-9][a-z0-9
  * Filter out non-medical archival items so search results stay focused on clinical & anatomical visuals.
  */
 const WELLCOME_NON_CLINICAL_RE =
-  /\b(caricature|satire|satirical|cartoon|title[- ]page|frontispiece|advertisement|broadside|playbill|letter from|manuscript|street scene|exterior view|facade|statue of|bust of|medal|coin|postage stamp|ticket|certificate|diploma|menu|recipe book|cookbook|almanac|astrolog|horoscope|tarot|allegory|allegorical|woodcut portrait|mezzotint portrait|engraved portrait|oil painting of|photograph of a building|exterior of .* hospital)\b/i;
+  /\b(caricature|satire|satirical|cartoon|title[- ]page|frontispiece|advertisement|broadside|playbill|letter from|manuscript|street scene|exterior view|facade|statue of|bust of|medal|coin|postage stamp|ticket|certificate|diploma|menu|recipe book|cookbook|almanac|astrolog|horoscope|tarot|allegory|allegorical|leaflet|3d printed|botanical|flowers?|herbal|woodcut portrait|mezzotint portrait|engraved portrait|oil painting of|photograph of a building|exterior of .* hospital)\b/i;
 
 export function isNonClinicalJunkImage(title: string, description = ""): boolean {
   const hay = `${title} ${description}`;
@@ -111,9 +131,12 @@ export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchC
   const fallbackKind = ONLINE_CATEGORIES.find((c) => c.id === category)?.kind ?? "other";
   const hits: OnlineImageHit[] = [];
 
-  for (const val of Object.values(pages)) {
+  // Keyed by page id, so the search's own order is in "index".
+  const inOrder = (Object.values(pages) as { index?: number }[]).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  for (const val of inOrder) {
     const p = val as {
       pageid?: number;
+      index?: number;
       title?: string;
       imageinfo?: {
         url?: string;
@@ -158,15 +181,20 @@ export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchC
           ? "Servier Medical Art · Wikimedia Commons"
           : "Wikimedia Commons";
 
-    const kind = inferKindFromText(`${cleanTitle} ${desc}`, isSvg ? "diagram" : fallbackKind);
+    const topics = stripHtml(meta.Categories?.value ?? "").replace(/\|/g, "; ").slice(0, 400);
+    if (/\b(?:caricatures|book covers|postage stamps|logos)\b/i.test(topics)) continue;
+    const knownKind = kindOf(`${cleanTitle} ${desc}`, topics, isSvg);
+    const kind = knownKind ?? fallbackKind;
     const thumbUrl = info.thumburl || info.url;
     // For SVGs, use Wikimedia's 960px rendered PNG thumbnail as fullUrl so fetch/downscale works cleanly offline
     const fullUrl = isSvg ? thumbUrl : info.url;
 
+    // "E00031141 (CardioNetworks ECGpedia)" says less than its description does.
+    const coded = /^[a-z]{0,4}\s?\d{4,}\b/i.test(cleanTitle) && desc.length > 8;
     hits.push({
       id: `wm_${p.pageid ?? cleanTitle}`,
       source: "wikimedia",
-      title: cleanTitle || "Medical image",
+      title: (coded ? desc.split(/(?<=[.;])\s/)[0].slice(0, 120) : cleanTitle) || "Medical image",
       thumbUrl,
       fullUrl,
       pageUrl: info.descriptionurl || info.url,
@@ -177,14 +205,14 @@ export function parseWikimediaResponse(rawJson: unknown, category: OnlineSearchC
       suggestedCaption: defaultBlindedCaption(kind),
       width: info.width,
       height: info.height,
+      position: p.index === undefined ? hits.length : p.index - 1,
+      topics,
+      praised: /featured|quality|valued/i.test(meta.Assessments?.value ?? ""),
+      ...(knownKind ? { knownKind } : {}),
     });
   }
 
-  const isLikelyNonEnglish = (h: OnlineImageHit): boolean =>
-    /(?:^|[\s_-])(pl|de|fr|es|it|pt|ru|nl|cs|hu|tr|uk|ar|ja|ko|zh|sv|fi|da|ro|vi|id|th)$/i.test(h.title) ||
-    /[\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AFąčćęłńśźżĄČĆĘŁŃŚŹŻäöüßÄÖÜ]/.test(`${h.title} ${h.description}`);
-
-  return hits.sort((a, b) => Number(isLikelyNonEnglish(a)) - Number(isLikelyNonEnglish(b)));
+  return hits.sort((a, b) => Number(notEnglish(a)) - Number(notEnglish(b)));
 }
 
 export function parseWellcomeResponse(rawJson: unknown, category: OnlineSearchCategory = "all"): OnlineImageHit[] {
@@ -222,11 +250,15 @@ export function parseWellcomeResponse(rawJson: unknown, category: OnlineSearchCa
     const credit = stripHtml(String(loc?.credit ?? "Wellcome Collection")).slice(0, 100);
     if (isWellcomeNonClinical(title, credit)) continue;
 
+    // "In copyright" items are shown on Wellcome's site but aren't free to reuse.
+    if (/^(?:inc|in-copyright|all-rights-reserved)$/i.test(String(loc?.license?.id ?? ""))) continue;
+
     seen.add(id);
     const license = stripHtml(String(loc?.license?.label ?? loc?.license?.id ?? "CC-BY 4.0")).slice(0, 50);
     const workId = String(sourceObj.id ?? "").trim();
     const pageUrl = workId ? `https://wellcomecollection.org/works/${encodeURIComponent(workId)}` : "https://wellcomecollection.org/";
-    const kind = inferKindFromText(`${title} ${credit}`, fallbackKind);
+    const knownKind = kindOf(title);
+    const kind = knownKind ?? fallbackKind;
     const aspect = typeof row.aspectRatio === "number" && Number.isFinite(row.aspectRatio) && row.aspectRatio > 0 ? row.aspectRatio : 1.33;
 
     hits.push({
@@ -243,11 +275,16 @@ export function parseWellcomeResponse(rawJson: unknown, category: OnlineSearchCa
       suggestedCaption: defaultBlindedCaption(kind),
       width: 640,
       height: Math.max(240, Math.round(640 / aspect)),
+      position: hits.length,
+      ...(knownKind ? { knownKind } : {}),
     });
   }
 
   return hits;
 }
+
+/** Open-i's own label for the figure: x-ray, CT, MRI, PET, ultrasound, microscopy, graphic */
+const OPENI_MODALITY: Record<string, MediaKind> = { x: "radiology", c: "radiology", m: "radiology", p: "radiology", u: "radiology", mc: "histology", g: "diagram" };
 
 export function parseOpenIResponse(rawJson: unknown, category: OnlineSearchCategory = "all"): OnlineImageHit[] {
   if (!rawJson || typeof rawJson !== "object") return [];
@@ -260,23 +297,31 @@ export function parseOpenIResponse(rawJson: unknown, category: OnlineSearchCateg
     const imgLarge = String(row.imgLarge ?? imgThumb);
     if (!imgLarge) continue;
     const abs = (u: string) => (u.startsWith("http") ? u : `https://openi.nlm.nih.gov${u.startsWith("/") ? "" : "/"}${u}`);
+    const image = (row.image ?? {}) as { caption?: string; id?: string; modalityMajor?: string };
     const title = stripHtml(String(row.title ?? row.imgCaption ?? "NIH Open-i figure")).slice(0, 120);
-    const caption = stripHtml(String((row.image as { caption?: string } | undefined)?.caption ?? row.abstract ?? "")).slice(0, 260);
+    const caption = stripHtml(String(image.caption ?? row.abstract ?? "")).slice(0, 260);
     if (isNonClinicalJunkImage(title, caption)) continue;
-    const pmcid = String(row.pmcid ?? "");
-    const kind = inferKindFromText(`${title} ${caption}`, fallbackKind);
+    // One article has many figures, so its id alone doesn't tell them apart.
+    const pmcid = String(row.pmcid ?? "").replace(/^(?=\d)/, "PMC");
+    const figure = String(image.id ?? "").replace(/[^\w-]/g, "");
+    const said = kindOf(`${title} ${caption}`);
+    const knownKind = image.modalityMajor === "mc" && said === "microbiology" ? said : (OPENI_MODALITY[image.modalityMajor ?? ""] ?? said);
+    const kind = knownKind ?? fallbackKind;
+    const cc = String(row.ccLicense ?? "");
     hits.push({
-      id: `oi_${String(row.uid ?? pmcid ?? hits.length)}`,
+      id: `oi_${[String(row.uid ?? (pmcid || hits.length)), figure].filter(Boolean).join("_")}`,
       source: "openi",
       title,
-      thumbUrl: abs(imgThumb || imgLarge),
+      thumbUrl: abs(imgLarge),
       fullUrl: abs(imgLarge),
-      pageUrl: pmcid ? `https://pmc.ncbi.nlm.nih.gov/articles/${pmcid}/` : "https://openi.nlm.nih.gov/",
+      pageUrl: pmcid ? `https://pmc.ncbi.nlm.nih.gov/articles/${pmcid}/${figure ? `#${figure}` : ""}` : "https://openi.nlm.nih.gov/",
       description: caption || title,
       attribution: `NIH/NLM Open-i${pmcid ? ` (${pmcid})` : ""}`,
-      license: "PubMed Central Open Access",
+      license: cc ? `CC ${cc.toUpperCase().replace(/^BY(?=NC)/, "BY-").replace(/NC(?=ND|SA)/, "NC-")}` : "PubMed Central Open Access",
       suggestedKind: kind,
       suggestedCaption: defaultBlindedCaption(kind),
+      position: hits.length,
+      ...(knownKind ? { knownKind } : {}),
     });
   }
   return hits;
@@ -298,148 +343,183 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-export async function searchWikimediaImages(query: string, category: OnlineSearchCategory = "all"): Promise<OnlineImageHit[]> {
-  const q = query.trim();
-  if (!q || category === "wellcome") return [];
-  const boost = ONLINE_CATEGORIES.find((c) => c.id === category)?.queryBoost ?? "";
-  // Do NOT restrict to filetype:bitmap — Wikimedia renders SVG diagrams (OpenStax, Servier, textbook schematics) to 960px PNGs via iiurlwidth!
-  // Still exclude PDB protein crystal ribbons and skeletal formulas at search time.
-  const fullQuery = `${q} ${boost} -PDB -crystallography -"ribbon diagram" -"crystal structure" -"skeletal formula"`.trim();
-  const params = new URLSearchParams({
-    action: "query",
-    format: "json",
-    origin: "*",
-    generator: "search",
-    gsrnamespace: "6",
-    gsrsearch: fullQuery,
-    gsrlimit: "20",
-    prop: "imageinfo",
-    iiprop: "url|size|mime|extmetadata",
-    iiurlwidth: "960",
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+async function getJson(url: string, label: string, ms: number): Promise<unknown> {
+  const res = await withTimeout(getText(url), ms, label);
+  if (res.status < 200 || res.status >= 300) throw new Error(`${label} returned HTTP ${res.status}`);
+  return JSON.parse(res.text);
+}
+
+/** Wikimedia answers "search is currently too busy" with a normal 200, so that has to be read and tried again. */
+async function wikiApi(host: "commons.wikimedia.org" | "en.wikipedia.org", params: Record<string, string>): Promise<unknown> {
+  const url = `https://${host}/w/api.php?${new URLSearchParams({ action: "query", format: "json", origin: "*", ...params })}`;
+  for (let attempt = 0; ; attempt++) {
+    let problem: Error;
+    try {
+      const json = await getJson(url, "Wikimedia", 10_000);
+      if (!(json as { error?: unknown }).error) return json;
+      problem = new Error("Wikimedia is busy right now. Try again in a moment.");
+    } catch (e) {
+      problem = e as Error;
+      if (!/HTTP (?:429|5\d\d)/.test(problem.message)) throw problem;
+    }
+    if (attempt === 2) throw problem;
+    await sleep(500 + 900 * attempt);
+  }
+}
+
+const FILE_DETAILS = {
+  prop: "imageinfo",
+  iiprop: "url|size|mime|extmetadata",
+  iiurlwidth: "960",
+  iiextmetadatalanguage: "en",
+  iiextmetadatafilter: "ImageDescription|ObjectName|Artist|Credit|LicenseShortName|Categories|Assessments",
+};
+
+async function searchCommons(plan: SearchPlan, category: OnlineSearchCategory): Promise<OnlineImageHit[]> {
+  const lists = await Promise.all(
+    commonsSearches(plan).map(async (gsrsearch) => parseWikimediaResponse(await wikiApi("commons.wikimedia.org", { generator: "search", gsrnamespace: "6", gsrsearch, gsrlimit: "40", ...FILE_DETAILS }), category)),
+  );
+  return lists.flat();
+}
+
+/** Pictures in Wikipedia's articles on the topic: few, but chosen and captioned by people */
+async function searchWikipedia(plan: SearchPlan, category: OnlineSearchCategory): Promise<{ hits: OnlineImageHit[]; suggestion?: string; lead?: string }> {
+  const found = (await wikiApi("en.wikipedia.org", { list: "search", srsearch: plan.subject, srnamespace: "0", srlimit: "2", srprop: "", srinfo: "suggestion" })) as {
+    query?: { search?: { title: string }[]; searchinfo?: { suggestion?: string } };
+  };
+  const articles = (found.query?.search ?? []).map((a) => a.title);
+  const suggestion = found.query?.searchinfo?.suggestion;
+  const uses = new Map<string, { article: string; caption: string; position: number }>();
+  const pages = await Promise.all(articles.map((title) => getJson(`https://en.wikipedia.org/api/rest_v1/page/media-list/${encodeURIComponent(title.replace(/ /g, "_"))}`, "Wikipedia", 8_000).catch(() => null)));
+  pages.forEach((page, i) => {
+    const items = (page as { items?: { type?: string; title?: string; caption?: { text?: string } }[] } | null)?.items ?? [];
+    items
+      .filter((m) => m.type === "image" && m.title)
+      .slice(0, 20)
+      .forEach((m, n) => {
+        const file = m.title!.replace(/_/g, " ");
+        if (!uses.has(file)) uses.set(file, { article: articles[i], caption: stripHtml(m.caption?.text ?? ""), position: i * 15 + n });
+      });
   });
-  const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
-  const res = await withTimeout(getText(url), 10_000, "Wikimedia Commons");
-  if (res.status < 200 || res.status >= 300) throw new Error(`Wikimedia search returned HTTP ${res.status}`);
-  return parseWikimediaResponse(JSON.parse(res.text), category);
+  const lead = articles[0];
+  if (!uses.size) return { hits: [], suggestion, lead };
+  // Asking Commons also leaves out pictures Wikipedia only has permission to use itself.
+  const raw = (await wikiApi("commons.wikimedia.org", { titles: [...uses.keys()].join("|"), ...FILE_DETAILS })) as { query?: { pages?: Record<string, { pageid?: number; title?: string }> } };
+  const fileOf = new Map(Object.values(raw.query?.pages ?? {}).map((p) => [`wm_${p.pageid}`, p.title ?? ""]));
+  const hits = parseWikimediaResponse(raw, category).map((hit) => {
+    const use = uses.get(fileOf.get(hit.id) ?? "");
+    if (!use) return hit;
+    const caption = use.caption.length > 12 ? use.caption : "";
+    return { ...hit, article: use.article, leading: use.article === lead, position: use.position, ...(caption ? { title: caption.slice(0, 120), description: caption.slice(0, 260) } : {}) };
+  });
+  return { hits, suggestion, lead };
 }
 
 /**
- * Searches the Wellcome Collection Open Medical Images Catalogue API (100,000+ CC-BY / Public Domain
- * clinical photographs, histology micrographs, dermatology, anatomy, and medical illustrations via IIIF).
+ * Searches the Wellcome Collection images catalogue (clinical photographs, micrographs and medical illustrations).
+ * Only images free to reuse: the rest are mostly old advertisements still in copyright.
  */
 export async function searchWellcomeImages(query: string, category: OnlineSearchCategory = "all"): Promise<OnlineImageHit[]> {
   const q = query.trim();
   if (!q) return [];
-  const boost =
-    category === "wellcome" || category === "all"
-      ? ""
-      : category === "diagrams"
-        ? "anatomy illustration"
-        : category === "histology"
-          ? "micrograph histology"
-          : category === "radiology"
-            ? "radiograph x-ray"
-            : category === "dermatology"
-              ? "skin clinical"
-              : category === "microbiology"
-                ? "microscopy"
-                : category === "pathology"
-                  ? "pathology"
-                  : "";
-  const params = new URLSearchParams({
-    query: `${q} ${boost}`.trim(),
-    pageSize: "18",
-  });
-  const url = `https://api.wellcomecollection.org/catalogue/v2/images?${params.toString()}`;
-  const res = await withTimeout(getText(url), 9_000, "Wellcome Collection");
-  if (res.status < 200 || res.status >= 300) throw new Error(`Wellcome search returned HTTP ${res.status}`);
-  return parseWellcomeResponse(JSON.parse(res.text), category);
+  const params = new URLSearchParams({ query: q, pageSize: "24", "locations.license": "cc-by,cc-by-nc,cc-0,pdm" });
+  return parseWellcomeResponse(await getJson(`https://api.wellcomecollection.org/catalogue/v2/images?${params}`, "Wellcome Collection", 9_000), category);
 }
 
-const OPENI_IT_MAP: Record<OnlineSearchCategory, string> = {
-  all: "",
-  diagrams: "",
-  wellcome: "",
+/** Open-i's image types: x x-ray, c CT, m MRI, u ultrasound, mc microscopy, ph photographs, g graphics, xg all but graphics */
+const OPENI_IT_MAP: Partial<Record<OnlineSearchCategory, string>> = {
+  all: "xg",
+  diagrams: "g",
   histology: "mc",
-  radiology: "xg,ct,mr",
-  ecg: "",
+  radiology: "x,c,m,u",
   dermatology: "ph",
   microbiology: "mc",
   pathology: "ph,mc",
 };
 
-export async function searchOpenIImages(
-  query: string,
-  category: OnlineSearchCategory = "all",
-): Promise<{ hits: OnlineImageHit[]; error?: string }> {
+export async function searchOpenIImages(query: string, category: OnlineSearchCategory = "all"): Promise<OnlineImageHit[]> {
   const q = query.trim();
-  if (!q || category === "wellcome" || category === "diagrams") return { hits: [] };
-  const params = new URLSearchParams({ query: q, m: "1", n: "14" });
+  if (!q) return [];
+  const params = new URLSearchParams({ query: q, m: "1", n: "20" });
   const it = OPENI_IT_MAP[category];
   if (it) params.set("it", it);
-  const url = `https://openi.nlm.nih.gov/api/search?${params.toString()}`;
+  return parseOpenIResponse(await getJson(`https://openi.nlm.nih.gov/api/search?${params}`, "NIH Open-i", 6_000), category);
+}
+
+/** A source that can't be reached from here (Open-i often can't) is left alone for a while instead of being waited for every time. */
+const restingUntil = new Map<string, number>();
+async function ifAwake(source: string, search: () => Promise<OnlineImageHit[]>): Promise<OnlineImageHit[]> {
+  if ((restingUntil.get(source) ?? 0) > Date.now()) return [];
   try {
-    // 6s timeout so slow NLM responses never stall fast Wikimedia + Wellcome results
-    const res = await withTimeout(getText(url), 6_000, "NIH Open-i");
-    if (res.status < 200 || res.status >= 300) {
-      return { hits: [], error: `Open-i returned HTTP ${res.status}` };
-    }
-    return { hits: parseOpenIResponse(JSON.parse(res.text), category) };
-  } catch (e) {
-    return {
-      hits: [],
-      error: `NIH Open-i unavailable (${(e as Error).message}). Wikimedia Commons & Wellcome Collection results still work everywhere.`,
-    };
+    return await search();
+  } catch {
+    restingUntil.set(source, Date.now() + 10 * 60_000);
+    return [];
   }
 }
 
+export interface OnlineSearchResult {
+  hits: OnlineImageHit[];
+  note?: string;
+}
+const recent = new Map<string, OnlineSearchResult>();
+
 /**
- * Unified multi-source online medical image search used by Media Studio, MediaPickerModal, and VisualLookupDrawer.
- * Interleaves Wikimedia Commons (incl. SVG→PNG diagrams & CDC PHIL), Wellcome Collection, and NIH Open-i cleanly.
+ * One search across every source, best pictures first. Wikimedia and Wikipedia decide when it is done; the slower
+ * archives only get a moment longer, unless Wikimedia has little to show.
  */
-export async function searchOnlineMedicalImages(
-  query: string,
-  category: OnlineSearchCategory = "all",
-): Promise<{ hits: OnlineImageHit[]; note?: string }> {
+export async function searchOnlineMedicalImages(query: string, category: OnlineSearchCategory = "all"): Promise<OnlineSearchResult> {
   const q = query.trim();
   if (!q) return { hits: [] };
+  const key = `${category}|${q.toLowerCase()}`;
+  const known = recent.get(key);
+  if (known) return known;
 
-  const errors: string[] = [];
-  const [wm, wc, oi] = await Promise.all([
+  const chosen = ONLINE_CATEGORIES.find((c) => c.id === category);
+  const plan = planSearch(q, chosen && chosen.kind !== "other" ? chosen.kind : undefined);
+  const found: OnlineImageHit[] = [];
+  const problems: string[] = [];
+  let suggestion: string | undefined;
+  let lead: string | undefined;
+  const add = (hits: OnlineImageHit[]) => void found.push(...hits);
+  const main =
     category === "wellcome"
-      ? Promise.resolve([] as OnlineImageHit[])
-      : searchWikimediaImages(q, category).catch((e) => {
-          errors.push(`Wikimedia: ${(e as Error).message}`);
-          return [] as OnlineImageHit[];
-        }),
-    searchWellcomeImages(q, category).catch((e) => {
-      errors.push(`Wellcome: ${(e as Error).message}`);
-      return [] as OnlineImageHit[];
-    }),
-    searchOpenIImages(q, category),
-  ]);
-
-  // Interleave sources so students see a balanced mix of Wikimedia diagrams/clinical photos + Wellcome + Open-i
-  const buckets = category === "wellcome" ? [wc] : category === "diagrams" ? [wm, wc] : [wm, wc, oi.hits];
-  const merged: OnlineImageHit[] = [];
-  const seenUrls = new Set<string>();
-  const maxLen = Math.max(0, ...buckets.map((b) => b.length));
-  for (let i = 0; i < maxLen; i++) {
-    for (const b of buckets) {
-      const hit = b[i];
-      if (!hit || seenUrls.has(hit.fullUrl)) continue;
-      seenUrls.add(hit.fullUrl);
-      merged.push(hit);
-    }
+      ? [searchWellcomeImages(plan.subject, category).then(add)]
+      : [
+          searchCommons(plan, category).then(add),
+          searchWikipedia(plan, category).then((r) => {
+            suggestion = r.suggestion;
+            lead = r.lead;
+            add(r.hits);
+          }),
+        ];
+  const extra = category === "wellcome" ? [] : [ifAwake("wellcome", () => searchWellcomeImages(plan.subject, category)).then(add), ifAwake("openi", () => searchOpenIImages(plan.subject, category)).then(add)];
+  await Promise.all(main.map((p) => p.catch((e: Error) => void problems.push(e.message))));
+  // Few pictures often means Commons files them under the textbook name: "malar rash", not "butterfly rash lupus".
+  if (lead && !suggestion && wordsIn(lead).join() !== plan.words.join() && rankForSearch(found, plan).hits.length < 8) {
+    plan.alsoWords = wordsIn(lead.replace(/\([^)]*\)/g, ""));
+    await searchCommons({ ...plan, text: lead, subject: lead }, category).then(add, () => {});
   }
+  await Promise.race([Promise.all(extra), sleep(rankForSearch(found, plan).hits.length >= 12 ? 1_000 : 6_500)]);
 
-  let note: string | undefined;
-  if (!merged.length) {
-    note = errors[0] || oi.error || `No open-access medical images matched “${q}”. Try broader medical terms.`;
-  } else if (errors.length && !wm.length && !wc.length) {
-    note = errors.join(" · ");
+  const { hits, rightKind } = rankForSearch(found, plan);
+  // A misspelling finds next to nothing, but Wikipedia usually knows what was meant.
+  if (hits.length < 3 && suggestion && suggestion.toLowerCase() !== plan.subject.toLowerCase()) {
+    const meant = await searchOnlineMedicalImages(suggestion, category);
+    if (meant.hits.length > hits.length) return { ...meant, note: `Showing results for “${suggestion}”.` };
   }
-  return { hits: merged, note };
+  if (!hits.length) return { hits, note: problems[0] ?? `No free images found for “${q}”. Try the name of the disease, sign or structure on its own.` };
+  const result: OnlineSearchResult = {
+    hits,
+    ...(chosen && plan.kind && category !== "all" && !rightKind ? { note: `No ${chosen.label} images found for “${q}”, so these are other kinds.` } : {}),
+  };
+  if (!problems.length) {
+    recent.set(key, result);
+    if (recent.size > 40) recent.delete(recent.keys().next().value!);
+  }
+  return result;
 }
 
 export async function cacheOnlineImageToReservoir(
