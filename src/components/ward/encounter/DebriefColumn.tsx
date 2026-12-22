@@ -291,17 +291,17 @@ export function DebriefColumn({ w }: { w: EncounterWorkspaceState }) {
               )}
 
               <div className="rounded-lg border border-app-border bg-app-surface p-2.5 space-y-1.5">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Verify debrief pearls against US / UK guidelines</div>
+                <div className="text-[11px] font-bold uppercase tracking-wide text-app-muted">Ask AI to check these points against US / UK guidance</div>
                 <GuidelineCheckBadge
                   text={[enc.evaluation.debrief, ...(truth.teachingPoints ?? [])].join("\n")}
                   title={truth.title}
                   topic={truth.diagnosis}
                   onApplyCorrection={async (corrected) => {
                     await addFlashcards(
-                      [{ front: `Guideline-verified pearl (${truth.diagnosis})`, back: corrected, tier: "key_fact", deck: "clinical_pearls", context: `Ward verified · ${truth.title}` }],
+                      [{ front: `AI-checked pearl (${truth.diagnosis})`, back: corrected, tier: "key_fact", deck: "clinical_pearls", context: `Ward · AI-checked, confirm in the guideline · ${truth.title}` }],
                       { topic: enc.topic, system: enc.system, questionId: enc.questionId, exam: enc.exam, deck: "clinical_pearls" },
                     );
-                    flashToast("Saved guideline-verified pearl to Clinical Pearls deck");
+                    flashToast("Saved the AI rewrite to your Clinical Pearls deck");
                   }}
                 />
               </div>

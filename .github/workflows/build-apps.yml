@@ -175,7 +175,7 @@ jobs:
           body: |
             Automatic build of the newest commit on main (${{ github.sha }}).
             - **Android:** download the `.apk`, open it on your phone, allow "Install unknown apps".
-            - **Windows:** run `USMLE-QBank-Studio-Setup-*.exe` (unsigned → More info → Run anyway).
+            - **Windows:** run `MQB-Medical-Question-Bank-Setup-*.exe` (unsigned → More info → Run anyway).
           files: |
             artifacts/android-apk/*.apk
             artifacts/windows-installer/*.exe

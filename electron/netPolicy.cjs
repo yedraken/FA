@@ -75,6 +75,12 @@ function isTrustedSender(frameUrl) {
   return typeof frameUrl === "string" && frameUrl.startsWith("app://local/");
 }
 
+/** Where a link may go: "app" stays in the window, "external" opens in the normal browser, "block" goes nowhere. */
+function navigationTarget(url) {
+  if (isTrustedSender(url)) return "app";
+  return parse(url) ? "external" : "block";
+}
+
 function loadApproved(file) {
   try {
     const list = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -93,4 +99,4 @@ function saveApproved(file, set) {
   }
 }
 
-module.exports = { BUILTIN_DOMAINS, BUILTIN_ORIGINS, classifyUrl, isPrivateHost, isTrustedSender, loadApproved, saveApproved };
+module.exports = { BUILTIN_DOMAINS, BUILTIN_ORIGINS, classifyUrl, isPrivateHost, isTrustedSender, navigationTarget, loadApproved, saveApproved };

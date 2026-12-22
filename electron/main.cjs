@@ -59,6 +59,28 @@ async function guardUrl(event, url) {
   }
 }
 
+/** Every native feature (files, network, OCR) answers the app's own pages only, never a page from the internet. */
+function handle(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!netPolicy.isTrustedSender(event.senderFrame && event.senderFrame.url)) throw new Error("Blocked: request from a page outside the app.");
+    return fn(event, ...args);
+  });
+}
+
+// Links in notes and AI text open in the normal browser. No outside page ever loads in an app window, where it would
+// sit next to the native bridge.
+app.on("web-contents-created", (_event, contents) => {
+  const guard = (event, url) => {
+    const target = netPolicy.navigationTarget(url);
+    if (target === "app") return;
+    event.preventDefault();
+    if (target === "external") shell.openExternal(url);
+  };
+  contents.on("will-navigate", guard);
+  contents.on("will-redirect", guard);
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+});
+
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
@@ -69,6 +91,12 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Keep using the original data folder so questions, notes and review history survive the rename
 // from "FA Step 1 QBank" to "Medical Question Bank (MQB)".
 app.setPath("userData", path.join(app.getPath("appData"), "FA Step 1 QBank"));
+
+/** window.open and target="_blank": outside links go to the normal browser, everything else is refused. */
+function openWindow({ url }) {
+  if (netPolicy.navigationTarget(url) === "external") shell.openExternal(url);
+  return { action: "deny" };
+}
 
 let recallWindow;
 function showRecall(){
@@ -81,7 +109,7 @@ function showRecall(){
    title:"Quick Recall", width:540, height:800, minWidth:360, minHeight:500, autoHideMenuBar:true,
    webPreferences:{contextIsolation:true, sandbox:true, nodeIntegration:false, preload:path.join(__dirname,"preload.cjs")}
  });
- recallWindow.webContents.setWindowOpenHandler(()=>({action:"deny"}));
+ recallWindow.webContents.setWindowOpenHandler(openWindow);
  recallWindow.loadURL("app://local/recall/");
 }
 function createWindow() {
@@ -104,11 +132,8 @@ function createWindow() {
     },
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("app://")) {
-      win.loadURL(url);
-      return { action: "deny" };
-    }
-    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    if (netPolicy.navigationTarget(url) === "app") win.loadURL(url);
+    else openWindow({ url });
     return { action: "deny" };
   });
   win.loadURL("app://local/");
@@ -132,7 +157,7 @@ app.whenReady().then(() => {
     });
   });
 
-  ipcMain.handle("fa:http-post", async (_event, req) => {
+  handle("fa:http-post", async (_event, req) => {
     const { url, headers, body, timeoutMs } = req || {};
     await guardUrl(_event, url);
     const ms = Math.min(300_000, Math.max(5_000, Number(timeoutMs) || 120_000));
@@ -151,7 +176,7 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle("fa:http-get", async (_event, req) => {
+  handle("fa:http-get", async (_event, req) => {
     const { url, headers } = req || {};
     await guardUrl(_event, url);
     const ac = new AbortController();
@@ -169,7 +194,7 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle("fa:http-get-dataurl", async (_event, req) => {
+  handle("fa:http-get-dataurl", async (_event, req) => {
     const { url, headers } = req || {};
     await guardUrl(_event, url);
     const ac = new AbortController();
@@ -202,87 +227,87 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle("fa:xberg-status", async (_event, opts) => {
+  handle("fa:xberg-status", async (_event, opts) => {
     return xbergBridge.getStatus(opts || {}, { fetch: net.fetch });
   });
 
-  ipcMain.handle("fa:xberg-extract-pdf", async (_event, req) => {
+  handle("fa:xberg-extract-pdf", async (_event, req) => {
     return xbergBridge.extractPdf(req || {}, { fetch: net.fetch });
   });
 
-  ipcMain.handle("fa:ocr-status", async () => windowsOcr.getStatus());
-  ipcMain.handle("fa:ocr-images", async (_event, req) => windowsOcr.recognize(req || {}));
+  handle("fa:ocr-status", async () => windowsOcr.getStatus());
+  handle("fa:ocr-images", async (_event, req) => windowsOcr.recognize(req || {}));
 
-  ipcMain.handle("fa:google-oauth-start", async (_event, opts) => {
+  handle("fa:google-oauth-start", async (_event, opts) => {
     return googleOAuth.startDesktopOAuth(opts || {}, {
       openExternal: (url) => shell.openExternal(url),
       fetch: net.fetch,
     });
   });
 
-  ipcMain.handle("fa:google-oauth-refresh", async (_event, opts) => {
+  handle("fa:google-oauth-refresh", async (_event, opts) => {
     return googleOAuth.refreshDesktopToken(opts || {}, { fetch: net.fetch });
   });
 
-  ipcMain.handle("fa:file-sync-pick", async (event, req) => {
+  handle("fa:file-sync-pick", async (event, req) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return fileSyncBridge.pickSyncTarget(dialog, win, req?.kind || "file");
   });
 
-  ipcMain.handle("fa:file-sync-stat", async (_event, target) => {
+  handle("fa:file-sync-stat", async (_event, target) => {
     return fileSyncBridge.statSyncTarget(target || {});
   });
 
-  ipcMain.handle("fa:file-sync-read", async (_event, target) => {
+  handle("fa:file-sync-read", async (_event, target) => {
     return fileSyncBridge.readSyncTarget(target || {});
   });
 
-  ipcMain.handle("fa:file-sync-write", async (_event, req) => {
+  handle("fa:file-sync-write", async (_event, req) => {
     return fileSyncBridge.writeSyncTargetAtomic(req || {});
   });
 
-  ipcMain.handle("fa:file-sync-read-open", async (_event, target) => {
+  handle("fa:file-sync-read-open", async (_event, target) => {
     return fileSyncBridge.openSyncReadStream(target || {});
   });
 
-  ipcMain.handle("fa:file-sync-read-chunk", async (_event, req) => {
+  handle("fa:file-sync-read-chunk", async (_event, req) => {
     return fileSyncBridge.readSyncStreamChunk(req || {});
   });
 
-  ipcMain.handle("fa:file-sync-read-close", async (_event, req) => {
+  handle("fa:file-sync-read-close", async (_event, req) => {
     return fileSyncBridge.closeSyncReadStream(req || {});
   });
 
-  ipcMain.handle("fa:file-sync-write-open", async (_event, target) => {
+  handle("fa:file-sync-write-open", async (_event, target) => {
     return fileSyncBridge.beginSyncWriteStream(target || {});
   });
 
-  ipcMain.handle("fa:file-sync-write-chunk", async (_event, req) => {
+  handle("fa:file-sync-write-chunk", async (_event, req) => {
     return fileSyncBridge.writeSyncStreamChunk(req || {});
   });
 
-  ipcMain.handle("fa:file-sync-write-commit", async (_event, req) => {
+  handle("fa:file-sync-write-commit", async (_event, req) => {
     return fileSyncBridge.commitSyncWriteStream(req || {});
   });
 
-  ipcMain.handle("fa:file-sync-write-abort", async (_event, req) => {
+  handle("fa:file-sync-write-abort", async (_event, req) => {
     return fileSyncBridge.abortSyncWriteStream(req || {});
   });
 
-  ipcMain.handle("fa:journal", (_event, req) => fileSyncBridge.journalFile(req));
-  ipcMain.handle("fa:file-sync-pdf-list", async (_event, target) => {
+  handle("fa:journal", (_event, req) => fileSyncBridge.journalFile(req));
+  handle("fa:file-sync-pdf-list", async (_event, target) => {
     return fileSyncBridge.listFolderPdfs(target || {});
   });
 
-  ipcMain.handle("fa:file-sync-pdf-write", async (_event, req) => {
+  handle("fa:file-sync-pdf-write", async (_event, req) => {
     return fileSyncBridge.writeFolderPdf(req || {});
   });
 
-  ipcMain.handle("fa:file-sync-pdf-read", async (_event, req) => {
+  handle("fa:file-sync-pdf-read", async (_event, req) => {
     return fileSyncBridge.readFolderPdf(req || {});
   });
 
-  ipcMain.handle("fa:file-sync-pdf-delete", async (_event, req) => {
+  handle("fa:file-sync-pdf-delete", async (_event, req) => {
     return fileSyncBridge.deleteFolderPdf(req || {});
   });
 

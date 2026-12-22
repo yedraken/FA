@@ -11,6 +11,7 @@ import { PROVIDER_LABELS } from "@/lib/ai/providers";
 import { getAll } from "@/lib/db/qbankDb";
 import { setExam, useExam } from "@/lib/exam";
 import { dismissBackgroundJob, useBackgroundJobs } from "@/lib/jobs/jobStore";
+import { protectStorage } from "@/lib/storageSafety";
 import { EXAM_LABELS, type Exam } from "@/lib/types";
 
 type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "blocks" | "library" | "review" | "notes" | "stats" | "ward" | "more";
@@ -32,15 +33,13 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/settings/", label: "Settings", shortLabel: "Settings", icon: "sync", group: "Resources" },
   { href: "/blocks/", label: "Block & Mock", shortLabel: "Blocks", icon: "blocks", group: "Practice" },
   { href: "/library/", label: "Library", icon: "library", group: "Practice" },
-  { href: "/recall/", label: "Quick Recall", shortLabel:"Recall", icon: "review", group: "Practice" },
-  { href: "/quick/", label: "Quick Study", shortLabel:"Quick", icon: "review", group: "Practice" },
   { href: "/review/", label: "Review", icon: "review", group: "Practice" },
   { href: "/ward/", label: "Ward", icon: "ward", group: "Practice" },
   { href: "/notes/", label: "Notes", icon: "notes", group: "Practice" },
   { href: "/stats/", label: "Stats", icon: "stats", group: "Practice" },
 ];
 
-const MOBILE_PRIMARY = ["/", "/blocks/", "/quick/", "/stats/"];
+const MOBILE_PRIMARY = ["/", "/blocks/", "/review/", "/stats/"];
 const STUDIO_THEME_KEY = "fa-qbank:studio-theme";
 
 export const OPEN_SETTINGS_EVENT = "fa-qbank:open-settings";
@@ -164,6 +163,7 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
 function isRouteActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/" || pathname === "";
   const base = href.replace(/\/$/, "");
+  if (href === "/review/" && pathname.startsWith("/quick")) return true; // timed sessions live under Review
   return pathname === base || pathname.startsWith(`${base}/`);
 }
 
@@ -234,6 +234,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     let alive = true;
     const refresh = () =>
       getAll("cards")
+        .then((cs) => {
+          // Once there is something to lose, ask the browser not to clear it when space runs low.
+          if (cs.length) void protectStorage();
+          return cs;
+        })
         .then((cs) => alive && setDue(cs.filter((c) => !!c.flashcardId && !c.suspended && c.due <= Date.now()).length))
         .catch(() => undefined);
     refresh();
@@ -298,7 +303,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <nav className="thin-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Primary navigation">
           {(["Study", "Resources", "Practice"] as const).map((group) => (
             <div key={group}>
-              <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-app-muted/80">{group}</div>
+              <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-app-muted">{group}</div>
               <div className="space-y-0.5">
                 {NAV_ITEMS.filter((n) => n.group === group).map((n) => {
                   const active = isRouteActive(pathname, n.href);
@@ -488,12 +493,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                 key={item.href}
                 href={item.href}
                 prefetch={false}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${href==="/quick/"?"study-quick":""} ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${href==="/review/"?"study-quick":""} ${
                   active ? "text-app-accent font-semibold" : "text-app-muted"
                 }`}
               >
                 <NavIcon id={item.icon} className="h-5 w-5" />
                 <span>{item.shortLabel ?? item.label}</span>
+                {href === "/review/" && due > 0 && (
+                  <span className="absolute right-2 top-1 rounded-full bg-app-bad px-1.5 text-[10px] font-bold text-white" aria-label={`${due} due`}>
+                    {due > 99 ? "99+" : due}
+                  </span>
+                )}
               </Link>
             );
           })}
@@ -507,7 +517,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <NavIcon id="more" className="h-5 w-5" />
             <span>More</span>
-            {due > 0 && <span className="absolute right-4 top-2 h-2 w-2 rounded-full bg-app-bad" />}
           </button>
         </div>
       </nav>
@@ -542,9 +551,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                   >
                     <NavIcon id={n.icon} className="h-5 w-5 shrink-0" />
                     <span className="flex-1">{n.label}</span>
-                    {n.href === "/review/" && due > 0 && (
-                      <span className="rounded-full bg-app-bad px-1.5 py-0.5 text-[10px] font-bold text-white">{due}</span>
-                    )}
                   </Link>
                 );
               })}

@@ -7,6 +7,7 @@ import { adapt, estimate, nextTask, type Task, type Pace, type Bucket } from "@/
 import { DEFAULT_SRS_DAILY_CAPS, gradeRecall, loadSrsDailyCaps, saveSrsDailyCaps } from "@/lib/srs/deck";
 import { MISS_REASON_META, type MissReason, type SrsRating } from "@/lib/types";
 import { parseLiving, renderLiving } from "@/lib/media/living";
+import { ReviewTabs } from "@/components/review/ReviewTabs";
 import { Markdown } from "@/components/ui/Markdown";
 
 function read<T>(key: string, fallback: T): T {
@@ -237,7 +238,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
     >
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold">Daily Recall (FSRS)</h1>
+          <h1 className="text-2xl font-bold">Quick Recall</h1>
           <p className="text-sm text-app-muted">
             {done} this session · {today}
             {dailyCap > 0 ? ` / ${dailyCap} daily cap` : " reviews today"}{" "}
@@ -248,6 +249,7 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
           Finish
         </Link>
       </div>
+      {!done && <ReviewTabs />}
       <div className="flex flex-wrap items-center gap-2">
         <select
           disabled={busy}
@@ -479,12 +481,8 @@ function Feed({ exam }: { exam: ReturnType<typeof useExam> }) {
           <button className={button} onClick={() => refresh((x) => x + 1)}>
             Check all due cards
           </button>{" "}
-          <Link className="underline" href="/quick/">
-            Quick Study
-          </Link>{" "}
-          ·{" "}
           <Link className="underline" href="/review/">
-            Full review
+            See all cards
           </Link>
         </section>
       )}

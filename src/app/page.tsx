@@ -5,6 +5,7 @@ import {mediaCount as countFigures} from "@/lib/db/qbankDb"
 import {prefetchRecall} from '@/lib/recallPack'
 import {loadStudy,planStudy} from "@/lib/planner";
 import {focusHref,actions,type Topic} from "@/lib/planner";
+import { BackupReminder } from "@/components/BackupReminder";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { openSettings } from "@/components/AppShell";
@@ -128,7 +129,7 @@ export default function Dashboard() {
       done: keyed,
       label: "Add an AI key (Gemini, OpenAI, Claude, DeepSeek, OpenRouter…)",
       action: keyed ? null : (
-        <button type="button" className="font-medium text-app-accent hover:underline" onClick={openSettings}>
+        <button type="button" className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" onClick={openSettings}>
           Add key
         </button>
       ),
@@ -138,10 +139,10 @@ export default function Dashboard() {
       label: "Add a PDF or build your Media Reservoir",
       action: (
         <span className="flex gap-2">
-          <Link className="font-medium text-app-accent hover:underline" href="/pdf/" prefetch={false}>
+          <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/pdf/" prefetch={false}>
             PDFs
           </Link>
-          <Link className="font-medium text-app-accent hover:underline" href="/media/" prefetch={false}>
+          <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/media/" prefetch={false}>
             Media
           </Link>
         </span>
@@ -151,7 +152,7 @@ export default function Dashboard() {
       done: blocks.some((b) => b.kind === "generated"),
       label: "Generate your first practice block",
       action: (
-        <Link className="font-medium text-app-accent hover:underline" href="/create/" prefetch={false}>
+        <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/create/" prefetch={false}>
           Create
         </Link>
       ),
@@ -160,7 +161,7 @@ export default function Dashboard() {
       done: due === 0 && (stats?.totalAnswered ?? 0) > 0,
       label: "Review missed questions with FSRS",
       action: (
-        <Link className="font-medium text-app-accent hover:underline" href="/review/" prefetch={false}>
+        <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/review/" prefetch={false}>
           Review
         </Link>
       ),
@@ -200,7 +201,7 @@ export default function Dashboard() {
               <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/ward/">3-min Ward</Link>
             </div>
             <div className="flex flex-wrap gap-4 text-sm font-medium text-teal-50">
-             <Link href="/create/">Create block</Link><Link href="/blocks/">Blocks</Link><Link href="/quick/">Quick Study</Link><Link href="/stats/">Stats ↗</Link>
+             <Link href="/create/">Create block</Link><Link href="/blocks/">Blocks</Link><Link href="/quick/">Timed session</Link><Link href="/stats/">Stats ↗</Link>
              {!examBlocks.length&&<Link href={`/exam/?id=${demoId}`}>Try demo</Link>}
             </div>
           </div>
@@ -212,7 +213,7 @@ export default function Dashboard() {
                 <button
                   type="button"
                   onClick={() => setEditingGoal((v) => !v)}
-                  className="text-xs font-medium text-app-accent hover:underline"
+                  className="inline-flex min-h-6 items-center text-xs font-medium text-app-accent hover:underline"
                 >
                   {editingGoal ? "Done" : "Set date / goal"}
                 </button>
@@ -321,6 +322,8 @@ export default function Dashboard() {
           </div>
         </div>
       </section>
+
+      <BackupReminder records={(attempts?.length ?? 0) + reviewLogs.length} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Link href="/stats/" prefetch={false} className={`${card} px-4 py-3.5 transition hover:border-app-accent`}>

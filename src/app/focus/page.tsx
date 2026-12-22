@@ -451,7 +451,7 @@ export default function Focus() {
               See updated priorities →
             </Link>
             <Link href="/quick/" className={btn.secondary}>
-              Another quick round
+              Another timed session
             </Link>
           </div>
         </section>

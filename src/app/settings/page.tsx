@@ -1,7 +1,10 @@
 "use client";
 import Link from "next/link";
 import { openSettings } from "@/components/AppShell";
+import { StorageStatus } from "@/components/BackupReminder";
+import { RetentionPicker } from "@/components/review/RetentionPicker";
 import { Usage } from "@/components/Usage";
+import { buildLabel } from "@/lib/buildInfo";
 import { GuidelineStyleToggle } from "@/components/ui/GuidelineCheckBadge";
 import { setLabUnits, useLabUnits } from "@/lib/units";
 import { btn, card } from "@/components/ui/buttons";
@@ -18,6 +21,7 @@ export default function Settings() {
       <Link className={row} href="/sync/">
         <strong>Backup &amp; Sync →</strong>
         <p className="text-app-muted">Export, restore or sync across devices</p>
+        <StorageStatus />
       </Link>
       <section className={card + " space-y-4 p-4"}>
         <h2 className="font-semibold">Study preferences</h2>
@@ -38,6 +42,10 @@ export default function Settings() {
           ))}
         </div>
         <GuidelineStyleToggle />
+        <div>
+          <RetentionPicker />
+          <p className="mt-1 text-app-muted">How likely you want to be to remember a card when it comes back. Changes apply from each card&apos;s next review.</p>
+        </div>
       </section>
       <button className={row} onClick={openSettings}>
         <strong>AI models &amp; API keys →</strong>
@@ -52,6 +60,7 @@ export default function Settings() {
       >
         Switch light / dark appearance
       </button>
+      <p className="text-center text-xs text-app-muted">{buildLabel()}</p>
     </main>
   );
 }

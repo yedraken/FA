@@ -5,6 +5,8 @@ import {Suggestion} from "@/components/Plan";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DECK_CHANGED_EVENT, openSettings } from "@/components/AppShell";
+import { RetentionPicker } from "@/components/review/RetentionPicker";
+import { ReviewTabs } from "@/components/review/ReviewTabs";
 import { FlashcardMaker } from "@/components/notes/FlashcardMaker";
 import { EhrChartView } from "@/components/simulator/EhrChartView";
 import { HL } from "@/components/simulator/Highlight";
@@ -39,7 +41,7 @@ import {
   useReviewBatchSession,
 } from "@/lib/jobs/jobStore";
 import { addFlashcards, allFlashcards, deleteFlashcard, quickDraftQuestionFlashcards, updateFlashcard } from "@/lib/notes";
-import { applySrsGuardrails, DEFAULT_SRS_DAILY_CAPS, dueCards, isLeech, loadDeck, loadSrsDailyCaps, recordReview, saveSrsDailyCaps, siblingGroupKey, syncMistakeCards } from "@/lib/srs/deck";
+import { applySrsGuardrails, DEFAULT_SRS_DAILY_CAPS, dueCards, isLeech, loadDeck, loadSrsDailyCaps, recordReview, saveSrsDailyCaps, siblingGroupKey, srsScheduler, syncMistakeCards } from "@/lib/srs/deck";
 import { FSRS6, formatInterval, previewIntervals } from "@/lib/srs/fsrs";
 import { summarizeSrs } from "@/lib/stats";
 import {
@@ -77,6 +79,9 @@ const SOURCE_TYPES: { id: FlashcardSourceType; label: string }[] = [
   { id: "note", label: "Note" },
   { id: "ward", label: "Ward" },
 ];
+
+/** Drawing thousands of rows at once freezes phones, so the table grows in steps. */
+const CARDS_PER_PAGE = 50;
 
 type DeckMode = "all" | "flashcards" | "questions";
 type ExportScope = "both" | "flashcards" | "questions";
@@ -120,6 +125,8 @@ export default function ReviewPage() {
   const [sourceFilter, setSourceFilter] = useState<FlashcardSourceType | "all">("all");
   const [tierFilter, setTierFilter] = useState<FlashcardTier | "all">("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [tableLimit, setTableLimit] = useState(CARDS_PER_PAGE);
   const [examFocus, setExamFocus] = useState<FlashcardExamFocus>(() => examFocusForExam(exam));
   const [studyMode, setStudyMode] = useState<"due" | "cram">("due");
   const [cramQueue, setCramQueue] = useState<SrsCard[]>([]);
@@ -236,6 +243,7 @@ export default function ReviewPage() {
   );
 
   const filteredAllCards = useMemo(() => cards.filter((c) => matchesFilter(c)), [cards, matchesFilter]);
+  const sorted = useMemo(() => [...filteredAllCards].sort((a, b) => a.due - b.due), [filteredAllCards]);
   const activeFilteredCards = useMemo(() => filteredAllCards.filter((c) => !c.suspended), [filteredAllCards]);
   const rawFilteredDue = useMemo(() => dueCards(activeFilteredCards), [activeFilteredCards]);
   const cardById = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
@@ -689,7 +697,7 @@ export default function ReviewPage() {
     const fc = current?.flashcardId ? fcs.get(current.flashcardId) : undefined;
     const q = current && !current.flashcardId ? qs.get(current.questionId) : undefined;
     const origQ = fc?.questionId ? qs.get(fc.questionId) : undefined;
-    const previews = current ? previewIntervals(current, Date.now()) : null;
+    const previews = current ? previewIntervals(current, Date.now(), FSRS6, srsScheduler()) : null;
     const fcTier = fc ? tierMetaFor(fc.tier) : undefined;
 
     return (
@@ -1015,34 +1023,36 @@ export default function ReviewPage() {
   }
 
   // ---------- Deck overview ----------
-  const sorted = [...filteredAllCards].sort((a, b) => a.due - b.due);
 
   return (
     <>
       <div className="space-y-6">
-      <Suggestion place="review"/>
-        <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Mistakes &amp; Medical Flashcards</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">Review</h1>
             <p className="mt-1 text-sm text-app-muted">
-              Missed vignettes and single-decision Cloze / Q&amp;A medical flashcards with mechanism pearls &amp; look-alike contrast — scheduled with {FSRS6.name} at 90% desired retention, or drilled self-paced.
+              Your flashcards and the questions you missed, brought back just before you forget them.
             </p>
           </div>
+          <ReviewTabs />
           <div className="flex flex-wrap items-center gap-2">
-            <GuidelineStyleToggle />
+            <button className={btn.primary} onClick={() => startStudy("due")} disabled={!filteredDue.length}>
+              {!loaded ? "Loading your cards…" : filteredDue.length ? `Review ${filteredDue.length} due` : "Nothing due"}
+            </button>
+            <button className={btn.secondary} onClick={() => startStudy("cram")} disabled={!activeFilteredCards.length}>
+              Consolidate all{loaded ? ` (${activeFilteredCards.length})` : ""}
+            </button>
             <button type="button" className={btn.secondary} onClick={() => setMakerTarget({ blank: true })}>
               + New flashcard
             </button>
-            <button className={btn.primary} onClick={() => startStudy("due")} disabled={!filteredDue.length}>
-              {filteredDue.length ? `Review ${filteredDue.length} due` : "Nothing due"}
-            </button>
-            <button className={btn.secondary} onClick={() => startStudy("cram")} disabled={!activeFilteredCards.length}>
-              Consolidate all ({activeFilteredCards.length})
-            </button>
+            <GuidelineStyleToggle />
           </div>
         </div>
 
-        {/* Deck mode, Flashcard Deck, Format, Cognitive Level, Source & Search filter bar */}
+        <Suggestion place="review"/>
+
+        {/* Deck mode, Flashcard Deck, Format, Cognitive Level, Source & Search filter bar (nothing to filter in an empty deck) */}
+        {cards.length > 0 && (
         <div className={`${card} space-y-3 p-4`}>
           <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Deck mode">
@@ -1096,8 +1106,13 @@ export default function ReviewPage() {
             </div>
           </div>
 
+          <details className="group" open={showFilters} onToggle={(e) => setShowFilters(e.currentTarget.open)}>
+          <summary className="inline-flex min-h-8 cursor-pointer items-center text-xs font-semibold text-app-accent">
+            Filters and daily limits{hasFlashcardOnlyFilter ? " · filter on" : ""}
+          </summary>
+          <div className="mt-2 space-y-3">
           <div className="flex flex-wrap items-center gap-3 rounded-lg border border-app-border bg-app-bg/50 px-3 py-1.5 text-xs text-app-muted">
-            <span className="font-semibold text-app-text">FSRS guardrails:</span>
+            <span className="font-semibold text-app-text">Daily limits:</span>
             <label className="inline-flex min-h-7 items-center gap-1">
               Daily cap
               <select
@@ -1138,19 +1153,16 @@ export default function ReviewPage() {
             </label>
             <label className="inline-flex min-h-7 cursor-pointer items-center gap-1.5">
               <input type="checkbox" checked={burySiblings} onChange={(e) => setBurySiblings(e.target.checked)} />
-              Bury same-source siblings
+              Hold back related cards until another day
             </label>
+            <RetentionPicker />
             {(guardedDue.buriedCount > 0 || guardedDue.cappedCount > 0) && (
               <span className="text-[11px] text-app-accent">
-                {guardedDue.buriedCount > 0 ? `${guardedDue.buriedCount} sibling(s) buried` : ""}
+                {guardedDue.buriedCount > 0 ? `${guardedDue.buriedCount} related card(s) held back` : ""}
                 {guardedDue.buriedCount > 0 && guardedDue.cappedCount > 0 ? " · " : ""}
                 {guardedDue.cappedCount > 0 ? `${guardedDue.cappedCount} deferred by cap` : ""}
               </span>
             )}
-            <span className="flex-1" />
-            <Link href="/recall/" className="font-semibold text-app-accent hover:underline">
-              Open rapid Daily Recall →
-            </Link>
           </div>
 
           {deckMode !== "questions" && (
@@ -1275,9 +1287,12 @@ export default function ReviewPage() {
               </div>
             </>
           )}
+          </div>
+          </details>
         </div>
+        )}
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[
             ["Due now", summary.dueNow],
             ["Due today", summary.dueToday],
@@ -1287,7 +1302,7 @@ export default function ReviewPage() {
           ].map(([k, v]) => (
             <div key={String(k)} className={`${card} px-4 py-3`}>
               <div className="text-xs text-app-muted">{k}</div>
-              <div className="text-2xl font-semibold tabular-nums">{v}</div>
+              <div className="text-2xl font-semibold tabular-nums">{loaded ? v : "…"}</div>
             </div>
           ))}
         </div>
@@ -1367,6 +1382,7 @@ export default function ReviewPage() {
           </section>
         )}
 
+        {cards.length > 0 && (
         <section className={`${card} p-5`}>
           <h2 className="mb-1 text-base font-semibold">Export to Anki</h2>
           <p className="mb-3 text-sm text-app-muted">
@@ -1435,6 +1451,7 @@ export default function ReviewPage() {
             </div>
           )}
         </section>
+        )}
 
         <section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-app-border px-5 py-3">
@@ -1477,7 +1494,7 @@ export default function ReviewPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-app-border">
-                  {sorted.map((c) => {
+                  {sorted.slice(0, tableLimit).map((c) => {
                     const q = c.flashcardId ? undefined : qs.get(c.questionId);
                     const f = c.flashcardId ? fcs.get(c.flashcardId) : undefined;
                     const qCardCount = q ? fcCountByQ.get(q.id) ?? 0 : 0;
@@ -1584,6 +1601,16 @@ export default function ReviewPage() {
                   })}
                 </tbody>
               </table>
+              {sorted.length > tableLimit && (
+                <div className="flex flex-wrap items-center justify-center gap-3 border-t border-app-border px-5 py-3 text-sm">
+                  <span className="text-app-muted">
+                    Showing {tableLimit} of {sorted.length}
+                  </span>
+                  <button type="button" className={btn.secondary} onClick={() => setTableLimit((n) => n + 2 * CARDS_PER_PAGE)}>
+                    Show more cards
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

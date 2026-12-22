@@ -7,6 +7,7 @@ import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, Pd
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
 import { clearExplicitDeletion, clearExplicitDeletions, recordExplicitDeletion } from "../sync/explicitDeletions";
 import { withoutKey } from "../util/withoutKey";
+import { repairAll, repairRecord } from "./repair";
 import { yieldToEventLoop } from "../util/yield";
 
 const DB_NAME = "fa-step1-qbank";
@@ -177,11 +178,11 @@ async function tx<S extends StoreName, R>(
 }
 
 export async function getOne<S extends StoreName>(store: S, key: string): Promise<StoreMap[S] | undefined> {
-  return tx(store, "readonly", (os) => promisify(os.get(key) as IDBRequest<StoreMap[S] | undefined>));
+  return repairRecord(store, await tx(store, "readonly", (os) => promisify(os.get(key) as IDBRequest<StoreMap[S] | undefined>)));
 }
 
 export async function getAll<S extends StoreName>(store: S): Promise<StoreMap[S][]> {
-  return tx(store, "readonly", (os) => promisify(os.getAll() as IDBRequest<StoreMap[S][]>));
+  return repairAll(store, await tx(store, "readonly", (os) => promisify(os.getAll() as IDBRequest<StoreMap[S][]>)));
 }
 
 // Save the foreground decision and its elapsed time across the shift atomically.
@@ -215,7 +216,7 @@ export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]):
   let writtenKey = "";
   await tx(store, "readwrite", (os) => {
     writtenKey = String((value as unknown as Record<string, unknown>)[os.keyPath as string] ?? "");
-    record(os,value);os.put(linked(store,value));
+    record(os,value);os.put(linked(store,repairRecord(store,value)));
     if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(value as MediaItem));
   });
   if (writtenKey) clearExplicitDeletion(store, writtenKey);
@@ -236,7 +237,7 @@ export async function updateOne<S extends StoreName>(
       const req = os.get(key) as IDBRequest<StoreMap[S] | undefined>;
       req.onsuccess = () => {
         try {
-          const next = fn(req.result);
+          const next = fn(repairRecord(store, req.result));
           if (next) {
             record(os, next);
             os.put(linked(store, next));
@@ -257,7 +258,7 @@ export async function updateOne<S extends StoreName>(
 export async function putMany<S extends StoreName>(store: S, values: StoreMap[S][]): Promise<void> {
   if (!values.length) return;
   await tx(store, "readwrite", (os) => {
-    for (const v of values){record(os,v);os.put(linked(store,v));if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(v as MediaItem))}
+    for (const v of values){record(os,v);os.put(linked(store,repairRecord(store,v)));if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(v as MediaItem))}
   });
 }
 
@@ -328,7 +329,7 @@ export async function getManyByKeys<S extends StoreName>(store: S, keys: string[
   );
   const out: StoreMap[S][] = [];
   for (const r of rows) {
-    if (r !== undefined) out.push(r as StoreMap[S]);
+    if (r !== undefined) out.push(repairRecord(store, r as StoreMap[S]));
   }
   return out;
 }
@@ -458,7 +459,7 @@ export async function getByIndex<
   index: string,
   value: string,
 ): Promise<StoreMap[S][]> {
-  return tx(store, "readonly", (os) => promisify(os.index(index).getAll(value) as IDBRequest<StoreMap[S][]>));
+  return repairAll(store, await tx(store, "readonly", (os) => promisify(os.index(index).getAll(value) as IDBRequest<StoreMap[S][]>)));
 }
 
 /** Deterministic PDF library order: Default PDF first, then custom sortOrder ascending, then newest addedAt first. */
@@ -498,7 +499,7 @@ export async function getQuestions(ids: string[]): Promise<Question[]> {
   const all = await tx("questions", "readonly", (os) =>
     Promise.all(ids.map((id) => promisify(os.get(id) as IDBRequest<Question | undefined>))),
   );
-  return all.filter((q): q is Question => !!q);
+  return repairAll("questions", all.filter((q): q is Question => !!q));
 }
 
 /** Deletes a block, its session, and any questions no other block still references. Permanent Reservoir media items are preserved. */

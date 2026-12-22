@@ -117,12 +117,15 @@ export async function cacheDeletePrefix(prefix: string): Promise<number> {
   return keys.length;
 }
 
+/** Saved on purpose for offline use, so age never removes them. */
+export const KEEP_PREFIX = "keep:";
+
 /** Drops entries older than `maxAgeMs` (all prefixes). Cheap enough to run once at start-up. */
 export async function cachePrune(maxAgeMs: number): Promise<number> {
   const cutoff = Date.now() - maxAgeMs;
   let removed = 0;
   for (const [k, e] of memory) {
-    if (e.updatedAt >= cutoff) continue;
+    if (e.updatedAt >= cutoff || k.startsWith(KEEP_PREFIX)) continue;
     memory.delete(k);
     removed++;
   }
@@ -136,8 +139,10 @@ export async function cachePrune(maxAgeMs: number): Promise<number> {
       req.onsuccess = () => {
         const cur = req.result;
         if (!cur) return resolve();
-        os.delete(cur.primaryKey);
-        removed++;
+        if (!String(cur.primaryKey).startsWith(KEEP_PREFIX)) {
+          os.delete(cur.primaryKey);
+          removed++;
+        }
         cur.continue();
       };
       req.onerror = () => resolve();

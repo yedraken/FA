@@ -72,7 +72,7 @@ function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-const NATIVE_UA = "USMLEQBankStudio/0.2 (https://github.com/yedraken/FA; contact@usmle-studio.local)";
+const NATIVE_UA = "USMLEQBankStudio/1.0 (https://github.com/yedraken/FA; contact@usmle-studio.local)";
 
 function withNativeUa(headers: Record<string, string>): Record<string, string> {
   const hasUa = Object.keys(headers).some((k) => k.toLowerCase() === "user-agent");
@@ -96,15 +96,14 @@ function normalizeNativeError(err: unknown, url: string, timeoutMs: number): Err
   return e;
 }
 
-const CREDENTIAL_HEADERS = /^(authorization|x-api-key|api-key|x-goog-api-key|proxy-authorization)$/i;
-
-/** localhost, private IPv4 ranges, link-local, *.local and IPv6 loopback / unique-local addresses. */
+/** localhost, private IPv4 ranges, link-local, home-network names (my-pc, *.local, *.lan) and IPv6 loopback / unique-local. */
 export function isPrivateNetworkHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return (
     h === "localhost" ||
     h.endsWith(".localhost") ||
-    h.endsWith(".local") ||
+    /\.(local|lan|home|internal|home\.arpa)$/.test(h) ||
+    /^[a-z][a-z0-9-]*$/.test(h) ||
     /^127\./.test(h) ||
     /^10\./.test(h) ||
     /^192\.168\./.test(h) ||
@@ -117,10 +116,11 @@ export function isPrivateNetworkHost(hostname: string): boolean {
 }
 
 /**
- * Plain http is fine for a model server on your own computer or home network, but an API key must never cross
- * the internet unencrypted (Android allows cleartext so phones can reach a PC on the same Wi-Fi).
+ * Plain http is fine for a model server on your own computer or home network, but keys, notes and questions must
+ * never cross the internet unencrypted. Android has to allow cleartext so phones can reach a PC on the same Wi-Fi,
+ * and it can't limit that to private addresses, so the limit is enforced here.
  */
-export function assertSafeTransport(url: string, headers: Record<string, string> = {}): void {
+export function assertSafeTransport(url: string): void {
   let u: URL;
   try {
     u = new URL(url);
@@ -128,9 +128,18 @@ export function assertSafeTransport(url: string, headers: Record<string, string>
     return;
   }
   if (u.protocol !== "http:" || isPrivateNetworkHost(u.hostname)) return;
-  const carriesKey = Object.keys(headers).some((k) => CREDENTIAL_HEADERS.test(k)) || /(^|&)(key|api_key|apikey|access_token)=/i.test(u.search.slice(1));
-  if (carriesKey) {
-    throw new Error(`Refusing to send your API key over unencrypted http to ${u.host}. Use an https:// address for this endpoint (plain http is only allowed for servers on your own computer or network).`);
+  throw new Error(`Refusing to use unencrypted http for ${u.host}. Use an https:// address (plain http is only allowed for servers on your own computer or network).`);
+}
+
+/** Public images listed with an old http address are fetched over https instead. */
+export function secureUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" || isPrivateNetworkHost(u.hostname)) return url;
+    u.protocol = "https:";
+    return u.toString();
+  } catch {
+    return url;
   }
 }
 
@@ -142,7 +151,7 @@ export async function postJson(
   timeoutMs = 120_000,
 ): Promise<HttpResult> {
   if (signal?.aborted) throw abortError();
-  assertSafeTransport(url, headers);
+  assertSafeTransport(url);
   const payload = JSON.stringify(body);
   const allHeaders = { "content-type": "application/json", ...headers };
 
@@ -205,7 +214,7 @@ export async function postJson(
 }
 
 export async function getText(url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<HttpResult> {
-  assertSafeTransport(url, headers);
+  assertSafeTransport(url);
   if (signal?.aborted) throw abortError();
   const native = nativeBridge();
   if (native?.get) {
@@ -293,7 +302,8 @@ function loadCorsImageAsDataUrl(url: string): Promise<string> {
   });
 }
 
-export async function fetchImageAsDataUrl(url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
+export async function fetchImageAsDataUrl(address: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
+  const url = secureUrl(address);
   if (signal?.aborted) throw abortError();
   const native = nativeBridge();
   if (native?.getDataUrl) {

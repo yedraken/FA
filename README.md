@@ -1,6 +1,6 @@
-# USMLE QBank Studio (Step 1 + Step 2 CK)
+# Medical Question Bank (MQB)
 
-A local-first USMLE **Step 1 and Step 2 CK** question creator, exam simulator and Socratic tutor. The **Step 1 | Step 2 CK** switch in the header changes how notes are read, which blueprint is used, how items are written and checked, and what the dashboard, library and stats show. Feed it First Aid (pasted text, pages from the whole PDF, or screenshots). It mines **big concepts** and **niche pearls**, writes NBME-style items (from Free 120-concise to UWorld 3rd-order), and runs them in a Prometric/UWorld-style exam. A **Socratic tutor** walks you through each question. Missed questions, saved insights and your own notes become FSRS flashcards, which you can also export to Anki.
+Version 1.0. A local-first USMLE **Step 1 and Step 2 CK** and UK **MSRA** question creator, exam simulator and Socratic tutor. The **Step 1 | Step 2 CK** switch in the header changes how notes are read, which blueprint is used, how items are written and checked, and what the dashboard, library and stats show. Feed it First Aid (pasted text, pages from the whole PDF, or screenshots). It mines **big concepts** and **niche pearls**, writes NBME-style items (from Free 120-concise to UWorld 3rd-order), and runs them in a Prometric/UWorld-style exam. A **Socratic tutor** walks you through each question. Missed questions, saved insights and your own notes become FSRS flashcards, which you can also export to Anki.
 
 It runs as a **Windows app**, an **Android app**, or in a **browser**. Everything (API keys, PDFs, questions, notes, review history) stays on your device. AI requests go straight from the app to the provider you choose; there is no server.
 
@@ -10,9 +10,9 @@ The GitHub Action **Build apps** (`.github/workflows/build-apps.yml`) builds bot
 
 1. Every push to `main` builds both apps automatically (or run **Actions → Build apps → Run workflow**).
 2. When it finishes (about 10–15 minutes), download them from **Releases → Latest build (main)** — `https://github.com/<you>/<repo>/releases/tag/latest` — or from the run's artifacts.
-   - **Windows:** run `FA-Step1-QBank-Setup-x.y.z.exe`. It isn't code-signed, so SmartScreen may show "Windows protected your PC". Click **More info → Run anyway**.
-   - **Android:** copy the `.apk` to your phone and open it. Allow "Install unknown apps" for your file manager or browser when asked.
-3. To publish a GitHub Release with both files attached, push a tag: `git tag v0.2.0 && git push --tags`.
+   - **Windows:** run `MQB-Medical-Question-Bank-Setup-x.y.z.exe`. It isn't code-signed, so SmartScreen may show "Windows protected your PC". Click **More info → Run anyway**.
+   - **Android:** copy `USMLE-QBank-Studio.apk` to your phone and open it. Allow "Install unknown apps" for your file manager or browser when asked.
+3. To publish a GitHub Release with both files attached, push a tag: `git tag v1.0.0 && git push --tags`.
 
 **Keep the same Android signing key so updates keep your data.** Without the secrets below, each build is signed with a throwaway debug key (the build log shows an "Android signing" warning). Android then refuses to install a new build over the old one, and uninstalling first deletes the app's data. Make a backup first: Library → *Back up everything*. Then, once, on your computer (needs a JDK for `keytool`; add `--set-secrets` to store the four secrets with the GitHub CLI):
 
@@ -132,7 +132,7 @@ The **Import** page (`/import`) turns questions you already have into exams you 
 | **Exam** `/exam?id=…` | Item X of N, Mark, timer (tutor count-up / timed 90 s per item countdown, or per-block timers with break screens in self-assessment mode), zoomable figures, Lab Values side drawer (searchable, conventional + SI), draggable calculator, three themes, text size, yellow highlighter (select to highlight, click to remove), strikethrough (click or right-click option text), EHR chart tabs, arrow tables, keyboard shortcuts (A–J, ←/→ or P/N, Enter submits in tutor) |
 | **Library** `/library` | Blocks (start / resume / review / retake / delete); question browser filtered by Missed, Flagged, Incorrect + Flagged, Last correct, Unseen, niche vs big, organ system, and text search; filter by origin (AI / imported / source); build a block or a full multi-block practice exam from the filter (presets, shuffle, imported-vs-AI mix); export Anki/Markdown; full JSON backup & restore |
 | **Notes** `/notes` | Notes, starred tutor replies, extracted insights and flashcards; search, edit, star, make flashcards |
-| **Review** `/review` | The FSRS deck: missed questions plus your note flashcards. Study with Again/Hard/Good/Easy (keys 1–4, Space to reveal) and interval previews. Suspend/remove cards. **Download Anki file**: only cards not exported before, by default |
+| **Review** `/review` | One place for all reviewing, with three tabs. **Due cards** is the FSRS deck: missed questions plus your flashcards, with Again/Hard/Good/Easy (keys 1–4, Space to reveal), interval previews, daily limits and Anki export. **Timed session** `/quick` mixes due cards, misses and clinical decisions into 1, 3, 5 or 10 minutes. **Quick Recall** `/recall` shows one card at a time, full screen |
 | **Stats** `/stats` | Accuracy and time by organ system, discipline, niche vs core, style and format; **weakest First Aid topics** (Bayesian-adjusted so 0/1 doesn't outrank 3/10); 30-day trend; 14-day review forecast; **Generate a block on my weak topics** |
 
 ## The generation pipeline
@@ -148,11 +148,20 @@ Prompts live in `src/lib/ai/prompts/` (`nbmeRules.ts` holds the shared item-writ
 
 ## Spaced repetition
 
-`src/lib/srs/fsrs.ts` implements **FSRS-6**, the version Anki ships and py-fsrs implements, with the 21 default weights, 90% desired retention, 1 m/10 m learning steps and a 10 m relearning step. The memory model sits behind a `MemoryModel` interface (`initial`, `retrievability`, `next`, `intervalDays`), so an FSRS-7 implementation can be swapped in without touching the scheduler, the UI or stored cards.
+`src/lib/srs/fsrs.ts` implements **FSRS-6**, the version Anki ships and py-fsrs implements, with the 21 default weights, a retention target you can set in Settings (80–95%, default 90%), 1 m/10 m learning steps and a 10 m relearning step. The memory model sits behind a `MemoryModel` interface (`initial`, `retrievability`, `next`, `intervalDays`), so an FSRS-7 implementation can be swapped in without touching the scheduler, the UI or stored cards.
 
 **Anki export** is Anki's tab-separated import format, with `#deck`, `#notetype:Basic` and a tags column. You get one full-vignette card per miss, plus a "discriminate correct vs what you picked" card. Anki schedules imported cards with its own FSRS settings; text imports can't carry memory state.
 
+## Safety
+
+- **Backups:** everything is stored on this device. The app asks the browser to protect its storage, and the dashboard reminds you when there has been no backup or sync for 14 days.
+- **AI check (US/UK)** on notes and cards is the AI's opinion from memory. It doesn't open any guideline, so follow the NICE, BNF or PubMed links beside it.
+- **Network:** plain `http` works only for servers on your own computer or home network. Everything else must use `https`.
+- **Windows app:** outside links open in your normal browser, and only the app's own pages can use files or the network bridge.
+
 ## Troubleshooting
+
+- **Which version do I have?** The bottom of Settings shows the version, build date and commit.
 
 - **PDF upload says the worker failed to load.** Make sure `public/pdf.worker.min.js` exists (`node scripts/copy-pdf-worker.mjs`). If pdf.js still misbehaves under Turbopack, run `npx next dev --webpack`.
 - **"Network error … CORS".** That provider blocks browser requests. Use the Windows/Android app or another provider.

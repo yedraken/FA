@@ -1,6 +1,6 @@
 {
   "name": "usmle-qbank-studio",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Local-first USMLE Step 1 & Step 2 CK question creator, exam simulator and Socratic tutor.",
   "scripts": {

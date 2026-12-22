@@ -6,7 +6,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { timeoutSignal } from "../src/lib/util/abort";
 import { ensureFreshDriveToken, fetchDriveUser, setDriveSession } from "../src/lib/sync/googleDrive";
-import { assertSafeTransport, isPrivateNetworkHost } from "../src/lib/ai/transport";
+import { assertSafeTransport, isPrivateNetworkHost, secureUrl } from "../src/lib/ai/transport";
 import { sanitizeMedicalSvg, stripActiveSvg } from "../src/lib/media/customSvgAi";
 
 const require = createRequire(import.meta.url);
@@ -14,6 +14,7 @@ const netPolicy = require("../electron/netPolicy.cjs") as {
   classifyUrl: (url: string, approved?: Set<string>) => "allowed" | "ask" | "invalid";
   isTrustedSender: (frameUrl: unknown) => boolean;
   isPrivateHost: (host: string) => boolean;
+  navigationTarget: (url: string) => "app" | "external" | "block";
   loadApproved: (file: string) => Set<string>;
   saveApproved: (file: string, set: Set<string>) => void;
 };
@@ -95,16 +96,25 @@ test("Electron bridge policy: built-in https hosts pass, others need approval, o
   assert.equal(netPolicy.loadApproved(path.join(os.tmpdir(), "missing-np.json")).size, 0);
 });
 
-test("API keys never travel over plain http to the internet; local servers and https are fine", () => {
-  assert.throws(() => assertSafeTransport("http://api.example.com/v1/chat", { Authorization: "Bearer sk-1" }), /unencrypted http/);
-  assert.throws(() => assertSafeTransport("http://api.example.com/v1/models?key=abc"), /unencrypted http/);
-  assert.doesNotThrow(() => assertSafeTransport("https://api.example.com/v1/chat", { Authorization: "Bearer sk-1" }));
-  assert.doesNotThrow(() => assertSafeTransport("http://192.168.1.20:11434/v1/chat", { Authorization: "Bearer x" }));
-  assert.doesNotThrow(() => assertSafeTransport("http://localhost:1234/v1/chat", { "x-api-key": "x" }));
-  assert.doesNotThrow(() => assertSafeTransport("http://images.example.org/a.png"), "no credentials, no problem");
+test("nothing travels over plain http to the internet; local servers and https are fine", () => {
+  assert.throws(() => assertSafeTransport("http://api.example.com/v1/chat"), /unencrypted http/);
+  assert.throws(() => assertSafeTransport("http://8.8.8.8/v1/models?key=abc"), /unencrypted http/);
+  assert.doesNotThrow(() => assertSafeTransport("https://api.example.com/v1/chat"));
+  for (const host of ["192.168.1.20", "localhost", "my-pc", "my-pc.local", "nas.lan", "[::1]"]) assert.doesNotThrow(() => assertSafeTransport(`http://${host}:11434/v1/chat`), host);
+  assert.equal(secureUrl("http://images.example.org/a.png"), "https://images.example.org/a.png");
+  assert.equal(secureUrl("http://192.168.1.20/a.png"), "http://192.168.1.20/a.png");
   assert.equal(isPrivateNetworkHost("172.20.1.1"), true);
   assert.equal(isPrivateNetworkHost("172.40.1.1"), false);
-  assert.equal(isPrivateNetworkHost("my-pc.local"), true);
+  assert.equal(isPrivateNetworkHost("local.example.com"), false);
+});
+
+test("Windows app: outside pages never open in an app window, and every native feature checks who is asking", () => {
+  assert.equal(netPolicy.navigationTarget("app://local/review/"), "app");
+  assert.equal(netPolicy.navigationTarget("https://example.com/"), "external");
+  assert.equal(netPolicy.navigationTarget("app://evil/"), "block");
+  for (const url of ["file:///etc/passwd", "javascript:alert(1)", "ms-settings:", "data:text/html,x", ""]) assert.equal(netPolicy.navigationTarget(url), "block", url);
+  const main = fs.readFileSync(path.join(process.cwd(), "electron/main.cjs"), "utf8");
+  assert.equal(main.match(/ipcMain\.handle\(/g)?.length, 1, "register native features through handle(), which checks the sender");
 });
 
 test("SVG sanitizer removes known script vectors and keeps internal references and styles", () => {

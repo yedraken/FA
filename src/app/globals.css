@@ -15,7 +15,7 @@
   --app-muted: #526071;
   --app-accent: #135d8a;
   --app-accent-soft: #e6f0f7;
-  --app-amber: #b46500;
+  --app-amber: #965300;
   --app-amber-soft: #fff4df;
   --app-good: #16794c;
   --app-good-soft: #e4f4ec;
@@ -36,6 +36,12 @@
   --ex-font: Arial, "Helvetica Neue", Helvetica, sans-serif;
   --ex-size: 16px;
 }
+
+/* Solid fills under white text. The dark theme's bright accents are for text and icons; white on them is hard to read. */
+[data-studio-theme="dark"] .bg-app-accent { background-color: #2a6fa8; }
+[data-studio-theme="dark"] .bg-app-good { background-color: #1f7a4d; }
+[data-studio-theme="dark"] .bg-app-bad { background-color: #bd3a30; }
+[data-studio-theme="dark"] .bg-app-amber { background-color: #96600f; }
 
 [data-studio-theme="dark"] {
   color-scheme: dark;

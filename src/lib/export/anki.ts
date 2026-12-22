@@ -168,17 +168,18 @@ export function buildMarkdown(questions: Question[]): string {
     .join("\n\n---\n\n");
 }
 
-export function downloadBlob(filename: string, blob: Blob): void {
+/** Resolves to false when the file was not saved, or when this device can't confirm that it was. */
+export async function downloadBlob(filename: string, blob: Blob): Promise<boolean> {
   const mime = blob.type || "application/octet-stream";
   // Android WebView often ignores <a download> on blob: URLs — prefer the native Share sheet when supported.
   if (runtimeName() === "android-app" && typeof navigator !== "undefined" && typeof navigator.share === "function") {
     try {
       const file = new File([blob], filename, { type: mime });
       if (typeof navigator.canShare !== "function" || navigator.canShare({ files: [file] })) {
-        void navigator.share({ files: [file], title: filename }).catch(() => {
-          // User cancelled or share failed — ignore quietly
-        });
-        return;
+        return await navigator.share({ files: [file], title: filename }).then(
+          () => true,
+          () => false, // cancelled or refused
+        );
       }
     } catch {
       /* fall through to anchor download */
@@ -192,9 +193,10 @@ export function downloadBlob(filename: string, blob: Blob): void {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return runtimeName() !== "android-app";
 }
 
-export function downloadText(filename: string, text: string, mime = "text/plain"): void {
+export function downloadText(filename: string, text: string, mime = "text/plain"): Promise<boolean> {
   const blob = new Blob([text], { type: `${mime};charset=utf-8` });
-  downloadBlob(filename, blob);
+  return downloadBlob(filename, blob);
 }

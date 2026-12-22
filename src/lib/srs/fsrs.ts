@@ -204,9 +204,9 @@ export function review(
 }
 
 /** Preview the due time for each rating (shown on the rating buttons). */
-export function previewIntervals(card: SrsCard, now: number, model: MemoryModel = FSRS6): Record<SrsRating, number> {
+export function previewIntervals(card: SrsCard, now: number, model: MemoryModel = FSRS6, opts: SchedulerOptions = DEFAULT_SCHEDULER): Record<SrsRating, number> {
   const out = {} as Record<SrsRating, number>;
-  for (const g of [1, 2, 3, 4] as SrsRating[]) out[g] = review(card, g, now, model).card.due - now;
+  for (const g of [1, 2, 3, 4] as SrsRating[]) out[g] = review(card, g, now, model, opts).card.due - now;
   return out;
 }
 

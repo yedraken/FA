@@ -151,7 +151,7 @@ export function ExplanationPanel({
       parentSourceId: q.id,
     });
     setQuickSaved(true);
-    setFcToast("Saved 1 verified pearl card to FSRS Review");
+    setFcToast("Saved 1 card to Review");
     setTimeout(() => setFcToast(null), 3500);
     window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
   };

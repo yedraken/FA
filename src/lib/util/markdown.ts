@@ -193,6 +193,18 @@ export function hasRichMarkdown(text: string): boolean {
   return splitStemBlocks(text).some(isRichStemBlock);
 }
 
+/** Outside links leave the app open: they go to a new tab, or to the normal browser in the Windows and Android apps. */
+let linkHookAdded = false;
+function openLinksOutside() {
+  if (linkHookAdded) return;
+  linkHookAdded = true;
+  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+    if (node.nodeName.toLowerCase() !== "a" || !/^https?:/i.test(node.getAttribute("href") ?? "")) return;
+    node.setAttribute("target", "_blank");
+    node.setAttribute("rel", "noopener noreferrer");
+  });
+}
+
 export function renderMarkdown(md: string): string {
   const placeholders: string[] = [];
   const pre = (md ?? "").replace(FLOWCHART_FENCE_RE, (_m, lang: string, body: string) => {
@@ -220,6 +232,7 @@ export function renderMarkdown(md: string): string {
   }
 
   if (typeof DOMPurify?.sanitize === "function") {
+    openLinksOutside();
     return DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true, svg: true },
       ADD_ATTR: ["viewBox", "text-anchor", "stroke-dasharray", "stroke-linecap", "stroke-width", "rx", "ry", "role", "aria-label"],

@@ -36,6 +36,18 @@ if (fs.existsSync(mainActivityPath)) {
   }
 }
 
+// Version shown in Android's app info. The code comes from the version alone, so builds of one version can replace
+// each other in either direction.
+const { version } = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+const [major, minor, patch] = version.split(/[.-]/).map(Number);
+const gradlePath = path.join(root, "android", "app", "build.gradle");
+const gradle = fs.readFileSync(gradlePath, "utf8");
+const stamped = gradle
+  .replace(/versionCode\s+\d+/, `versionCode ${major * 10000 + minor * 100 + patch}`)
+  .replace(/versionName\s+"[^"]*"/, `versionName "${version}"`);
+if (!stamped.includes(`versionName "${version}"`)) throw Error("Could not set the Android version");
+fs.writeFileSync(gradlePath, stamped);
+
 // Reapply after cap add/sync. Do not depend on a checked-in Android project.
 for (const file of ["RecallWidget.java", "RecallLaunch.java", "PatientSpeech.java"]) {
   fs.copyFileSync(path.join(root, "scripts", "capacitor-plugins", file), path.join(androidJavaDir, file));

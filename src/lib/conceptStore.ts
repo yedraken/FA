@@ -6,6 +6,16 @@ type Resource = Question | Flashcard | Note | MediaItem | WardEncounter;
 
 /** Maps free-text medical topics/synonyms (e.g. "CHF", "HFrEF", "Heart failure") onto a single canonical ID. */
 export function canonicalTopicId(rawTopic: string): string {
+  const known = topicIds.get(rawTopic);
+  if (known !== undefined) return known;
+  const id = resolveTopicId(rawTopic);
+  // The same few hundred topics are looked up for every question on every page, and each lookup is slow.
+  if (topicIds.size >= 5000) topicIds.clear();
+  topicIds.set(rawTopic, id);
+  return id;
+}
+const topicIds = new Map<string, string>();
+function resolveTopicId(rawTopic: string): string {
   const cleaned = rawTopic.normalize("NFKC").trim().replace(/\s+/g, " ");
   if (!cleaned) return "";
   const matched = expandConcepts(cleaned);

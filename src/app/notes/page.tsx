@@ -506,7 +506,7 @@ export default function NotesPage() {
                           compact
                           onApplyCorrection={async (corrected) => {
                             await updateNote(n, { text: corrected });
-                            setMsg("Updated note with guideline-verified pearl.");
+                            setMsg("Note updated with the AI rewrite. Check it against the guideline.");
                             setTimeout(() => setMsg(null), 3000);
                           }}
                         />

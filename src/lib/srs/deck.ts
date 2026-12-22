@@ -4,7 +4,7 @@ import { commitRecall,getAll, getOne, getQuestions, putMany, putOne } from "../d
 import type { Flashcard, Question, ReviewLog, SrsCard, SrsRating } from "../types";
 import { isCorrect } from "../types";
 import { uid } from "../util/id";
-import { newCard, review } from "./fsrs";
+import { DEFAULT_SCHEDULER, FSRS6, newCard, review, type SchedulerOptions } from "./fsrs";
 
 export async function addCard(questionId: string, origin: SrsCard["origin"], missedWith?: string): Promise<SrsCard> {
   const existing = await getOne("cards", `card_${questionId}`);
@@ -56,7 +56,7 @@ export async function recordReview(card: SrsCard, rating: SrsRating): Promise<Sr
 }
 function graded(card:SrsCard,rating:SrsRating){
   const now = Date.now();
-  const out = review(card, rating, now);
+  const out = review(card, rating, now, FSRS6, srsScheduler());
   const log: ReviewLog = {
     id: uid("rev"),
     cardId: card.id,
@@ -141,6 +141,36 @@ export function saveSrsDailyCaps(caps: SrsDailyCaps): void {
     /* ignore */
   }
 }
+
+/** How likely you want to be to remember a card when it comes back. Higher = shorter gaps and more reviews. */
+export const RETENTION_CHOICES = [
+  { value: 0.8, label: "80% · fewest reviews" },
+  { value: 0.85, label: "85% · fewer reviews" },
+  { value: 0.9, label: "90% · recommended" },
+  { value: 0.93, label: "93% · exam in a few weeks" },
+  { value: 0.95, label: "95% · most reviews" },
+] as const;
+const RETENTION_KEY = "fa:srs:retention";
+
+export function loadRetention(): number {
+  if (typeof window === "undefined") return DEFAULT_SCHEDULER.desiredRetention;
+  try {
+    const n = Number(window.localStorage.getItem(RETENTION_KEY));
+    return n >= 0.7 && n <= 0.97 ? n : DEFAULT_SCHEDULER.desiredRetention;
+  } catch {
+    return DEFAULT_SCHEDULER.desiredRetention;
+  }
+}
+
+export function saveRetention(value: number): void {
+  try {
+    window.localStorage.setItem(RETENTION_KEY, String(value));
+  } catch {
+    /* ignore */
+  }
+}
+
+export const srsScheduler = (): SchedulerOptions => ({ ...DEFAULT_SCHEDULER, desiredRetention: loadRetention() });
 
 /** Canonical sibling-burying group key for an atomic flashcard (same question or same parent source). */
 export function siblingGroupKey(fc?: Flashcard | null): string {

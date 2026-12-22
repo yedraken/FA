@@ -6,13 +6,14 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { btn, input } from "@/components/ui/buttons";
-import { fetchImageAsDataUrl } from "@/lib/ai/transport";
 import { mediaCatalogue } from "@/lib/db/qbankDb";
 import { sameStudy } from "@/lib/media/clinicalImages";
 import { getMedia } from "@/lib/media/reservoir";
 import type { MediaItem } from "@/lib/types";
-import { casesFor, debriefText, filmCredit, filmPage, filmUrl, licenceUrl, RADIOLOGY_CASES, RADIOLOGY_TOPICS, type CaseText, type RadiologyCase, type RadiologyTopicId } from "@/lib/ward/radiologyCases";
+import { casesFor, debriefText, filmCredit, filmPage, licenceUrl, RADIOLOGY_CASES, RADIOLOGY_TOPICS, type CaseText, type RadiologyCase, type RadiologyTopicId } from "@/lib/ward/radiologyCases";
 import { canLookAtFilms, canSortFilms, FILM_TOPICS, FILMS_PER_CALL, filmsToSort, isPractisable, loadFilmCases, rewriteCase, saveFilmCase, sortFilms, type FilmCase, type FilmTopicId } from "@/lib/ward/reservoirCases";
+import { forgetFilm, loadCaseFilm } from "@/lib/ward/offlineFilms";
+import { OfflineFilms } from "./OfflineFilms";
 import { StudyViewer } from "./StudyViewer";
 
 type OwnKind = "cxr" | "ct" | "us" | "other";
@@ -28,18 +29,6 @@ function shuffled<T>(items: T[]): T[] {
     [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
-}
-
-/** Films already fetched in this visit, so going back to one costs nothing. */
-const films = new Map<string, string>();
-async function loadCaseFilm(file: string): Promise<string> {
-  const known = films.get(file);
-  if (known) return known;
-  const url = await filmUrl(file);
-  // A copy in memory works with the full-screen viewer offline. If the browser refuses to copy it, show it directly.
-  const src = (await fetchImageAsDataUrl(url).catch(() => "")) || url;
-  films.set(file, src);
-  return src;
 }
 
 export interface PracticeResult {
@@ -73,7 +62,7 @@ function onlineCard(c: RadiologyCase): Card {
     study: c.study,
     text: c,
     load: () => loadCaseFilm(c.file),
-    retry: () => films.delete(c.file),
+    retry: () => forgetFilm(c.file),
     source: "Wikimedia Commons",
     reference: debriefText(c, filmCredit(c)),
     credit: (
@@ -345,7 +334,8 @@ export function RadiologyPractice({ save, busy, close }: { save: (r: PracticeRes
               ))}
               <Topic label="Mixed cases" about="All topics in random order, as on a ward" count={RADIOLOGY_CASES.length} open={() => open({ kind: "online", topic: "all" })} />
             </div>
-            <p className="text-xs text-app-muted">These films come from Wikimedia Commons, so you need to be online. The stories are written for teaching.</p>
+            <OfflineFilms />
+            <p className="text-xs text-app-muted">These films come from Wikimedia Commons. You need to be online the first time you open one. The stories are written for teaching.</p>
           </section>
         </>
       )}

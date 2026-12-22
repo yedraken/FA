@@ -13,6 +13,7 @@ import {
 import { Markdown } from "@/components/ui/Markdown";
 import { btn, card } from "@/components/ui/buttons";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
+import { ReviewTabs } from "@/components/review/ReviewTabs";
 import { Usage } from "@/components/Usage";
 import type { SrsRating } from "@/lib/types";
 import {useExam} from "@/lib/exam";
@@ -139,16 +140,16 @@ export default function QuickStudy() {
   const cloze = t && revealClozeAnswer(t.front);
   return (
     <div className="mx-auto max-w-xl space-y-4">
-      <h1 className="text-2xl font-bold">Quick Study</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">Review</h1>
+      {!session && <ReviewTabs />}
       {error && <p role="alert">{error}</p>}
       {!session ? (
         <>
       {!includeAll && <Suggestion place="quick"/>}
       <label className="block text-sm"><input type="checkbox" checked={includeAll} disabled={busy} onChange={e=>include(e.target.checked)}/> Include all exams and unassigned cards</label>
-          <Link href="/recall/" className={btn.primary}>Quick Recall · One card at a time</Link>
           <p>
-            Review due cards, revisit misses and practise clinical decisions.
-            Works from your saved material.
+            Pick how long you have. A session mixes due cards, questions you
+            missed and clinical decisions from your saved material.
           </p>
           {saved && (
             <button

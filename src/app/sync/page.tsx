@@ -7,6 +7,7 @@ import { btn, card, input } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { listPdfDocs } from "@/lib/db/qbankDb";
 import { downloadBlob } from "@/lib/export/anki";
+import { markBackedUp } from "@/lib/storageSafety";
 import { clearPdfPageCache } from "@/lib/pdf/pdfLibrary";
 import { closePdf } from "@/lib/pdf/pdfProcessor";
 import {
@@ -559,7 +560,11 @@ export default function SyncPage() {
       const { blob, counts } = await exportSnapshotToBlob({ includeMedia: exportMedia, onStatus: setBusy });
       const stamp = new Date().toISOString().slice(0, 10);
       const name = `usmle-studio-backup-${exportMedia ? "full" : "lite"}-${stamp}.json`;
-      downloadBlob(name, blob);
+      if (!(await downloadBlob(name, blob))) {
+        setErr("The backup may not have been saved. Check your files, or link a sync file on this page instead.");
+        return;
+      }
+      markBackedUp();
       setMsg(
         `Exported ${counts.questions} question(s), ${counts.blocks} block(s), and ${counts.media} Reservoir figure(s) (${formatBytes(blob.size)}, PDFs excluded).`,
       );
@@ -608,7 +613,11 @@ export default function SyncPage() {
     try {
       const { blob } = await exportSnapshotToBlob({ includeMedia: true, onStatus: setBusy });
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadBlob(`usmle-studio-pre-reset-backup-${stamp}.json`, blob);
+      if (!(await downloadBlob(`usmle-studio-pre-reset-backup-${stamp}.json`, blob))) {
+        setErr("The backup may not have been saved. Check your files before you reset.");
+        return;
+      }
+      markBackedUp();
       setResetBackupDone(true);
     } catch (e) {
       setErr((e as Error).message);

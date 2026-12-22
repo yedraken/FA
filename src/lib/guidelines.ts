@@ -135,6 +135,17 @@ Output JSON:
 }
 ${JSON_ONLY}`;
 
+/** Searches on the official sites, for checking the AI's answer against the real guideline. */
+export function guidelineSearchLinks(topic: string, style: GuidelineStyle): { label: string; href: string }[] {
+  const q = encodeURIComponent(topic.replace(/[*_`#{}[\]]/g, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, 8).join(" "));
+  const uk = [
+    { label: "Search NICE", href: `https://www.nice.org.uk/search?q=${q}` },
+    { label: "Search BNF", href: `https://bnf.nice.org.uk/search/?q=${q}` },
+  ];
+  const us = [{ label: "Search practice guidelines (PubMed)", href: `https://pubmed.ncbi.nlm.nih.gov/?term=${q}+AND+practice+guideline%5Bpt%5D` }];
+  return style === "uk" ? uk : style === "us" ? us : [...uk, ...us];
+}
+
 export async function verifyClinicalPearl(
   input: { text: string; title?: string; topic?: string; context?: string },
   style: GuidelineStyle = getGuidelineStyle(),

@@ -7,6 +7,7 @@ import { openSettings } from "@/components/AppShell";
 import { hasKey } from "@/lib/ai/client";
 import {
   GUIDELINE_STYLES,
+  guidelineSearchLinks,
   setGuidelineStyle,
   useGuidelineStyle,
   verifyClinicalPearl,
@@ -42,17 +43,17 @@ export function GuidelineStyleToggle({ compact = false }: { compact?: boolean })
 
 const VERDICT_META: Record<GuidelineCheckResult["verdict"], { label: string; cls: string; border: string }> = {
   verified: {
-    label: "✓ Guideline-verified",
-    cls: "bg-app-good-soft text-app-good",
-    border: "border-app-good/40 bg-app-good-soft/30",
+    label: "AI check: no problem found",
+    cls: "bg-app-accent-soft text-app-accent",
+    border: "border-app-accent/40 bg-app-accent-soft/30",
   },
   nuance: {
-    label: "⚠ Nuance / US–UK diff",
+    label: "AI check: ⚠ nuance or US–UK difference",
     cls: "bg-amber-500/15 text-amber-700",
     border: "border-amber-500/40 bg-amber-500/10",
   },
   caution: {
-    label: "✗ Caution — check accuracy",
+    label: "AI check: ✗ may be wrong",
     cls: "bg-app-bad-soft text-app-bad",
     border: "border-app-bad/40 bg-app-bad-soft/40",
   },
@@ -113,9 +114,9 @@ export function GuidelineCheckBadge({
             className={`rounded border border-app-border px-2 py-0.5 font-medium text-app-muted hover:border-app-accent hover:text-app-accent disabled:opacity-50 ${
               compact ? "text-[11px]" : "text-xs"
             }`}
-            title="Fact-check this pearl against US (ACC/AHA, IDSA, ADA, USMLE) & UK (NICE, BNF, BTS) guidelines"
+            title="Ask your AI model whether this fits US and UK guidance. It answers from memory and doesn't open the guidelines."
           >
-            {busy ? "Checking guidelines…" : "Check US/UK guidelines"}
+            {busy ? "Asking AI…" : "AI check (US/UK)"}
           </button>
         ) : (
           <>
@@ -177,7 +178,7 @@ export function GuidelineCheckBadge({
 
           {result.correctedPearl && (
             <div className="mt-2 rounded border border-app-border bg-app-surface p-2">
-              <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-app-muted">Suggested accurate pearl</div>
+              <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-app-muted">AI&apos;s suggested rewrite</div>
               <p className="text-app-text">{result.correctedPearl}</p>
               {onApplyCorrection && (
                 <button
@@ -189,13 +190,22 @@ export function GuidelineCheckBadge({
                   }}
                   className="mt-1.5 rounded bg-app-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-60"
                 >
-                  {applied ? "✓ Applied corrected pearl" : "Apply corrected pearl"}
+                  {applied ? "✓ Applied" : "Use this rewrite"}
                 </button>
               )}
             </div>
           )}
 
-          <p className="mt-2 text-[10px] text-app-muted">AI study verification — always confirm drug doses &amp; local protocols against official NICE/BNF or ACC/AHA/IDSA guidelines.</p>
+          <div className="mt-2 rounded border border-app-amber/40 bg-app-amber-soft p-2">
+            <strong>Not verified.</strong> This is what the AI remembers. No guideline was opened, so check it yourself:
+            <span className="mt-1 flex flex-wrap gap-x-4">
+              {guidelineSearchLinks(topic || title || text, style).map((l) => (
+                <a key={l.href} href={l.href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-6 items-center font-semibold text-app-accent underline">
+                  {l.label}
+                </a>
+              ))}
+            </span>
+          </div>
         </div>
       )}
     </div>

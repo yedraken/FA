@@ -8,6 +8,7 @@ import { Modal } from "@/components/ui/Modal";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
 import { deleteBlock, deleteOne, getAll, putMany, putOne, renameBlock, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { markBackedUp } from "@/lib/storageSafety";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
 import { EXAM_PRESETS, makeSections, makeSectionsForPreset } from "@/lib/examSections";
@@ -254,7 +255,8 @@ export default function LibraryPage() {
 
   const exportBackup = async () => {
     const snap = await collectLocalSnapshot({ includeMedia: true });
-    downloadText(`usmle-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(snap), "application/json");
+    if (await downloadText(`usmle-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(snap), "application/json")) markBackedUp();
+    else setMsg("The backup may not have been saved. Check your files, or use Backup & Sync instead.");
   };
   const importBackup = async (file: File) => {
     try {
