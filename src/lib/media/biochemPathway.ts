@@ -3,6 +3,7 @@
 
 import type { ELK, ElkExtendedEdge, ElkNode } from "elkjs/lib/elk.bundled.js";
 import type { OrganSystem } from "../types";
+import { arrangements, homes, linkId, untidiness, type Arrangement, type LinkKind } from "./pathwayArrange";
 import { autoPlan, planFor } from "./pathwayPlans";
 import { isEtcPlate, renderEtc, renderLanes, renderRing } from "./pathwayPlates";
 import {
@@ -117,10 +118,18 @@ function cleanStr(v: unknown, max = 140): string {
   return typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "";
 }
 
+/** Words for the drawing. The boxes grow to fit, so the limit only stops runaway answers, and it never cuts a word in half. */
+function cleanText(v: unknown, max: number): string {
+  const text = cleanStr(v, Infinity);
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return `${(/\s/.test(cut) ? cut.replace(/\s+\S*$/, "") : cut).replace(/[\s,;:(–-]+$/, "")}…`;
+}
+
 function cleanStrArr(v: unknown, maxItems = 6, maxLen = 90): string[] {
   if (!Array.isArray(v)) return [];
   return v
-    .map((x) => cleanStr(x, maxLen))
+    .map((x) => cleanText(x, maxLen))
     .filter(Boolean)
     .slice(0, maxItems);
 }
@@ -185,7 +194,7 @@ export function parseBiochemPathwaySpec(raw: unknown): BiochemPathwaySpec | null
     const m = rawMets[i];
     if (!m || typeof m !== "object") continue;
     const mo = m as Record<string, unknown>;
-    const name = cleanStr(mo.name || mo.label || mo.text, 90);
+    const name = cleanText(mo.name || mo.label || mo.text, 90);
     if (!name) continue;
     const id = cleanStr(mo.id, 32) || `m${i + 1}`;
     if (metIds.has(id)) continue;
@@ -223,18 +232,18 @@ export function parseBiochemPathwaySpec(raw: unknown): BiochemPathwaySpec | null
       id: cleanStr(ro.id, 32) || `rx${i + 1}`,
       from,
       to,
-      ...(cleanStr(ro.enzyme, 90) ? { enzyme: cleanStr(ro.enzyme, 90) } : {}),
+      ...(cleanText(ro.enzyme, 120) ? { enzyme: cleanText(ro.enzyme, 120) } : {}),
       ...(ro.rateLimiting === true ? { rateLimiting: true } : {}),
       ...(ro.reversible === true ? { reversible: true } : {}),
       ...(comp && compIds.has(comp) ? { compartment: comp } : {}),
       ...(cleanStrArr(ro.cofactorsIn, 5, 42).length ? { cofactorsIn: cleanStrArr(ro.cofactorsIn, 5, 42) } : {}),
       ...(cleanStrArr(ro.byproductsOut, 5, 42).length ? { byproductsOut: cleanStrArr(ro.byproductsOut, 5, 42) } : {}),
-      ...(cleanStrArr(ro.activators, 4, 52).length ? { activators: cleanStrArr(ro.activators, 4, 52) } : {}),
-      ...(cleanStrArr(ro.inhibitors, 5, 64).length ? { inhibitors: cleanStrArr(ro.inhibitors, 5, 64) } : {}),
-      ...(cleanStrArr(ro.deficiencies, 4, 72).length ? { deficiencies: cleanStrArr(ro.deficiencies, 4, 72) } : {}),
+      ...(cleanStrArr(ro.activators, 4, 120).length ? { activators: cleanStrArr(ro.activators, 4, 120) } : {}),
+      ...(cleanStrArr(ro.inhibitors, 5, 120).length ? { inhibitors: cleanStrArr(ro.inhibitors, 5, 120) } : {}),
+      ...(cleanStrArr(ro.deficiencies, 4, 180).length ? { deficiencies: cleanStrArr(ro.deficiencies, 4, 180) } : {}),
       ...(feedbackFrom.length ? { feedbackFrom } : {}),
       ...(ro.feedbackSign === "+" || ro.feedbackSign === "-" ? { feedbackSign: ro.feedbackSign } : {}),
-      ...(cleanStr(ro.note, 110) ? { note: cleanStr(ro.note, 110) } : {}),
+      ...(cleanText(ro.note, 180) ? { note: cleanText(ro.note, 180) } : {}),
     });
   }
   if (!reactions.length) return null;
@@ -246,14 +255,14 @@ export function parseBiochemPathwaySpec(raw: unknown): BiochemPathwaySpec | null
   const direction = o.direction === "RIGHT" ? "RIGHT" : "DOWN";
   return {
     ...(cleanStr(o.id, 48) ? { id: cleanStr(o.id, 48) } : {}),
-    title: cleanStr(o.title, 110) || "Biochemical Pathway",
-    ...(cleanStr(o.subtitle, 160) ? { subtitle: cleanStr(o.subtitle, 160) } : {}),
+    title: cleanText(o.title, 110) || "Biochemical Pathway",
+    ...(cleanText(o.subtitle, 160) ? { subtitle: cleanText(o.subtitle, 160) } : {}),
     layout,
     direction,
     ...(compartments.length ? { compartments } : {}),
     metabolites,
     reactions,
-    ...(cleanStrArr(o.pearls, 4, 220).length ? { pearls: cleanStrArr(o.pearls, 4, 220) } : {}),
+    ...(cleanStrArr(o.pearls, 4, 320).length ? { pearls: cleanStrArr(o.pearls, 4, 320) } : {}),
     ...(cleanStrArr(o.tags, 10, 32).length ? { tags: cleanStrArr(o.tags, 10, 32) } : {}),
   };
 }
@@ -264,40 +273,50 @@ let elk: Promise<ELK> | undefined;
 /** 1.4 MB, and only tangled pathways need it, so it loads on first use. */
 const loadElk = () => (elk ??= import("elkjs/lib/elk.bundled.js").then((m) => new m.default()));
 
-async function renderWithElk(spec: BiochemPathwaySpec, lens: ActiveLens): Promise<PathwayRenderResult> {
+type Sizes = ReturnType<typeof measureForElk>;
+
+function measureForElk(spec: BiochemPathwaySpec, lens: ActiveLens) {
   const deficiency = { n: 0 };
-  const mets = new Map(spec.metabolites.map((m, i) => [m.id, sizeMetabolite(m, i, lens)]));
-  const rxs = new Map(
-    spec.reactions.map((rx, i) => {
-      const art = sizeReaction(rx, i, lens, deficiency);
-      // Side arrows need a straight line to touch, so here cofactors are written inside the enzyme's card.
-      const cofactors = [...art.cofactors.inLines.map((t) => ({ t, out: false })), ...art.cofactors.outLines.map((t) => ({ t, out: true }))];
-      const w = Math.max(art.w, ...cofactors.map((c) => measureStr(c.t, 13, true) + 22)) + 24;
-      return [rx.id, { art, cofactors, w, h: art.h + cofactors.length * 16 + 16 }];
-    }),
-  );
+  return {
+    mets: new Map(spec.metabolites.map((m, i) => [m.id, sizeMetabolite(m, i, lens)])),
+    rxs: new Map(
+      spec.reactions.map((rx, i) => {
+        const art = sizeReaction(rx, i, lens, deficiency);
+        // Side arrows need a straight line to touch, so here cofactors are written inside the enzyme's card.
+        const cofactors = [...art.cofactors.inLines.map((t) => ({ t, out: false })), ...art.cofactors.outLines.map((t) => ({ t, out: true }))];
+        const w = Math.max(art.w, ...cofactors.map((c) => measureStr(c.t, 13, true) + 22)) + 24;
+        return [rx.id, { art, cofactors, w, h: art.h + cofactors.length * 16 + 16 }];
+      }),
+    ),
+  };
+}
+
+/** Every arrow of the pathway: between a reaction and one of its metabolites */
+const linksOf = (spec: BiochemPathwaySpec): { id: string; rx: BiochemReaction; kind: LinkKind; met: string }[] =>
+  spec.reactions.flatMap((rx) => {
+    const links = (kind: LinkKind, ids: string[] = []) => ids.map((met, i) => ({ id: linkId(rx, kind, i), rx, kind, met }));
+    return [...links("in", rx.from), ...links("out", rx.to), ...links("feedback", rx.feedbackFrom)];
+  });
+
+async function layOut(spec: BiochemPathwaySpec, { mets, rxs }: Sizes, flip: Arrangement): Promise<ElkNode> {
+  const home = homes(spec);
   const comps = (spec.compartments ?? []).map((c) => ({ c, kids: [] as ElkNode[] }));
   const loose: ElkNode[] = [];
-  const homeOf = (id?: string) => comps.find(({ c }) => c.id === id)?.kids ?? loose;
-  for (const m of spec.metabolites) homeOf(m.compartment).push({ id: `m_${m.id}`, width: mets.get(m.id)!.w, height: mets.get(m.id)!.h });
-  for (const rx of spec.reactions) {
-    const inherited = spec.metabolites.find((m) => m.id === rx.from[0])?.compartment;
-    homeOf(rx.compartment ?? inherited).push({ id: `rx_${rx.id}`, width: rxs.get(rx.id)!.w, height: rxs.get(rx.id)!.h });
-  }
-  const spacing = { "elk.spacing.nodeNode": "30", "elk.layered.spacing.nodeNodeBetweenLayers": "36" };
-  const edges: ElkExtendedEdge[] = [];
-  const about = new Map<string, { rx: BiochemReaction; kind: "in" | "out" | "feedback"; met: string }>();
-  const connect = (rx: BiochemReaction, met: string, kind: "in" | "out" | "feedback", i: number) => {
-    const id = `${rx.id}_${kind}_${i}`;
-    about.set(id, { rx, kind, met });
-    edges.push(kind === "out" ? { id, sources: [`rx_${rx.id}`], targets: [`m_${met}`] } : { id, sources: [`m_${met}`], targets: [`rx_${rx.id}`] });
+  const kidsOf = (id?: string) => comps.find(({ c }) => c.id === id)?.kids ?? loose;
+  for (const [id, { w, h }] of mets) kidsOf(home.met.get(id)).push({ id: `m_${id}`, width: w, height: h });
+  for (const [id, { w, h }] of rxs) kidsOf(home.rx.get(id)).push({ id: `rx_${id}`, width: w, height: h });
+  const spacing = {
+    "elk.spacing.nodeNode": "30",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "36",
+    // The last stretch into a box has to be long enough to carry its arrowhead or bar.
+    "elk.layered.spacing.edgeNodeBetweenLayers": "18",
   };
-  for (const rx of spec.reactions) {
-    rx.from.forEach((m, i) => connect(rx, m, "in", i));
-    rx.to.forEach((m, i) => connect(rx, m, "out", i));
-    (rx.feedbackFrom ?? []).forEach((m, i) => connect(rx, m, "feedback", i));
-  }
-  const laid: ElkNode = await (await loadElk()).layout({
+  const edges: ElkExtendedEdge[] = linksOf(spec).map(({ id, rx, kind, met }) => {
+    const ends = kind === "out" ? [`rx_${rx.id}`, `m_${met}`] : [`m_${met}`, `rx_${rx.id}`];
+    if (flip.has(id)) ends.reverse();
+    return { id, sources: [ends[0]], targets: [ends[1]] };
+  });
+  return (await loadElk()).layout({
     id: "root",
     layoutOptions: {
       "elk.algorithm": "layered",
@@ -323,6 +342,43 @@ async function renderWithElk(spec: BiochemPathwaySpec, lens: ActiveLens): Promis
     ],
     edges,
   });
+}
+
+/** Takes out a kink of a few pixels near the start of an arrow by sliding that end along the box it leaves. */
+function straighten(pts: Point[], box: BoxRect) {
+  if (pts.length < 4) return;
+  const [a, b, c] = pts;
+  const axis = Math.abs(a[0] - b[0]) < 0.5 ? 0 : 1;
+  const [from, size] = axis ? [box.y, box.h] : [box.x, box.w];
+  if (Math.abs(c[axis] - b[axis]) > 10 || c[axis] < from + 14 || c[axis] > from + size - 14) return;
+  a[axis] = c[axis];
+  pts.splice(1, 2);
+}
+
+let lastArranged: { key: string; flip: Arrangement } | undefined;
+/** The tidiest arrangement. It is judged on the plain drawing, so switching to a quiz or a highlight doesn't move the organs about. */
+async function arrange(spec: BiochemPathwaySpec): Promise<Arrangement> {
+  const options = arrangements(spec);
+  if (options.length === 1) return options[0];
+  const key = JSON.stringify([spec.direction, spec.compartments, spec.metabolites, spec.reactions]);
+  if (lastArranged?.key === key) return lastArranged.flip;
+  const sizes = measureForElk(spec, normalizeLens(spec));
+  let best = { flip: options[0], score: Infinity };
+  for (const flip of options) {
+    const score = untidiness(await layOut(spec, sizes, flip), flip);
+    if (score < best.score) best = { flip, score };
+  }
+  lastArranged = { key, flip: best.flip };
+  return best.flip;
+}
+
+async function renderWithElk(spec: BiochemPathwaySpec, lens: ActiveLens): Promise<PathwayRenderResult> {
+  const sizes = measureForElk(spec, lens);
+  const { mets, rxs } = sizes;
+  const comps = (spec.compartments ?? []).map((c) => ({ c }));
+  const flip = await arrange(spec);
+  const about = new Map(linksOf(spec).map((link) => [link.id, link]));
+  const laid = await layOut(spec, sizes, flip);
 
   const boxes = new Map<string, BoxRect>();
   const collect = (nodes: ElkNode[] = [], ox = 0, oy = 0) => {
@@ -335,27 +391,35 @@ async function renderWithElk(spec: BiochemPathwaySpec, lens: ActiveLens): Promis
   collect(laid.children);
 
   let arrows = "";
-  const vertical: { x: number; y0: number; y1: number }[] = [];
+  const runs: BoxRect[] = [];
   const drawEdges = (node: ElkNode) => {
     for (const edge of (node.edges ?? []) as ElkExtendedEdge[]) {
       const info = about.get(edge.id);
       if (!info) continue;
       for (const s of edge.sections ?? []) {
         const pts = [s.startPoint, ...(s.bendPoints ?? []), s.endPoint].map((p): Point => [p.x, p.y]);
-        pts.slice(1).forEach(([x, y], i) => x === pts[i][0] && vertical.push({ x, y0: Math.min(y, pts[i][1]), y1: Math.max(y, pts[i][1]) }));
+        if (flip.has(edge.id)) pts.reverse();
+        const ends = [`m_${info.met}`, `rx_${info.rx.id}`].map((id) => boxes.get(id)!);
+        if (info.kind === "out") ends.reverse();
+        straighten(pts, ends[0]);
+        straighten(pts.reverse(), ends[1]);
+        pts.reverse();
+        pts.slice(1).forEach(([x, y], i) => runs.push({ x: Math.min(x, pts[i][0]), y: Math.min(y, pts[i][1]), w: Math.abs(x - pts[i][0]), h: Math.abs(y - pts[i][1]) }));
         const { tone, dimmed } = toneFor(info.rx, lens);
         const feedback = info.kind === "feedback";
         // Leave a gap so the arrowhead shows against the box
         const end = pts[pts.length - 1];
         const before = pts[pts.length - 2];
         const len = Math.hypot(end[0] - before[0], end[1] - before[1]) || 1;
-        const gap = info.kind === "in" ? 0 : Math.min(5, len / 2);
+        // Once arrows run both up and down, the ones into an enzyme need heads as well to show which way they go.
+        const head = info.kind !== "in" || (flip.size > 0 && !info.rx.reversible);
+        const gap = head ? Math.min(5, len / 2) : 0;
         pts[pts.length - 1] = [end[0] - ((end[0] - before[0]) / len) * gap, end[1] - ((end[1] - before[1]) / len) * gap];
         arrows += drawLine(pts, {
           tone: feedback ? (info.rx.feedbackSign === "+" ? "activator" : "inhibitor") : tone,
           dimmed,
           both: info.kind === "in" && info.rx.reversible,
-          head: info.kind !== "in",
+          head,
           radius: 10,
           attrs: `${info.kind === "out" ? "data-to" : "data-from"}="${info.met.replace(/[^\w-]/g, "_")}"${feedback ? ' stroke-dasharray="6 5"' : ""}`,
         });
@@ -372,10 +436,11 @@ async function renderWithElk(spec: BiochemPathwaySpec, lens: ActiveLens): Promis
     if (!box) continue;
     body += drawCompartment(c, box);
     const w = compartmentLabel(c).w;
-    let x = box.x + 24;
-    const hit = (at: number) => vertical.some((v) => v.x > at - 6 && v.x < at + w + 6 && v.y0 < box.y + 30 && v.y1 > box.y + 10);
-    while (hit(x) && x + w + 22 < box.x + box.w) x += 10;
-    labels += drawCompartmentLabel(c, hit(x) ? box.x + 24 : x, box.y + 27);
+    // Slide the name along the top edge until no arrow runs through it, then try the bottom edge.
+    const spots = [box.y + 27, box.y + box.h - 9].flatMap((y) => Array.from({ length: Math.max(1, Math.floor((box.w - w - 46) / 10) + 1) }, (_, i) => ({ x: box.x + 24 + i * 10, y })));
+    const clear = spots.find(({ x, y }) => !runs.some((r) => r.x < x + w + 6 && r.x + r.w > x - 6 && r.y < y + 5 && r.y + r.h > y - 13));
+    const { x, y } = clear ?? spots[0];
+    labels += drawCompartmentLabel(c, x, y);
   }
   let nodes = "";
   for (const [id, art] of mets) nodes += drawMetabolite(art, boxes.get(`m_${id}`)!, lens);

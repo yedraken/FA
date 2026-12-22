@@ -113,9 +113,10 @@ export function richText(line: RichLine, x: number, y: number, size: number, anc
 export function splitDetail(text: string): { head: string; detail: string; colon: boolean } {
   const colon = text.indexOf(": ");
   const open = text.indexOf("(");
-  // A colon inside brackets, as in "Porphyria (AIP: 5 Ps)", belongs to the detail.
-  if (colon > 0 && (open < 0 || open > colon || text.indexOf(")") < colon)) return { head: text.slice(0, colon), detail: text.slice(colon + 2), colon: true };
-  const m = /^(.+?)\s+\((.+)\)$/.exec(text);
+  const close = text.indexOf(")", open);
+  // A colon inside brackets, as in "Porphyria (AIP: 5 Ps)", belongs to the detail, even if the closing bracket is missing.
+  if (colon > 0 && (open < 0 || open > colon || (close > 0 && close < colon))) return { head: text.slice(0, colon), detail: text.slice(colon + 2), colon: true };
+  const m = /^(.+?)\s+\((.+)\)$/.exec(text) ?? /^(.+?)\s+\(([^)]+)$/.exec(text);
   return m ? { head: m[1], detail: m[2], colon: false } : { head: text, detail: "", colon: false };
 }
 
