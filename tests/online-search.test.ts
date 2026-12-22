@@ -120,7 +120,7 @@ test("pictures from the Wikipedia article lead, with its captions, and a second 
       if (url.host === "en.wikipedia.org") return { query: { search: [{ title: "Malar rash" }] } };
       if (url.host !== "commons.wikimedia.org") return { results: [], list: [] };
       if (!isSearch(url)) return pages(file(77, "Lupusfoto.jpg"));
-      return url.searchParams.get("gsrsearch")!.startsWith("Malar rash") ? pages(file(78, "Malar rash on both cheeks.jpg", { index: 1 })) : pages();
+      return url.searchParams.get("gsrsearch")!.startsWith("Malar rash") ? pages(file(78, "Malar rash on both cheeks.jpg", { index: 2 }), file(79, "Dermatomyositis14.jpg", { index: 1, about: "Dermatomyositis, with a malar rash" })) : pages();
     },
     () => searchOnlineMedicalImages("butterfly rash lupus"),
   );

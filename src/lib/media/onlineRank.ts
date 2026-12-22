@@ -118,10 +118,12 @@ export function rankForSearch(found: OnlineImageHit[], plan: SearchPlan): Ranked
     const same = byFile.get(h.pageUrl + h.fullUrl);
     if (!same || (h.article && !same.article)) byFile.set(h.pageUrl + h.fullUrl, { ...h, position: Math.min(h.position ?? 40, same?.position ?? 40) });
   }
-  const matched = (text: string) => Math.max(share(plan.words, text), 0.8 * share(plan.alsoWords ?? [], text));
+  // The other name has to be in the title. In a description it may only be a comparison: dermatomyositis is filed
+  // under "malar rash" too, and must not turn up as lupus.
+  const matched = (title: string, rest = "") => Math.max(share(plan.words, `${title} ${rest}`), 0.8 * share(plan.alsoWords ?? [], title));
   const scored = [...byFile.values()].flatMap((hit) => {
     const inTitle = matched(hit.title);
-    const anywhere = matched(`${hit.title} ${hit.description} ${hit.topics ?? ""}`);
+    const anywhere = matched(hit.title, `${hit.description} ${hit.topics ?? ""}`);
     // The article Wikipedia puts first is about the topic, even when it goes by another name.
     const onTopic = !!hit.article && (hit.leading || matched(hit.article) >= 0.5);
     if (anywhere < 0.5 && !onTopic) return [];
