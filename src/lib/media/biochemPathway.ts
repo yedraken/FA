@@ -443,7 +443,7 @@ function buildSatellitesForReaction(
   if (lens.showRegulators && rx.inhibitors?.length) {
     for (let i = 0; i < rx.inhibitors.length; i++) {
       const txt = rx.inhibitors[i];
-      const lines = wrapLines(txt, 146, 10.5, true);
+      const lines = wrapLines(txt, 136, 10.5, true);
       const tw = Math.max(...lines.map((l) => measureStr(l, 10.5, true)), 48);
       out.push({
         id: `${rx.id}_inh_${i}`,
@@ -451,7 +451,7 @@ function buildSatellitesForReaction(
         side: "left",
         kind: "inhibitor",
         text: txt,
-        w: Math.min(168, Math.max(76, Math.ceil(tw + 20))),
+        w: Math.min(168, Math.max(76, Math.ceil(tw + 32))),
         h: Math.max(26, Math.ceil(lines.length * 13.5 + 10)),
         lines,
         x: 0,
@@ -464,7 +464,7 @@ function buildSatellitesForReaction(
     for (let i = 0; i < rx.deficiencies.length; i++) {
       const rawTxt = rx.deficiencies[i];
       const txt = displayDeficiency(rawTxt, defCounter.n++, lens);
-      const lines = wrapLines(txt, 154, 10.5, true);
+      const lines = wrapLines(txt, 144, 10.5, true);
       const tw = Math.max(...lines.map((l) => measureStr(l, 10.5, true)), 54);
       out.push({
         id: `${rx.id}_def_${i}`,
@@ -472,7 +472,7 @@ function buildSatellitesForReaction(
         side: "right",
         kind: "deficiency",
         text: txt,
-        w: Math.min(176, Math.max(84, Math.ceil(tw + 20))),
+        w: Math.min(176, Math.max(84, Math.ceil(tw + 32))),
         h: Math.max(28, Math.ceil(lines.length * 13.5 + 12)),
         lines,
         x: 0,
@@ -484,7 +484,7 @@ function buildSatellitesForReaction(
   if (lens.showRegulators && rx.activators?.length) {
     for (let i = 0; i < rx.activators.length; i++) {
       const txt = rx.activators[i];
-      const lines = wrapLines(txt, 140, 10.5, true);
+      const lines = wrapLines(txt, 128, 10.5, true);
       const tw = Math.max(...lines.map((l) => measureStr(l, 10.5, true)), 48);
       out.push({
         id: `${rx.id}_act_${i}`,
@@ -492,7 +492,7 @@ function buildSatellitesForReaction(
         side: rx.deficiencies?.length ? "left" : "right",
         kind: "activator",
         text: txt,
-        w: Math.min(160, Math.max(72, Math.ceil(tw + 20))),
+        w: Math.min(160, Math.max(72, Math.ceil(tw + 32))),
         h: Math.max(26, Math.ceil(lines.length * 13.5 + 10)),
         lines,
         x: 0,
@@ -521,7 +521,7 @@ const SVG_DEFS = `<defs>
   </marker>
 </defs>`;
 
-function svgCompartment(c: BiochemCompartment, box: BoxRect): string {
+function svgCompartment(c: BiochemCompartment, box: BoxRect, centered = false): string {
   const st = COMP_STYLES[c.kind ?? "other"] ?? COMP_STYLES.other;
   const fill = c.fill ?? st.fill;
   const stroke = c.stroke ?? st.stroke;
@@ -529,12 +529,13 @@ function svgCompartment(c: BiochemCompartment, box: BoxRect): string {
     ? `<rect x="${(box.x + 5).toFixed(1)}" y="${(box.y + 5).toFixed(1)}" width="${Math.max(10, box.w - 10).toFixed(1)}" height="${Math.max(10, box.h - 10).toFixed(1)}" rx="12" fill="none" stroke="${stroke}" stroke-width="1.4" stroke-dasharray="6 4" opacity="0.65"/>`
     : "";
   const labelW = Math.min(box.w - 24, Math.max(88, Math.ceil(measureStr(c.label.toUpperCase(), 10.5, true) + 22)));
+  const labelX = centered ? box.x + (box.w - labelW) / 2 : box.x + 12;
   return [
     `<g data-compartment="${escXml(c.id)}">`,
     `<rect x="${box.x.toFixed(1)}" y="${box.y.toFixed(1)}" width="${box.w.toFixed(1)}" height="${box.h.toFixed(1)}" rx="15" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`,
     inner,
-    `<rect x="${(box.x + 12).toFixed(1)}" y="${(box.y - 10).toFixed(1)}" width="${labelW.toFixed(1)}" height="21" rx="10" fill="${stroke}"/>`,
-    `<text x="${(box.x + 12 + labelW / 2).toFixed(1)}" y="${(box.y + 4).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" letter-spacing="0.4" fill="#ffffff">${escXml(c.label.toUpperCase())}</text>`,
+    `<rect x="${labelX.toFixed(1)}" y="${(box.y - 10).toFixed(1)}" width="${labelW.toFixed(1)}" height="21" rx="10" fill="${stroke}"/>`,
+    `<text x="${(labelX + labelW / 2).toFixed(1)}" y="${(box.y + 4).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" letter-spacing="0.4" fill="#ffffff">${escXml(c.label.toUpperCase())}</text>`,
     `</g>`,
   ].join("");
 }
@@ -614,7 +615,7 @@ function svgReactionCard(
   return `<g data-reaction="${escXml(rx.id)}"${op}>${halo}<rect x="${box.x.toFixed(1)}" y="${box.y.toFixed(1)}" width="${box.w.toFixed(1)}" height="${box.h.toFixed(1)}" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="${rls ? "1.9" : "1.3"}"/>${innerRls}${body}${rlsBadge}</g>`;
 }
 
-function svgSatellite(sat: SatelliteBadge, targetX: number, targetY: number, dimmed: boolean): string {
+function svgSatellite(sat: SatelliteBadge, targetX: number, targetY: number, dimmed: boolean, route?: string): string {
   const op = dimmed ? ' opacity="0.28"' : "";
   const isAct = sat.kind === "activator";
   const isDef = sat.kind === "deficiency";
@@ -627,7 +628,7 @@ function svgSatellite(sat: SatelliteBadge, targetX: number, targetY: number, dim
   const fromX = sat.side === "left" ? sat.x + sat.w : sat.x;
   const fromY = sat.y + sat.h / 2;
   const midX = (fromX + targetX) / 2;
-  const connector = `M${fromX.toFixed(1)},${fromY.toFixed(1)} L${midX.toFixed(1)},${fromY.toFixed(1)} L${midX.toFixed(1)},${targetY.toFixed(1)} L${targetX.toFixed(1)},${targetY.toFixed(1)}`;
+  const connector = route ?? `M${fromX.toFixed(1)},${fromY.toFixed(1)} L${midX.toFixed(1)},${fromY.toFixed(1)} L${midX.toFixed(1)},${targetY.toFixed(1)} L${targetX.toFixed(1)},${targetY.toFixed(1)}`;
   const startY = sat.y + sat.h / 2 - ((sat.lines.length - 1) * 13.5) / 2 + 4;
   const prefix = isAct ? "+ " : isDef ? "✕ " : "⊣ ";
   const texts = sat.lines
@@ -721,7 +722,8 @@ function renderHeaderAndPearls(
 }
 
 function decollideVertical(items: { y: number; h: number }[], gap = 10) {
-  items.sort((a, b) => a.y - b.y);
+  items.sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2));
+  if (items.length) items[0].y = Math.max(4, items[0].y);
   for (let i = 1; i < items.length; i++) {
     const minY = items[i - 1].y + items[i - 1].h + gap;
     if (items[i].y < minY) items[i].y = minY;
@@ -943,6 +945,7 @@ function renderLayeredFromPlaced(
   placed: ElkPlaced,
   engineUsed: PathwayRenderResult["engineUsed"],
 ): PathwayRenderResult {
+  const plan = planFor(spec);
   // Build & dock regulator/deficiency satellites into left/right margin lanes so they NEVER collide with backbone
   const defCounter = { n: 0 };
   const leftSats: SatelliteBadge[] = [];
@@ -952,20 +955,40 @@ function renderLayeredFromPlaced(
     if (!rb) continue;
     const sats = buildSatellitesForReaction(rx, lens, defCounter);
     for (const s of sats) {
+      if (plan) s.side = plan.left.includes(rx.id) ? "left" : "right";
+      else if (rb.box.x + rb.box.w / 2 < placed.width * 0.4) s.side = "left";
+      else if (rb.box.x + rb.box.w / 2 > placed.width * 0.6) s.side = "right";
       s.y = rb.box.y + rb.box.h / 2 - s.h / 2;
       if (s.side === "left") leftSats.push(s);
       else rightSats.push(s);
     }
   }
-  decollideVertical(leftSats, 10);
-  decollideVertical(rightSats, 10);
+  for (const lane of [leftSats, rightSats]) {
+    // Centre each fan of regulators on its enzyme before resolving nearby groups.
+    const groups = new Map<string, SatelliteBadge[]>();
+    for (const sat of lane) {
+      const siblings = groups.get(sat.rxId) ?? [];
+      siblings.push(sat);
+      groups.set(sat.rxId, siblings);
+    }
+    for (const group of groups.values()) {
+      const box = placed.rxBoxes.get(group[0].rxId)!.box;
+      const height = group.reduce((sum, sat) => sum + sat.h + 10, -10);
+      let y = Math.max(4, box.y + (box.h - height) / 2);
+      for (const sat of group) {
+        sat.y = y;
+        y += sat.h + 10;
+      }
+    }
+    decollideVertical(lane, 10);
+  }
 
   const leftLaneW = leftSats.length ? Math.max(...leftSats.map((s) => s.w)) + 44 : 0;
   const rightLaneW = rightSats.length ? Math.max(...rightSats.map((s) => s.w)) + 44 : 0;
   const feedbackCount = spec.reactions.reduce((n, r) => n + (r.feedbackFrom?.length ?? 0), 0);
   const feedbackGutter = feedbackCount ? 22 + feedbackCount * 14 : 0;
 
-  const shiftX = leftLaneW + feedbackGutter + 12;
+  const shiftX = leftLaneW + feedbackGutter + 12 + Math.max(0, (760 - leftLaneW - feedbackGutter - placed.width - rightLaneW - 36) / 2);
   const shiftY = 12;
   const contentW = shiftX + placed.width + rightLaneW + 24;
   const maxSatBottom = Math.max(
@@ -982,7 +1005,7 @@ function renderLayeredFromPlaced(
   for (const c of spec.compartments ?? []) {
     const b = placed.compBoxes.get(c.id);
     if (!b) continue;
-    body += svgCompartment(c, { x: b.x + shiftX, y: b.y + shiftY, w: b.w, h: b.h });
+    body += svgCompartment(c, { x: b.x + shiftX, y: b.y + shiftY, w: b.w, h: b.h }, engineUsed === "split_cycle");
   }
 
   // 2. Orthogonal backbone edges
@@ -1005,7 +1028,7 @@ function renderLayeredFromPlaced(
     for (const srcId of rx.feedbackFrom) {
       const mb = placed.metBoxes.get(srcId);
       if (!mb) continue;
-      const gx = 16 + fbLane * 14;
+      const gx = leftLaneW + 16 + fbLane * 14;
       fbLane++;
       const sy = mb.box.y + shiftY + mb.box.h / 2;
       const sx = mb.box.x + shiftX;
@@ -1042,31 +1065,161 @@ function renderLayeredFromPlaced(
     );
   }
 
-  // 6. Docked Left & Right Satellites
-  for (const sat of leftSats) {
-    const rb = placed.rxBoxes.get(sat.rxId)!;
-    sat.x = feedbackGutter + 14;
-    sat.y += shiftY;
-    const tx = rb.box.x + shiftX - 3;
-    const ty = rb.box.y + shiftY + rb.box.h / 2;
-    const hi = sat.highlighted || reactionMatchesFocus(rb.rx, lens.terms);
-    body += svgSatellite(sat, tx, ty, hasFocus && !hi);
-  }
-  for (const sat of rightSats) {
-    const rb = placed.rxBoxes.get(sat.rxId)!;
-    sat.x = shiftX + placed.width + 28;
-    sat.y += shiftY;
-    const tx = rb.box.x + shiftX + rb.box.w + 3;
-    const ty = rb.box.y + shiftY + rb.box.h / 2;
-    const hi = sat.highlighted || reactionMatchesFocus(rb.rx, lens.terms);
-    body += svgSatellite(sat, tx, ty, hasFocus && !hi);
+  const obstacles = [...placed.metBoxes.values(), ...placed.rxBoxes.values()].map(n => n.box);
+  for (const lane of [leftSats, rightSats]) {
+    for (const sat of lane) {
+      const rb = placed.rxBoxes.get(sat.rxId)!;
+      const box = rb.box;
+      const left = sat.side === "left";
+      sat.x = left ? shiftX - feedbackGutter - sat.w - 40 : shiftX + placed.width + 24;
+      sat.y += shiftY;
+      const siblings = lane.filter(s => s.rxId === sat.rxId);
+      const fraction = (siblings.indexOf(sat) + 1) / (siblings.length + 1);
+      const tx = left ? box.x - 6 : box.x + box.w + 6;
+      const ty = box.y + 5 + (box.h - 10) * fraction;
+      const hi = sat.highlighted || reactionMatchesFocus(rb.rx, lens.terms);
+      const blockers = obstacles.filter(o => o !== box && o.y < ty + 4 && o.y + o.h > ty - 4 &&
+        (left ? o.x < tx : o.x + o.w > tx));
+      const rail = left ? -16 : placed.width + 12;
+      const start = left ? sat.x + sat.w : sat.x;
+      const sy = sat.y + sat.h / 2;
+      const points = [[start, sy], [rail + shiftX, sy]];
+      if (blockers.length) {
+        const above = Math.min(box.y, ...blockers.map(o => o.y)) - 14;
+        const bend = tx + (left ? -12 : 12);
+        points.push([rail + shiftX, above + shiftY], [bend + shiftX, above + shiftY], [bend + shiftX, ty + shiftY]);
+      }
+      points.push([tx + shiftX, ty + shiftY]);
+      const path = points.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + "," + y.toFixed(1)).join(" ");
+      body += svgSatellite(sat, tx + shiftX, ty + shiftY, hasFocus && !hi, path);
+    }
   }
 
-  const out = renderHeaderAndPearls(spec, lens, contentW, body, contentH, "BIOCHEMISTRY  ·  PATHWAY");
+  const kind = engineUsed === "cycle" ? "METABOLIC CYCLE"
+    : engineUsed === "split_cycle" ? "TWO-COMPARTMENT CYCLE"
+    : engineUsed === "dual_ring" ? "COUPLED CYCLES" : "PATHWAY";
+  const out = renderHeaderAndPearls(spec, lens, contentW, body, contentH, "BIOCHEMISTRY  ·  " + kind);
   return { ...out, engineUsed };
 }
 
 // ---------------------------------------------------------------- Layout 2: Sync Layered Fallback (instant previews)
+
+// Rows encode topology only. Card dimensions, compartment boundaries and
+// regulator lanes are resolved after applying the current study lens.
+interface CyclePlan {
+  rows: string[][];
+  splitAfter?: number;
+  gapColumn?: number;
+  left: string[];
+}
+
+const cyclePlans = new Map<string, CyclePlan>([
+  ["tca_cycle", {
+    rows: [
+      ["accoa", "", ""],
+      ["t1", "cit", "t2"],
+      ["oaa", "", "isocit"],
+      ["t8", "", "t3"],
+      ["mal", "", "akg"],
+      ["t7", "", "t4"],
+      ["fum", "", "succcoa"],
+      ["t6", "succ", "t5"],
+    ],
+    left: ["t1"],
+  }],
+  ["urea_cycle", {
+    rows: [
+      ["", "nh4", "u0"],
+      ["", "", "cp"],
+      ["orn", "", "u1"],
+      ["", "", "cit"],
+      ["u4", "urea", ""],
+      ["", "asp", "u2"],
+      ["arg", "u3", "ags"],
+      ["", "fum", ""],
+    ],
+    splitAfter: 2,
+    left: ["u4"],
+  }],
+  ["folate_b12_homocysteine", {
+    rows: [
+      ["fb4", "", "thf", "", "met", "fb6"],
+      ["dhf", "fb2", "", "", "", "sam"],
+      ["fb3", "m510", "", "", "", "fb7"],
+      ["", "", "", "fb1", "", ""],
+      ["", "fb5", "mthf", "", "", "sah"],
+      ["", "", "", "", "hcy", "fb8"],
+      ["fb10", "mma", "", "", "fb9", ""],
+      ["", "", "", "", "cys", ""],
+    ],
+    gapColumn: 3,
+    left: ["fb3", "fb4"],
+  }],
+]);
+
+function planFor(spec: BiochemPathwaySpec): CyclePlan | undefined {
+  const plan = cyclePlans.get(spec.id ?? "");
+  if (!plan || !spec.layout || spec.layout === "layered") return;
+  // Edited pathways can retain a catalog id but gain or lose steps.
+  const ids = new Set(plan.rows.flat().filter(Boolean));
+  const nodes = [...spec.metabolites, ...spec.reactions];
+  if (ids.size === nodes.length && nodes.every(n => ids.has(n.id))) return plan;
+}
+
+function placeCycle(plan: CyclePlan, spec: BiochemPathwaySpec, placed: ElkPlaced) {
+  const { rows, splitAfter, gapColumn } = plan;
+  const boxes = new Map([...placed.metBoxes, ...placed.rxBoxes].map(([id, node]) => [id, node.box] as const));
+  const widths = rows[0].map((_, col) => Math.max(...rows.map(row => boxes.get(row[col])?.w ?? 0)));
+  const centers: number[] = [];
+  let x = 40;
+  for (const w of widths) {
+    centers.push(x + w / 2);
+    x += w + 44;
+  }
+  placed.width = x - 4;
+  let y = 48;
+  let split = 0;
+  rows.forEach((row, i) => {
+    const h = Math.max(...row.map(id => boxes.get(id)?.h ?? 0));
+    row.forEach((id, col) => {
+      const box = boxes.get(id);
+      if (!box) return;
+      box.x = centers[col] - box.w / 2;
+      box.y = y + (h - box.h) / 2;
+    });
+    y += h + 34;
+    if (i === splitAfter) {
+      split = y;
+      y += 42;
+    }
+  });
+  placed.height = y + 8;
+  placed.compBoxes.clear();
+  const [first, second] = spec.compartments ?? [];
+  const full = { x: 12, y: 14, w: placed.width - 24, h: y - 22 };
+  if (first && second && split) {
+    placed.compBoxes.set(first.id, { ...full, h: split - 26 });
+    placed.compBoxes.set(second.id, { ...full, y: split + 12, h: y - split - 20 });
+  } else if (first && second && gapColumn !== undefined) {
+    const middle = centers[gapColumn];
+    const halfGap = widths[gapColumn] / 2 + 20;
+    placed.compBoxes.set(first.id, { ...full, w: middle - halfGap - full.x });
+    placed.compBoxes.set(second.id, { ...full, x: middle + halfGap, w: placed.width - middle - halfGap - 12 });
+  } else if (first) placed.compBoxes.set(first.id, full);
+}
+
+// Stop outside both cards so marker heads remain visible even in focus mode.
+function connectCards(a: BoxRect, b: BoxRect, offset = 0): string {
+  const dx = b.x + b.w / 2 - a.x - a.w / 2;
+  const dy = b.y + b.h / 2 - a.y - a.h / 2;
+  const port = (box: BoxRect, direction: number) => {
+    const scale = direction / Math.max(Math.abs(dx) / (box.w / 2 + 5), Math.abs(dy) / (box.h / 2 + 5), 0.001);
+    const x = box.x + box.w / 2 + dx * scale;
+    const y = box.y + box.h / 2 + dy * scale + offset;
+    return x.toFixed(1) + "," + y.toFixed(1);
+  };
+  return "M" + port(a, 1) + " L" + port(b, -1);
+}
 
 function computeSyncLayeredLayout(spec: BiochemPathwaySpec, lens: ActiveLens): ElkPlaced {
   const metSizes = new Map<string, { w: number; h: number; lines: string[]; m: BiochemMetabolite; idx: number }>();
@@ -1129,7 +1282,7 @@ function computeSyncLayeredLayout(spec: BiochemPathwaySpec, lens: ActiveLens): E
   }
   const maxLayer = Math.max(0, ...byLayer.keys());
   const boxOf = new Map<string, BoxRect>();
-  let curY = 34;
+  let curY = 62;
   let maxW = 540;
   for (let l = 0; l <= maxLayer; l++) {
     const row = byLayer.get(l) ?? [];
@@ -1143,7 +1296,7 @@ function computeSyncLayeredLayout(spec: BiochemPathwaySpec, lens: ActiveLens): E
       boxOf.set(id, { x, y: curY + (rowH - heights[i]) / 2, w: widths[i], h: heights[i] });
       x += widths[i] + 34;
     });
-    curY += rowH + 30;
+    curY += rowH + 44;
   }
   // Center each row horizontally within maxW
   for (let l = 0; l <= maxLayer; l++) {
@@ -1153,6 +1306,49 @@ function computeSyncLayeredLayout(spec: BiochemPathwaySpec, lens: ActiveLens): E
     const maxX = Math.max(...row.map((id) => boxOf.get(id)!.x + boxOf.get(id)!.w));
     const dx = (maxW - (maxX - minX)) / 2 - minX;
     for (const id of row) boxOf.get(id)!.x += dx;
+  }
+
+  // Keep sequential compartments stacked. Parallel or returning branches
+  // need distinct columns instead of overlapping bounding rectangles.
+  const groups = new Map<string, string[]>();
+  for (const id of nodeIds) {
+    const info = id.startsWith("m_") ? metSizes.get(id.slice(2))?.m : rxSizes.get(id.slice(3))?.rx;
+    const key = info?.compartment ?? "";
+    const members = groups.get(key) ?? [];
+    members.push(id);
+    groups.set(key, members);
+  }
+  const spans = [...groups].map(([key, members]) => {
+    const levels = members.map(id => layer.get(id) ?? 0);
+    return { key, members, start: Math.min(...levels), end: Math.max(...levels) };
+  }).sort((a, b) => a.start - b.start);
+  const parallel = spans.some((span, i) => i && span.start <= spans[i - 1].end);
+  const labelWidth = (key: string) => {
+    const name = spec.compartments?.find(c => c.id === key)?.label ?? "";
+    return Math.ceil(measureStr(name.toUpperCase(), 10.5, true)) + 24;
+  };
+  if (parallel) {
+    let left = 40;
+    for (const { key, members } of spans) {
+      const rows = [...byLayer.values()].map(row => row.filter(id => members.includes(id)));
+      const rowWidths = rows.map(row => row.reduce((w, id) => w + boxOf.get(id)!.w + 38, -38));
+      const width = Math.max(labelWidth(key), ...rowWidths);
+      rows.forEach((row, i) => {
+        let x = left + (width - rowWidths[i]) / 2;
+        for (const id of row) {
+          const box = boxOf.get(id)!;
+          box.x = x;
+          x += box.w + 38;
+        }
+      });
+      left += width + 80;
+    }
+    maxW = left - 40;
+  } else {
+    spans.forEach(({ members }, i) => {
+      for (const id of members) boxOf.get(id)!.y += i * 74;
+    });
+    curY += Math.max(0, spans.length - 1) * 74;
   }
 
   const metBoxes = new Map<string, { box: BoxRect; lines: string[]; m: BiochemMetabolite; idx: number }>();
@@ -1170,21 +1366,52 @@ function computeSyncLayeredLayout(spec: BiochemPathwaySpec, lens: ActiveLens): E
     for (const [, r] of rxBoxes) if (r.rx.compartment === c.id) members.push(r.box);
     if (!members.length) continue;
     const x0 = Math.min(...members.map((b) => b.x)) - 22;
-    const y0 = Math.min(...members.map((b) => b.y)) - 26;
+    const y0 = Math.min(...members.map((b) => b.y)) - 54;
     const x1 = Math.max(...members.map((b) => b.x + b.w)) + 22;
     const y1 = Math.max(...members.map((b) => b.y + b.h)) + 20;
-    compBoxes.set(c.id, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    const w = Math.min(maxW - 12, Math.max(labelWidth(c.id) + 28, x1 - x0));
+    const x = Math.max(6, Math.min(maxW - w - 6, (x0 + x1 - w) / 2));
+    compBoxes.set(c.id, { x, y: y0, w, h: y1 - y0 });
   }
 
   const hasFocus = lens.terms.length > 0;
   const edgePaths: { d: string; reversible?: boolean; highlighted: boolean; dimmed: boolean }[] = [];
-  const pushOrth = (a: BoxRect, b: BoxRect, rx: BiochemReaction) => {
+  const plan = planFor(spec);
+  const placed: ElkPlaced = { compBoxes, metBoxes, rxBoxes, edgePaths, width: maxW, height: curY + 12 };
+  if (plan) placeCycle(plan, spec, placed);
+  const bounds = new Map<BoxRect, { top: number; bottom: number }>();
+  for (const row of byLayer.values()) {
+    const boxes = row.map(id => boxOf.get(id)!);
+    const top = Math.min(...boxes.map(box => box.y));
+    const bottom = Math.max(...boxes.map(box => box.y + box.h));
+    for (const box of boxes) bounds.set(box, { top, bottom });
+  }
+  const pushOrth = (a: BoxRect, b: BoxRect, rx: BiochemReaction, offset = 0) => {
     const x1 = a.x + a.w / 2;
-    const y1 = a.y + a.h;
+    const y1 = a.y + a.h + 5;
     const x2 = b.x + b.w / 2;
-    const y2 = b.y;
-    const my = (y1 + y2) / 2;
-    const d = `M${x1.toFixed(1)},${y1.toFixed(1)} L${x1.toFixed(1)},${my.toFixed(1)} L${x2.toFixed(1)},${my.toFixed(1)} L${x2.toFixed(1)},${y2.toFixed(1)}`;
+    const y2 = b.y - 5;
+    const start = bounds.get(a)!.bottom + 17;
+    const end = bounds.get(b)!.top - 17;
+    const short = end >= start && end - start <= 84 && ![...bounds.values()].some(row => row.top > start && row.bottom < end);
+    const rail = x1 + x2 < maxW ? 4 : maxW - 4;
+    // Enter below the compartment title. A stacked boundary needs a
+    // short detour along the free strip beside its label.
+    const boundary = [...compBoxes.values()].find(c =>
+      c.y > y1 && c.y < y2 && x2 > c.x && x2 < c.x + c.w);
+    const mid = (start + end) / 2;
+    const points = [[x1, y1]];
+    if (short && boundary && !parallel) {
+      const side = boundary.x + 6;
+      points.push([x1, start], [side, start], [side, end], [x2, end]);
+    } else if (short) {
+      points.push([x1, mid], [x2, mid]);
+    } else {
+      points.push([x1, start], [rail, start], [rail, end], [x2, end]);
+    }
+    points.push([x2, y2]);
+    const d = plan ? connectCards(a, b, offset) : points
+      .map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + "," + y.toFixed(1)).join(" ");
     const hi = reactionMatchesFocus(rx, lens.terms);
     edgePaths.push({ d, reversible: rx.reversible, highlighted: hi, dimmed: hasFocus && !hi });
   };
@@ -1193,15 +1420,15 @@ function computeSyncLayeredLayout(spec: BiochemPathwaySpec, lens: ActiveLens): E
     if (!rb) continue;
     for (const f of rx.from) {
       const mb = metBoxes.get(f)?.box;
-      if (mb) pushOrth(mb, rb, rx);
+      if (mb) pushOrth(mb, rb, rx, rx.to.includes(f) ? -8 : 0);
     }
     for (const t of rx.to) {
       const mb = metBoxes.get(t)?.box;
-      if (mb) pushOrth(rb, mb, rx);
+      if (mb) pushOrth(rb, mb, rx, rx.from.includes(t) ? 8 : 0);
     }
   }
 
-  return { compBoxes, metBoxes, rxBoxes, edgePaths, width: maxW, height: curY + 12 };
+  return placed;
 }
 
 // ---------------------------------------------------------------- Layout 3: Metabolic Cycle & Split-Compartment Cycle
@@ -1525,10 +1752,8 @@ export async function renderBiochemPathwayElk(
   spec: BiochemPathwaySpec,
   lens?: PathwayLens,
 ): Promise<PathwayRenderResult> {
+  if (spec.layout && spec.layout !== "layered") return renderBiochemPathwaySync(spec, lens);
   const activeLens = normalizeLens(lens);
-  if (spec.layout === "cycle") return renderCyclePathway(spec, activeLens, false);
-  if (spec.layout === "split_cycle") return renderCyclePathway(spec, activeLens, true);
-  if (spec.layout === "dual_ring") return renderDualRingPathway(spec, activeLens);
   const placed = await computeElkLayout(spec, activeLens);
   return renderLayeredFromPlaced(spec, activeLens, placed, "elk");
 }
@@ -1540,6 +1765,9 @@ export function renderBiochemPathwaySync(
   lens?: PathwayLens,
 ): PathwayRenderResult {
   const activeLens = normalizeLens(lens);
+  if (spec.layout && spec.layout !== "layered" && planFor(spec)) {
+    return renderLayeredFromPlaced(spec, activeLens, computeSyncLayeredLayout(spec, activeLens), spec.layout);
+  }
   if (spec.layout === "cycle") return renderCyclePathway(spec, activeLens, false);
   if (spec.layout === "split_cycle") return renderCyclePathway(spec, activeLens, true);
   if (spec.layout === "dual_ring") return renderDualRingPathway(spec, activeLens);
