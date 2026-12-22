@@ -60,7 +60,8 @@ test("every organ plate state renders well-formed SVG with its labelled parts", 
       assert.ok(state.steps.length >= 3 && state.summary.length > 20);
     }
   }
-  assert.ok(states >= 19);
+  assert.ok(states >= 47);
+  assert.deepEqual(ORGAN_PLATES.map((p) => p.id), ["heart", "lungs", "liver", "gi", "kidney", "brain", "eye", "pancreas", "uterus"]);
 });
 
 test("plate labels stay inside the canvas and never overlap", () => {
@@ -125,6 +126,14 @@ test("questions and prompts find the right plate state", () => {
   assert.equal(hit({ title: "Crohn disease" }), "gi/crohn");
   assert.equal(hit({ title: "Ulcerative colitis" }), "gi/ulcerative_colitis");
   assert.equal(hit({ title: "Duodenal ulcer from H. pylori" }), "gi/duodenal_ulcer");
+  assert.equal(hit({ hiddenDiagnosis: "Autosomal dominant polycystic kidney disease" }), "kidney/adpkd");
+  assert.equal(hit({ hiddenDiagnosis: "Autosomal recessive polycystic kidney disease" }), null, "a different disease with a similar name");
+  assert.equal(hit({ title: "Renal cell carcinoma with a varicocele" }), "kidney/rcc");
+  assert.equal(hit({ hiddenDiagnosis: "Subdural hematoma" }), "brain/subdural");
+  assert.equal(hit({ hiddenDiagnosis: "Ischemic stroke of the posterior cerebral artery" }), null, "not the middle cerebral artery");
+  assert.equal(hit({ title: "Acute angle-closure glaucoma" }), "eye/angle_closure");
+  assert.equal(hit({ title: "Chronic pancreatitis" }), "pancreas/chronic_pancreatitis");
+  assert.equal(hit({ title: "Ectopic pregnancy" }), "uterus/ectopic");
   assert.equal(hit({ title: "Glycogen storage disease type I" }), null);
   assert.equal(hit({ title: "Lung anatomy" }), null, "anatomy phrases alone don't open a disease plate");
   // A weak mention in the stem doesn't outrank the tested concept.
@@ -138,7 +147,14 @@ test("questions and prompts find the right plate state", () => {
   assert.equal(plateRequest("heart failure pathway"), null);
   assert.equal(plateRequest("liver lobule histology"), null);
   assert.equal(plateRequest("cardiac action potential"), null);
-  assert.equal(plateRequest("kidney"), null);
+  assert.deepEqual(plateRequest("kidney"), { plateId: "kidney", stateId: "normal" });
+  assert.deepEqual(plateRequest("coronal section of the brain"), { plateId: "brain", stateId: "normal" });
+  assert.deepEqual(plateRequest("labelled diagram of the eye"), { plateId: "eye", stateId: "normal" });
+  assert.deepEqual(plateRequest("Draw the pancreas and duodenum"), { plateId: "pancreas", stateId: "normal" });
+  assert.deepEqual(plateRequest("uterus and ovaries"), { plateId: "uterus", stateId: "normal" });
+  assert.deepEqual(plateRequest("epidural hematoma"), { plateId: "brain", stateId: "epidural" });
+  assert.equal(plateRequest("renal blood flow"), null);
+  assert.equal(plateRequest("open angle glaucoma drugs"), null);
 });
 
 test("plates are built-in Reservoir items and the normals are found as references", async () => {

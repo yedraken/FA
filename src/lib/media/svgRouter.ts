@@ -220,18 +220,25 @@ export class Router {
     }
 
     for (const s of this.segments) s.shared = s.keys.some((k) => req.keys.includes(k));
+    const trunks = this.segments.filter((g) => g.shared);
+    // Running along a shared trunk earns a discount
+    const rate = trunks.length ? 0.74 : 1;
     let best: { cost: number; pts: Pt[] } | null = null;
-    // A straight line between facing ports beats any search
+    // The least that any line with a bend in it could cost
+    let bent = Infinity;
     for (const s of req.starts) {
       for (const e of req.ends) {
         const dx = e.p[0] - s.p[0];
         const dy = e.p[1] - s.p[1];
+        bent = Math.min(bent, rate * (Math.abs(dx) + Math.abs(dy)) + BEND + (s.cost ?? 0) + (e.cost ?? 0));
         const straight = (Math.abs(dx) < 0.6 && s.dir[0] === 0 && dy * s.dir[1] > 0) || (Math.abs(dy) < 0.6 && s.dir[1] === 0 && dx * s.dir[0] > 0);
         if (!straight || s.dir[0] !== e.dir[0] || s.dir[1] !== e.dir[1] || this.blocked(s.p, e.p, tight)) continue;
         const cost = Math.hypot(dx, dy) + (s.cost ?? 0) + (e.cost ?? 0) + this.traffic(s.p, e.p);
         if (!best || cost < best.cost) best = { cost, pts: [s.p, s.dir[0] ? [e.p[0], s.p[1]] : [s.p[0], e.p[1]]] };
       }
     }
+
+    if (best && best.cost <= bent) return best.pts;
 
     const stub = (port: Port, sign: 1 | -1): Pt | null => {
       for (const len of [STUB, 8, 4]) {
@@ -240,7 +247,7 @@ export class Router {
         // Join a trunk that already runs past here instead of drawing a second one a few pixels away
         const k = port.dir[0] ? 0 : 1;
         const away = (v: number) => (v - port.p[k]) * port.dir[k] * sign;
-        const trunk = this.segments.find((g) => g.axis !== k && g.shared && Math.abs(g.at - q[k]) < 7 && away(g.at) >= 6);
+        const trunk = trunks.find((g) => g.axis !== k && Math.abs(g.at - q[k]) < 7 && away(g.at) >= 6);
         if (trunk) q[k] = trunk.at;
         return q;
       }
@@ -262,8 +269,9 @@ export class Router {
       ys.add(round(q[1]));
     }
     // Middle of the space between facing ends, and the lanes beside arrows already drawn
-    for (const s of starts)
-      for (const e of ends.slice(0, 6)) {
+    const likely = (list: { port: Port; q: Pt }[]) => [...list].sort((a, b) => (a.port.cost ?? 0) - (b.port.cost ?? 0)).slice(0, 4);
+    for (const s of likely(starts))
+      for (const e of likely(ends)) {
         xs.add(round((s.q[0] + e.q[0]) / 2));
         ys.add(round((s.q[1] + e.q[1]) / 2));
       }
@@ -313,7 +321,7 @@ export class Router {
     const ex = ends.map((e) => e.q[0]);
     const ey = ends.map((e) => e.q[1]);
     const box = [Math.min(...ex), Math.max(...ex), Math.min(...ey), Math.max(...ey)];
-    const left = (i: number, j: number) => 0.74 * (Math.max(0, box[0] - X[i], X[i] - box[1]) + Math.max(0, box[2] - Y[j], Y[j] - box[3]));
+    const left = (i: number, j: number) => rate * (Math.max(0, box[0] - X[i], X[i] - box[1]) + Math.max(0, box[2] - Y[j], Y[j] - box[3]));
 
     const startOf = new Map<number, Port>();
     const queue = new Queue();

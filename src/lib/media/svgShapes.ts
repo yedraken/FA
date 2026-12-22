@@ -223,6 +223,7 @@ export function segmentHitsRect(a: Pt, b: Pt, r: Rect, pad = 2): boolean {
   const y0 = r.y - pad;
   const x1 = r.x + r.w + pad;
   const y1 = r.y + r.h + pad;
+  if ((a[0] < x0 && b[0] < x0) || (a[0] > x1 && b[0] > x1) || (a[1] < y0 && b[1] < y0) || (a[1] > y1 && b[1] > y1)) return false;
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];
   let t0 = 0;

@@ -16,11 +16,11 @@ export function OrganPlateGallery() {
       <div>
         <h2 className="text-base font-semibold">Organ plates · normal vs disease</h2>
         <p className="mt-0.5 text-xs text-app-muted">
-          Labelled heart, lung, liver and GI tract plates with step-by-step disease mechanisms ($0 API). The normal plates are also built-in references for
-          “Compare with normal”.
+          Labelled plates of nine organs, each with its common diseases and what happens step by step ($0 API). The normal plates are also built-in
+          references for “Compare with normal”.
         </p>
       </div>
-      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {ORGAN_PLATES.map((p) => (
           <li key={p.id} className="space-y-2 rounded-lg border border-app-border p-2">
             <button type="button" className="block w-full overflow-hidden rounded border border-app-border/60" onClick={() => setOpen({ plateId: p.id, stateId: "normal" })} aria-label={`Open the ${p.organ.toLowerCase()} plate`}>

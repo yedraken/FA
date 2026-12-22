@@ -276,12 +276,16 @@ export function renderPlateScene(scene: DiagramScene): RenderResult {
   };
 
   // ---- labels
-  const busy = (r: Rect, own: Drawn): number => {
+  /** How much a label here would cover. Stops counting at `enough`. */
+  const busy = (r: Rect, own: Drawn, enough = Infinity): number => {
     let score = 0;
     for (const p of solid) if (rectsOverlap(r, p.box) || (p.name && rectsOverlap(r, p.name))) score += 200;
     for (const [id, l] of labels) if (id !== own.e.id && rectsOverlap(r, l.rect)) score += 200;
     for (const c of comps) if (c.heading && rectsOverlap(r, c.heading)) score += 60;
-    for (const g of drawn.values()) if (polylineHitsRect(g.pts, r, g === own ? -2 : 1)) score += 90;
+    for (const g of drawn.values()) {
+      if (score >= enough) break;
+      if (polylineHitsRect(g.pts, r, g === own ? -2 : 1)) score += 90;
+    }
     return score;
   };
   const place = (g: Drawn) => {
@@ -314,7 +318,7 @@ export function renderPlateScene(scene: DiagramScene): RenderResult {
     for (const s of spots.sort((a, b) => a.cost - b.cost)) {
       if (best && s.cost >= best.score) break;
       const rect = labelRect(size, s.c);
-      const clash = busy(rect, g);
+      const clash = busy(rect, g, best ? best.score - s.cost : undefined);
       // Beside a stretch two arrows share, a label could belong to either
       const { on } = s;
       const shared = on && others.some((o) => polylineHitsRect(o.pts, { x: on[0] - 1, y: on[1] - 1, w: 2, h: 2 }, 0)) ? 45 : 0;

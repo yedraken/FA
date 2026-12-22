@@ -144,7 +144,21 @@ export function clip(pts: readonly P[], b: Box, by = 0.6): P[][] {
   if (run.length) runs.push(run);
   return runs;
 }
-const crosses = (line: readonly P[], b: Box, by = 0) => clip(line, b, by).length > 0;
+/** Whether a line passes through the box. */
+function crosses(line: readonly P[], b: Box, by: number): boolean {
+  const [x0, x1, y0, y1] = [b.x - by, b.x + b.w + by, b.y - by, b.y + b.h + by];
+  for (let i = 1; i < line.length; i++) {
+    const [ax, ay] = line[i - 1];
+    const [cx, cy] = line[i];
+    if ((ax < x0 && cx < x0) || (ax > x1 && cx > x1) || (ay < y0 && cy < y0) || (ay > y1 && cy > y1)) continue;
+    // An end inside, or all four corners not on the same side of the line
+    if ((ax >= x0 && ax <= x1 && ay >= y0 && ay <= y1) || (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1)) return true;
+    const side = (x: number, y: number) => (cx - ax) * (y - ay) - (cy - ay) * (x - ax);
+    const [p, q, r, s] = [side(x0, y0), side(x1, y0), side(x0, y1), side(x1, y1)];
+    if (Math.min(p, q, r, s) <= 0 && Math.max(p, q, r, s) >= 0) return true;
+  }
+  return false;
+}
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
 // ---------------------------------------------------------------- Drawing
@@ -208,6 +222,8 @@ export class Panel {
   readonly out: string[] = [];
   private lines: P[][] = [];
   private boxes: Box[] = [];
+  /** The last label had to cover something */
+  private crowded = false;
 
   constructor(
     readonly at: Box,
@@ -292,14 +308,24 @@ export class Panel {
       }),
     );
     const { box } = best!;
+    this.crowded = this.clash(box) >= 10;
     this.boxes.push(box);
     this.out.push(text(box.x + w / 2, box.y + h * 0.82, s, { size, weight: 700, fill: o.color ?? INK, anchor: "middle", halo: true }));
     return this;
   }
-  /** Names a curve next to the curve itself, near its end. */
-  name(s: string, line: readonly P[], color: string): this {
-    if (!line.length) return this;
-    return this.label(s, [0.9, 0.78, 0.66, 0.54, 0.42, 0.3].map((t) => line[Math.round((line.length - 1) * t)]), { color, prefer: "above", gap: 6 });
+  /** Names each curve next to the curve itself, near its end. If one can't fit without covering something, they all go in a key. */
+  names(items: { label: string; line: readonly P[]; color: string; dashed?: boolean }[]): this {
+    const [out, boxes] = [this.out.length, this.boxes.length];
+    const shown = items.filter((i) => i.label && i.line.length);
+    for (const { label, line, color } of shown) {
+      this.label(label, [0.9, 0.78, 0.66, 0.54, 0.42, 0.34, 0.26, 0.18].map((t) => line[Math.round((line.length - 1) * t)]), { color, prefer: "above", gap: 6 });
+      if (this.crowded) {
+        this.out.length = out;
+        this.boxes.length = boxes;
+        return this.legend(shown);
+      }
+    }
+    return this;
   }
 
   /** The key, in the emptiest corner. */

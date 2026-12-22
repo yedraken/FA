@@ -154,7 +154,7 @@ function renderXyCurves(spec: XyCurvesSpec): string {
     const w = measureStr(spec.arrowNote, 12, true) / 2;
     g.label(spec.arrowNote, [[g.right - w - 8, g.bottom - 8], [g.at.x + w + 8, g.at.y + 24], [g.right - w - 8, g.at.y + 24], [g.at.x + w + 8, g.bottom - 8]], { size: 12, color: MUTED, prefer: "above", gap: 4 });
   }
-  for (const d of drawn) g.name(d.s.label, d.line, d.color);
+  g.names(drawn.map((d) => ({ label: d.s.label, line: d.line, color: d.color, dashed: d.s.dashed })));
   return page(640, 420, g.out.join(""), spec.title);
 }
 

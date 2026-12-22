@@ -58,7 +58,7 @@ function ventricularCurve(overlay: ActionPotentialOverlayId): P[] {
     [0, c.rest], [48, c.rest], [51, c.rest + 5], [c.up - 1, c.peak - 6], [c.up + 3, c.peak], [c.up + 16, 8], [c.up + 34, 9],
     [(c.up + 34 + c.plateau) / 2, 6], [c.plateau, -4], [mid, -45], [c.repol - 10, c.rest + 12], [c.repol + 16, c.rest], [450, c.rest],
   ]);
-  return sample(fn, 0, 450, 450);
+  return sample(fn, 0, 450, 225);
 }
 
 function pacemakerCurve(overlay: ActionPotentialOverlayId): P[] {
@@ -72,7 +72,7 @@ function pacemakerCurve(overlay: ActionPotentialOverlayId): P[] {
     [climb + rise + fall * 0.25, peak - 13], [climb + rise + fall * 0.62, -40], [climb + rise + fall * 0.9, -60], [climb + rise + fall, -62],
   ]);
   const period = climb + rise + fall;
-  return sample((t) => beat(t % period), 0, 900, 600);
+  return sample((t) => beat(t % period), 0, 900, 300);
 }
 
 export function renderActionPotential(spec: ActionPotentialSpec): string {

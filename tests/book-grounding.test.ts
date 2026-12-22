@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pageScorer } from "../src/lib/media/bookGrounding";
-import { kidneyRequest, kidneyPlate } from "../src/lib/media/kidneyPlate";
+import { plateRequest, renderOrganPlate } from "../src/lib/media/organPlates";
 import { drawingMode } from "../src/lib/media/drawingIntent";
 import { layoutMedicalSpec } from "../src/lib/media/svgAutoLayout";
 import { renderSceneSvg } from "../src/lib/media/svgScene";
@@ -12,11 +12,11 @@ test("Kidney coronal request resolves to an anatomical plate, not a filtration c
     "Kidney — coronal section",
     "Draw a coronal section of the kidney",
   ]) {
-    assert.ok(kidneyRequest(p), p);
+    assert.equal(plateRequest(p)?.plateId, "kidney", p);
     assert.equal(drawingMode(p), "living");
   }
-  assert.ok(!kidneyRequest("kidney filtration mechanism"));
-  assert.match(kidneyPlate(), /coronal section/);
+  assert.equal(plateRequest("kidney filtration mechanism"), null);
+  assert.match(renderOrganPlate("kidney"), /coronal section/);
   assert.equal(drawingMode("axial CT of chest"), "living");
   assert.equal(drawingMode("renal blood flow"), "structured");
 });

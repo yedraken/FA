@@ -5,7 +5,6 @@ import {reviewAnatomy,recheckDrawing} from "@/lib/media/customSvgAi"
 import {BookPlate} from "./BookPlate"
 import {FigurePicker, LabelPractice} from "./FigurePicker";
 import {controls,defaults,bestReference,type Settings} from "@/lib/media/diagramQuality"
-import {kidneyRequest,kidneyPlate} from "@/lib/media/kidneyPlate"
 import {getOrganPlate,plateRequest,renderOrganPlate} from "@/lib/media/organPlates"
 import {listPdfDocs} from "@/lib/db/qbankDb"
 import {searchPdf,getPageTexts} from "@/lib/pdf/pdfLibrary"
@@ -316,12 +315,12 @@ export function CustomSvgCreator({
   const draft=compact?localDraft:!!shared.draft
   const setDraft=(draft:boolean)=>compact?markDraft(draft):updateSvgCreatorSession({draft})
   const renal=renalRequest(prompt)
-  // Built-in organ plates (heart, lungs, liver, GI tract; normal or a named disease) are drawn without an AI call.
-  const organ=renal||kidneyRequest(prompt)?null:plateRequest(prompt)
+  // Built-in organ plates (normal or a named disease) are drawn without an AI call.
+  const organ=renal?null:plateRequest(prompt)
   const organPlate=organ?getOrganPlate(organ.plateId):undefined
   const organState=organPlate?.states.find(x=>x.id===organ?.stateId)
-  const plateName=renal?"glomerulus":organPlate?`${organPlate.organ.toLowerCase()} plate`:"kidney plate"
-  const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&(renal||kidneyRequest(prompt)||!!organ)
+  const plateName=renal?"glomerulus":`${organPlate?.organ.toLowerCase()} plate`
+  const plate=prefs.view==="Auto"&&prefs.accuracy!=="Reference-guided"&&prefs.accuracy!=="Verified"&&choice==='auto'&&!hasRef&&!book&&(renal||!!organ)
   const canonicalMatch = useMemo(
     () =>
       !plate &&
@@ -403,11 +402,11 @@ export function CustomSvgCreator({
     if(refMediaId&&selectedRef?.id!==refMediaId){setErr("Reference still loading. Wait or choose a different figure.");return}
     if(!repair&&plate&&!suggested){
      previous(undefined);setSystem(organPlate?.system??"Renal")
-     const svg=organ&&organPlate?renderOrganPlate(organ.plateId,organ.stateId):renal?renalPlate():kidneyPlate()
-     const plateTitle=organPlate&&organState?`${organPlate.title} · ${organState.name}`:renal?"Glomerulus · renal corpuscle and filtration barrier":"Kidney · coronal section"
+     const svg=organ&&organPlate?renderOrganPlate(organ.plateId,organ.stateId):renalPlate()
+     const plateTitle=organPlate&&organState?`${organPlate.title} · ${organState.name}`:"Glomerulus · renal corpuscle and filtration barrier"
      setActiveRef(null);setActiveRefUrl(null);setActiveSourceContext(null);setErr(null);setIssues([]);setTitle(plateTitle);setShowCode(false);setUsedArchetype(null);setGroundedOn(null)
      if(organState)setTags([organPlate!.organ.toLowerCase(),...organState.tags.slice(0,5)].join(", "))
-     showResult({draft:false,svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:organPlate?`Built-in ${organPlate.organ.toLowerCase()} plate (${organState?.name ?? "Normal"}) · no AI call`:renal?"Two-scale glomerulus · schematic · no AI call":"Built-in kidney plate · no AI call"})
+     showResult({draft:false,svg,dataUrl:svgToDataUrl(svg),engine:"freeform",issues:[],warnings:[],reviewSummary:organPlate?`Built-in ${organPlate.organ.toLowerCase()} plate (${organState?.name ?? "Normal"}) · no AI call`:"Two-scale glomerulus · schematic · no AI call"})
      return
     }
     if (!repair && !forceAiPathway && canonicalMatch && !suggested) {

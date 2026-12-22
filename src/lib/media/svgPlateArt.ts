@@ -100,8 +100,18 @@ export function balanced<T>(maxW: number, wrap: (w: number) => T[]): T[] {
   return best;
 }
 
-/** "Lead\n(Pb²⁺)" → a bold name with a lighter detail, wrapped to `maxW` */
+const wrapped = new Map<string, RichLine[]>();
+/** "Lead\n(Pb²⁺)" → a bold name with a lighter detail, wrapped to `maxW`. Layout and drawing ask for the same text many times. */
 function richLines(text: string, maxW: number, size: number, allBold = false): RichLine[] {
+  const key = `${maxW}|${size}|${allBold}|${text}`;
+  let lines = wrapped.get(key);
+  if (!lines) {
+    if (wrapped.size > 4000) wrapped.clear();
+    wrapped.set(key, (lines = wrapNode(text, maxW, size, allBold)));
+  }
+  return lines;
+}
+function wrapNode(text: string, maxW: number, size: number, allBold: boolean): RichLine[] {
   let detailed = false;
   return text.split("\n").flatMap((para, i) => {
     if (!para.trim()) return [];

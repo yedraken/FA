@@ -419,6 +419,7 @@ export function atlasEntryToMediaItem(entry: AtlasDiagramEntry): MediaItem {
   if (hit) return hit;
 
   const svg = entry.graphSpec ? renderGraphSvg(entry.graphSpec) : entry.renderSvg!();
+  const size = (side: "width" | "height") => Math.round(Number(svg.match(new RegExp(`^<svg[^>]* ${side}="([\\d.]+)"`))?.[1]) || 1000);
   const item: MediaItem = {
     id: entry.id,
     title: entry.title,
@@ -431,8 +432,8 @@ export function atlasEntryToMediaItem(entry: AtlasDiagramEntry): MediaItem {
     sourceRef: "MQB Built-in High-Yield Atlas",
     attribution: "MQB Built-in High-Yield Medical Visual Atlas ($0 API)",
     dataUrl: svgToDataUrl(svg),
-    width: entry.graphSpec ? 640 : 1000,
-    height: entry.graphSpec ? 420 : 800,
+    width: size("width"),
+    height: size("height"),
     ...(entry.graphSpec ? { graphSpec: entry.graphSpec } : {}),
     usage: entry.usage,
     createdAt: 0,
