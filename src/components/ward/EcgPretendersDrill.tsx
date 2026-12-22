@@ -10,10 +10,11 @@ import {
   type CascadeEcgId,
 } from "@/lib/media/cascadeEcg";
 import type { EcgSpec } from "@/lib/media/graphTypes";
+import { EcgBasics } from "./EcgBasics";
 import { InteractiveCascadeEcg } from "./EcgViewerModal";
 
 type FilterTier = "all" | "benign_variant" | "technical_trap" | "emergency";
-type DrillTab = "pretenders" | "sandbox";
+type DrillTab = "basics" | "pretenders" | "sandbox";
 
 const TIER_LABEL: Record<"benign_variant" | "technical_trap" | "emergency", string> = {
   benign_variant: "Benign Variant (Reassure)",
@@ -118,7 +119,14 @@ export function EcgPretendersDrill() {
             Offline Cascade 3-D vector ECG engine ($0 API). Routine admission ECGs often look alarming while being completely normal variants or lead-placement traps — train your eye before calling the cath lab.
           </p>
         </div>
-        <div className="inline-flex overflow-hidden rounded-lg border border-app-border text-xs">
+        <div className="inline-flex max-w-full flex-wrap overflow-hidden rounded-lg border border-app-border text-xs">
+          <button
+            type="button"
+            onClick={() => setSubTab("basics")}
+            className={`px-3 py-1.5 font-medium ${subTab === "basics" ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+          >
+            Start here: ECG basics
+          </button>
           <button
             type="button"
             onClick={() => setSubTab("pretenders")}
@@ -136,7 +144,9 @@ export function EcgPretendersDrill() {
         </div>
       </div>
 
-      {subTab === "pretenders" ? (
+      {subTab === "basics" ? (
+        <EcgBasics />
+      ) : subTab === "pretenders" ? (
         <div className="space-y-3">
           {/* Tier filter + challenge pager */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

@@ -15,6 +15,7 @@ export function ReadingGuide({
   const [step, go] = useState(0),
     [completed, mark] = useState<number[]>([]);
   const [boxes, count] = useState("");
+  const [beats, tally] = useState("");
   const [observations, record] = useState<Record<number, string>>({});
   const [finish, summary] = useState(false);
   const prompts = [
@@ -37,8 +38,8 @@ export function ReadingGuide({
   };
   const scale = paper(speed, gain);
   const hints = [
-    "Check identity, symptoms, timing and calibration. Look for movement, baseline drift or misplaced leads. Compare an older tracing when available.",
-    "Measure between consecutive R peaks on the same lead. Are several intervals similar? For an irregular rhythm count QRS complexes over a known duration and multiply by 60 ÷ seconds.",
+    "Check identity, symptoms, timing and calibration. Read the paper speed first: at 25 mm/s a large box is 200 ms, at 50 mm/s it is 100 ms. Look for movement, baseline drift or misplaced leads. Compare an older tracing when available.",
+    "Measure between consecutive R peaks on the same lead. Are several gaps the same? Then divide using the box below. If the gaps are uneven, count every QRS in 6 seconds and multiply by 10, or in 10 seconds and multiply by 6.",
     "Mark the R peaks first. Then march through the P waves separately. Does each P conduct, and does each QRS have a preceding P? Compare II and V1.",
     "Look at net QRS direction in I and aVF. If I is positive and aVF negative, check II before calling left axis deviation. A single strip cannot establish frontal axis.",
     "Inspect II and V1 for atrial activity. Follow its shape and timing through the strip. Could a P wave be buried in a T wave?",
@@ -128,7 +129,26 @@ export function ReadingGuide({
       )}
       {step === 1 && (
         <label className="my-2 block">
-          Regular rhythm only · large squares per R–R{" "}
+          Uneven gaps · QRS complexes in 6 seconds ({6000 / scale.largeMs} large squares at {speed} mm/s){" "}
+          <input
+            aria-label="QRS complexes in 6 seconds"
+            type="number"
+            inputMode="numeric"
+            min="0"
+            className="w-20 rounded border bg-transparent p-2"
+            value={beats}
+            onChange={(e) => tally(e.target.value)}
+          />{" "}
+          {+beats > 0 && (
+            <>
+              ≈ {+beats * 10} bpm ({beats} × 10)
+            </>
+          )}
+        </label>
+      )}
+      {step === 1 && (
+        <label className="my-2 block">
+          Even gaps · large squares per R–R{" "}
           <input
             aria-label="Large squares"
             type="number"

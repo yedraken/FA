@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { btn, card, input } from "@/components/ui/buttons";
 import { levels, profile, replay } from "@/lib/ward/continuity";
@@ -8,13 +8,10 @@ import { startEncounterInBackground } from "@/lib/ward/backgroundRunner";
 import type { WardEncounter as Case } from "@/lib/ward/types";
 import { Team } from "./Team";
 import { uid } from "@/lib/util/id";
-import { mediaCatalogue } from "@/lib/db/qbankDb";
-import { getMedia } from "@/lib/media/reservoir";
 import { CASCADE_ECG_MAP } from "@/lib/media/cascadeEcg";
 import { InteractiveCascadeEcg } from "./EcgViewerModal";
-import { StudyViewer } from "./StudyViewer";
-import type { MediaItem } from "@/lib/types";
-import { sameStudy } from "@/lib/media/clinicalImages";
+import { EcgBasics } from "./EcgBasics";
+import { RadiologyPractice, type PracticeResult } from "./RadiologyPractice";
 const catalogue = Object.values(CASCADE_ECG_MAP);
 const pick = (n: number, old = -1) =>
   n <= 1
@@ -22,6 +19,7 @@ const pick = (n: number, old = -1) =>
     : old < 0
       ? Math.floor(Math.random() * n)
       : (old + 1 + Math.floor(Math.random() * (n - 1))) % n;
+const BASICS = "ECG basics";
 const exercises = [
   "ECG",
   "Radiology",
@@ -41,64 +39,10 @@ export function Practice({
 }) {
   const [skill, K] = useState(""),
     [idx, J] = useState(0),
-    [pool, F] = useState<MediaItem[]>([]),
-    [film, H] = useState<MediaItem>(),
     [answer, A] = useState(""),
     [shown, V] = useState(false),
     [notice, N] = useState(""),
     [busy, B] = useState(false);
-  const [attempt, restart] = useState(0);
-  async function online() {
-    B(true);
-    N("Finding an online teaching example…");
-    try {
-      const { searchWikimediaImages } =
-        await import("@/lib/media/onlineSearch");
-      const { fetchImageAsDataUrl } = await import("@/lib/ai/transport");
-      const hits = (
-        await searchWikimediaImages(
-          [
-            "chest radiograph",
-            "chest x-ray",
-            "abdominal CT scan",
-            "head CT scan",
-          ][pick(4)],
-          "radiology",
-        )
-      ).filter(
-        (x) =>
-          x.thumbUrl &&
-          x.description &&
-          !/annotated|labelled|diagram|illustration|schematic/i.test(x.title),
-      );
-      const hit = hits[pick(hits.length)];
-      if (!hit) throw Error();
-      const dataUrl = await fetchImageAsDataUrl(hit.thumbUrl);
-      if (!dataUrl) throw Error();
-      H({
-        id: hit.id,
-        title: hit.title,
-        origin: "wikimedia",
-        description: hit.description,
-        sourceRef: hit.pageUrl,
-        attribution: hit.attribution + " " + hit.license,
-        kind: "radiology",
-        tags: [],
-        system: "Multisystem",
-        width: hit.width || 0,
-        height: hit.height || 0,
-        dataUrl,
-        createdAt: Date.now(),
-      });
-      N(
-        "Online example · check the source after revealing. Labels may be visible.",
-      );
-    } catch {
-      N("Online image unavailable. Use an image from Reservoir or retry.");
-    } finally {
-      B(false);
-    }
-  }
   const rows = profile(all),
     weak = rows[0]?.skill;
   const cases = all
@@ -114,65 +58,18 @@ export function Practice({
   const ecg = skill === "ECG",
     radio = skill === "Radiology";
   function start(s: string) {
-    restart((x) => x + 1);
     K(s);
     V(false);
     A("");
     N("");
-    H(undefined);
     J(
       pick(
-        s === "ECG"
-          ? catalogue.length
-          : s === "Radiology"
-            ? pool.length
-            : Math.min(5, cases.length),
+        s === "ECG" ? catalogue.length : Math.min(5, cases.length),
         skill === s ? idx : -1,
       ),
     );
   }
-  useEffect(() => {
-    let alive = true;
-    if (radio)
-      void mediaCatalogue()
-        .then(async (a) => {
-          const films = a.filter(
-            (f) =>
-              f.kind === "radiology" &&
-              f.usage !== "teaching" &&
-              f.origin !== "generated_graph",
-          );
-          if (!alive) return;
-          F(films);
-          if (!films.length) {
-            N(
-              "Add an unlabelled radiology image with a description in Reservoir to begin.",
-            );
-            return;
-          }
-          const full = await getMedia(films[idx % films.length].id);
-          if (alive) {
-            H(full);
-            if (!full?.dataUrl)
-              N("Image unavailable on this device. Check your media sync.");
-          }
-        })
-        .catch(() => {
-          if (alive) N("Unable to load Reservoir.");
-        });
-    return () => {
-      alive = false;
-    };
-  }, [radio, idx, attempt]);
-  const study =
-    film && (["cxr", "ct", "us"].find((k) => sameStudy(film, k)) ?? "imaging");
-  const source = ecg
-    ? "Simulated ECG"
-    : film
-      ? film.origin === "fa_pdf"
-        ? "Textbook"
-        : "Reservoir · " + film.origin + " · authenticity unverified"
-      : "Past encounter";
+  const source = ecg ? "Simulated ECG" : "Past encounter";
   const prompt: Record<string, string> = {
     Deterioration: "20 s · Identify the most concerning trend",
     Investigations: "60 s · Select the next investigation",
@@ -183,11 +80,7 @@ export function Practice({
   };
   const reference = ecg
     ? [entry.label, ...entry.keyClues, entry.teachingSummary].join("\n")
-    : radio
-      ? [film?.title, film?.description, film?.sourceRef, film?.attribution]
-          .filter(Boolean)
-          .join("\n")
-      : t
+    : t
         ? [
             skill === "Investigations"
               ? t.results.map((r) => r.order).join(", ")
@@ -203,7 +96,7 @@ export function Practice({
             e.evaluation?.debrief,
           ].join("\n")
         : "";
-  async function rate(score: number) {
+  async function record({ score, answer, reference, source }: PracticeResult) {
     B(true);
     try {
       const now = Date.now();
@@ -234,13 +127,18 @@ export function Practice({
         },
       });
       await reload();
-      start(skill);
-      N("Self-assessment saved");
+      return true;
     } catch {
       N("Could not save. Please retry.");
+      return false;
     } finally {
       B(false);
     }
+  }
+  async function rate(score: number) {
+    if (!(await record({ score, answer, reference, source }))) return;
+    start(skill);
+    N("Self-assessment saved");
   }
   return (
     <section
@@ -250,6 +148,14 @@ export function Practice({
         <strong className="col-span-2 mr-auto text-base">
           Skills practice
         </strong>
+        <button
+          type="button"
+          className={btn.secondary + " col-span-2"}
+          disabled={busy}
+          onClick={() => start(BASICS)}
+        >
+          New to ECGs? Start with the basics
+        </button>
         {exercises.slice(0, 2).map((s) => (
           <button
             type="button"
@@ -279,16 +185,24 @@ export function Practice({
           ))}
         </div>
       </details>
-      {radio && !film && (
-        <button
-          className={btn.ghost}
-          disabled={busy}
-          onClick={() => void online()}
-        >
-          Try a Wikimedia example
-        </button>
+      {radio && (
+        <>
+          {notice && <p role="status">{notice}</p>}
+          <RadiologyPractice save={record} busy={busy} close={() => K("")} />
+        </>
       )}
-      {skill && (
+      {skill === BASICS && (
+        <div className="min-w-0 space-y-3 rounded-xl bg-app-bg p-3">
+          <div className="flex items-center gap-2">
+            <strong className="mr-auto">{BASICS}</strong>
+            <button className={btn.ghost} onClick={() => K("")}>
+              Close
+            </button>
+          </div>
+          <EcgBasics />
+        </div>
+      )}
+      {skill && !radio && skill !== BASICS && (
         <div className="min-w-0 space-y-3 rounded-xl bg-app-bg p-3">
           <div className="flex flex-wrap items-center gap-2">
             <strong className="mr-auto">
@@ -316,39 +230,6 @@ export function Practice({
               }}
               allowTeachingOverlays={shown}
             />
-          ) : radio ? (
-            film?.dataUrl ? (
-              <>
-                <img
-                  src={film.dataUrl}
-                  className="max-h-[50dvh] w-full bg-black object-contain"
-                  alt="Practice study"
-                />
-                <StudyViewer
-                  key={film.id + attempt}
-                  src={film.dataUrl}
-                  label={
-                    (
-                      {
-                        cxr: "Chest X-ray",
-                        ct: "CT",
-                        us: "Ultrasound",
-                      } as Record<string, string>
-                    )[study!] || "Imaging"
-                  }
-                  source={source}
-                  read={shown ? answer : undefined}
-                  submit={(s) => {
-                    A(s);
-                    V(true);
-                  }}
-                />
-              </>
-            ) : (
-              <a className="text-app-accent" href="/media/">
-                Open Reservoir
-              </a>
-            )
           ) : t ? (
             <>
               <p>{prompt[skill]}</p>
@@ -367,7 +248,7 @@ export function Practice({
           ) : (
             <p>Finish a Ward case to unlock this drill.</p>
           )}
-          {(ecg || (radio ? film?.dataUrl : t)) && (
+          {(ecg || t) && (
             <>
               <textarea
                 className={input}

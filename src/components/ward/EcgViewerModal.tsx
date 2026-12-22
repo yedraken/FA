@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { btn } from "@/components/ui/buttons";
+import { EcgBasics } from "./EcgBasics";
 import { ReadingGuide } from "./ReadingGuide";
 import { voltage } from "@/lib/ward/interpretation";
 import { Modal } from "@/components/ui/Modal";
@@ -307,6 +308,12 @@ export function InteractiveCascadeEcg({
         </>
       )}
 
+      <details className="rounded-xl border border-app-border p-3 text-sm">
+        <summary className="cursor-pointer font-semibold">New to ECGs? Waves, paper speed and counting the rate</summary>
+        <div className="mt-3">
+          <EcgBasics />
+        </div>
+      </details>
       <ReadingGuide
         speed={speed}
         gain={gain}
