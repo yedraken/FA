@@ -1,4 +1,4 @@
-// Curated bank of 16 high-yield First Aid USMLE Step 1 biochemical pathways in reaction-centric IR.
+// Curated bank of 17 high-yield First Aid USMLE Step 1 biochemical pathways in reaction-centric IR.
 // Deterministic, 100% medically verified, zero AI cost, and supports focus-term highlighting & blind study lenses.
 
 import type { BiochemPathwaySpec } from "./biochemPathway";
@@ -1152,7 +1152,7 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
   // 12. Cholesterol Synthesis & Lipid Drugs
   {
     id: "cholesterol_synthesis",
-    aliases: ["cholesterol synthesis", "hmg-coa reductase", "statin", "mevalonate", "ezetimibe", "pcsk9", "lipoprotein"],
+    aliases: ["cholesterol synthesis", "hmg-coa reductase", "statin", "mevalonate", "ezetimibe", "pcsk9"],
     spec: {
       id: "cholesterol_synthesis",
       title: "Cholesterol Synthesis & Lipid-Lowering Targets",
@@ -1496,6 +1496,166 @@ export const CANONICAL_PATHWAYS: CanonicalPathwayEntry[] = [
       tags: ["cori cycle", "cahill cycle", "alanine", "lactate", "gluconeogenesis", "biochemistry"],
     },
   },
+  // 17. Lipid Transport (exogenous, endogenous and reverse cholesterol transport)
+  {
+    id: "lipid_transport",
+    aliases: [
+      "lipoprotein metabolism",
+      "lipoprotein transport",
+      "lipid transport",
+      "reverse cholesterol transport",
+      "lipoprotein lipase",
+      "lipoprotein",
+      "lipoproteins",
+      "apolipoprotein",
+      "apolipoproteins",
+      "chylomicron",
+      "chylomicrons",
+      "vldl",
+      "ldl receptor",
+      "familial hypercholesterolemia",
+      "familial dyslipidemias",
+      "abetalipoproteinemia",
+      "dysbetalipoproteinemia",
+      "hyperchylomicronemia",
+      "tangier disease",
+      "apoc-ii",
+      "abca1",
+      "cetp",
+      "lcat",
+    ],
+    spec: {
+      id: "lipid_transport",
+      title: "Lipid Transport: Exogenous, Endogenous & Reverse",
+      subtitle: "Left to right: dietary fat out of the gut, liver fat out to the tissues, and cholesterol back from the tissues to the liver",
+      system: "Biochemistry",
+      layout: "layered",
+      compartments: [
+        { id: "gut", label: "Intestine (enterocyte)", kind: "other" },
+        { id: "liver1", label: "Liver (export)", kind: "liver" },
+        { id: "tissue", label: "Peripheral tissue", kind: "muscle" },
+        { id: "blood", label: "Plasma and capillary endothelium", kind: "blood" },
+        { id: "liver2", label: "Liver (uptake)", kind: "liver" },
+      ],
+      metabolites: [
+        { id: "diet", name: "Dietary Lipids", compartment: "gut", role: "entry" },
+        { id: "cm", name: "Chylomicron (ApoB-48, C-II, E)", compartment: "blood", role: "intermediate" },
+        { id: "cmr", name: "Chylomicron Remnant (ApoB-48, E)", compartment: "blood", role: "intermediate" },
+        { id: "ffa", name: "Free Fatty Acids (→ Muscle, adipose)", compartment: "blood", role: "branch" },
+        { id: "tg", name: "Hepatic TG + Cholesterol", compartment: "liver1", role: "entry" },
+        { id: "vldl", name: "VLDL (ApoB-100, C-II, E)", compartment: "blood", role: "intermediate" },
+        { id: "idl", name: "IDL (ApoB-100, E)", compartment: "blood", role: "intermediate" },
+        { id: "ldl", name: "LDL (ApoB-100)", compartment: "blood", role: "intermediate" },
+        { id: "pc", name: "Peripheral Cholesterol", compartment: "tissue", role: "entry" },
+        { id: "nhdl", name: "Nascent HDL (ApoA-I)", compartment: "blood", role: "intermediate" },
+        { id: "mhdl", name: "Mature HDL (ApoA-I, C-II, E)", compartment: "blood", role: "intermediate" },
+        { id: "hc", name: "Hepatic Cholesterol", compartment: "liver2", role: "substrate" },
+        { id: "ba", name: "Bile Acids", compartment: "liver2", role: "exit" },
+      ],
+      reactions: [
+        {
+          id: "lt1",
+          from: ["diet"],
+          to: ["cm"],
+          enzyme: "NPC1L1 Uptake → MTP Assembly",
+          compartment: "gut",
+          cofactorsIn: ["ApoB-48"],
+          inhibitors: ["Ezetimibe"],
+          deficiencies: ["Abetalipoproteinemia (MTP: no chylomicrons, VLDL or LDL; fat malabsorption, acanthocytes)"],
+        },
+        {
+          id: "lt2",
+          from: ["cm"],
+          to: ["cmr", "ffa"],
+          enzyme: "Lipoprotein Lipase (LPL)",
+          compartment: "blood",
+          cofactorsIn: ["ApoC-II"],
+          activators: ["Fibrates (PPAR-α)"],
+          inhibitors: ["ApoC-III"],
+          deficiencies: ["Type I hyperchylomicronemia (LPL or ApoC-II: pancreatitis, eruptive xanthomas)"],
+        },
+        {
+          id: "lt3",
+          from: ["tg"],
+          to: ["vldl"],
+          enzyme: "MTP (VLDL assembly)",
+          compartment: "liver1",
+          cofactorsIn: ["ApoB-100"],
+          deficiencies: ["Abetalipoproteinemia (same MTP defect)"],
+        },
+        {
+          id: "lt4",
+          from: ["vldl"],
+          to: ["idl", "ffa"],
+          enzyme: "Lipoprotein Lipase (LPL)",
+          compartment: "blood",
+          cofactorsIn: ["ApoC-II"],
+          activators: ["Fibrates (PPAR-α)"],
+          inhibitors: ["ApoC-III"],
+          deficiencies: ["Type I hyperchylomicronemia (same LPL or ApoC-II defect)"],
+        },
+        { id: "lt5", from: ["idl"], to: ["ldl"], enzyme: "Hepatic Lipase", compartment: "blood" },
+        {
+          id: "lt6",
+          from: ["cmr", "idl"],
+          to: ["hc"],
+          enzyme: "Remnant Receptors (LRP1, LDLR)",
+          compartment: "liver2",
+          cofactorsIn: ["ApoE"],
+          deficiencies: ["Type III dysbetalipoproteinemia (ApoE2/E2: ↑ remnants and IDL, palmar xanthomas)"],
+        },
+        {
+          id: "lt7",
+          from: ["ldl"],
+          to: ["hc"],
+          enzyme: "LDL Receptor (LDLR)",
+          compartment: "liver2",
+          cofactorsIn: ["ApoB-100"],
+          activators: ["Statins (↑ receptors)"],
+          inhibitors: ["PCSK9 (degrades receptor)"],
+          deficiencies: ["Familial hypercholesterolemia (type II, LDLR or ApoB-100: tendon xanthomas, corneal arcus, early MI)"],
+        },
+        {
+          id: "lt8",
+          from: ["pc"],
+          to: ["nhdl"],
+          enzyme: "ABCA1 (cholesterol efflux)",
+          compartment: "tissue",
+          cofactorsIn: ["ApoA-I"],
+          deficiencies: ["Tangier disease (↓↓ HDL, orange tonsils)"],
+        },
+        {
+          id: "lt9",
+          from: ["nhdl"],
+          to: ["mhdl"],
+          enzyme: "LCAT (esterifies cholesterol)",
+          compartment: "blood",
+          cofactorsIn: ["ApoA-I"],
+          deficiencies: ["LCAT deficiency (corneal opacities, anemia, renal disease)"],
+        },
+        { id: "lt10", from: ["mhdl"], to: ["vldl"], enzyme: "CETP", note: "CE out, TG in", compartment: "blood" },
+        { id: "lt11", from: ["mhdl"], to: ["hc"], enzyme: "SR-BI (selective CE uptake)", compartment: "liver2" },
+        {
+          id: "lt12",
+          from: ["hc"],
+          to: ["ba"],
+          enzyme: "Cholesterol 7α-Hydroxylase",
+          rateLimiting: true,
+          compartment: "liver2",
+          cofactorsIn: ["NADPH", "O₂"],
+          activators: ["Bile acid resins (Cholestyramine)"],
+          inhibitors: ["Bile acids"],
+        },
+      ],
+      pearls: [
+        "The liver takes up most LDL through the LDL receptor (ligand ApoB-100). Remnants and IDL are cleared through ApoE instead, so ApoE2/E2 raises both.",
+        "IDL has two fates: hepatic uptake, or hepatic lipase converting it to LDL.",
+        "Statins lower hepatocyte cholesterol → SREBP-2 → more LDL receptors. Evolocumab and alirocumab block PCSK9, which would otherwise send the receptor for degradation.",
+        "ApoB-48 comes from the gut and ApoB-100 from the liver. Both need MTP, so abetalipoproteinemia removes chylomicrons, VLDL and LDL together.",
+      ],
+      tags: ["lipoprotein", "chylomicron", "vldl", "ldl", "hdl", "apolipoprotein", "dyslipidemia", "lipids", "biochemistry"],
+    },
+  },
 ];
 
 const STOPWORDS = new Set([
@@ -1535,6 +1695,8 @@ const STOPWORDS = new Set([
   "inhibitors",
   "drugs",
   "deficiencies",
+  "deficiency",
+  "disease",
   "please",
 ]);
 
@@ -1588,8 +1750,10 @@ export function matchCanonicalPathway(
     .filter(Boolean)
     .map((s) => s.toLowerCase());
 
+  // Words of the plate's own title name the whole pathway, not a part of it.
+  const title = best.entry.spec.title.toLowerCase();
   const tokens = (low.match(/[a-z0-9α-ωβγδ+-]{3,}/gi) ?? []).filter(
-    (t) => !STOPWORDS.has(t) && !best!.matchedAlias.split(/\s+/).includes(t),
+    (t) => !STOPWORDS.has(t) && !best!.matchedAlias.split(/\s+/).includes(t) && !title.includes(t),
   );
   const focusTerms: string[] = [];
   for (const tok of tokens) {
@@ -1597,10 +1761,11 @@ export function matchCanonicalPathway(
       focusTerms.push(tok);
     }
   }
-  return { entry: best.entry, focusTerms: focusTerms.slice(0, 4) };
+  // A prompt that names more than a few parts is describing the whole pathway, so nothing is faded out.
+  return { entry: best.entry, focusTerms: focusTerms.length > 4 ? [] : focusTerms };
 }
 
-/** Detects whether a text prompt is asking for a biochemical pathway / metabolic flowchart (even if not in the 16 canonical entries). */
+/** Detects whether a text prompt is asking for a biochemical pathway / metabolic flowchart (even if not in the 17 canonical entries). */
 export function isBiochemPathwayPrompt(prompt: string, system?: string): boolean {
   const low = prompt.toLowerCase();
   if (/\b(anatomy|histology|cutaway|cross[- ]?section|glomerulus|nephron|synapse|cell wall|action potential|ecg|pressure[- ]?volume)\b/i.test(low)) {

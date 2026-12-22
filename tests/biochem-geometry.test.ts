@@ -103,6 +103,14 @@ test("a quiz plate doesn't give the hidden names away", () => {
   }
 });
 
+test("focusing on ApoC-II leaves ApoC-III alone", () => {
+  const spec = CANONICAL_PATHWAYS.find((p) => p.id === "lipid_transport")!.spec;
+  // A highlighted card or enzyme has an amber outline
+  const lit = (term: string) => [...renderBiochemPathwaySync(spec, { focusTerms: [term] }).svg.matchAll(/data-(?:regulator|reaction)="([^"]+)"[^>]*><rect[^>]*stroke="#f59e0b"/g)].map((m) => m[1]);
+  assert.deepEqual(lit("apoc-ii").sort(), ["lt2", "lt2_def", "lt4", "lt4_def"]);
+  assert.deepEqual(lit("apoc-iii").sort(), ["lt2", "lt2_inh", "lt4", "lt4_inh"]);
+});
+
 test("a pathway with rejoining branches falls back to ELK with its arrows attached", async () => {
   const spec: BiochemPathwaySpec = {
     title: "Fructose metabolism",

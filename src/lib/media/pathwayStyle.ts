@@ -149,7 +149,12 @@ export function normalizeLens(spec: BiochemPathwaySpec, lens?: PathwayLens): Act
 
 function matchesFocus(text: string, terms: string[]): boolean {
   const low = text.toLowerCase();
-  return terms.some((t) => low.includes(t));
+  // A term ending in a number stops there: ApoC-II isn't ApoC-III, and type I isn't type III.
+  const numbered = (t: string) => /(?:[-\s][ivx]+|\d)$/.test(t);
+  return terms.some((t) => {
+    for (let at = low.indexOf(t); at >= 0; at = low.indexOf(t, at + 1)) if (!numbered(t) || !/[ivx\d]/.test(low[at + t.length] ?? "")) return true;
+    return false;
+  });
 }
 
 function reactionMatchesFocus(rx: BiochemReaction, terms: string[]): boolean {

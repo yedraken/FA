@@ -10,14 +10,15 @@ import {
   isBiochemPathwayPrompt,
   matchCanonicalPathway,
 } from "../src/lib/media/canonicalPathways";
+import { CUSTOM_SVG_PRESETS } from "../src/lib/media/customSvgAi";
 import { brief, defaults, graphFlags } from "../src/lib/media/diagramQuality";
 import { GOLDEN_EXAMPLES } from "../src/lib/media/svgGoldenExamples";
 import { layoutMedicalSpec } from "../src/lib/media/svgAutoLayout";
 import { renderGraphSvg, normalizeGraphSpec } from "../src/lib/media/graphEngine";
 import type { DiagramScene } from "../src/lib/media/svgScene";
 
-test("all 16 canonical First Aid pathways render via ELK / specialized cycle engines with finite SVG and zero NaN", async () => {
-  assert.equal(CANONICAL_PATHWAYS.length, 16);
+test("all 17 canonical First Aid pathways render via ELK / specialized cycle engines with finite SVG and zero NaN", async () => {
+  assert.equal(CANONICAL_PATHWAYS.length, 17);
   for (const entry of CANONICAL_PATHWAYS) {
     const res = await renderBiochemPathwayElk(entry.spec);
     assert.ok(res.svg.startsWith("<svg "), `${entry.id} must produce SVG`);
@@ -61,6 +62,30 @@ test("matchCanonicalPathway routes prompts accurately and extracts focus terms f
   assert.match(blinded.svg, /BLIND MODE: ENZYMES/);
   assert.match(blinded.svg, /Enzyme 1/);
   assert.doesNotMatch(blinded.svg, />ALA Synthase</);
+});
+
+test("lipid transport prompts open their own plate, and a prompt listing everything fades nothing", () => {
+  for (const prompt of ["lipoprotein metabolism", "Reverse cholesterol transport with Tangier disease", "familial hypercholesterolemia", "chylomicrons and VLDL"]) assert.equal(matchCanonicalPathway(prompt)?.entry.id, "lipid_transport", prompt);
+  assert.equal(matchCanonicalPathway("statins and cholesterol synthesis")?.entry.id, "cholesterol_synthesis");
+  assert.deepEqual(matchCanonicalPathway("lipid transport highlighting ApoC-II deficiency")?.focusTerms, ["apoc-ii"]);
+
+  const preset = (label: string) => matchCanonicalPathway(CUSTOM_SVG_PRESETS.find((p) => p.label.startsWith(label))!.prompt);
+  assert.deepEqual([preset("Cholesterol & Lipoprotein")?.entry.id, preset("Cholesterol & Lipoprotein")?.focusTerms], ["lipid_transport", []]);
+  assert.deepEqual(preset("Heme Synthesis")?.focusTerms, []);
+  // Typing a plate's title asks for all of it.
+  for (const { id, spec } of CANONICAL_PATHWAYS) {
+    const match = matchCanonicalPathway(spec.title);
+    if (match?.entry.id === id) assert.deepEqual(match.focusTerms, [], spec.title);
+  }
+});
+
+test("the lipid transport plate gives IDL and LDL their routes to the liver and treats both LPL steps alike", () => {
+  const { reactions, metabolites } = CANONICAL_PATHWAYS.find((p) => p.id === "lipid_transport")!.spec;
+  const liver = new Set(metabolites.filter((m) => m.compartment === "liver2").map((m) => m.id));
+  const reaches = (from: string) => reactions.some((r) => r.from.includes(from) && r.to.some((t) => liver.has(t)));
+  for (const id of ["cmr", "idl", "ldl", "mhdl"]) assert.ok(reaches(id), `${id} never reaches the liver`);
+  const [a, b] = reactions.filter((r) => r.enzyme?.includes("LPL"));
+  assert.deepEqual([a.cofactorsIn, a.activators, a.inhibitors, a.deficiencies?.length], [b.cofactorsIn, b.activators, b.inhibitors, b.deficiencies?.length]);
 });
 
 test("parseBiochemPathwaySpec normalizes AI reaction JSON and rejects broken inputs", () => {
