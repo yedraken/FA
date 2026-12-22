@@ -419,9 +419,14 @@ describe("Ward Learning Overhaul (#1-#14) — Core & Edge-Case Stress Tests", ()
       ),
     ];
 
-    const t0 = Date.now();
-    const rows = computeComplaintMastery(encs, catalog);
-    const elapsed = Date.now() - t0;
+    // Best of three, so a busy CI machine can't fail it but a real slowdown still does
+    let rows = computeComplaintMastery(encs, catalog);
+    let elapsed = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const t0 = performance.now();
+      rows = computeComplaintMastery(encs, catalog);
+      elapsed = Math.min(elapsed, performance.now() - t0);
+    }
     assert.ok(elapsed < 250, `Expected mastery calc < 250ms, got ${elapsed}ms`);
 
     const cp = rows.find((r) => r.schemaId === "ddx_chest_pain")!;
