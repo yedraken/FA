@@ -10,7 +10,7 @@ import {
   measureLead,
   renderCascade12LeadSvg,
   renderCascadeRhythmStripSvg,
-  stripSignal,
+  leadSignalFn,
   type CascadeRhythmId,
 } from "../src/lib/media/cascadeEcg";
 import { normalizeGraphSpec, renderGraphSvg } from "../src/lib/media/graphEngine";
@@ -57,19 +57,15 @@ describe("Cascade 3-D 12-Lead ECG Engine & Paper Renderers", () => {
     }
   });
 
-  it("evaluates all 32 Cascade rhythm tracks cleanly across Lead II and V1 with finite voltages", () => {
-    for (const rhId of ALL_32_RHYTHMS) {
-      const track = makeRhythm(rhId, 8000, 11);
-      for (const lead of ["II", "V1"] as const) {
-        let minV = Infinity;
-        let maxV = -Infinity;
-        for (let t = 0; t <= 7500; t += 15) {
-          const v = stripSignal(track, lead, t);
-          assert.ok(Number.isFinite(v), `${rhId} (${lead}) produced non-finite value at t=${t}`);
-          if (v < minV) minV = v;
-          if (v > maxV) maxV = v;
-        }
-        assert.ok(maxV - minV < 10, `${rhId} (${lead}) voltage exploded: ${minV}..${maxV}`);
+  it("evaluates all 32 Cascade rhythm tracks with finite voltages that obey Einthoven's law", () => {
+    for (const rhythmId of ALL_32_RHYTHMS) {
+      const m = { ...buildNamedCascadeModel("normal_sinus"), rhythmId };
+      const track = makeRhythm(rhythmId, 8000, 11);
+      const [i, ii, iii, v1] = (["I", "II", "III", "V1"] as const).map((lead) => leadSignalFn(m, lead, track));
+      for (let t = 0; t <= 7500; t += 15) {
+        for (const f of [i, ii, iii, v1]) assert.ok(Math.abs(f(t)) < 5, `${rhythmId} voltage at t=${t}: ${f(t)}`);
+        // Baseline drift in asystole is electrode noise, not heart, so it is the same in every lead.
+        if (rhythmId !== "asys") assert.ok(Math.abs(i(t) + iii(t) - ii(t)) < 1e-9, `${rhythmId}: I + III = II at t=${t}`);
       }
     }
   });

@@ -241,7 +241,8 @@ export interface CascadeEcgModel {
 
 export interface RhythmAtrialEvent {
   t: number;
-  k: "p" | "pe" | "f";
+  /** Sinus P, ectopic P from low in the atria, ectopic P from a third site, or a flutter wave */
+  k: "p" | "pe" | "pe2" | "f";
   blocked?: boolean;
 }
 
@@ -561,8 +562,8 @@ const COND_MODS: Record<CascadeCondId, (m: CascadeEcgModel) => void> = {
   rvhcopd: (m) => {
     m.qrsd = 90;
     findComp(m, "lv").v = [-0.34, 0.68, -0.42];
-    findComp(m, "ant").v = [-0.05, 0.24, -0.1];
-    m.p[0].v = [0.06, 0.26, 0.1];
+    findComp(m, "ant").v = [0.16, 0.24, -0.1];
+    m.p[0].v = [0.06, 0.4, 0.12];
     m.scale = 0.68;
   },
   rae: (m) => {
@@ -570,7 +571,7 @@ const COND_MODS: Record<CascadeCondId, (m: CascadeEcgModel) => void> = {
     m.p[0].s = 16;
   },
   lae: (m) => {
-    m.p[1].v = [0.1, 0.08, -0.13];
+    m.p[1].v = [0.1, 0.11, -0.13];
     m.p[1].t = -76;
     m.p[1].s = 25;
   },
@@ -906,7 +907,7 @@ export function makeRhythm(name: CascadeRhythmId, durMs = 10000, seed = 1, hrOve
     let i = 0;
     while (t < durMs) {
       const pr = [120, 175, 210][i % 3];
-      A.push({ t, k: i % 3 ? "pe" : "p" });
+      A.push({ t, k: (["p", "pe", "pe2"] as const)[i % 3] });
       V.push({ t: t + pr, k: "n", a: A.length - 1, pr });
       t += 400 + rng() * 210;
       i++;
@@ -930,7 +931,7 @@ export function makeRhythm(name: CascadeRhythmId, durMs = 10000, seed = 1, hrOve
     info = { rate: Math.round(60000 / rr), reg: true, broad: true, p: "short PR + delta wave" };
   } else if (name === "vesc" || name === "aivr") {
     const rr = name === "vesc" ? rrFrom(34) : rrFrom(72);
-    for (let t = 350; t < durMs; t += rr) V.push({ t, k: "pvc", a: null });
+    for (let t = 350; t < durMs; t += rr) V.push({ t, k: "vt", a: null });
     info = { rate: Math.round(60000 / rr), reg: true, broad: true, p: "none / dissociated" };
   } else if (name === "vt") {
     const rr = rrFrom(175);
@@ -992,101 +993,6 @@ export function makeRhythm(name: CascadeRhythmId, durMs = 10000, seed = 1, hrOve
     info = { rate: Math.round(60000 / rr), reg: true, broad: true, p: "pacing spike before each wide QRS" };
   }
   return { A, V, base, info };
-}
-
-/** Evaluates a rhythm strip voltage (in mV) at time t (ms) for Lead II or V1. */
-export function stripSignal(rh: RhythmTrack, lead: "II" | "V1", t: number): number {
-  const sgn = lead === "V1" ? -1 : 1;
-  let v = 0;
-
-  if (rh.blank) {
-    for (const [b0, b1] of rh.blank) {
-      if (t >= b0 && t <= b1) return 0;
-    }
-  }
-  if (rh.wander) {
-    v += rh.wander * (Math.sin(t / 1350) + 0.55 * Math.sin(t / 710 + 1.4));
-  }
-  if (rh.base === "asys") return 0.01 * Math.sin(t / 500) + v;
-  if (rh.base === "vf") {
-    return (
-      0.55 * Math.sin(t / 34) * Math.cos(t / 190) +
-      0.32 * Math.sin(t / 21 + 1.1) +
-      0.18 * Math.sin(t / 53)
-    );
-  }
-  if (rh.base === "vfl") return 0.95 * Math.sin(t / 36);
-  if (rh.base === "af") {
-    v +=
-      (lead === "V1" ? 0.095 : 0.05) *
-      (Math.sin(t / 22) + 0.7 * Math.sin(t / 15 + 1.7) + 0.4 * Math.sin(t / 33 + 0.5));
-  }
-  if (rh.base === "flutter") {
-    const ph = ((t % 200) + 200) % 200 / 200;
-    v += lead === "II" ? -0.18 * (1 - ph) + 0.09 * Math.sin(6.28 * ph) : 0.14 * gauss(ph, 0.3, 0.12) - 0.05;
-  }
-
-  for (let i = 0; i < rh.A.length; i++) {
-    const a = rh.A[i];
-    const dt = t - a.t;
-    if (dt < -60 || dt > 120 || a.k === "f") continue;
-    if (lead === "V1") {
-      v += (a.k === "pe" ? -0.08 : 0.07) * gauss(dt, 20, 14) - 0.06 * gauss(dt, 52, 16);
-    } else {
-      v += (a.k === "pe" ? -0.13 : 0.16) * gauss(dt, 35, 22);
-    }
-  }
-
-  for (let i = 0; i < rh.V.length; i++) {
-    const q = rh.V[i];
-    const dt = t - q.t;
-    if (dt < -65 || dt > 520) continue;
-    let bv = 0;
-    if (q.k === "n" || q.k === "delta") {
-      if (q.k === "delta") bv += 0.34 * sgn * gauss(dt, -16, 17);
-      const amp = q.amp ?? 1;
-      bv += amp * sgn * (-0.11 * gauss(dt, 10, 6) + 1.02 * gauss(dt, 32, 10) - 0.22 * gauss(dt, 56, 9));
-      if (q.rp) bv += (lead === "V1" ? 0.14 : -0.13) * gauss(dt, 62 + q.rp, 17);
-      if (q.st && dt > 62 && dt < 280) {
-        const u = Math.max(0, Math.min(1, (dt - 68) / 145));
-        const env = (1 / (1 + Math.exp(-(dt - 68) / 7))) * (1 / (1 + Math.exp((dt - 210) / 22)));
-        bv += q.st * env * (q.stShape === "sag" ? 0.3 + 0.9 * Math.pow(u, 1.4) : 1);
-      }
-      if (q.ta && dt > -90 && dt < 160) bv -= q.ta * gauss(dt, -5, 68);
-      bv += (q.tamp ?? 1) * (lead === "V1" ? 0.08 : 0.32) * gauss(dt, 235, dt < 235 ? 48 : 32);
-      if (q.u) bv += q.u * gauss(dt, 375, 38);
-    } else if (q.k === "lbbb" || q.k === "paced") {
-      if (q.k === "paced") bv += 0.92 * gauss(dt, -5, 2.2);
-      const ls = lead === "V1" ? -1 : 0.72;
-      bv += ls * (0.9 * gauss(dt, 48, 22) + 0.65 * gauss(dt, 98, 24)) - ls * 0.36 * gauss(dt, 265, 48);
-      if (q.rp) bv += (lead === "V1" ? 0.14 : -0.14) * gauss(dt, 100 + q.rp, 18);
-    } else if (q.k === "pvc" || q.k === "pvcq" || q.k === "vt") {
-      const k = q.k === "vt" ? 1 : -1;
-      const w = q.w ?? 1;
-      if (q.k === "pvcq") bv -= 0.32 * gauss(dt, 18, 12);
-      bv +=
-        k * sgn * (0.98 * gauss(dt, 48 * w, 21 * w) + 0.52 * gauss(dt, 95 * w, 24 * w)) -
-        k * sgn * 0.42 * gauss(dt, 245, 45);
-      if (q.st && dt > 95 && dt < 260) {
-        const env = (1 / (1 + Math.exp(-(dt - 102) / 9))) * (1 / (1 + Math.exp((dt - 210) / 22)));
-        bv += q.st * env;
-      }
-      if (q.u) bv += q.u * gauss(dt, 375, 38);
-      if (q.rp) bv += (lead === "V1" ? 0.14 : -0.14) * gauss(dt, 110 + q.rp, 18);
-    } else if (q.k === "tdp") {
-      const env = Math.sin(q.t / 700);
-      bv += env * 1.15 * gauss(dt, 60, 32) - env * 0.48 * gauss(dt, 150, 36);
-    }
-    v += bv;
-  }
-
-  if (rh.spikes) {
-    for (let i = 0; i < rh.spikes.length; i++) {
-      const ds = t - rh.spikes[i];
-      if (ds > -15 && ds < 15) v += 0.92 * gauss(ds, 0, 2.2);
-    }
-  }
-  return v * (rh.gain ?? 1);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1188,7 +1094,7 @@ export function buildNamedCascadeModel(id: CascadeEcgId, hrOverride?: number): C
     }
     case "septal_q": {
       const m = buildModel({ hr: hr(70) });
-      findComp(m, "sep").v = [0.25, -0.44, 0.08];
+      findComp(m, "sep").v = [0.08, -0.3, 0.26];
       findComp(m, "sep").s = 5;
       return m;
     }
@@ -1301,7 +1207,17 @@ export function buildNamedCascadeModel(id: CascadeEcgId, hrOverride?: number): C
       return m;
     }
     case "old_inferior_mi":
-      return buildModel({ wall: "inferiorLCx", stage: 5, hr: hr(72) });
+    {
+      // Dead muscle leaves the opposite wall unopposed for the first 40 ms or more, which is what makes the Q wide.
+      const m = buildModel({ wall: "inferiorLCx", stage: 5, hr: hr(72) });
+      const q = findComp(m, "q");
+      q.v = [q.v[0] * 1.15, q.v[1] * 1.2, q.v[2] * 0.4];
+      q.t = 28;
+      q.s = 18;
+      findComp(m, "lv").v = [0.95, 0.44, -0.6];
+      findComp(m, "lv").t = 52;
+      return m;
+    }
 
     // --- Emergency Mimics, Channelopathies, Pericardial & PE ---
     case "pericarditis":
@@ -1334,7 +1250,7 @@ export function buildNamedCascadeModel(id: CascadeEcgId, hrOverride?: number): C
     }
     case "tamponade_alternans": {
       const m = buildModel({ hr: hr(116) });
-      m.scale = 0.48;
+      m.scale = 0.36;
       m.alternans = 0.58;
       m.customRhythm = buildTamponadeTrack(hr(116));
       return m;
@@ -2629,26 +2545,111 @@ export function rhythmTrackFor(m: CascadeEcgModel, durMs: number): RhythmTrack |
 /** QRS onset of the first beat when a model has no rhythm track (later beats follow every `rr`). */
 export const FIRST_QRS_MS = 140;
 
-/** Rhythms drawn from a strip shape scaled per lead, which no single electrical vector describes. */
-function isStripProjected(m: CascadeEcgModel, track: RhythmTrack): boolean {
-  return (
-    track.base === "vf" ||
-    track.base === "vfl" ||
-    track.base === "asys" ||
-    m.rhythmId === "tdp" ||
-    m.rhythmId === "vt" ||
-    m.rhythmId === "paced" ||
-    m.rhythmId === "aivr" ||
-    m.rhythmId === "vesc" ||
-    m.customRhythm?.base === "af" // pre-excited AF
-  );
+/** Broad beat from a focus low in the left ventricle: it spreads up, to the right and forwards (VT, AIVR). */
+export function ventricularFocusModel(rr: number): CascadeEcgModel {
+  const m = normalModel(60000 / rr);
+  m.af = true;
+  m.qrsd = 150;
+  m.qrs = [
+    { k: "early", v: [-0.3, -0.88, 0.36], t: 42, s: 19 },
+    { k: "late", v: [-0.72, -0.66, 0.56], t: 94, s: 23 },
+  ];
+  m.t = { v: [0.42, 0.52, -0.36], t: Math.min(340, 190 + 0.13 * rr), s: 36 };
+  return m;
+}
+
+/** Broad beat from a pacing lead at the right ventricular apex: it spreads up, to the left and backwards. */
+export function pacedModel(rr: number): CascadeEcgModel {
+  const m = normalModel(60000 / rr);
+  m.af = true;
+  m.qrsd = 160;
+  m.qrs = [
+    { k: "early", v: [0.42, -0.72, -0.46], t: 48, s: 21 },
+    { k: "late", v: [0.86, -0.74, -0.74], t: 100, s: 25 },
+  ];
+  m.t = { v: [-0.36, 0.46, 0.46], t: 345, s: 46 };
+  return m;
+}
+
+/** One torsades beat. Its direction turns a little from beat to beat, so every lead waxes, wanes and flips. */
+export function torsadesModel(tMs: number): CascadeEcgModel {
+  const m = normalModel(226);
+  const a = tMs / 700;
+  const v: Vec3 = [0.5 * Math.cos(a) + 0.85 * Math.sin(a), 1.1 * Math.cos(a) - 0.35 * Math.sin(a), -0.3 * Math.cos(a) + 0.75 * Math.sin(a)];
+  m.af = true;
+  m.qrsd = 140;
+  m.qrs = [{ k: "main", v, t: 62, s: 31 }];
+  m.t = { v: [-0.42 * v[0], -0.42 * v[1], -0.42 * v[2]], t: 158, s: 34 };
+  return m;
+}
+
+/** Beat that reaches the ventricles only through the extra pathway (pre-excited AF). `w` stretches its width. */
+export function accessoryBeatModel(rr: number, w = 1): CascadeEcgModel {
+  const m = normalModel(60000 / rr);
+  m.af = true;
+  m.qrsd = 150 * w;
+  m.qrs = [
+    { k: "delta", v: [0.42, 0.32, 0.2], t: 26 * w, s: 14 * w },
+    { k: "main", v: [0.95, 0.66, -0.3], t: 74 * w, s: 25 * w },
+  ];
+  m.t = { v: [-0.34, -0.24, 0.16], t: 225, s: 34 };
+  return m;
+}
+
+/** The beat drawn for one ventricular event. */
+export function beatModelFor(m: CascadeEcgModel, q: RhythmVentricularEvent): CascadeEcgModel {
+  if (q.k === "vt") return m.customRhythm?.base === "af" ? accessoryBeatModel(m.rr, q.w) : ventricularFocusModel(m.rr);
+  if (q.k === "tdp") return torsadesModel(q.t);
+  if (q.k === "paced") return pacedModel(m.rr);
+  if (q.k === "pvc" || q.k === "pvcq") {
+    const pvc = buildModel({ cond: ["lbbb"], hr: m.hr });
+    pvc.af = true;
+    pvc.qrsd = 148;
+    pvc.t.v = [-0.45, -0.32, 0.45];
+    return pvc;
+  }
+  return { ...m, af: true };
+}
+
+/** Atrial fibrillation: a small vector that never settles. Largest towards V1, over the right atrium. */
+function fibrillationVector(t: number): Vec3 {
+  const a = Math.sin(t / 22) + 0.7 * Math.sin(t / 15 + 1.7) + 0.4 * Math.sin(t / 33 + 0.5);
+  const b = Math.sin(t / 27 + 2.1) + 0.6 * Math.sin(t / 17);
+  return [0.012 * b, 0.05 * a, 0.066 * a + 0.012 * b];
 }
 
 /**
- * The heart's net electrical vector (mV) over a whole tracing, before any lead sees it. Lead swaps and artefact
- * are recording problems, so they are deliberately absent. Null for the strip-projected rhythms.
+ * Atrial flutter: one 200 ms lap round the right atrium. A lap starts low on the septum. The wave climbs the septum
+ * (arrow up, II dips), crosses the roof, then runs down the side wall (arrow down, II climbs steeply back).
  */
-export function heartVectorFn(m: CascadeEcgModel, track?: RhythmTrack): ((tMs: number) => Vec3) | null {
+export const FLUTTER_LAP_MS = 200;
+function flutterVector(t: number): Vec3 {
+  const ph = (((t % FLUTTER_LAP_MS) + FLUTTER_LAP_MS) % FLUTTER_LAP_MS) / FLUTTER_LAP_MS;
+  // Sawtooth from its first five harmonics, tapered so the steep side is quick but not a vertical line.
+  let saw = 0;
+  for (let n = 1; n <= 5; n++) saw += ((n % 2 ? -1 : 1) * Math.sin(2 * Math.PI * n * ph) * Math.sin((Math.PI * n) / 6)) / ((Math.PI * n) / 6) / n;
+  const y = 0.075 * saw - 0.04;
+  return [0.05 * y, y, (0.13 * gauss(ph, 0.3, 0.11) - 0.035 + 0.1 * y) / 1.27];
+}
+
+/** Ventricular fibrillation: many wavelets at once, so the vector lurches about with no beat to follow. */
+function chaosVector(t: number): Vec3 {
+  const wave = (a: number, b: number, c: number) => 0.55 * Math.sin(t / 34 + a) * Math.cos(t / 190 + b) + 0.3 * Math.sin(t / 21 + c) + 0.16 * Math.sin(t / 53 + a);
+  return [0.55 * wave(1.9, 0.7, 2.4), 0.85 * wave(0, 0, 1.1), 0.55 * wave(4.1, 2.2, 0.3)];
+}
+
+/** Atria firing backwards, from the bottom up: out of the AV node (AVNRT), or from a pathway on the left side (AVRT) */
+const RETROGRADE_P: Vec3 = [-0.033, -0.1, 0.071];
+const RETROGRADE_P_LEFT: Vec3 = [-0.12, -0.15, 0.09];
+/** Onset of that wave after the QRS starts, and its length */
+export const retrogradeOnset = (rp: number) => rp + 20;
+export const RETROGRADE_P_MS = 84;
+
+/**
+ * The heart's net electrical vector (mV) over a whole tracing, before any lead sees it. Lead swaps, artefact and
+ * pacing spikes are not heart muscle, so they are deliberately absent.
+ */
+export function heartVectorFn(m: CascadeEcgModel, track?: RhythmTrack): (tMs: number) => Vec3 {
   const scale = m.scale ?? 1;
   if (!track) {
     const rr = m.rr;
@@ -2668,12 +2669,13 @@ export function heartVectorFn(m: CascadeEcgModel, track?: RhythmTrack): ((tMs: n
       return out;
     };
   }
-  if (isStripProjected(m, track)) return null;
+  if (track.base === "asys") return () => [0, 0, 0];
+  if (track.base === "vf") return chaosVector;
+  if (track.base === "vfl") {
+    return (t) => [0.4 * Math.sin(t / 36), 0.8 * Math.sin(t / 36), -0.4 * Math.sin(t / 36)];
+  }
 
-  const pvcModel = buildModel({ cond: ["lbbb"], hr: m.hr });
-  pvcModel.qrsd = 148;
-  pvcModel.t.v = [-0.45, -0.32, 0.45];
-  const noPModel: CascadeEcgModel = { ...m, af: true };
+  const beats = track.V.map((q) => beatModelFor(m, q));
   const pOnlyModel: CascadeEcgModel = {
     ...m,
     af: false,
@@ -2693,18 +2695,22 @@ export function heartVectorFn(m: CascadeEcgModel, track?: RhythmTrack): ((tMs: n
       out[1] += v[1] * k;
       out[2] += v[2] * k;
     };
+    if (track.base === "af") add(fibrillationVector(tMs), 1);
+    if (track.base === "flutter") add(flutterVector(tMs), 1);
     for (const a of track.A) {
       const dt = tMs - a.t;
       if (a.k === "f" || dt < -60 || dt > 130) continue;
       // `a.t` is the P-wave onset, which sits at -pr in the beat model.
-      add(beatDipole(pOnlyModel, dt - pOnlyModel.pr), (a.k === "pe" ? -0.85 : 1) * scale);
+      const p = beatDipole(pOnlyModel, dt - pOnlyModel.pr);
+      // A third focus, high in the left atrium: the wave runs down and to the right.
+      if (a.k === "pe2") add([-0.55 * p[0], 0.75 * p[1], 0.06 * gauss(dt, 45, 18)], scale);
+      else add(p, (a.k === "pe" ? -0.85 : 1) * scale);
     }
     track.V.forEach((q, i) => {
       const dt = tMs - q.t;
       if (dt < -60 || dt > 580) return;
-      const amp = q.amp ?? (m.alternans && i % 2 === 1 ? m.alternans : 1);
-      const ectopic = q.k === "pvc" || q.k === "pvcq" || q.k === "vt";
-      add(beatDipole(ectopic ? pvcModel : noPModel, dt), amp * scale);
+      add(beatDipole(beats[i], dt), (q.amp ?? (m.alternans && i % 2 === 1 ? m.alternans : 1)) * scale);
+      if (q.rp) add(q.rp > 70 ? RETROGRADE_P_LEFT : RETROGRADE_P, gauss(dt, retrogradeOnset(q.rp) + RETROGRADE_P_MS / 2, 17));
     });
     return out;
   };
@@ -2717,46 +2723,27 @@ export function leadAxis(m: CascadeEcgModel, leadName: LeadName): Vec3 {
   return remap?.inv ? [-L[0], -L[1], -L[2]] : L;
 }
 
-/** Voltage (mV) drawn for a lead at each moment of the tracing. */
+/** Direction of the pacemaker's own spike on the tracing */
+const SPIKE: Vec3 = [0.3, 0.75, -0.3];
+/** The spike comes this long before the paced QRS starts */
+export const SPIKE_LEAD_MS = 6;
+
+/** Voltage (mV) drawn for a lead at each moment of the tracing: the heart's vector plus anything the recording adds. */
 export function leadSignalFn(m: CascadeEcgModel, leadName: LeadName, rhythmTrack?: RhythmTrack): (tMs: number) => number {
   const L = leadAxis(m, leadName);
   const vector = heartVectorFn(m, rhythmTrack);
-
-  if (!vector) {
-    const track = rhythmTrack!;
-    const remap = m.leadMap?.[leadName];
-    const inv = remap?.inv ? -1 : 1;
-    // Project lead polarity across all 12 leads so VT/VF/TdP/pre-excited AF look authentic across leads.
-    const proj = dot(remap?.vec ?? LEADS[remap?.lead ?? leadName], [0.45, 0.72, -0.35]);
-    const leadWeight = Math.abs(proj) < 0.2 ? (leadName === "aVR" ? -0.75 : 0.45) : proj;
-    const stripLead: "II" | "V1" = leadName === "V1" || leadName === "V2" ? "V1" : "II";
-    return (tMs) => {
-      const base = stripSignal(track, stripLead, tMs);
-      return (stripLead === "V1" ? base : base * leadWeight) * inv * (m.scale ?? 1);
-    };
-  }
-
   if (!rhythmTrack) return (tMs) => addArtefact(dot(vector(tMs), L), m.artefact, leadName, tMs);
 
-  const fibAmp = leadName === "V1" ? 0.085 : leadName === "II" || leadName === "III" || leadName === "aVF" ? 0.05 : 0.032;
+  const spikes = rhythmTrack.V.filter((q) => q.k === "paced").map((q) => q.t - SPIKE_LEAD_MS);
   return (tMs) => {
     if (rhythmTrack.blank?.some(([b0, b1]) => tMs >= b0 && tMs <= b1)) return 0;
     let v = dot(vector(tMs), L);
     if (rhythmTrack.wander) {
       v += rhythmTrack.wander * (Math.sin(tMs / 1350) + 0.55 * Math.sin(tMs / 710 + 1.4));
     }
-    if (rhythmTrack.base === "af") {
-      v += fibAmp * (Math.sin(tMs / 22) + 0.7 * Math.sin(tMs / 15 + 1.7) + 0.4 * Math.sin(tMs / 33 + 0.5));
-    } else if (rhythmTrack.base === "flutter") {
-      const ph = (((tMs % 200) + 200) % 200) / 200;
-      if (leadName === "V1") v += 0.14 * gauss(ph, 0.3, 0.12) - 0.05;
-      else v += dot(L, [0.05, 1, 0]) * (-0.17 * (1 - ph) + 0.08 * Math.sin(6.28 * ph));
-    }
-    // Retrograde P waves in AVNRT / AVRT
-    for (const q of rhythmTrack.V) {
-      const dt = tMs - q.t;
-      if (q.rp && dt >= -60 && dt <= 580) v += (leadName === "V1" ? 0.12 : -0.11 * dot(L, [0.3, 0.9, 0])) * gauss(dt, 62 + q.rp, 17);
-    }
+    // Real asystole still drifts a little. A ruler-straight line means a lead has come off.
+    if (rhythmTrack.base === "asys") v += 0.018 * Math.sin(tMs / 500) + 0.01 * Math.sin(tMs / 173);
+    for (const at of spikes) if (Math.abs(tMs - at) < 12) v += dot(SPIKE, L) * 1.1 * gauss(tMs, at, 2.2);
     return addArtefact(v, m.artefact, leadName, tMs);
   };
 }
@@ -2768,16 +2755,20 @@ export interface TraceIntervals {
   axis: string;
 }
 
+/** The beat that defines a tracing: the ectopic or paced one when the whole rhythm is made of them. */
+function mainBeat(m: CascadeEcgModel, track?: RhythmTrack): CascadeEcgModel {
+  const first = track?.V[0];
+  return first && (first.k === "vt" || first.k === "paced") ? beatModelFor(m, first) : m;
+}
+
 export function traceIntervals(m: CascadeEcgModel): TraceIntervals {
   const track = rhythmTrackFor(m, 10500);
-  const beatQrs = `${Math.round(m.qrsd)} ms`;
-  if (!track) return { qrs: beatQrs, pr: m.af ? "—" : `${Math.round(m.pr)} ms`, axis: `${frontalAxis(m)}°` };
-  if (!track.V.length) return { qrs: "not measurable", pr: "—", axis: "not measurable" };
-  if (isStripProjected(m, track)) {
-    const wide = m.rhythmId === "tdp" ? "wide, twisting" : m.customRhythm ? "wide, varies" : "about 150 ms";
-    // These beats lead to no fixed axis in the simulation: the strip shape is only scaled into each lead.
-    return { qrs: wide, pr: "—", axis: "not measurable" };
-  }
+  if (track && !track.V.length) return { qrs: "not measurable", pr: "—", axis: "not measurable" };
+  if (m.rhythmId === "tdp") return { qrs: "wide, twisting", pr: "—", axis: "keeps turning" };
+  if (m.customRhythm?.base === "af") return { qrs: "wide, varies", pr: "—", axis: "varies" };
+  const beat = mainBeat(m, track);
+  const shape = { qrs: `${Math.round(beat.qrsd)} ms`, axis: `${frontalAxis(beat)}°` };
+  if (!track) return { ...shape, pr: m.af ? "—" : `${Math.round(m.pr)} ms` };
   // PR only counts for beats an atrial wave actually conducted to; dissociated and junctional beats have none.
   const prs = track.V.flatMap((v) => {
     const a = v.a == null ? undefined : track.A[v.a];
@@ -2785,29 +2776,15 @@ export function traceIntervals(m: CascadeEcgModel): TraceIntervals {
   });
   const lo = Math.min(...prs);
   const hi = Math.max(...prs);
-  const pr = !prs.length ? "—" : hi - lo < 10 ? `${lo} ms` : `${lo}–${hi} ms`;
-  return { qrs: beatQrs, pr, axis: `${frontalAxis(m)}°` };
+  return { ...shape, pr: !prs.length ? "—" : hi - lo < 10 ? `${lo} ms` : `${lo}–${hi} ms` };
 }
 
-/** Deflections (mV) for one lead of the tracing as drawn. Null where that wave can't be measured. */
+/** Deflections (mV) for one lead of the tracing as drawn. Null where no beat is steady enough to measure. */
 export function measureDrawnLead(m: CascadeEcgModel, leadName: LeadName): { r: number | null; s: number | null; st: number | null; t: number | null } {
   const track = rhythmTrackFor(m, 10500);
-  if (!track || !isStripProjected(m, track)) {
-    const { r, s, st, t } = measureLead(m, leadName);
-    return { r, s, st, t };
-  }
-  // Fast or chaotic broad rhythms: no isoelectric ST or separate T. Torsades and VF have no steady QRS height either.
-  if (!track.V.length || m.rhythmId === "tdp" || m.customRhythm) return { r: null, s: null, st: null, t: null };
-  const sig = leadSignalFn(m, leadName, track);
-  const start = track.V[Math.min(2, track.V.length - 1)].t;
-  let r = 0;
-  let s = 0;
-  for (let t = start; t <= start + 150; t += 2) {
-    const v = sig(t);
-    if (v > r) r = v;
-    if (v < s) s = v;
-  }
-  return { r, s, st: null, t: null };
+  if ((track && !track.V.length) || m.rhythmId === "tdp" || m.customRhythm?.base === "af") return { r: null, s: null, st: null, t: null };
+  const { r, s, st, t } = measureLead(mainBeat(m, track), leadName);
+  return { r, s, st, t };
 }
 
 function addArtefact(v: number, artefact: CascadeEcgModel["artefact"], leadName: LeadName, tMs: number): number {

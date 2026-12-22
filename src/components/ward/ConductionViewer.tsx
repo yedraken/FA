@@ -6,9 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { btn } from "@/components/ui/buttons";
 import {
-  ANATOMY,
   ARROW_ORIGIN,
-  ATRIAL_CELLS,
   AV_NODE,
   buildConductionScene,
   flattenPath,
@@ -19,16 +17,18 @@ import {
   pointAlong,
   recipeFor,
   SA_NODE,
-  VENTRICULAR_CELLS,
   VIEW,
   type ConductionEcgId,
   type ConductionScene,
   type PathwayId,
   type Phase,
+  type Swirl,
+  type Tissue,
   type TissueCell,
+  type VentricularPlan,
 } from "@/lib/media/cardiacActivation";
 import { CONDUCTION_GUIDE, describeLead, describeMoment, PHASE_LABEL } from "@/lib/media/conductionText";
-import { CHEST_LEADS, leadAxis, LEADS, leadSignalFn, LIMB_LEADS, rhythmTrackFor, type CascadeEcgModel, type LeadName, type Vec3 } from "@/lib/media/cascadeEcg";
+import { CHEST_LEADS, leadAxis, LEADS, leadSignalFn, LIMB_LEADS, rhythmTrackFor, SPIKE_LEAD_MS, type CascadeEcgModel, type LeadName, type Vec3 } from "@/lib/media/cascadeEcg";
 
 const SPEEDS = [
   { value: 0.1, label: "1/10 speed" },
@@ -46,6 +46,20 @@ const BLOCK_MARKS: Partial<Record<PathwayId, { bar: string; text: string; x: num
   leftAnterior: { bar: "M616 434 L610 462", text: "Anterior fascicle", x: 592, y: 486 },
   leftPosterior: { bar: "M560 502 L588 490", text: "Posterior fascicle", x: 600, y: 500 },
 };
+/** Label for the place an abnormal beat starts from */
+const FOCUS_LABEL: Partial<Record<ConductionEcgId, { text: string; x: number; y: number; end?: boolean }>> = {
+  benign_pac: { text: "Early beat starts here", x: 784, y: 252, end: true },
+  atach: { text: "Every beat starts here", x: 784, y: 252, end: true },
+  benign_pvc: { text: "Extra beat starts here", x: 276, y: 660 },
+  bigeminy: { text: "Extra beat starts here", x: 276, y: 660 },
+  vtach: { text: "Every beat starts here", x: 784, y: 662, end: true },
+  aivr: { text: "Every beat starts here", x: 784, y: 662, end: true },
+  paced_vvi: { text: "Pacing lead", x: 420, y: 238 },
+};
+/** Pacing wire: down the great vein, through the right atrium and valve, to the bottom of the right ventricle */
+const PACING_WIRE = "M392 215 C396 290 372 380 402 446 C430 500 510 560 590 588";
+/** The flutter circuit, against the clock as you look at it */
+const FLUTTER_LOOP = "M446 414 C478 372 470 312 410 306 C346 304 326 362 344 414";
 /** Where a dropped beat dies when the AV node has let it through */
 const BELOW_NODE: [number, number] = [534, 466];
 
@@ -135,39 +149,85 @@ const blendTimes = (b: Blend, times: ArrayLike<number>): Float32Array =>
     return v;
   });
 
-let blends: { atria: Blend; ventricles: Blend } | null = null;
-const getBlends = () => (blends ??= { atria: blendFor(ATRIAL_CELLS), ventricles: blendFor(VENTRICULAR_CELLS) });
+const blends = new WeakMap<Tissue, { atria: Blend; ventricles: Blend }>();
+function blendsOf(tissue: Tissue) {
+  let b = blends.get(tissue);
+  if (!b) blends.set(tissue, (b = { atria: blendFor(tissue.atrial), ventricles: blendFor(tissue.ventricular) }));
+  return b;
+}
+
+/** A swirl's fixed part for every dot, so that each frame is only a few multiplications per dot */
+interface SwirlPaint {
+  swirl: Swirl;
+  base: Float32Array;
+  waves: Float32Array;
+}
+
+function prepareSwirl(swirl: Swirl, { dot: dots }: Blend): SwirlPaint {
+  const base = new Float32Array(dots.length);
+  const waves = new Float32Array(dots.length * 4);
+  for (let i = 0; i < dots.length; i++) {
+    const x = VIEW.x + (((dots[i] % PAINT_W) + 0.5) * GRID.step) / FINE;
+    const y = VIEW.y + ((Math.floor(dots[i] / PAINT_W) + 0.5) * GRID.step) / FINE;
+    base[i] = swirl.phase(x, y);
+    waves.set([Math.sin(x / 34), Math.cos(x / 34), Math.sin(y / 27), Math.cos(y / 27)], i * 4);
+  }
+  return { swirl, base, waves };
+}
+
+/** A fibrillating or fluttering sheet: every dot is somewhere in its own lap. */
+function paintSwirl(out: Uint8ClampedArray, { swirl, base, waves }: SwirlPaint, dots: Uint32Array, t: number) {
+  const { lap, active, drift } = swirl;
+  const a = t / 260;
+  const b = t / 330 + 1.3;
+  const [sa, ca, sb, cb] = [drift * Math.sin(a), drift * Math.cos(a), drift * Math.sin(b), drift * Math.cos(b)];
+  const turn = t / lap + 10;
+  for (let i = 0; i < dots.length; i++) {
+    const w = i * 4;
+    const phase = turn + base[i] + waves[w] * ca + waves[w + 1] * sa + waves[w + 2] * cb + waves[w + 3] * sb;
+    const since = (phase - Math.floor(phase)) * lap;
+    tint(out, dots[i] * 4, since, active - since, ACTIVE);
+  }
+}
 
 interface Paint {
   tile: HTMLCanvasElement;
   image: ImageData;
   atria: Blend;
   ventricles: Blend;
-  atrialFire: Float32Array;
-  fire: Float32Array;
-  recover: Float32Array;
+  /** Activation (and recovery) times blended to dots, one set for each way a beat can spread */
+  times: WeakMap<object, { fire: Float32Array; recover: Float32Array }>;
   injured: Float32Array;
+  atrialSwirl?: SwirlPaint;
+  ventricularSwirl?: SwirlPaint;
   atrialShape: Path2D;
   muscleShape: Path2D;
 }
 
 function preparePaint(scene: ConductionScene): Paint {
-  const { atria, ventricles } = getBlends();
-  const muscleShape = new Path2D(ANATOMY.ventricles);
-  muscleShape.addPath(new Path2D(ANATOMY.rightVentricle));
-  muscleShape.addPath(new Path2D(ANATOMY.leftVentricle));
+  const { atria, ventricles } = blendsOf(scene.tissue);
+  const { anatomy } = scene;
+  const muscleShape = new Path2D(anatomy.ventricles);
+  muscleShape.addPath(new Path2D(anatomy.rightVentricle));
+  muscleShape.addPath(new Path2D(anatomy.leftVentricle));
   return {
     tile: Object.assign(document.createElement("canvas"), { width: PAINT_W, height: PAINT_H }),
     image: new ImageData(PAINT_W, PAINT_H),
     atria,
     ventricles,
-    atrialFire: blendTimes(atria, scene.plan.atrial),
-    fire: blendTimes(ventricles, scene.plan.ventricular),
-    recover: blendTimes(ventricles, scene.plan.recovery),
+    times: new WeakMap(),
     injured: blendTimes(ventricles, scene.plan.injured),
-    atrialShape: new Path2D(ANATOMY.atria),
+    atrialSwirl: scene.atrialSwirl && prepareSwirl(scene.atrialSwirl, atria),
+    ventricularSwirl: scene.ventricularSwirl && prepareSwirl(scene.ventricularSwirl, ventricles),
+    atrialShape: new Path2D(anatomy.atria),
     muscleShape,
   };
+}
+
+function timesOf(paint: Paint, plan: VentricularPlan) {
+  let t = paint.times.get(plan);
+  if (!t) paint.times.set(plan, (t = { fire: blendTimes(paint.ventricles, plan.ventricular), recover: blendTimes(paint.ventricles, plan.recovery) }));
+  return t;
 }
 
 function paintMuscle(canvas: HTMLCanvasElement, paint: Paint, scene: ConductionScene, t: number) {
@@ -190,19 +250,40 @@ function paintMuscle(canvas: HTMLCanvasElement, paint: Paint, scene: ConductionS
   };
 
   const a = scene.atrial.findLast((b) => t >= b.t);
-  if (a && t - a.t < 420) {
+  if (paint.atrialSwirl) {
+    layer(paint.atrialShape, "nonzero", (out) => paintSwirl(out, paint.atrialSwirl!, paint.atria.dot, t));
+  } else if (a && t - a.t < 440) {
     const rel = t - a.t;
+    let fire = paint.times.get(a.plan)?.fire;
+    if (!fire) paint.times.set(a.plan, { fire: (fire = blendTimes(paint.atria, a.plan.atrial)), recover: fire });
+    const times = fire;
     layer(paint.atrialShape, "nonzero", (out) => {
       const { dot: dots } = paint.atria;
-      for (let i = 0; i < dots.length; i++) tint(out, dots[i] * 4, rel - paint.atrialFire[i], 170 + paint.atrialFire[i] - rel, ACTIVE);
+      for (let i = 0; i < dots.length; i++) tint(out, dots[i] * 4, rel - times[i], 170 + times[i] - rel, ACTIVE);
     });
   }
-  const v = scene.ventricular.findLast((b) => t >= b.t);
+  if (paint.ventricularSwirl) {
+    layer(paint.muscleShape, "evenodd", (out) => paintSwirl(out, paint.ventricularSwirl!, paint.ventricles.dot, t));
+    return;
+  }
+  const at = scene.ventricular.findLastIndex((b) => t >= b.t);
+  const v = scene.ventricular[at];
   if (v && t - v.t < 800) {
     const rel = t - v.t;
+    const now = timesOf(paint, v.plan);
+    // In a fast rhythm the next beat starts while the last one is still recovering.
+    const last = scene.ventricular[at - 1];
+    const old = last && rel < v.plan.qrsEnd && t - last.t < 600 ? timesOf(paint, last.plan) : null;
+    const scar = scene.recipe.wallIs === "Scar";
+    const colour = scene.recipe.wallIs ? ACTIVE : INJURED;
     layer(paint.muscleShape, "evenodd", (out) => {
       const { dot: dots } = paint.ventricles;
-      for (let i = 0; i < dots.length; i++) tint(out, dots[i] * 4, rel - paint.fire[i], paint.recover[i] - rel, paint.injured[i] > 0.5 ? INJURED : ACTIVE);
+      for (let i = 0; i < dots.length; i++) {
+        const hurt = paint.injured[i] > 0.5;
+        if (hurt && scar) continue;
+        if (rel >= now.fire[i]) tint(out, dots[i] * 4, rel - now.fire[i], now.recover[i] - rel, hurt ? colour : ACTIVE);
+        else if (old) tint(out, dots[i] * 4, t - last.t - old.fire[i], old.recover[i] - (t - last.t), ACTIVE);
+      }
     });
   }
 }
@@ -225,6 +306,9 @@ function arrowPath([ox, oy]: [number, number], dx: number, dy: number, full: num
   const s = Math.min(size * 0.2, head * 0.3);
   return `M${f(ox - uy * s)} ${f(oy + ux * s)}L${f(bx - uy * s)} ${f(by + ux * s)}L${f(bx - uy * w)} ${f(by + ux * w)}L${f(tx)} ${f(ty)}L${f(bx + uy * w)} ${f(by - ux * w)}L${f(bx + uy * s)} ${f(by - ux * s)}L${f(ox + uy * s)} ${f(oy - ux * s)}Z`;
 }
+
+/** When the normal route reaches the ventricles in this ECG, ms after the QRS starts */
+const v0 = (scene: ConductionScene) => scene.plan.via;
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
@@ -251,9 +335,10 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
   const recipe = recipeFor(ecgId);
   const injury = recipe.injury ? INJURIES[recipe.injury] : undefined;
   const stopsBelow = recipe.stopsAt === "bundles";
+  const rhythm = !!(recipe.stopsAt || recipe.loop || recipe.loopQrs);
   const scene = useMemo(() => buildConductionScene(ecgId, model), [ecgId, model]);
   const [lead, setLead] = useState<LeadName>(guide.lead);
-  const [speed, setSpeed] = useState(recipe.stopsAt ? 0.25 : 0.1);
+  const [speed, setSpeed] = useState(rhythm || recipe.span ? 0.25 : 0.1);
   const [playing, setPlaying] = useState(() => !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [moment, setMoment] = useState(() => describeMoment(scene, scene.start));
   const strip = useStrip(scene, model, lead);
@@ -262,6 +347,7 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
 
   const now = useRef(scene.start);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const heart = useRef<HTMLDivElement>(null);
   const paint = useRef<{ scene: ConductionScene; paint: Paint } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const parts = useRef(new Map<string, SVGElement>());
@@ -290,8 +376,8 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
       const run = (from: number, to: number, id: PathwayId, rel: number) => {
         if (rel >= from && rel < to + 130) lit.set(id, { u: Math.min(1, (rel - from) / (to - from)), glow: rel <= to ? 1 : 1 - (rel - to) / 130 });
       };
-      if (a) for (const r of plan.atrialRuns) run(r.from, r.to, r.id, t - a.t);
-      if (v) for (const r of plan.ventricularRuns) if (!(r.id === "his" && v.from === "escape")) run(r.from, r.to, r.id, t - v.t);
+      if (a) for (const r of a.plan.atrialRuns) run(r.from, r.to, r.id, t - a.t);
+      if (v) for (const r of v.plan.ventricularRuns) if (!(r.id === "his" && v.from === "escape")) run(r.from, r.to, r.id, t - v.t);
       if (a?.qrs == null && a && stopsBelow) {
         // Past the AV node, along the His bundle, and no further than the top of the right bundle.
         const rel = t - a.t - plan.pr;
@@ -313,19 +399,40 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
       }
 
       // Nodes
-      const sinceSa = a ? t - a.t : Infinity;
+      const sinceSa = a?.wave === "sinus" ? t - a.t : Infinity;
       part("sa").setAttribute("opacity", sinceSa < 120 ? (1 - sinceSa / 120).toFixed(2) : "0");
-      const inNode = a ? t - a.t - plan.avArrival : -1;
-      const dropped = !!a && a.qrs == null;
-      const release = dropped && !stopsBelow ? 190 : (a?.qrs != null ? a.qrs - a.t : plan.pr) + plan.via - 35 - plan.avArrival;
-      const held = inNode >= 0 && inNode < release;
+      const wave = scene.arrivals.findLast((b) => t >= b.t);
+      const inNode = wave ? t - wave.t : a ? t - a.t - a.plan.avArrival : -1;
+      const dropped = wave ? wave.qrs == null : !!a && a.qrs == null && a.wave !== "node" && a.wave !== "pathway";
+      // In AVRT the wave that comes back up the extra pathway goes round through the node to start the next beat.
+      const next = a?.wave === "pathway" ? scene.ventricular.find((b) => b.t > a.t)?.t : undefined;
+      const due = wave ? wave.qrs : (a?.qrs ?? next);
+      const release = wave && dropped ? 110 : dropped && !stopsBelow ? 190 : due != null ? due + v0(scene) - 35 - (wave ? wave.t : a!.t + a!.plan.avArrival) : plan.pr + plan.via - 35 - plan.avArrival;
+      const held = a?.wave !== "node" && inNode >= 0 && inNode < release;
+      const wait = wave ? 30 : 60;
       part("av").setAttribute("opacity", held ? "1" : "0");
       part("av").setAttribute("r", (15 + 4 * Math.sin(inNode / 14)).toFixed(1));
-      part("av").setAttribute("stroke", held && dropped && !stopsBelow && inNode > 60 ? "#ff5a5a" : "#ffd84d");
-      const died = dropped && (stopsBelow ? t - a.t > plan.pr - 4 && t - a.t < plan.pr + 190 : held && inNode > 60);
+      part("av").setAttribute("stroke", held && dropped && !stopsBelow && inNode > wait ? "#ff5a5a" : "#ffd84d");
+      const died = dropped && (stopsBelow ? t - a!.t > plan.pr - 4 && t - a!.t < plan.pr + 190 : held && inNode > wait);
       part("stopped").setAttribute("opacity", died ? "1" : "0");
+
+      // Beats that start somewhere else, and the pacemaker's spike
+      const spot = part("focus");
+      const from = v?.plan.focus && t >= v.t - 12 && t < v.t + 90 ? v.plan.focus : a?.plan.focus && t - a.t < 90 ? a.plan.focus : null;
+      spot.setAttribute("opacity", from ? "1" : "0");
+      if (from) {
+        spot.setAttribute("cx", String(from[0]));
+        spot.setAttribute("cy", String(from[1]));
+      }
+      if (ecgId === "paced_vvi") part("wire").setAttribute("opacity", v && t >= v.t - SPIKE_LEAD_MS - 14 && t < v.t + 30 ? "1" : "0");
+      // A heart in a large effusion swings across and back over two beats.
+      if (recipe.effusion && heart.current && v) {
+        const i = scene.ventricular.indexOf(v);
+        const gap = (scene.ventricular[i + 1]?.t ?? v.t + 520) - v.t;
+        heart.current.style.transform = `rotate(${(4 * Math.cos(Math.PI * (i + (t - v.t) / gap))).toFixed(2)}deg)`;
+      }
       // The hatched wall brightens while injury current is flowing (ST segment and early T wave).
-      if (injury?.face && v) {
+      if (injury?.face && v && recipe.wallIs !== "Scar") {
         const flow = t - v.t > plan.qrsEnd - 15 && t - v.t < scene.model.t.t + 40;
         part("face").setAttribute("opacity", flow ? "0.85" : "0.4");
       }
@@ -342,7 +449,7 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
       shadow.setAttribute("y2", (ARROW_ORIGIN[1] + axis[1] * along).toFixed(1));
       shadow.setAttribute("opacity", axis[2] === 0 && Math.abs(mv) >= 0.04 ? "0.95" : "0");
       shadow.setAttribute("stroke", mv > 0 ? "#4ade80" : "#fb7185");
-      const words = describeLead(lead, mv);
+      const words = describeLead(scene, lead, mv, strip.signal(t));
       if (part("lead-text").textContent !== words) part("lead-text").textContent = words;
 
       // Trace cursor
@@ -358,7 +465,7 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
         return next.phase === was.phase && next.text === was.text ? was : next;
       });
     },
-    [scene, axis, lead, strip, span, stopsBelow, injury],
+    [scene, axis, lead, strip, span, stopsBelow, injury, ecgId, recipe],
   );
 
   const seek = useCallback(
@@ -392,7 +499,7 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
     if (next) seek(next.t);
   };
 
-  const phases = (["P", "PR", "Blocked", "Delta", "QRS", "ST", "T"] as Phase[]).filter((p) => scene.moments.some((k) => k.phase === p));
+  const phases = (["P", "PR", "Blocked", "Delta", "QRS", "J", "Retro", "ST", "T", "U", "Circuit", "Flutter", "Fib"] as Phase[]).filter((p) => scene.moments.some((k) => k.phase === p));
   const chip = (on: boolean) => `min-h-9 rounded-md border px-2.5 text-xs font-medium ${on ? "border-app-accent bg-app-accent text-white" : "border-app-border bg-app-surface text-app-text hover:border-app-accent"}`;
   const swapped = ecgId === "lead_swap_la_ra" && LIMB_LEADS.includes(lead) && lead !== "aVF";
   const frontal = axis[2] === 0;
@@ -407,6 +514,11 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
     const covered = (id === "leftAnterior" || id === "leftPosterior") && blocked.has("leftBundle");
     return mark && blocked.has(id) && !covered ? [{ id, ...mark }] : [];
   });
+  const { anatomy } = scene;
+  const label = FOCUS_LABEL[ecgId];
+  const wallWord = recipe.wallIs ?? "Injured";
+  const extra = recipe.accessory ? "accessory" : recipe.circuit === "avrt" ? "accessoryLeft" : null;
+  const shown = PATHWAY_IDS.filter((id) => (id.startsWith("accessory") ? id === extra : id.startsWith("node") ? recipe.circuit === "avnrt" : true));
   const chestLeads: LeadName[] = recipe.injury === "posterior" ? [...CHEST_LEADS, "V8"] : CHEST_LEADS;
 
   return (
@@ -417,42 +529,54 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
 
       {injury && (
         <p className="text-sm">
-          <strong>Injured:</strong> {injury.label}.
+          <strong>{wallWord}:</strong> {injury.label}.
           {injury.face && ` The ${injury.face.side} wall lies ${injury.face.side === "front" ? "in front of" : "behind"} this slice, so it is outlined over the left ventricle.`}
         </p>
       )}
 
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <div className="relative overflow-hidden rounded-lg bg-[#0e1626]" style={{ aspectRatio: `${VIEW.w} / ${VIEW.h}` }}>
+          {/* The sac and the great veins stay put when the heart swings */}
           <svg viewBox={viewBox} className="absolute inset-0 h-full w-full" aria-hidden="true">
+            {recipe.effusion && (
+              <g strokeLinejoin="round" fill="none">
+                <path d={anatomy.ventricles} stroke="#c9b48f" strokeWidth="88" />
+                <path d={anatomy.ventricles} stroke="#2f5d8c" strokeWidth="80" />
+              </g>
+            )}
+            <path d={anatomy.superiorVenaCava} fill="#26375a" />
+            <path d={anatomy.inferiorVenaCava} fill="#26375a" />
+          </svg>
+          <div ref={heart} className="absolute inset-0" style={{ transformOrigin: "42% 4%" }}>
+          <svg viewBox={viewBox} className="absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
             <defs>
               <pattern id="cv-injury" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                <rect width="9" height="9" fill="#5b3a63" />
-                <rect width="4" height="9" fill="#a35fae" />
+                <rect width="9" height="9" fill={recipe.wallIs === "Scar" ? "#5d626b" : "#5b3a63"} />
+                <rect width="4" height="9" fill={recipe.wallIs === "Scar" ? "#9aa1ac" : "#a35fae"} />
               </pattern>
               <clipPath id="cv-muscle">
-                <path d={`${ANATOMY.ventricles} ${ANATOMY.rightVentricle} ${ANATOMY.leftVentricle}`} clipRule="evenodd" />
+                <path d={`${anatomy.ventricles} ${anatomy.rightVentricle} ${anatomy.leftVentricle}`} clipRule="evenodd" />
               </clipPath>
             </defs>
-            <path d={ANATOMY.superiorVenaCava} fill="#26375a" />
-            <path d={ANATOMY.inferiorVenaCava} fill="#26375a" />
-            <path d={ANATOMY.atria} fill="#6d4550" stroke="#a56a75" strokeWidth="3" />
-            <path d={ANATOMY.rightAtrium} fill="#5b4152" />
-            <path d={ANATOMY.leftAtrium} fill="#64424c" />
-            <path d={ANATOMY.ventricles} fill="#7d4a53" stroke="#a56a75" strokeWidth="3" />
+            <path d={anatomy.atria} fill="#6d4550" stroke="#a56a75" strokeWidth="3" />
+            <path d={anatomy.rightAtrium} fill="#5b4152" />
+            <path d={anatomy.leftAtrium} fill="#64424c" />
+            <path d={anatomy.ventricles} fill="#7d4a53" stroke="#a56a75" strokeWidth="3" />
             {injury?.muscle.map((d) => <path key={d} d={d} fill="url(#cv-injury)" clipPath="url(#cv-muscle)" />)}
-            {injury?.innerLayer && <path d={ANATOMY.leftVentricle} fill="none" stroke="url(#cv-injury)" strokeWidth="28" clipPath="url(#cv-muscle)" />}
-            <path d={ANATOMY.rightVentricle} fill="#1d2a45" stroke="#4a5f8c" strokeWidth="1.5" />
-            <path d={ANATOMY.leftVentricle} fill="#33222f" stroke="#7c5262" strokeWidth="1.5" />
+            {injury?.innerLayer && <path d={anatomy.leftVentricle} fill="none" stroke="url(#cv-injury)" strokeWidth="28" clipPath="url(#cv-muscle)" />}
+            {injury?.outerLayer && <path d={anatomy.ventricles} fill="none" stroke="url(#cv-injury)" strokeWidth="26" clipPath="url(#cv-muscle)" />}
+            <path d={anatomy.rightVentricle} fill="#1d2a45" stroke="#4a5f8c" strokeWidth="1.5" />
+            <path d={anatomy.leftVentricle} fill="#33222f" stroke="#7c5262" strokeWidth="1.5" />
           </svg>
           <canvas ref={canvas} width={VIEW.w} height={VIEW.h} className="absolute inset-0 h-full w-full" aria-hidden="true" />
           <svg viewBox={viewBox} className="absolute inset-0 h-full w-full" role="img" aria-label={`Heart in four-chamber view with its conduction system. ${guide.watch}`} fontFamily="system-ui, sans-serif">
-            <path d={`${ANATOMY.atria} ${ANATOMY.ventricles}`} fill="none" stroke="#a56a75" strokeWidth="3" strokeLinejoin="round" />
-            <path d={`${ANATOMY.rightVentricle} ${ANATOMY.leftVentricle}`} fill="none" stroke="#3a2436" strokeWidth="2.5" />
-            <path d={`${ANATOMY.rightAtrium} ${ANATOMY.leftAtrium}`} fill="none" stroke="#1a0f18" strokeOpacity="0.35" strokeWidth="2" />
-            <path d={ANATOMY.ring} fill="none" stroke="#d9cdb4" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-            <path d={ANATOMY.valves} fill="none" stroke="#d9cdb4" strokeWidth="4" strokeLinecap="round" />
+            <path d={`${anatomy.atria} ${anatomy.ventricles}`} fill="none" stroke="#a56a75" strokeWidth="3" strokeLinejoin="round" />
+            <path d={`${anatomy.rightVentricle} ${anatomy.leftVentricle}`} fill="none" stroke="#3a2436" strokeWidth="2.5" />
+            <path d={`${anatomy.rightAtrium} ${anatomy.leftAtrium}`} fill="none" stroke="#1a0f18" strokeOpacity="0.35" strokeWidth="2" />
+            <path d={anatomy.ring} fill="none" stroke="#d9cdb4" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+            <path d={anatomy.valves} fill="none" stroke="#d9cdb4" strokeWidth="4" strokeLinecap="round" />
             {recipe.accessory && <path d="M334 452 L348 476" stroke="#0e1626" strokeWidth="13" />}
+            {extra === "accessoryLeft" && <path d="M716 390 L742 404" stroke="#0e1626" strokeWidth="11" />}
             {injury?.face && (
               <path data-live="face" d={injury.face.d} fill="url(#cv-injury)" fillOpacity="0.6" stroke="#f0c4f5" strokeWidth="2.5" strokeDasharray={injury.face.side === "back" ? "3 6" : "9 5"} strokeLinejoin="round" opacity="0.4" />
             )}
@@ -463,14 +587,14 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
               <text x="662" y="574">LV</text>
             </g>
 
-            {PATHWAY_IDS.filter((id) => id !== "accessory" || recipe.accessory).map((id) => (
+            {shown.map((id) => (
               <path
                 key={id}
                 d={PATHWAYS[id]}
                 fill="none"
                 stroke={blocked.has(id) ? "#8b93a5" : "#f1e3b4"}
                 strokeOpacity={blocked.has(id) ? 0.55 : 0.6}
-                strokeWidth={id === "accessory" ? 5 : 3}
+                strokeWidth={id.startsWith("accessory") ? 5 : 3}
                 strokeDasharray={blocked.has(id) ? "3 7" : id === "leftAnterior" || id === "bachmann" || id.startsWith("internodal") ? "7 5" : undefined}
                 strokeLinecap="round"
               />
@@ -479,24 +603,25 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
               <path key={id} data-live={`line-${id}`} d={PATHWAYS[id]} pathLength={1} fill="none" stroke="#ffe45c" strokeWidth="6" strokeLinecap="round" opacity="0" />
             ))}
 
-            {/* Lead direction, with the arrow's shadow on it: the length of the shadow is the height of the trace */}
-            {frontal && (
-              <g>
-                <line x1={qx} y1={qy} x2={px} y2={py} stroke="#93c5fd" strokeWidth="2" strokeDasharray="5 6" />
-                {swapped && <circle cx={ix} cy={iy} r="17" fill="none" stroke="#fbbf24" strokeWidth="2" strokeDasharray="4 4" />}
-                <circle cx={px} cy={py} r="19" fill="#1d4ed8" stroke="#bfdbfe" strokeWidth="2" />
-                <text x={px} y={py + 5.5} textAnchor="middle" fontSize="15" fontWeight="700" fill="#fff">
-                  {lead}
-                </text>
+            {recipe.circuit === "flutter" && (
+              <g fill="none" stroke="#fff3b0" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" opacity="0.85">
+                <path d={FLUTTER_LOOP} strokeDasharray="10 9" />
+                <path d="M330 402 L345 418 L356 399" />
               </g>
             )}
-            <line data-live="shadow" x1={ARROW_ORIGIN[0]} y1={ARROW_ORIGIN[1]} x2={ARROW_ORIGIN[0]} y2={ARROW_ORIGIN[1]} strokeWidth="9" strokeLinecap="round" opacity="0" />
-            <path data-live="arrow" d="" fill="#ffffff" stroke="#0b1220" strokeWidth="3" strokeLinejoin="round" paintOrder="stroke" />
+            {ecgId === "paced_vvi" && (
+              <g fill="none" strokeLinecap="round">
+                <path d={PACING_WIRE} stroke="#0b1220" strokeWidth="8" />
+                <path d={PACING_WIRE} stroke="#cbd5e1" strokeWidth="4.5" />
+                <path data-live="wire" d={PACING_WIRE} stroke="#7dd3fc" strokeWidth="7" opacity="0" />
+              </g>
+            )}
 
             <circle cx={SA_NODE[0]} cy={SA_NODE[1]} r="8" fill="#ffd84d" stroke="#0b1220" strokeWidth="2" />
             <circle data-live="sa" cx={SA_NODE[0]} cy={SA_NODE[1]} r="17" fill="none" stroke="#ffd84d" strokeWidth="5" opacity="0" />
             <circle cx={AV_NODE[0]} cy={AV_NODE[1]} r="8" fill="#ffd84d" stroke="#0b1220" strokeWidth="2" />
             <circle data-live="av" cx={AV_NODE[0]} cy={AV_NODE[1]} r="15" fill="none" stroke="#ffd84d" strokeWidth="5" opacity="0" />
+            <circle data-live="focus" r="13" fill="none" stroke="#7dd3fc" strokeWidth="5" opacity="0" />
             <circle data-live="escape" cx="512" cy="406" r="14" fill="none" stroke="#7dd3fc" strokeWidth="5" opacity="0" />
             {PATHWAY_IDS.map((id) => (
               <circle key={id} data-live={`head-${id}`} r="7" fill="#fff8d6" stroke="#ffb300" strokeWidth="3" opacity="0" />
@@ -510,7 +635,7 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
 
             <g fontSize="16" fontWeight="600" fill="#fff" stroke="#0e1626" strokeWidth="4" paintOrder="stroke" strokeLinejoin="round">
               <text x="372" y="326" textAnchor="middle">SA node</text>
-              <text x="450" y="378" textAnchor="end">AV node</text>
+              <text x="450" y={recipe.circuit === "avnrt" ? 350 : 378} textAnchor="end">AV node</text>
               {recipe.accessory && (
                 <text x="280" y="522">
                   Extra pathway
@@ -526,12 +651,49 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
                   </tspan>
                 </text>
               ))}
-              {ecgId === "complete_heart_block" && (
+              {recipe.backup && (
                 <text x="500" y="376" fill="#bae6fd">
                   Back-up pacemaker
                 </text>
               )}
+              {extra === "accessoryLeft" && (
+                <text x="784" y="318" textAnchor="end">
+                  Extra pathway
+                </text>
+              )}
+              {recipe.circuit === "avnrt" && (
+                <>
+                  <text x="512" y="366">Fast route</text>
+                  <text x="420" y="434" textAnchor="end">Slow route</text>
+                </>
+              )}
+              {label && (
+                <text x={label.x} y={label.y} textAnchor={label.end ? "end" : "start"} fill="#bae6fd">
+                  {label.text}
+                </text>
+              )}
             </g>
+          </svg>
+          </div>
+          <svg viewBox={viewBox} className="absolute inset-0 h-full w-full" aria-hidden="true" fontFamily="system-ui, sans-serif">
+            {/* Lead direction, with the arrow's shadow on it: the length of the shadow is the height of the trace */}
+            {frontal && (
+              <g>
+                <line x1={qx} y1={qy} x2={px} y2={py} stroke="#93c5fd" strokeWidth="2" strokeDasharray="5 6" />
+                {swapped && <circle cx={ix} cy={iy} r="17" fill="none" stroke="#fbbf24" strokeWidth="2" strokeDasharray="4 4" />}
+                <circle cx={px} cy={py} r="19" fill="#1d4ed8" stroke="#bfdbfe" strokeWidth="2" />
+                <text x={px} y={py + 5.5} textAnchor="middle" fontSize="15" fontWeight="700" fill="#fff">
+                  {lead}
+                </text>
+              </g>
+            )}
+            {recipe.effusion && (
+              <text x="276" y="604" fontSize="16" fontWeight="600" fill="#bcd7f2" stroke="#0e1626" strokeWidth="4" paintOrder="stroke">
+                Fluid round the heart
+              </text>
+            )}
+            <line data-live="shadow" x1={ARROW_ORIGIN[0]} y1={ARROW_ORIGIN[1]} x2={ARROW_ORIGIN[0]} y2={ARROW_ORIGIN[1]} strokeWidth="9" strokeLinecap="round" opacity="0" />
+            <path data-live="arrow" d="" fill="#ffffff" stroke="#0b1220" strokeWidth="3" strokeLinejoin="round" paintOrder="stroke" />
           </svg>
         </div>
 
@@ -547,7 +709,8 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
             <svg viewBox="0 0 200 156" className="w-40 shrink-0 rounded-lg bg-[#0e1626]" role="img" aria-label="The same arrow seen from the feet, with the chest leads around it">
               <ellipse cx="100" cy="78" rx="70" ry="52" fill="#1b2640" stroke="#52658f" strokeWidth="2" />
               {chestLeads.map((l) => {
-                const [x, , z] = LEADS[l];
+                // Where the lead really looks from, which matters when the stickers are in the wrong place
+                const [x, , z] = leadAxis(model, l);
                 const n = Math.hypot(x, z);
                 const cx = 100 + (x / n) * 80;
                 const cy = 78 - (z / n) * 63;
@@ -657,7 +820,7 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
             ["#ffe268", "Firing now"],
             ["#e95c3a", "Depolarised"],
             ["#46acde", "Recovering"],
-            ...(injury ? [["#cd52cd", "Injured"]] : []),
+            ...(injury ? [[recipe.wallIs === "Scar" ? "#9aa1ac" : recipe.wallIs ? "#a35fae" : "#cd52cd", wallWord]] : []),
           ] as [string, string][]
         ).map(([colour, name]) => (
           <li key={name} className="flex items-center gap-1.5">
@@ -676,6 +839,10 @@ export function ConductionViewer({ ecgId, model }: { ecgId: ConductionEcgId; mod
         Teaching schematic. The arrow and trace come from the same ECG model. The route through the muscle is simplified to one flat slice, so it won&apos;t match any one patient.
         {recipe.accessory && " This example has a right-sided pathway. Many real ones are on the left, which changes the direction of the delta wave."}
         {recipe.injury && ["inferior", "inferolateral", "wraparound"].includes(recipe.injury) && " The inferior wall faces the diaphragm, so in this view it is drawn along the lower border."}
+        {recipe.circuit === "avrt" && " This example has a pathway on the left, the most common place."}
+        {recipe.shape && " The chamber is drawn a little larger or thicker than life so you can see it."}
+        {recipe.idle === "Fib" || recipe.idle === "VFib" ? " Real fibrillation is messier than this. The waves are drawn to show the idea." : ""}
+        {recipe.circuit === "avnrt" && " The two routes sit beside each other and are drawn larger than life."}
         {ecgId === "lpfb" && " Left posterior fascicular block is rare on its own. Rule out right ventricular strain, pulmonary embolism and a lateral infarct first."}
       </p>
     </section>
