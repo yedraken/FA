@@ -472,6 +472,7 @@ export function computeFileSyncMerge(input: {
   remote: MqbSyncFile | null;
   conflicts?: MqbSyncFile[];
   baseline: SyncedIdBaseline | null;
+  explicitDeletions?: SyncTombstones;
   includeMedia: boolean;
   now?: number;
   deviceId?: string;
@@ -486,8 +487,10 @@ export function computeFileSyncMerge(input: {
   const now = input.now ?? Date.now();
   const conflicts = input.conflicts ?? [];
 
-  // Detect local deletions vs previous sync baseline (never tombstone media when includeMedia is OFF!)
-  const localTombs = detectLocalDeletions(input.local, input.baseline, now, { includeMedia: input.includeMedia });
+  // Detect local deletions vs previous sync baseline (never tombstone unpulled media when includeMedia is OFF!)
+  // plus explicit user deletions (which DO propagate even without a prior baseline or in lite mode).
+  const baselineTombs = detectLocalDeletions(input.local, input.baseline, now, { includeMedia: input.includeMedia });
+  const localTombs = mergeTombstones([baselineTombs, input.explicitDeletions ?? {}], now);
   const allTombs = mergeTombstones(
     [localTombs, input.remote?.tombstones ?? {}, ...conflicts.map((c) => c.tombstones)],
     now,

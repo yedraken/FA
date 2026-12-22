@@ -14,6 +14,7 @@ import {
   extractIdBaseline,
   formatFileSyncSummary,
   loadIdBaseline,
+  mergeTombstones,
   parseSyncFileText,
   saveIdBaseline,
   TOMBSTONE_STORES,
@@ -22,6 +23,7 @@ import {
   type SyncProgress,
   type TombstoneStore,
 } from "./fileSync";
+import { loadExplicitDeletions } from "./explicitDeletions";
 import { collectCoreSnapshot, loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs } from "./backup";
 import {
   runAndroidProgressiveSync,
@@ -612,7 +614,8 @@ async function computeQuickLocalChecksumStreaming(
     if (store === "media") idSets.media = new Set(mediaKeys);
     else idSets[store] = new Set(((core[store] ?? []) as { id: string }[]).map((x) => x.id));
   }
-  const localTombs = detectLocalDeletionsFromIdSets(idSets, baseline, Date.now(), { includeMedia });
+  const baselineTombs = detectLocalDeletionsFromIdSets(idSets, baseline, Date.now(), { includeMedia });
+  const localTombs = mergeTombstones([baselineTombs, loadExplicitDeletions()], Date.now());
   assetKeys.sort();
   mediaKeys.sort();
   return computeStreamingSyncChecksum({
@@ -772,6 +775,7 @@ async function executeFileSyncRound(opts?: {
         uri: fsPrefs.targetPath,
         includeMedia,
         baseline: loadIdBaseline(targetKey),
+        explicitDeletions: loadExplicitDeletions(),
         signal: opts?.signal,
         onStatus: opts?.onStatus,
         onProgress: opts?.onProgress,
@@ -826,6 +830,7 @@ async function executeFileSyncRound(opts?: {
         conflicts: conflictSources,
         includeMedia,
         baseline: loadIdBaseline(targetKey),
+        explicitDeletions: loadExplicitDeletions(),
         signal: opts?.signal,
         onStatus: opts?.onStatus,
         onProgress: opts?.onProgress,
@@ -922,6 +927,7 @@ async function executeFileSyncRound(opts?: {
         conflicts: conflictSources,
         includeMedia,
         baseline: loadIdBaseline(targetKey),
+        explicitDeletions: loadExplicitDeletions(),
         signal: opts?.signal,
         onStatus: opts?.onStatus,
         onProgress: opts?.onProgress,
@@ -1060,6 +1066,7 @@ async function executeFileSyncRound(opts?: {
     remote: remoteEnvelope,
     conflicts: parsedConflicts,
     baseline,
+    explicitDeletions: loadExplicitDeletions(),
     includeMedia,
   });
 
@@ -1164,6 +1171,7 @@ export async function mergeUploadedSyncBlob(
     primary: file.size > 0 ? makeBlobChunkSource(file, Date.now()) : null,
     includeMedia,
     baseline: loadIdBaseline(targetKey),
+    explicitDeletions: loadExplicitDeletions(),
     signal: opts?.signal,
     onStatus: opts?.onStatus,
     onProgress: opts?.onProgress,
@@ -1199,7 +1207,7 @@ export async function mergeUploadedSyncFile(
   const local = await collectForFileSync(includeMedia);
   const targetKey = "universal:manual";
   const baseline = loadIdBaseline(targetKey);
-  const res = computeFileSyncMerge({ local, remote, baseline, includeMedia });
+  const res = computeFileSyncMerge({ local, remote, baseline, explicitDeletions: loadExplicitDeletions(), includeMedia });
   if (res.needsLocalWrite) {
     await applyFileSyncResultToLocalDb(res.mergedForLocal, res.deletedIdsByStore);
   }

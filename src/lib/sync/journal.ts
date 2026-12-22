@@ -231,7 +231,7 @@ async function exchangeLocked(
             (!e.deleted && (!e.value || typeof e.value !== "object"))
           )
             throw Error("Invalid sync entry");
-          if (e.store === "media" && !includeMedia) continue;
+          if (e.store === "media" && !includeMedia && !e.deleted) continue;
           const id = idOf(e.store, e.key),
             old = incoming.get(id);
           if (
@@ -294,14 +294,21 @@ async function exchangeLocked(
         e.value = { ...(e.value as object), dataUrl };
       }
       if (
-        await mergeIncoming(e.store, e.key, (local, latest) => {
-          if (latest?.deleted && latest.at >= e.at) return local;
-          if (e.deleted)
-            return e.at > Math.max(timestamp(local), latest?.at ?? 0)
-              ? undefined
-              : local;
-          return combine(e.store, local, e.value);
-        })
+        await mergeIncoming(
+          e.store,
+          e.key,
+          (local, latest) => {
+            const hasUnsyncedLocal =
+              !!latest && !latest.imported && latest.revision > state.through;
+            if (hasUnsyncedLocal && latest.deleted && latest.at >= e.at) return local;
+            if (e.deleted)
+              return e.at > Math.max(timestamp(local), hasUnsyncedLocal ? latest.at : 0)
+                ? undefined
+                : local;
+            return combine(e.store, local, e.value);
+          },
+          e.at,
+        )
       )
         pulled++;
       if (e.image)
@@ -337,16 +344,20 @@ async function exchangeLocked(
     parts: [],
     media: [],
   };
+  const hasExplicitMediaDeletions =
+    !includeMedia &&
+    [...dirty.values()].some((c) => c.store === "media" && c.deleted && c.key !== null);
   const stores: StoreName[] = [
     "pdfDocs",
     ...STUDY_STORES.filter((s) => !heavy(s)),
     "assets",
-    ...(includeMedia ? ["media" as const] : []),
+    ...(includeMedia || hasExplicitMediaDeletions ? ["media" as const] : []),
   ];
   for (const store of stores) {
-    const keys = base ? new Set(await getAllKeys(store)) : new Set<string>();
+    const mediaDeletesOnly = store === "media" && !includeMedia;
+    const keys = base && !mediaDeletesOnly ? new Set(await getAllKeys(store)) : new Set<string>();
     for (const c of dirty.values())
-      if (c.store === store && c.key !== null) keys.add(c.key);
+      if (c.store === store && c.key !== null && (!mediaDeletesOnly || c.deleted)) keys.add(c.key);
     if (base)
       for (const id of state.removed.keys()) {
         const [s, k] = JSON.parse(id);

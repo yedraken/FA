@@ -880,7 +880,7 @@ export async function exportSnapshotToBlob(opts?: {
 export async function importSnapshotFromBlob(
   file: Blob,
   mode: "merge" | "replace" = "merge",
-  opts?: { includeMedia?: boolean; onStatus?: (msg: string) => void; signal?: AbortSignal },
+  opts?: { includeMedia?: boolean; applyTombstones?: boolean; onStatus?: (msg: string) => void; signal?: AbortSignal },
 ): Promise<{ summary: MergeSummary }> {
   const { streamParseSyncBlob } = await import("./streamJson");
   const includeMedia = opts?.includeMedia !== false;
@@ -994,7 +994,28 @@ export async function importSnapshotFromBlob(
 
   const localCore = await collectCoreSnapshot({ includeMediaFlag: includeMedia });
   const { merged, summary } = mergeStudySnapshots(localCore, remoteCore);
-  await writeSnapshotToLocalDb(merged, { skipHeavy: true, onStatus: opts?.onStatus });
+  if (opts?.applyTombstones && meta.tombstones && Object.keys(meta.tombstones).length > 0) {
+    const { applyTombstonesToSnapshot, canonicalTombstones } = await import("./fileSync");
+    const { deleteMany } = await import("../db/qbankDb");
+    const cleanTombs = canonicalTombstones(meta.tombstones);
+    const coreRes = applyTombstonesToSnapshot(merged, cleanTombs);
+    await writeSnapshotToLocalDb(coreRes.snapshot, { skipHeavy: true, onStatus: opts?.onStatus });
+    for (const [store, ids] of Object.entries(coreRes.deletedIdsByStore)) {
+      if (ids?.length) await deleteMany(store as StoreName, ids);
+    }
+    const mediaTombMap = cleanTombs.media ?? {};
+    if (Object.keys(mediaTombMap).length > 0) {
+      const currentMediaMeta = await getRecordMetaMap("media");
+      const mediaToDel: string[] = [];
+      for (const [id, m] of currentMediaMeta) {
+        const delTs = mediaTombMap[id];
+        if (typeof delTs === "number" && delTs > m.createdAt) mediaToDel.push(id);
+      }
+      if (mediaToDel.length) await deleteMany("media", mediaToDel);
+    }
+  } else {
+    await writeSnapshotToLocalDb(merged, { skipHeavy: true, onStatus: opts?.onStatus });
+  }
   return {
     summary: {
       ...summary,
@@ -1052,6 +1073,13 @@ export async function resetLocalAppData(opts: ResetLocalOptions): Promise<ResetL
   if (opts.pdfs) stores.push(...PDF_STORES);
   if (stores.length > 0) {
     await clearStores(stores);
+  }
+  if (opts.studyData && typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem("fa-qbank:file-sync-baseline");
+    } catch {
+      /* ignore */
+    }
   }
   let clearedSettingsKeys = 0;
   if (opts.settings && typeof window !== "undefined") {

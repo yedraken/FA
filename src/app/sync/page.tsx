@@ -355,6 +355,7 @@ export default function SyncPage() {
       if (summary.addedHighlights) detailParts.push(`+${summary.addedHighlights} highlight(s)`);
       if (summary.addedFlashcards) detailParts.push(`+${summary.addedFlashcards} flashcard(s)`);
       if (summary.addedMedia) detailParts.push(`+${summary.addedMedia} Reservoir item(s)`);
+      if (summary.deletedLocally) detailParts.push(`-${summary.deletedLocally} deleted`);
       if (uploadedPdfs) detailParts.push(`${uploadedPdfs} selected PDF(s) uploaded`);
       const summaryLine = detailParts.length ? detailParts.join(" · ") : "Everything is up to date";
       updatePrefs({ lastSyncAt: Date.now(), lastSyncSummary: summaryLine });

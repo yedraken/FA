@@ -5,6 +5,7 @@
 import {linked} from "../conceptStore";
 import type { Asset, Block, Flashcard, MediaItem, Note, PdfDoc, PdfHighlight, PdfPageText, Question, ReviewLog, Session, Source, SrsCard, TutorThread } from "../types";
 import type { SyndromeDdxSchema, TopicClinicalBridge, WardEncounter } from "../ward/types";
+import { clearExplicitDeletion, clearExplicitDeletions, recordExplicitDeletion } from "../sync/explicitDeletions";
 import { withoutKey } from "../util/withoutKey";
 import { yieldToEventLoop } from "../util/yield";
 
@@ -211,10 +212,13 @@ export async function saveShiftDecision(next:WardEncounter, tick:(e:WardEncounte
 }
 
 export async function putOne<S extends StoreName>(store: S, value: StoreMap[S]): Promise<void> {
+  let writtenKey = "";
   await tx(store, "readwrite", (os) => {
+    writtenKey = String((value as unknown as Record<string, unknown>)[os.keyPath as string] ?? "");
     record(os,value);os.put(linked(store,value));
     if(store==="media")os.transaction.objectStore("mediaMeta").put(catalogue(value as MediaItem));
   });
+  if (writtenKey) clearExplicitDeletion(store, writtenKey);
 }
 
 /**
@@ -410,11 +414,34 @@ export async function getRecordMetaMap(
   });
 }
 
+function recordTimestamp(rec: unknown): number {
+  if (!rec || typeof rec !== "object") return 0;
+  const r = rec as Record<string, unknown>;
+  let max = 0;
+  for (const field of [r.updatedAt, r.createdAt, r.savedAt, r.addedAt]) {
+    if (typeof field === "number" && Number.isFinite(field) && field > max) max = field;
+  }
+  return max;
+}
+
 export async function deleteOne(store: StoreName, key: string): Promise<void> {
-  await tx(store, "readwrite", (os) => {
-    mark(os,key,true);os.delete(key);
-    if(store==="media")os.transaction.objectStore("mediaMeta").delete(key);
-  });
+  let delTs = Date.now();
+  await tx(store, "readwrite", (os) =>
+    new Promise<void>((resolve, reject) => {
+      const metaOs = store === "media" ? os.transaction.objectStore("mediaMeta") : os;
+      const req = metaOs.get(key);
+      req.onsuccess = () => {
+        const prevTs = recordTimestamp(req.result);
+        delTs = Math.max(Date.now(), prevTs + 1);
+        mark(os, key, true, delTs);
+        os.delete(key);
+        if (store === "media") os.transaction.objectStore("mediaMeta").delete(key);
+        resolve();
+      };
+      req.onerror = () => reject(req.error);
+    }),
+  );
+  recordExplicitDeletion(store, key, delTs);
 }
 
 export async function deleteMany(store: StoreName, keys: string[]): Promise<void> {
@@ -502,6 +529,8 @@ export async function deleteBlock(blockId: string): Promise<void> {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
   });
+  recordExplicitDeletion("blocks", blockId);
+  for (const id of orphanIds) recordExplicitDeletion("questions", id);
 }
 
 /** Renames a saved block without touching its questions or exam session progress. */
@@ -578,6 +607,7 @@ export async function clearStores(stores: readonly StoreName[]): Promise<void> {
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error ?? new Error("Clear transaction aborted"));
   });
+  clearExplicitDeletions(unique);
 }
 
 /** Reject stale reviews across windows and commit the whole grade together. */
@@ -602,7 +632,7 @@ export async function commitRecall(before:SrsCard|undefined, draft:Flashcard|und
 
 // Changes commit with their records. The monotonically generated key is also the
 // idle-check token. Never mark the search index or the PDF text cache for export.
-export type Change={revision:number;store:StoreName;key:string|null;deleted?:boolean;at:number};
+export type Change={revision:number;store:StoreName;key:string|null;deleted?:boolean;at:number;imported?:boolean};
 function writeTransaction(db:IDBDatabase,names:StoreName[]){
  const stores:string[]=[...names,"changes"];
  if(names.includes("media"))stores.push("mediaMeta");
@@ -611,7 +641,7 @@ function writeTransaction(db:IDBDatabase,names:StoreName[]){
 function record(os:IDBObjectStore,value:unknown){
  mark(os,(value as Record<string,string>)[os.keyPath as string]);
 }
-function mark(os:IDBObjectStore,key:string|null,deleted=false){
+function mark(os:IDBObjectStore,key:string|null,deleted=false,at=Date.now(),imported=false){
  if(os.name==="pdfPages")return;
  const changes=os.transaction.objectStore("changes");
  // Only the latest mutation per primary key is needed, even by a device
@@ -620,7 +650,7 @@ function mark(os:IDBObjectStore,key:string|null,deleted=false){
   const previous=changes.index("record").getKey([os.name,key]);
   previous.onsuccess=()=>{if(previous.result!==undefined)changes.delete(previous.result)};
  }
- changes.add({store:os.name,key,deleted,at:Date.now()});
+ changes.add(imported?{store:os.name,key,deleted,at,imported:true}:{store:os.name,key,deleted,at});
 }
 export async function revision(){
  const db=await openDb();
@@ -643,7 +673,7 @@ export async function syncState<T>(key:string,value?:T):Promise<T|undefined>{
 
 // Re-read the foreground version inside the same transaction as the incoming
 // write. A learner can continue grading while the network request is in flight.
-export async function mergeIncoming(store:StoreName,key:string,resolve:(current:unknown,latest?:Change)=>unknown){
+export async function mergeIncoming(store:StoreName,key:string,resolve:(current:unknown,latest?:Change)=>unknown,incomingAt?:number){
  const db=await openDb();
  const t=writeTransaction(db,[store]), os=t.objectStore(store);
  const req=os.get(key);
@@ -663,7 +693,7 @@ export async function mergeIncoming(store:StoreName,key:string,resolve:(current:
      os.put(next);
      if(store==="media")t.objectStore("mediaMeta").put(catalogue(next as MediaItem));
     }
-    mark(os,key,next===undefined);
+    mark(os,key,next===undefined,incomingAt??Date.now(),true);
    }catch{t.abort()}
   };
  });

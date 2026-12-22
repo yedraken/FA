@@ -9,7 +9,6 @@ import { indexPdf } from "../pdf/pdfLibrary";
 import type { PdfDoc } from "../types";
 import {
   collectCoreSnapshot,
-  exportSnapshotToBlob,
   importSnapshotFromBlob,
   type MergeSummary,
   type PdfManifestEntry,
@@ -503,7 +502,27 @@ export async function inspectDriveSyncState(token: string, manifestHint: PdfMani
   return { folderId, coreFile, cloudPdfs };
 }
 
-/** Bidirectional Study Core sync (Pull -> Smart Merge -> Apply Local -> Push Merged). Never auto-syncs PDF blobs. */
+function makeDriveBlobSource(blob: Blob): import("./progressiveSync").StreamableSyncSource {
+  return {
+    size: blob.size,
+    mtimeMs: Date.now(),
+    openChunks: async function* () {
+      const sliceBytes = 2 * 1024 * 1024;
+      const decoder = new TextDecoder("utf-8");
+      let offset = 0;
+      while (offset < blob.size) {
+        const end = Math.min(blob.size, offset + sliceBytes);
+        const buf = await blob.slice(offset, end).arrayBuffer();
+        offset = end;
+        yield { text: decoder.decode(buf, { stream: offset < blob.size }), bytesRead: offset };
+      }
+      const tail = decoder.decode();
+      if (tail) yield { text: tail, bytesRead: blob.size };
+    },
+  };
+}
+
+/** Bidirectional Study Core sync (Pull -> Smart Merge with Tombstones -> Apply Local -> Push Merged). Never auto-syncs PDF blobs. */
 export async function syncStudyCoreWithDrive(
   token: string,
   opts: {
@@ -514,12 +533,13 @@ export async function syncStudyCoreWithDrive(
 ): Promise<{
   state: DriveSyncState;
   snapshot: StudySnapshot;
-  summary: MergeSummary;
+  summary: MergeSummary & { deletedLocally?: number };
 }> {
   opts.onStatus?.("Checking USMLE Studio Sync folder on Google Drive…");
   const state = await inspectDriveSyncState(token);
+  const targetKey = `gdrive:${state.folderId}`;
 
-  let summary: MergeSummary = {
+  let summary: MergeSummary & { deletedLocally?: number } = {
     addedQuestions: 0,
     addedBlocks: 0,
     mergedSessions: 0,
@@ -535,53 +555,154 @@ export async function syncStudyCoreWithDrive(
     const remoteBlob = await downloadDriveBlob(token, state.coreFile.id);
     const res = await importSnapshotFromBlob(remoteBlob, "merge", {
       includeMedia: opts.includeMedia,
+      applyTombstones: true,
       onStatus: opts.onStatus,
     });
     summary = res.summary;
+    const [{ extractIdBaseline, loadIdBaseline, saveIdBaseline }, { getAllKeys }] = await Promise.all([
+      import("./fileSync"),
+      import("../db/qbankDb"),
+    ]);
+    const prevBaseline = loadIdBaseline(targetKey);
+    const afterCore = await collectCoreSnapshot({ includeMediaFlag: opts.includeMedia });
+    const nextBaseline = extractIdBaseline(afterCore);
+    if (opts.includeMedia) nextBaseline.media = await getAllKeys("media");
+    else if (prevBaseline?.media?.length) nextBaseline.media = prevBaseline.media;
+    saveIdBaseline(targetKey, nextBaseline);
   } else if (opts.direction === "push") {
-    const { blob } = await exportSnapshotToBlob({ includeMedia: opts.includeMedia, onStatus: opts.onStatus });
+    const [
+      {
+        computeStreamingSyncChecksum,
+        detectLocalDeletionsFromIdSets,
+        extractIdBaseline,
+        getOrCreateDeviceId,
+        loadIdBaseline,
+        mergeTombstones,
+        saveIdBaseline,
+        TOMBSTONE_STORES,
+      },
+      { loadExplicitDeletions },
+      { streamSerializeSyncEnvelope },
+      { forEachBatchByKeys, getAllKeys },
+    ] = await Promise.all([
+      import("./fileSync"),
+      import("./explicitDeletions"),
+      import("./streamJson"),
+      import("../db/qbankDb"),
+    ]);
+    const now = Date.now();
+    const [localCore, assetKeys, mediaKeys] = await Promise.all([
+      collectCoreSnapshot({ includeMediaFlag: opts.includeMedia }),
+      getAllKeys("assets"),
+      opts.includeMedia ? getAllKeys("media") : Promise.resolve([] as string[]),
+    ]);
+    assetKeys.sort();
+    mediaKeys.sort();
+    const prevBaseline = loadIdBaseline(targetKey);
+    const idSets: Partial<Record<(typeof TOMBSTONE_STORES)[number], Set<string>>> = {};
+    for (const store of TOMBSTONE_STORES) {
+      if (store === "media") idSets.media = new Set(mediaKeys);
+      else idSets[store] = new Set(((localCore[store] ?? []) as { id: string }[]).map((x) => x.id));
+    }
+    const tombs = mergeTombstones(
+      [
+        detectLocalDeletionsFromIdSets(idSets, prevBaseline, now, { includeMedia: opts.includeMedia }),
+        loadExplicitDeletions(now),
+      ],
+      now,
+    );
+    const checksum = await computeStreamingSyncChecksum({
+      core: localCore,
+      tombstones: tombs,
+      streamSortedAssets: async (onJson) => {
+        await forEachBatchByKeys("assets", assetKeys, 8, (batch) => {
+          for (const item of batch) onJson(JSON.stringify(item));
+        });
+      },
+      streamSortedMedia: async (onJson) => {
+        if (!opts.includeMedia) return;
+        await forEachBatchByKeys("media", mediaKeys, 8, (batch) => {
+          for (const item of batch) onJson(JSON.stringify(item));
+        });
+      },
+    });
+    const chunks: string[] = [];
+    await streamSerializeSyncEnvelope({
+      savedAt: now,
+      deviceId: getOrCreateDeviceId(),
+      checksum,
+      includesMedia: opts.includeMedia,
+      tombstones: tombs,
+      coreSnapshot: localCore,
+      chunkTargetBytes: 1024 * 1024,
+      writeChunk: async (c) => {
+        chunks.push(c);
+      },
+      writeAssets: async (emitItemJson) => {
+        await forEachBatchByKeys("assets", assetKeys, 8, async (batch) => {
+          for (const item of batch) await emitItemJson(JSON.stringify(item));
+        });
+      },
+      writeMedia: async (emitItemJson) => {
+        if (!opts.includeMedia) return;
+        await forEachBatchByKeys("media", mediaKeys, 8, async (batch) => {
+          for (const item of batch) await emitItemJson(JSON.stringify(item));
+        });
+      },
+    });
+    const blob = new Blob(chunks, { type: "application/json;charset=utf-8" });
     opts.onStatus?.("Uploading local study data to Google Drive…");
     state.coreFile = await uploadResumableBlob(token, state.folderId, CORE_FILENAME, "application/json", blob, state.coreFile?.id);
+    const nextBaseline = extractIdBaseline(localCore);
+    if (opts.includeMedia) nextBaseline.media = mediaKeys;
+    else if (prevBaseline?.media?.length) nextBaseline.media = prevBaseline.media;
+    saveIdBaseline(targetKey, nextBaseline);
   } else {
-    // Smart bidirectional merge (streaming + resumable so 500 MB+ libraries never OOM or hit 5 MB multipart limit)
+    // Smart bidirectional streaming merge WITH tombstones (propagates Media Reservoir & study deletions!)
+    const [{ runChunkedStreamSync }, { loadIdBaseline, saveIdBaseline }, { loadExplicitDeletions }] = await Promise.all([
+      import("./progressiveSync"),
+      import("./fileSync"),
+      import("./explicitDeletions"),
+    ]);
+
     let remoteBlob: Blob | null = null;
     if (state.coreFile) {
       opts.onStatus?.("Downloading remote study data for smart merge…");
       remoteBlob = await downloadDriveBlob(token, state.coreFile.id);
-      const res = await importSnapshotFromBlob(remoteBlob, "merge", {
-        includeMedia: opts.includeMedia,
-        onStatus: opts.onStatus,
-      });
-      summary = res.summary;
     }
 
-    // Build upload blob in ~1 MB chunks; when includeMedia is OFF on a lite phone, preserve remote media items safely
-    let uploadBlob: Blob;
-    if (!opts.includeMedia && remoteBlob && remoteBlob.size > 0) {
-      const { streamParseSyncBlob } = await import("./streamJson");
-      const remoteRef = remoteBlob;
-      const { blob } = await exportSnapshotToBlob({
-        includeMedia: false,
-        onStatus: opts.onStatus,
-        appendExtraMedia: async (emitItemJson) => {
-          await streamParseSyncBlob(remoteRef, {
-            shouldParseStore: (store) => store === "media",
-            batchTargetBytes: 1024 * 1024,
-            maxBatchItems: 8,
-            onBatch: (_store, items) => {
-              for (const it of items) emitItemJson(JSON.stringify(it));
-            },
-          });
-        },
-      });
-      uploadBlob = blob;
-    } else {
-      const { blob } = await exportSnapshotToBlob({ includeMedia: opts.includeMedia, onStatus: opts.onStatus });
-      uploadBlob = blob;
-    }
+    const chunks: string[] = [];
+    let writtenBytes = 0;
+    const outcome = await runChunkedStreamSync({
+      primary: remoteBlob && remoteBlob.size > 0 ? makeDriveBlobSource(remoteBlob) : null,
+      includeMedia: opts.includeMedia,
+      baseline: loadIdBaseline(targetKey),
+      explicitDeletions: loadExplicitDeletions(),
+      onStatus: opts.onStatus,
+      openSink: async () => {
+        chunks.length = 0;
+        writtenBytes = 0;
+        return {
+          writeChunk: async (chunk) => {
+            chunks.push(chunk);
+            writtenBytes += chunk.length;
+          },
+          commit: async () => ({ size: writtenBytes, mtimeMs: Date.now() }),
+          abort: async () => {
+            chunks.length = 0;
+          },
+        };
+      },
+    });
 
-    opts.onStatus?.("Uploading merged study data to Google Drive…");
-    state.coreFile = await uploadResumableBlob(token, state.folderId, CORE_FILENAME, "application/json", uploadBlob, state.coreFile?.id);
+    saveIdBaseline(targetKey, outcome.baseline);
+    summary = outcome.summary;
+
+    if (outcome.summary.pushedFile || !state.coreFile) {
+      const uploadBlob = new Blob(chunks, { type: "application/json;charset=utf-8" });
+      opts.onStatus?.("Uploading merged study data to Google Drive…");
+      state.coreFile = await uploadResumableBlob(token, state.folderId, CORE_FILENAME, "application/json", uploadBlob, state.coreFile?.id);
+    }
   }
 
   const finalCore = await collectCoreSnapshot({ includeMediaFlag: opts.includeMedia });

@@ -275,6 +275,7 @@ export async function runAndroidProgressiveSync(input: {
   uri: string;
   includeMedia: boolean;
   baseline: SyncedIdBaseline | null;
+  explicitDeletions?: SyncTombstones;
   now?: number;
   deviceId?: string;
   yieldMs?: number;
@@ -349,9 +350,10 @@ export async function runAndroidProgressiveSync(input: {
     ]);
 
     const localIdSets = buildCoreIdSets(localCore, localMediaMeta.keys());
-    const localTombs = detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, {
+    const baselineTombs = detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, {
       includeMedia: input.includeMedia,
     });
+    const localTombs = mergeTombstones([baselineTombs, input.explicitDeletions ?? {}], now);
     const remoteTombs = canonicalTombstones(readInfo.tombstones ?? {});
     const allTombs = mergeTombstones([localTombs, remoteTombs], now);
 
@@ -837,6 +839,7 @@ export async function runChunkedStreamSync(input: {
   openSink: (resolvedConflictNames: string[]) => Promise<StreamableSyncSink>;
   includeMedia: boolean;
   baseline: SyncedIdBaseline | null;
+  explicitDeletions?: SyncTombstones;
   now?: number;
   deviceId?: string;
   db?: ProgressiveSyncDb;
@@ -863,8 +866,19 @@ export async function runChunkedStreamSync(input: {
     db.getRecordMetaMap("media"),
   ]);
 
+  // Snapshot local IDs and compute local deletions BEFORE streaming remote files —
+  // otherwise incoming remote media mutates localMediaMeta and masks deleted Reservoir images!
+  const initialLocalMediaIds = new Set(localMediaMeta.keys());
+  const localIdSets = buildCoreIdSets(localCore, initialLocalMediaIds);
+  const baselineTombs = detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, {
+    includeMedia: input.includeMedia,
+  });
+  const localTombs = mergeTombstones([baselineTombs, input.explicitDeletions ?? {}], now);
+  const localMediaTombMap = localTombs.media ?? {};
+
   const remoteAssetMap = new Map<string, number>();
   const remoteMediaMap = new Map<string, number>();
+  const tombstonedRemoteMediaIds = new Set<string>();
   let addedAssets = 0;
   let addedMedia = 0;
   let updatedHeavy = false;
@@ -928,6 +942,11 @@ export async function runChunkedStreamSync(input: {
             const ts = typeof raw.createdAt === "number" ? raw.createdAt : 0;
             const prevR = remoteMediaMap.get(raw.id);
             if (prevR === undefined || ts > prevR) remoteMediaMap.set(raw.id, ts);
+            const localDelTs = localMediaTombMap[raw.id];
+            if (typeof localDelTs === "number" && localDelTs > ts) {
+              tombstonedRemoteMediaIds.add(raw.id);
+              continue;
+            }
             if (!input.includeMedia) continue;
             const existing = localMediaMeta.get(raw.id);
             if (!existing || ts > existing.createdAt) {
@@ -988,10 +1007,6 @@ export async function runChunkedStreamSync(input: {
     }
   }
 
-  const localIdSets = buildCoreIdSets(localCore, localMediaMeta.keys());
-  const localTombs = detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, {
-    includeMedia: input.includeMedia,
-  });
   const allTombs = mergeTombstones([localTombs, ...allRemoteTombs], now);
 
   let mergedCore = localCore;
@@ -1027,6 +1042,12 @@ export async function runChunkedStreamSync(input: {
   }
 
   const mediaTombMap = allTombs.media ?? {};
+  for (const [id, rTs] of remoteMediaMap) {
+    const delTs = mediaTombMap[id];
+    if (typeof delTs === "number" && delTs > rTs) {
+      tombstonedRemoteMediaIds.add(id);
+    }
+  }
   const mediaIdsToDelete: string[] = [];
   for (const [id, meta] of localMediaMeta) {
     const delTs = mediaTombMap[id];
@@ -1078,7 +1099,12 @@ export async function runChunkedStreamSync(input: {
 
   const hasRemote = Boolean(primaryParsed?.hasData);
   let fileUnchanged = false;
-  if (hasRemote && Boolean(primaryParsed?.checksum) && resolvedConflictNames.length === 0) {
+  if (
+    hasRemote &&
+    Boolean(primaryParsed?.checksum) &&
+    resolvedConflictNames.length === 0 &&
+    tombstonedRemoteMediaIds.size === 0
+  ) {
     if (input.includeMedia) {
       fileUnchanged = primaryParsed!.checksum === finalChecksum;
     } else {
