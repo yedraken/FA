@@ -229,6 +229,14 @@ export function svgDimensions(svg: string): { width: number; height: number } {
   return w > 0 && h > 0 ? { width: Math.round(w), height: Math.round(h) } : { width: 1000, height: 800 };
 }
 
+/** The part of the drawing an SVG shows. */
+export function svgViewBox(svg: string): { x: number; y: number; w: number; h: number } {
+  const v = svg.match(/<svg\b[^>]*\bviewBox\s*=\s*["']([^"']+)/i)?.[1].trim().split(/[\s,]+/).map(Number);
+  if (v?.length === 4 && v.every(Number.isFinite) && v[2] > 0 && v[3] > 0) return { x: v[0], y: v[1], w: v[2], h: v[3] };
+  const { width, height } = svgDimensions(svg);
+  return { x: 0, y: 0, w: width, h: height };
+}
+
 // ---------------------------------------------------------------- structured engine prompts
 
 const SHAPE_LIST =
@@ -290,13 +298,13 @@ JSON SCHEMA (return exactly one object):
   "title": "Concise First Aid diagram title",
   "archetype": "${DIAGRAM_ARCHETYPES.join("|")}",
   "compartments": [
-    { "id": "c1", "label": "Mitochondria", "style": "double|region|solid|membrane", "zone": "lumen|cell|blood", "fill": "#hex", "stroke": "#hex" }
+    { "id": "c1", "label": "Mitochondria", "zone": "lumen|cell|blood" }
   ],
   "nodes": [
     {
       "id": "n1",
       "text": "Concise label (use \\n for 2 lines max)",
-      "role": "substrate|intermediate|product|enzyme|ratelimiting|cofactor|drug|inhibitor|toxin|disease|deficiency|hormone|signal|pearl|graph",
+      "role": "substrate|intermediate|product|enzyme|ratelimiting|cofactor|drug|inhibitor|toxin|disease|deficiency|hormone|signal|receptor|process|outcome|pearl|graph",
       "shape": "<optional explicit shape or anatomical stamp>",
       "compartment": "c1",
       "placement": "ring|apical|basolateral|lumen|blood|inhibitor|cofactor",
@@ -308,6 +316,14 @@ JSON SCHEMA (return exactly one object):
     { "id": "e1", "from": "n1", "to": "n2", "type": "${EDGE_TYPES.join("|")}", "label": "enzyme / ion / condition", "sign": "+|-", "dashed": false, "curve": false }
   ]
 }
+
+HOW THE ENGINE DRAWS IT (plan for this):
+- Leave out colours and styles: they follow each role and compartment name. "substrate" = where a path starts, "product" = where it ends, "intermediate" = steps between, "process"/"outcome" = physiology and consequences, "signal"/"hormone" = messengers.
+- A label with a detail reads best as "Name (detail)" or "Name\\n(detail)": the name is bold, the detail lighter.
+- A drug, toxin, disease or cofactor is printed right beside the thing its edge points at. Point it at the exact step's edge id, or at the exact receptor, channel or enzyme node. One drug with two targets needs two edges, and is printed at both.
+- An enzyme that runs a step goes in that edge's "label". Make it a node (role "enzyme"/"ratelimiting" with a "line" edge to the step's edge id) only when it is rate-limiting or something acts on it.
+- Every step's edge joins two nodes. Arrows run forwards from cause to effect; only true feedback points back.
+- 6–16 nodes read best. Beyond 20, keep the highest-yield ones.
 
 MEDICAL ACCURACY CHECKLIST (verify silently before answering):
 1. Exact biological compartments: put EVERY intermediate and enzyme in the exact compartment (Mitochondria vs Cytosol; Lumen | Cell | Blood; Presynaptic | Cleft | Postsynaptic).
@@ -353,7 +369,8 @@ ops:
  { "op": "remove", "id": "e7" }
 Use the ids from the scene. If the redraw is already faithful and clean, return { "issues": [], "ops": [] }. Never change things that are already right.`;
 
-const SCENE_REVIEW_PLAN_SYSTEM = `You review a First Aid-level medical teaching diagram for a USMLE student. IMAGE 1 is the current drawing, rendered from the JSON scene in the message (pixel coordinates on a 1000×800 canvas).
+const SCENE_REVIEW_PLAN_SYSTEM = `You review a First Aid-level medical teaching diagram for a USMLE student. IMAGE 1 is the current drawing, rendered from the JSON scene in the message (boxes are in the units of its "grid").
+Arrows are routed automatically around boxes: to clear a crossing, move a box, never add "via" points.
 Check, in order:
 1. Medical accuracy for the requested topic — wrong or missing intermediates, wrong compartment for a step, wrong enzyme or unmarked rate-limiting step, wrong cofactor, wrong arrow direction, inhibition shown as activation (or vice versa), a drug or disease attached to the wrong step, or invented facts. Only fix what is definitely wrong or missing at First Aid level.
 2. Orientation & icons — vertical vs horizontal membranes, horizontal channels/transporters on vertical membranes, properly rotated GPCRs/receptors, clear rate-limiting & drug inhibition visuals.

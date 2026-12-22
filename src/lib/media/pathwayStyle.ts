@@ -2,7 +2,7 @@
 // (metabolites, enzyme blocks, regulator cards, compartments, arrows, header, legend and pearls).
 
 import type { BiochemCompartment, BiochemMetabolite, BiochemPathwaySpec, BiochemReaction, CompartmentKind, PathwayLens } from "./biochemPathway";
-import { escXml } from "./graphEngine";
+import { escXml, measureStr } from "./svgText";
 
 export interface BoxRect {
   x: number;
@@ -12,9 +12,9 @@ export interface BoxRect {
 }
 export type Point = [number, number];
 
-const INK = "#0f172a";
-const LINE = "#475569";
-const AMBER = "#c2690a";
+export const INK = "#0f172a";
+export const LINE = "#475569";
+export const AMBER = "#c2690a";
 const FOCUS = "#f59e0b";
 const n1 = (v: number) => (Math.round(v * 10) / 10).toString();
 
@@ -37,7 +37,7 @@ export const COMP_STYLES: Record<CompartmentKind, { fill: string; stroke: string
   other: { fill: "#f7f9fb", stroke: "#aab6c4", text: "#3b4a5c" },
 };
 
-const METAB_STYLES: Record<NonNullable<BiochemMetabolite["role"]>, { fill: string; stroke: string; text: string; soft: string }> = {
+export const METAB_STYLES: Record<NonNullable<BiochemMetabolite["role"]>, { fill: string; stroke: string; text: string; soft: string }> = {
   substrate: { fill: "#1f4e79", stroke: "#1f4e79", text: "#ffffff", soft: "#dbe9f6" },
   product: { fill: "#1f6b45", stroke: "#1f6b45", text: "#ffffff", soft: "#d9f0e3" },
   intermediate: { fill: "#ffffff", stroke: "#8b9bb0", text: INK, soft: "#526071" },
@@ -46,8 +46,8 @@ const METAB_STYLES: Record<NonNullable<BiochemMetabolite["role"]>, { fill: strin
   branch: { fill: "#f3ecfb", stroke: "#9a77cc", text: "#3f2270", soft: "#664b91" },
 };
 
-type CardKind = "inhibitor" | "activator" | "deficiency";
-const CARD_STYLES: Record<CardKind, { fill: string; stroke: string; text: string; icon: string }> = {
+export type CardKind = "inhibitor" | "activator" | "deficiency";
+export const CARD_STYLES: Record<CardKind, { fill: string; stroke: string; text: string; icon: string }> = {
   inhibitor: { fill: "#fdf0ef", stroke: "#cf3a30", text: "#7c1d17", icon: "M-4,0 H2.5 M2.5,-4 V4" },
   activator: { fill: "#edf8f1", stroke: "#23875a", text: "#14532f", icon: "M-4,0 H4 M0,-4 V4" },
   deficiency: { fill: "#fbf0f6", stroke: "#a83279", text: "#6b1a4a", icon: "M-3.2,-3.2 L3.2,3.2 M3.2,-3.2 L-3.2,3.2" },
@@ -55,32 +55,18 @@ const CARD_STYLES: Record<CardKind, { fill: string; stroke: string; text: string
 
 // ---------------------------------------------------------------- Text
 
-function charWidth(c: string): number {
-  if (/[il.,:;|!'()[\]·]/.test(c)) return 0.32;
-  if (/[\sfjrtI/-]/.test(c)) return 0.4;
-  if (/[mwMW@%→⇌]/.test(c)) return 0.92;
-  if (/[A-Z]/.test(c)) return 0.71;
-  if (/[₀-₉⁰¹²³⁴-⁹⁺⁻]/.test(c)) return 0.45;
-  if (/[^\x00-\x7F]/.test(c)) return 0.78;
-  return 0.58;
-}
+export { measureStr };
 
-export function measureStr(s: string, size: number, bold = false): number {
-  let sum = 0;
-  for (const c of s) sum += charWidth(c);
-  return sum * size * (bold ? 1.06 : 1);
-}
-
-interface Run {
+export interface Run {
   text: string;
   soft?: boolean;
 }
-type RichLine = Run[];
+export type RichLine = Run[];
 const runWidth = (r: Run, size: number) => measureStr(r.text, size, !r.soft);
-const lineWidth = (l: RichLine, size: number) => l.reduce((w, r) => w + runWidth(r, size), 0);
+export const lineWidth = (l: RichLine, size: number) => l.reduce((w, r) => w + runWidth(r, size), 0);
 
 /** Wraps a bold head followed by a lighter detail, keeping both on one line where they fit. */
-function wrapRich(runs: Run[], maxW: number, size: number): RichLine[] {
+export function wrapRich(runs: Run[], maxW: number, size: number): RichLine[] {
   const lines: RichLine[] = [];
   let line: RichLine = [];
   let width = 0;
@@ -90,7 +76,8 @@ function wrapRich(runs: Run[], maxW: number, size: number): RichLine[] {
     else line.push({ text, soft });
   };
   for (const run of runs) {
-    const words = run.text.split(/\s+/).filter(Boolean);
+    // An arrow stays with the word it belongs to
+    const words = run.text.split(/(?<![↑↓])\s+/).filter(Boolean);
     for (const raw of words) {
       const parts = measureStr(raw, size, !run.soft) > maxW ? raw.split(/(?<=[-/])/) : [raw];
       parts.forEach((word, i) => {
@@ -116,14 +103,14 @@ export const wrapLines = (text: string, maxW: number, size: number, bold = false
   return lines.length ? lines : [" "];
 };
 
-function richText(line: RichLine, x: number, y: number, size: number, anchor: string, bold: string, soft: string, weight = 700): string {
+export function richText(line: RichLine, x: number, y: number, size: number, anchor: string, bold: string, soft: string, weight = 700): string {
   const open = `<text x="${n1(x)}" y="${n1(y)}" text-anchor="${anchor}" font-size="${size}"`;
   if (line.length === 1) return `${open} font-weight="${line[0].soft ? 500 : weight}" fill="${line[0].soft ? soft : bold}">${escXml(line[0].text)}</text>`;
   return `${open} xml:space="preserve">${line.map((r) => `<tspan font-weight="${r.soft ? 500 : weight}" fill="${r.soft ? soft : bold}">${escXml(r.text)}</tspan>`).join("")}</text>`;
 }
 
 /** "Von Gierke (GSD I): fasting hypoglycemia" → name + detail; "Aspirin (irreversible)" → name + detail */
-function splitDetail(text: string): { head: string; detail: string; colon: boolean } {
+export function splitDetail(text: string): { head: string; detail: string; colon: boolean } {
   const colon = text.indexOf(": ");
   const open = text.indexOf("(");
   // A colon inside brackets, as in "Porphyria (AIP: 5 Ps)", belongs to the detail.
@@ -386,7 +373,7 @@ const TONES: Record<Tone, { stroke: string; width: number; end: string; dash?: s
   deficiency: { stroke: CARD_STYLES.deficiency.stroke, width: 1.6, end: "pw-dot", dash: "2 4" },
 };
 
-const arrowMarker = (id: string, fill: string, size = 13) =>
+export const arrowMarker = (id: string, fill: string, size = 13) =>
   `<marker id="${id}" viewBox="0 0 12 12" refX="10.5" refY="6" markerWidth="${size}" markerHeight="${size}" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M1 1.2 L11 6 L1 10.8 L3.4 6 z" fill="${fill}"/></marker>`;
 const DEFS = `<defs>${arrowMarker("pw-arrow", LINE)}${arrowMarker("pw-arrow-limiting", AMBER, 16)}${arrowMarker("pw-arrow-focus", "#2563eb", 15)}${arrowMarker("pw-arrow-electron", "#1f6fb5")}${arrowMarker("pw-arrow-proton", "#d2691e")}${arrowMarker("pw-arrow-blood", "#b8433a")}${arrowMarker("pw-arrow-activator", CARD_STYLES.activator.stroke, 11)}${arrowMarker("pw-arrow-out", "#9a4a12", 9)}<marker id="pw-block" viewBox="0 0 6 14" refX="3" refY="7" markerWidth="6" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M3 1 V13" stroke="${CARD_STYLES.inhibitor.stroke}" stroke-width="2.8" stroke-linecap="round"/></marker><marker id="pw-dot" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse"><circle cx="4" cy="4" r="3" fill="${CARD_STYLES.deficiency.stroke}"/></marker></defs>`;
 
@@ -453,7 +440,7 @@ export const compartmentPad = (c: BiochemCompartment) => (c.kind === "mitochondr
 export const LABEL_STRIP = 34;
 
 /** Inner mitochondrial membrane: a rounded outline whose sides fold inwards as cristae. */
-function cristae(b: BoxRect, stroke: string): string {
+export function cristae(b: BoxRect, stroke: string): string {
   const g = 7;
   const [x0, y0, x1, y1] = [b.x + g, b.y + g, b.x + b.w - g, b.y + b.h - g];
   const r = 18;
@@ -474,8 +461,10 @@ function cristae(b: BoxRect, stroke: string): string {
 }
 
 export function compartmentLabel(c: BiochemCompartment): { head: string; detail: string; w: number } {
-  const { head, detail } = splitDetail(c.label);
-  return { head: head.toUpperCase(), detail, w: Math.ceil(measureStr(head.toUpperCase(), 12.5, true) * 1.07 + (detail ? measureStr(detail, 12.5) + 12 : 0)) };
+  const { head: name, detail } = splitDetail(c.label);
+  // Capitals change the meaning of some names: "β-cell" is not "B-CELL", and "Gq" is not "GQ"
+  const head = name.replace(/\b(?:G[a-z]|pH|[mt]RNA)\b|[a-z]+/g, (w) => (/^(?:G[a-z]|pH|[mt]RNA)$/.test(w) ? w : w.toUpperCase()));
+  return { head, detail, w: Math.ceil(measureStr(head, 12.5, true) * 1.07 + (detail ? measureStr(detail, 12.5) + 12 : 0)) };
 }
 
 export function drawCompartment(c: BiochemCompartment, box: BoxRect): string {

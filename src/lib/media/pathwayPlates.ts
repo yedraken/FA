@@ -1,7 +1,7 @@
 // Draws the biochemistry plates: grid plates from a plan, metabolic rings, and the electron transport chain.
 
 import type { BiochemCompartment, BiochemPathwaySpec, BiochemReaction, PathwayRenderResult } from "./biochemPathway";
-import { escXml } from "./graphEngine";
+import { escXml } from "./svgText";
 import type { LanePlan } from "./pathwayPlans";
 import {
   cofactorHeights,

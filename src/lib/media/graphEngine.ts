@@ -26,6 +26,8 @@ import type {
 } from "./graphTypes";
 
 import { normalizeExtraGraphSpec, renderExtraGraphSvg } from "./graphEngineExtra";
+import { AXIS, clamp, dot, fin, fmtTick, INK, keyRow, logTicks, MUTED, niceTicks, page, PALETTE, Panel, pathOf, pill, rule, sample, smooth, text, through, timeTicks, type P } from "./graphKit";
+import { escXml, measureStr } from "./svgText";
 import {
   buildNamedCascadeModel,
   CASCADE_ECG_MAP,
@@ -35,8 +37,6 @@ import {
   type CascadeEcgId,
   type LeadName,
 } from "./cascadeEcg";
-
-const PALETTE = ["#135d8a", "#c0392b", "#1e7e4f", "#b45309", "#0f766e", "#374151"];
 
 export const GRAPH_KINDS: readonly GraphKind[] = [
   "xy_curves",
@@ -63,57 +63,7 @@ export const GRAPH_KINDS: readonly GraphKind[] = [
   "feedback_axis",
 ];
 
-export function escXml(s: unknown): string {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function fin(v: unknown, fallback: number): number {
-  const n = typeof v === "number" ? v : Number(v);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
-}
-
-function fmtTick(n: number): string {
-  if (!Number.isFinite(n)) return "0";
-  if (Math.abs(n) >= 1000 || (Math.abs(n) > 0 && Math.abs(n) < 0.01)) return n.toPrecision(2);
-  const rounded = Math.round(n * 100) / 100;
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
-}
-
-function niceTicks(min: number, max: number, count = 5): number[] {
-  if (!(max > min)) return [min];
-  const out: number[] = [];
-  for (let i = 0; i <= count; i++) out.push(min + ((max - min) * i) / count);
-  return out;
-}
-
-function wrapSvg(w: number, h: number, body: string, title?: string): string {
-  const titleBar = title
-    ? `<text x="${w / 2}" y="26" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${escXml(title)}</text>`
-    : "";
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#ffffff">`,
-    `<rect x="0" y="0" width="${w}" height="${h}" fill="#ffffff"/>`,
-    titleBar,
-    body,
-    `</svg>`,
-  ].join("");
-}
-
-function polylinePath(pts: [number, number][]): string {
-  if (!pts.length) return "";
-  return pts
-    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${fin(x, 0).toFixed(1)},${fin(y, 0).toFixed(1)}`)
-    .join(" ");
-}
+export { escXml };
 
 // ---------- 1. XY Curves ----------
 
@@ -121,7 +71,7 @@ function sampleXySeries(s: XyCurveSeries, xMin: number, xMax: number, logX: bool
   if (s.points && s.points.length >= 2) {
     return s.points.filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]));
   }
-  const N = 80;
+  const N = 120;
   const p = s.params ?? {};
   const pts: [number, number][] = [];
   const fn = s.fn ?? "sigmoid";
@@ -166,104 +116,46 @@ function sampleXySeries(s: XyCurveSeries, xMin: number, xMax: number, logX: bool
 }
 
 function renderXyCurves(spec: XyCurvesSpec): string {
-  const w = 640;
-  const h = 420;
-  const pad = { l: 74, r: 28, t: spec.title ? 46 : 24, b: 64 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
   const xMin = fin(spec.xRange[0], 0);
   const xMax = fin(spec.xRange[1], 100) > xMin ? fin(spec.xRange[1], 100) : xMin + 100;
-  const yMin = fin(spec.yRange[0], 0);
-  const yMax = fin(spec.yRange[1], 100) > yMin ? fin(spec.yRange[1], 100) : yMin + 100;
+  let yMin = fin(spec.yRange[0], 0);
+  let yMax = fin(spec.yRange[1], 100) > yMin ? fin(spec.yRange[1], 100) : yMin + 100;
+  // Typed-in points are data: make room for them rather than cutting them off
+  for (const s of spec.series) for (const [x, y] of s.points ?? []) if (x >= xMin && x <= xMax) [yMin, yMax] = [Math.min(yMin, y), Math.max(yMax, y)];
   const logX = !!spec.logX && xMin > 0;
+  const g = Panel.full({ title: spec.title, x: [xMin, xMax], y: [yMin, yMax], logX });
+  g.axes({ xLabel: spec.xLabel, yLabel: spec.yLabel, x: logX ? logTicks(xMin, xMax) : niceTicks(xMin, xMax, 6), y: niceTicks(yMin, yMax) });
+  // The real axes, where zero is inside the graph (Lineweaver–Burk)
+  if (xMin < 0 && xMax > 0) g.out.push(rule(g.px(0), g.at.y, g.px(0), g.bottom, AXIS, 1.6));
+  if (yMin < 0 && yMax > 0) g.out.push(rule(g.at.x, g.py(0), g.right, g.py(0), AXIS, 1.6));
 
-  const mapX = (x: number) => {
-    if (logX) {
-      const lx = Math.log(Math.max(xMin, x));
-      return pad.l + ((lx - Math.log(xMin)) / (Math.log(xMax) - Math.log(xMin))) * pw;
-    }
-    return pad.l + ((x - xMin) / (xMax - xMin)) * pw;
-  };
-  const mapY = (y: number) => pad.t + ph - ((clamp(y, yMin, yMax) - yMin) / (yMax - yMin)) * ph;
-
-  const parts: string[] = [];
-
-  // Grid lines
-  const yTicks = niceTicks(yMin, yMax, 5);
-  for (const yt of yTicks) {
-    const py = mapY(yt);
-    parts.push(`<line x1="${pad.l}" y1="${py.toFixed(1)}" x2="${pad.l + pw}" y2="${py.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${pad.l - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${escXml(fmtTick(yt))}</text>`);
-  }
-  const xTicks = logX
-    ? [xMin, Math.sqrt(xMin * xMax), xMax]
-    : niceTicks(xMin, xMax, 5);
-  for (const xt of xTicks) {
-    const px = mapX(xt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pad.t}" x2="${px.toFixed(1)}" y2="${pad.t + ph}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${escXml(fmtTick(xt))}</text>`);
-  }
-
-  // Zero cross-axes if inside range (e.g. Lineweaver-Burk)
-  if (xMin < 0 && xMax > 0) {
-    const zx = mapX(0);
-    parts.push(`<line x1="${zx.toFixed(1)}" y1="${pad.t}" x2="${zx.toFixed(1)}" y2="${pad.t + ph}" stroke="#64748b" stroke-width="1.2"/>`);
-  }
-  if (yMin < 0 && yMax > 0) {
-    const zy = mapY(0);
-    parts.push(`<line x1="${pad.l}" y1="${zy.toFixed(1)}" x2="${pad.l + pw}" y2="${zy.toFixed(1)}" stroke="#64748b" stroke-width="1.2"/>`);
-  }
-
-  // Axes border
-  parts.push(`<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-
-  // Reference lines
   for (const ref of spec.referenceLines ?? []) {
-    const dash = ref.dashed !== false ? ' stroke-dasharray="5,4"' : "";
-    if (ref.axis === "x") {
-      const px = mapX(clamp(ref.value, xMin, xMax));
-      parts.push(`<line x1="${px.toFixed(1)}" y1="${pad.t}" x2="${px.toFixed(1)}" y2="${pad.t + ph}" stroke="#64748b" stroke-width="1.2"${dash}/>`);
-      if (ref.label) parts.push(`<text x="${(px + 4).toFixed(1)}" y="${pad.t + 14}" font-size="11" font-weight="600" fill="#334155">${escXml(ref.label)}</text>`);
-    } else {
-      const py = mapY(ref.value);
-      parts.push(`<line x1="${pad.l}" y1="${py.toFixed(1)}" x2="${pad.l + pw}" y2="${py.toFixed(1)}" stroke="#64748b" stroke-width="1.2"${dash}/>`);
-      if (ref.label) parts.push(`<text x="${pad.l + pw - 6}" y="${(py - 5).toFixed(1)}" text-anchor="end" font-size="11" font-weight="600" fill="#334155">${escXml(ref.label)}</text>`);
-    }
+    const dash = ref.dashed !== false ? "5 4" : "";
+    if (ref.axis === "x") g.out.push(rule(g.px(clamp(ref.value, xMin, xMax)), g.at.y, g.px(clamp(ref.value, xMin, xMax)), g.bottom, "#64748b", 1.3, dash));
+    else g.out.push(rule(g.at.x, g.py(clamp(ref.value, yMin, yMax)), g.right, g.py(clamp(ref.value, yMin, yMax)), "#64748b", 1.3, dash));
   }
-
-  // Curves
-  spec.series.forEach((s, idx) => {
+  const drawn = spec.series.map((s, idx) => {
     const color = s.color || PALETTE[idx % PALETTE.length];
-    const pts = sampleXySeries(s, xMin, xMax, logX).map(([x, y]): [number, number] => [mapX(x), mapY(y)]);
-    if (!pts.length) return;
-    const dash = s.dashed ? ' stroke-dasharray="7,4"' : "";
-    parts.push(`<path d="${polylinePath(pts)}" fill="none" stroke="${escXml(color)}" stroke-width="2.6" stroke-linecap="round"${dash}/>`);
-    const labelPt = pts[Math.floor(pts.length * clamp(0.68 - idx * 0.1, 0.25, 0.88))];
-    if (s.label) {
-      parts.push(`<rect x="${(labelPt[0] - 8).toFixed(1)}" y="${(labelPt[1] - 20).toFixed(1)}" width="${Math.max(18, s.label.length * 7 + 8)}" height="16" rx="3" fill="#ffffff" fill-opacity="0.9" stroke="${escXml(color)}" stroke-width="1"/>`);
-      parts.push(`<text x="${(labelPt[0] - 4).toFixed(1)}" y="${(labelPt[1] - 8).toFixed(1)}" font-size="11" font-weight="700" fill="${escXml(color)}">${escXml(s.label)}</text>`);
-    }
+    const px = sampleXySeries(s, xMin, xMax, logX).map(([x, y]): P => [g.px(x), g.py(y)]);
+    return { s, color, line: g.curvePx(s.points && s.points.length >= 2 ? smooth(px) : px, { color, dashed: s.dashed }) };
   });
-
-  // Markers
-  for (const m of spec.markers ?? []) {
-    const px = mapX(m.x);
-    const py = mapY(m.y);
-    parts.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4.5" fill="#0f172a" stroke="#ffffff" stroke-width="1.5"/>`);
-    parts.push(`<text x="${(px + 8).toFixed(1)}" y="${(py - 6).toFixed(1)}" font-size="12" font-weight="700" fill="#0f172a">${escXml(m.label)}</text>`);
+  const marks = (spec.markers ?? []).map((m) => ({ ...m, at: [g.px(m.x), g.py(m.y)] as P }));
+  for (const m of marks) g.keep({ x: m.at[0] - 5, y: m.at[1] - 5, w: 10, h: 10 });
+  for (const m of marks) g.out.push(dot(...m.at));
+  for (const m of marks) g.label(m.label, [m.at]);
+  for (const ref of spec.referenceLines ?? []) {
+    if (!ref.label) continue;
+    const v = ref.axis === "x" ? g.px(clamp(ref.value, xMin, xMax)) : g.py(clamp(ref.value, yMin, yMax));
+    const w = measureStr(ref.label, 12, true) / 2;
+    const spots: P[] = ref.axis === "x" ? [0.04, 0.12, 0.3, 0.6].map((t) => [v, g.at.y + g.at.h * t + 8]) : [g.right - w - 6, g.at.x + w + 8, g.at.x + g.at.w * 0.5].map((x) => [x, v]);
+    g.label(ref.label, spots, { size: 12, color: MUTED, prefer: ref.axis === "x" ? "side" : "above", gap: 5 });
   }
-
   if (spec.arrowNote) {
-    parts.push(`<text x="${pad.l + pw - 8}" y="${pad.t + ph - 10}" text-anchor="end" font-size="12" font-weight="600" fill="#334155">${escXml(spec.arrowNote)}</text>`);
+    const w = measureStr(spec.arrowNote, 12, true) / 2;
+    g.label(spec.arrowNote, [[g.right - w - 8, g.bottom - 8], [g.at.x + w + 8, g.at.y + 24], [g.right - w - 8, g.at.y + 24], [g.at.x + w + 8, g.bottom - 8]], { size: 12, color: MUTED, prefer: "above", gap: 4 });
   }
-
-  // Axis labels
-  parts.push(`<text x="${pad.l + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">${escXml(spec.xLabel)}</text>`);
-  parts.push(`<text x="20" y="${pad.t + ph / 2}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a" transform="rotate(-90 20 ${pad.t + ph / 2})">${escXml(spec.yLabel)}</text>`);
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  for (const d of drawn) g.name(d.s.label, d.line, d.color);
+  return page(640, 420, g.out.join(""), spec.title);
 }
 
 // ---------- 2. LV Pressure-Volume Loop ----------
@@ -281,194 +173,103 @@ const PV_PRESETS: Record<PvPresetId, Required<Pick<PvLoopConfig, "edv" | "esv" |
 };
 
 function renderPvLoop(spec: PvLoopSpec): string {
-  const w = 640;
-  const h = 420;
-  const pad = { l: 74, r: 30, t: spec.title ? 46 : 24, b: 62 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  const maxV = 200;
-  const maxP = 200;
-  const mx = (v: number) => pad.l + (clamp(v, 0, maxV) / maxV) * pw;
-  const my = (p: number) => pad.t + ph - (clamp(p, 0, maxP) / maxP) * ph;
-
-  const parts: string[] = [];
-  for (const pt of [0, 40, 80, 120, 160, 200]) {
-    const py = my(pt);
-    parts.push(`<line x1="${pad.l}" y1="${py.toFixed(1)}" x2="${pad.l + pw}" y2="${py.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${pad.l - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${pt}</text>`);
-  }
-  for (const vt of [0, 40, 80, 120, 160, 200]) {
-    const px = mx(vt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pad.t}" x2="${px.toFixed(1)}" y2="${pad.t + ph}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${vt}</text>`);
-  }
-  parts.push(`<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-
-  if (spec.showEspvr) {
-    parts.push(`<line x1="${mx(12).toFixed(1)}" y1="${my(0).toFixed(1)}" x2="${mx(96).toFixed(1)}" y2="${my(195).toFixed(1)}" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,4"/>`);
-    parts.push(`<text x="${mx(92).toFixed(1)}" y="${my(188).toFixed(1)}" font-size="11" font-weight="600" fill="#64748b">ESPVR</text>`);
-  }
-  if (spec.showEdpvr) {
-    const edPts: [number, number][] = [];
-    for (let v = 20; v <= 190; v += 10) {
-      edPts.push([mx(v), my(1.5 * Math.exp(v / 62))]);
-    }
-    parts.push(`<path d="${polylinePath(edPts)}" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,4"/>`);
-    parts.push(`<text x="${mx(175).toFixed(1)}" y="${(my(1.5 * Math.exp(175 / 62)) - 6).toFixed(1)}" text-anchor="end" font-size="11" font-weight="600" fill="#64748b">EDPVR</text>`);
-  }
-
-  spec.loops.forEach((loop, idx) => {
+  const loops = spec.loops.map((loop, idx) => {
     const base = PV_PRESETS[loop.preset ?? "normal"];
     const edv = clamp(fin(loop.edv, base.edv), 35, 195);
     const esv = clamp(fin(loop.esv, base.esv), 15, edv - 15);
     const edp = clamp(fin(loop.edp, base.edp), 2, 45);
     const peak = clamp(fin(loop.peakSbp, base.peakSbp), 55, 195);
     const esp = clamp(fin(loop.esp, base.esp), 45, peak);
-    const color = loop.color || (loop.dashed ? "#475569" : PALETTE[idx % PALETTE.length]);
-    const dash = loop.dashed ? ' stroke-dasharray="6,4"' : "";
-
-    // Build smooth anatomical loop: A(esv, edp*0.7) -> B(edv, edp) -> C(edv, esp*0.8) -> peak -> D(esv, esp) -> A
-    const pA: [number, number] = [mx(esv), my(Math.max(2, edp * 0.6))];
-    const pB: [number, number] = [mx(edv), my(edp)];
-    const avOpenP = Math.min(esp * 0.85, peak * 0.72);
-    const pC: [number, number] = [mx(edv), my(avOpenP)];
-    const pPeak: [number, number] = [mx((edv + esv) / 2), my(peak)];
-    const pD: [number, number] = [mx(esv), my(esp)];
-
-    const d = [
-      `M${pA[0].toFixed(1)},${pA[1].toFixed(1)}`,
-      `Q${mx((esv + edv) / 2).toFixed(1)},${my(Math.max(1, edp * 0.3)).toFixed(1)} ${pB[0].toFixed(1)},${pB[1].toFixed(1)}`,
-      loop.preset === "mitral_regurgitation" || loop.preset === "aortic_regurgitation"
-        ? `Q${mx(edv - 4).toFixed(1)},${my((edp + avOpenP) / 2).toFixed(1)} ${pC[0].toFixed(1)},${pC[1].toFixed(1)}`
-        : `L${pC[0].toFixed(1)},${pC[1].toFixed(1)}`,
-      `Q${pPeak[0].toFixed(1)},${my(peak + (peak - esp) * 0.55).toFixed(1)} ${pD[0].toFixed(1)},${pD[1].toFixed(1)}`,
-      `L${pA[0].toFixed(1)},${pA[1].toFixed(1)} Z`,
-    ].join(" ");
-
-    parts.push(`<path d="${d}" fill="${loop.dashed ? "none" : color}" fill-opacity="${loop.dashed ? 0 : 0.08}" stroke="${escXml(color)}" stroke-width="2.5"${dash}/>`);
-    if (spec.labelValveEvents && !loop.dashed) {
-      const pts: [string, [number, number], number, number][] = [
-        ["A", pA, -10, 12],
-        ["B", pB, 8, 12],
-        ["C", pC, 8, -4],
-        ["D", pD, -12, -4],
-      ];
-      for (const [lbl, pt, dx, dy] of pts) {
-        parts.push(`<circle cx="${pt[0].toFixed(1)}" cy="${pt[1].toFixed(1)}" r="3.5" fill="#0f172a"/>`);
-        parts.push(`<text x="${(pt[0] + dx).toFixed(1)}" y="${(pt[1] + dy).toFixed(1)}" font-size="11" font-weight="700" fill="#0f172a">${lbl}</text>`);
-      }
-    }
+    return { loop, edv, esv, edp, peak, esp, open: Math.min(esp * 0.85, peak * 0.72), color: loop.color || (loop.dashed ? "#475569" : PALETTE[idx % PALETTE.length]) };
   });
+  const g = Panel.full({ title: spec.title, x: [0, 200], y: [0, 200] });
+  g.axes({ xLabel: "Left Ventricular Volume (mL)", yLabel: "Left Ventricular Pressure (mm Hg)", x: [0, 40, 80, 120, 160, 200], y: [0, 40, 80, 120, 160, 200] });
 
-  // Legend
-  spec.loops.forEach((l, i) => {
-    const color = l.color || (l.dashed ? "#475569" : PALETTE[i % PALETTE.length]);
-    const lx = pad.l + 14;
-    const ly = pad.t + 16 + i * 20;
-    parts.push(`<line x1="${lx}" y1="${ly}" x2="${lx + 24}" y2="${ly}" stroke="${escXml(color)}" stroke-width="2.5"${l.dashed ? ' stroke-dasharray="5,3"' : ""}/>`);
-    parts.push(`<text x="${lx + 30}" y="${ly + 4}" font-size="12" font-weight="600" fill="#0f172a">${escXml(l.label)}</text>`);
-  });
+  // The end-systolic and end-diastolic lines run through the first loop's own corners
+  const guide = { color: "#94a3b8", width: 1.6, dashed: true, quiet: true };
+  const [first] = loops;
+  if (spec.showEspvr && first) {
+    const slope = first.esp / (first.esv - 12);
+    g.curve([[12, 0], [12 + 200 / slope, 200]], guide);
+  }
+  const stiff = first ? first.edp / Math.exp(first.edv / 62) : 1.2;
+  if (spec.showEdpvr) g.curve(sample((v) => stiff * Math.exp(v / 62), 20, 192, 40), guide);
 
-  parts.push(`<text x="${pad.l + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">Left Ventricular Volume (mL)</text>`);
-  parts.push(`<text x="20" y="${pad.t + ph / 2}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a" transform="rotate(-90 20 ${pad.t + ph / 2})">Left Ventricular Pressure (mm Hg)</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  const corners: [string, P, P][] = [];
+  for (const { loop, edv, esv, edp, peak, esp, open, color } of loops) {
+    // A mitral valve opens, B mitral valve closes, C aortic valve opens, D aortic valve closes
+    const a: P = [esv, Math.max(2, edp * 0.6)];
+    const b: P = [edv, edp];
+    const c: P = [edv, open];
+    const d: P = [esv, esp];
+    const quad = (p0: P, q: P, p1: P): P[] => sample((t) => t, 0, 1, 30).map(([t]) => [(1 - t) ** 2 * p0[0] + 2 * t * (1 - t) * q[0] + t * t * p1[0], (1 - t) ** 2 * p0[1] + 2 * t * (1 - t) * q[1] + t * t * p1[1]]);
+    const leaks = loop.preset === "mitral_regurgitation" || loop.preset === "aortic_regurgitation";
+    const outline = [
+      ...quad(a, [(esv + edv) / 2, Math.max(1, edp * 0.3)], b),
+      // With a leaking valve the volume is never quite constant
+      ...(leaks ? quad(b, [loop.preset === "mitral_regurgitation" ? edv - 9 : edv + 4, (edp + open) / 2], c) : [c]),
+      ...quad(c, [(edv + esv) / 2, 2 * peak - (open + esp) / 2], d),
+      ...(leaks ? quad(d, [loop.preset === "mitral_regurgitation" ? esv - 5 : esv + 6, esp * 0.4], a) : [a]),
+    ];
+    g.curve(outline, { color, dashed: loop.dashed, fill: !loop.dashed });
+    if (spec.labelValveEvents && !loop.dashed) corners.push(["A", a, [-15, -4]], ["B", b, [8, -4]], ["C", c, [9, 2]], ["D", d, [-17, -2]]);
+  }
+  for (const [s, at, [dx, dy]] of corners) {
+    const [x, y] = [g.px(at[0]), g.py(at[1])];
+    g.out.push(dot(x, y, INK, 4), text(x + dx, y + dy, s, { size: 13, weight: 800, halo: true }));
+    g.keep({ x: x + dx - 2, y: y + dy - 12, w: 14, h: 15 });
+  }
+  if (spec.showEspvr && first) {
+    const v = 12 + (182 * (first.esv - 12)) / first.esp;
+    g.label("ESPVR", [[g.px(v), g.py(182)], [g.px(12 + (160 * (first.esv - 12)) / first.esp), g.py(160)]], { size: 12, color: "#64748b" });
+  }
+  if (spec.showEdpvr) g.label("EDPVR", [185, 176, 165].map((v): P => [g.px(v), g.py(stiff * Math.exp(v / 62))]), { size: 12, color: "#64748b", prefer: "above" });
+  g.legend(loops.map((l) => ({ label: l.loop.label, color: l.color, dashed: l.loop.dashed })));
+  return page(640, 420, g.out.join(""), spec.title);
 }
 
 // ---------- 3. Spirometry Flow-Volume Loop ----------
 
-function flowVolumePoints(pattern: FlowVolumePresetId): [number, number][] {
-  // [volume_L (TLC=7 down to RV=1), flow_L_s (+expiratory, -inspiratory)]
-  if (pattern === "obstructive") {
-    return [
-      [7.2, 0], [6.6, 5.2], [5.8, 3.0], [4.8, 1.6], [3.6, 0.8], [2.4, 0.3], [1.8, 0],
-      [2.6, -2.5], [4.5, -4.0], [6.2, -3.2], [7.2, 0],
-    ];
-  }
-  if (pattern === "restrictive") {
-    return [
-      [4.4, 0], [4.0, 6.2], [3.3, 4.8], [2.4, 3.0], [1.5, 1.3], [0.9, 0],
-      [1.6, -2.8], [2.7, -4.0], [3.8, -3.0], [4.4, 0],
-    ];
-  }
-  if (pattern === "fixed_upper_airway") {
-    return [
-      [6.0, 0], [5.5, 3.8], [4.2, 3.8], [2.6, 3.5], [1.6, 1.8], [1.2, 0],
-      [1.9, -2.9], [3.2, -3.6], [4.9, -3.6], [5.7, -2.2], [6.0, 0],
-    ];
-  }
-  if (pattern === "variable_extrathoracic") {
-    return [
-      [6.0, 0], [5.4, 8.6], [4.4, 6.4], [3.0, 4.0], [1.8, 1.8], [1.2, 0],
-      [1.8, -2.6], [3.0, -3.0], [4.8, -3.0], [5.7, -2.0], [6.0, 0],
-    ];
-  }
-  if (pattern === "variable_intrathoracic") {
-    return [
-      [6.0, 0], [5.5, 3.8], [4.2, 3.8], [2.5, 3.4], [1.6, 1.6], [1.2, 0],
-      [1.9, -3.5], [3.5, -5.8], [5.0, -4.4], [6.0, 0],
-    ];
-  }
-  // normal
-  return [
-    [6.0, 0], [5.4, 9.0], [4.4, 6.8], [3.2, 4.4], [2.0, 2.2], [1.2, 0],
-    [1.9, -3.6], [3.5, -6.0], [5.1, -4.5], [6.0, 0],
-  ];
+const FLOW_VOLUME: Record<FlowVolumePresetId, { tlc: number; rv: number; out: number; in: number; scoop?: number; capOut?: number; capIn?: number }> = {
+  normal: { tlc: 6, rv: 1.2, out: 9, in: 6 },
+  obstructive: { tlc: 7.4, rv: 2.6, out: 5, in: 4.4, scoop: 0.85 },
+  restrictive: { tlc: 4.4, rv: 0.9, out: 7, in: 4.3 },
+  fixed_upper_airway: { tlc: 6, rv: 1.2, out: 9, in: 6, capOut: 3.8, capIn: 3.7 },
+  variable_extrathoracic: { tlc: 6, rv: 1.2, out: 9, in: 6, capIn: 2.8 },
+  variable_intrathoracic: { tlc: 6, rv: 1.2, out: 9, in: 6, capOut: 3.8 },
+};
+/** One breath as [volume, flow]: out from TLC to RV above the line, back in below it. */
+function flowVolumeLoop(pattern: FlowVolumePresetId): P[] {
+  const p = FLOW_VOLUME[pattern];
+  const under = (flow: number, cap?: number) => (cap ? flow / (1 + (flow / cap) ** 9) ** (1 / 9) : flow);
+  const PEAK = 0.11;
+  const expired = (s: number) => {
+    if (s <= PEAK) return p.out * Math.sin((Math.PI / 2) * (s / PEAK)) ** 0.85;
+    const left = 1 - (s - PEAK) / (1 - PEAK);
+    // Airway collapse scoops out the second half
+    const scoop = p.scoop ?? 0;
+    return p.out * ((1 - scoop) * left ** 1.05 + scoop * left ** 3.6) * (1 - 0.04 * Math.sin(Math.PI * left));
+  };
+  const inspired = (s: number) => p.in * (1 - Math.abs(2 * s - 1) ** 2.3) ** 0.62;
+  const vol = (s: number) => p.tlc - (p.tlc - p.rv) * s;
+  return [...sample(expired, 0, 1, 90).map(([s, f]): P => [vol(s), under(f, p.capOut)]), ...sample(inspired, 1, 0, 70).map(([s, f]): P => [vol(s), -under(f, p.capIn)])];
 }
 
 function renderFlowVolume(spec: FlowVolumeSpec): string {
-  const w = 640;
-  const h = 420;
-  const pad = { l: 74, r: 30, t: spec.title ? 46 : 24, b: 62 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  // Standard USMLE convention: High volume (TLC = 8 L) on LEFT -> Low volume (RV = 0 L) on RIGHT!
-  const vLeft = 8;
-  const vRight = 0;
-  const fMin = -8;
-  const fMax = 10;
-  const mx = (v: number) => pad.l + ((vLeft - clamp(v, vRight, vLeft)) / (vLeft - vRight)) * pw;
-  const my = (f: number) => pad.t + ph - ((clamp(f, fMin, fMax) - fMin) / (fMax - fMin)) * ph;
-
-  const parts: string[] = [];
-  for (const ft of [-8, -6, -4, -2, 0, 2, 4, 6, 8, 10]) {
-    const py = my(ft);
-    parts.push(`<line x1="${pad.l}" y1="${py.toFixed(1)}" x2="${pad.l + pw}" y2="${py.toFixed(1)}" stroke="${ft === 0 ? "#0f172a" : "#e2e8f0"}" stroke-width="${ft === 0 ? 1.5 : 1}"/>`);
-    parts.push(`<text x="${pad.l - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${ft}</text>`);
-  }
-  for (const vt of [8, 7, 6, 5, 4, 3, 2, 1, 0]) {
-    const px = mx(vt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pad.t}" x2="${px.toFixed(1)}" y2="${pad.t + ph}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${vt}</text>`);
-  }
-  parts.push(`<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-
-  const drawLoop = (pts: [number, number][], color: string, dashed: boolean) => {
-    const mapped = pts.map(([v, f]): [number, number] => [mx(v), my(f)]);
-    parts.push(`<path d="${polylinePath(mapped)} Z" fill="${dashed ? "none" : color}" fill-opacity="${dashed ? 0 : 0.08}" stroke="${color}" stroke-width="2.6" stroke-linejoin="round"${dashed ? ' stroke-dasharray="6,4"' : ""}/>`);
-  };
-
-  if (spec.showNormalRef !== false && spec.pattern !== "normal") {
-    drawLoop(flowVolumePoints("normal"), "#64748b", true);
-  }
-  drawLoop(flowVolumePoints(spec.pattern), "#135d8a", false);
-
-  parts.push(`<text x="${pad.l + 12}" y="${pad.t + 16}" font-size="11" font-weight="600" fill="#475569">Expiration (+)</text>`);
-  parts.push(`<text x="${pad.l + 12}" y="${pad.t + ph - 10}" font-size="11" font-weight="600" fill="#475569">Inspiration (−)</text>`);
-  parts.push(`<text x="${pad.l + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">Lung Volume (L) — TLC → RV</text>`);
-  parts.push(`<text x="20" y="${pad.t + ph / 2}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a" transform="rotate(-90 20 ${pad.t + ph / 2})">Flow (L/sec)</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  // Exam convention: total lung capacity on the left, residual volume on the right
+  const g = Panel.full({ title: spec.title, x: [8, 0], y: [-8, 10] });
+  g.axes({ xLabel: "Lung Volume (L)", yLabel: "Flow (L/s)", x: [8, 7, 6, 5, 4, 3, 2, 1, 0], y: [-8, -4, 0, 4, 8] });
+  g.out.push(rule(g.at.x, g.py(0), g.right, g.py(0), AXIS, 1.6));
+  const compare = spec.showNormalRef !== false && spec.pattern !== "normal";
+  if (compare) g.curve(flowVolumeLoop("normal"), { color: "#64748b", dashed: true, width: 2.2 });
+  g.curve(flowVolumeLoop(spec.pattern), { color: PALETTE[0], fill: true });
+  g.out.push(text(g.at.x + 12, g.at.y + 20, "Expiration", { weight: 600, fill: MUTED }), text(g.at.x + 12, g.bottom - 12, "Inspiration", { weight: 600, fill: MUTED }));
+  g.keep({ x: g.at.x, y: g.at.y, w: 90, h: 28 }, { x: g.at.x, y: g.bottom - 28, w: 90, h: 28 });
+  if (compare) g.legend([{ label: "Patient", color: PALETTE[0] }, { label: "Normal", color: "#64748b", dashed: true }]);
+  return page(640, 420, g.out.join(""), spec.title);
 }
 
 // ---------- 4. ECG Rhythm Strip ----------
-
-function gauss(t: number, center: number, sigma: number, amp: number): number {
-  const z = (t - center) / Math.max(0.002, sigma);
-  return amp * Math.exp(-0.5 * z * z);
-}
 
 const LEGACY_PRESET_TO_CASCADE: Record<EcgPresetId, CascadeEcgId> = {
   normal_sinus: "normal_sinus",
@@ -556,76 +357,36 @@ function renderEcg(spec: EcgSpec): string {
 // ---------- 5. Kaplan-Meier Survival ----------
 
 function renderKaplanMeier(spec: KaplanMeierSpec): string {
-  const w = 640;
-  const h = 420;
-  const pad = { l: 72, r: 30, t: spec.title ? 46 : 24, b: 64 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
   const xMax = Math.max(1, fin(spec.xMax, 60));
-
-  const mx = (t: number) => pad.l + (clamp(t, 0, xMax) / xMax) * pw;
-  const my = (s: number) => pad.t + ph - (clamp(s, 0, 100) / 100) * ph;
-
-  const parts: string[] = [];
-  for (const yt of [0, 20, 40, 60, 80, 100]) {
-    const py = my(yt);
-    parts.push(`<line x1="${pad.l}" y1="${py.toFixed(1)}" x2="${pad.l + pw}" y2="${py.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${pad.l - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}%</text>`);
-  }
-  for (const xt of niceTicks(0, xMax, 5)) {
-    const px = mx(xt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pad.t}" x2="${px.toFixed(1)}" y2="${pad.t + ph}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${escXml(fmtTick(xt))}</text>`);
-  }
-  parts.push(`<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-
-  if (spec.showMedianLine) {
-    const py50 = my(50);
-    parts.push(`<line x1="${pad.l}" y1="${py50.toFixed(1)}" x2="${pad.l + pw}" y2="${py50.toFixed(1)}" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4,4"/>`);
-  }
-
-  spec.groups.forEach((g, idx) => {
-    const color = g.color || PALETTE[idx % PALETTE.length];
-    const sorted = [...g.steps].sort((a, b) => a[0] - b[0]);
-    const stepPts: [number, number][] = [];
-    let curY = sorted[0]?.[0] === 0 ? sorted[0][1] : 100;
-    stepPts.push([mx(0), my(curY)]);
-    for (const [t, val] of sorted) {
-      stepPts.push([mx(t), my(curY)]);
-      curY = val;
-      stepPts.push([mx(t), my(curY)]);
-    }
-    if ((sorted[sorted.length - 1]?.[0] ?? 0) < xMax) {
-      stepPts.push([mx(xMax), my(curY)]);
-    }
-    parts.push(`<path d="${polylinePath(stepPts)}" fill="none" stroke="${escXml(color)}" stroke-width="2.5"${g.dashed ? ' stroke-dasharray="6,4"' : ""}/>`);
-
-    for (const ct of g.censoredAt ?? []) {
-      let yAt = 100;
-      for (const [t, val] of sorted) if (t <= ct) yAt = val;
-      const cx = mx(ct);
-      const cy = my(yAt);
-      parts.push(`<line x1="${cx.toFixed(1)}" y1="${(cy - 4).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(cy + 4).toFixed(1)}" stroke="${escXml(color)}" stroke-width="1.6"/>`);
-    }
-
-    const ly = pad.t + 16 + idx * 20;
-    parts.push(`<line x1="${pad.l + pw - 170}" y1="${ly}" x2="${pad.l + pw - 146}" y2="${ly}" stroke="${escXml(color)}" stroke-width="2.5"${g.dashed ? ' stroke-dasharray="5,3"' : ""}/>`);
-    parts.push(`<text x="${pad.l + pw - 140}" y="${ly + 4}" font-size="12" font-weight="600" fill="#0f172a">${escXml(g.label)}</text>`);
+  // A little room past the end, so a drop at the last visit can be seen
+  const end = xMax * 1.03;
+  const g = Panel.full({ title: spec.title, x: [0, end], y: [0, 103] });
+  g.axes({ xLabel: spec.xLabel, yLabel: spec.yLabel || "Survival (%)", x: timeTicks(xMax, spec.xLabel), y: [0, 20, 40, 60, 80, 100] });
+  if (spec.showMedianLine) g.out.push(rule(g.at.x, g.py(50), g.right, g.py(50), "#94a3b8", 1.3, "4 4"));
+  const items = spec.groups.map((group, idx) => {
+    const color = group.color || PALETTE[idx % PALETTE.length];
+    const steps = group.steps.filter(([t]) => t >= 0 && t <= xMax).sort((a, b) => a[0] - b[0]);
+    const at = (t: number) => steps.reduce((y, [when, value]) => (when <= t ? value : y), 100);
+    const line: P[] = [[0, at(0)]];
+    for (const [t, value] of steps) line.push([t, line[line.length - 1][1]], [t, value]);
+    line.push([end, line[line.length - 1][1]]);
+    g.curve(line, { color, dashed: group.dashed });
+    for (const t of group.censoredAt ?? []) if (t >= 0 && t <= end) g.out.push(rule(g.px(t), g.py(at(t)) - 6, g.px(t), g.py(at(t)) + 6, color, 2));
+    return { label: group.label, color, dashed: group.dashed };
   });
-
+  g.legend(items);
   if (spec.statsNote) {
-    parts.push(`<text x="${pad.l + 12}" y="${pad.t + ph - 12}" font-size="12" font-weight="600" fill="#334155">${escXml(spec.statsNote)}</text>`);
+    const w = measureStr(spec.statsNote, 12.5, true) / 2;
+    g.label(spec.statsNote, [[g.at.x + w + 10, g.bottom - 12], [g.right - w - 10, g.bottom - 12], [g.at.x + g.at.w / 2, g.bottom - 12]], { size: 12.5, color: "#334155", prefer: "above", gap: 4 });
   }
-  parts.push(`<text x="${pad.l + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">${escXml(spec.xLabel)}</text>`);
-  parts.push(`<text x="20" y="${pad.t + ph / 2}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a" transform="rotate(-90 20 ${pad.t + ph / 2})">${escXml(spec.yLabel || "Survival (%)")}</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  return page(640, 420, g.out.join(""), spec.title);
 }
 
 // ---------- 6. Forest Plot ----------
 
 function renderForestPlot(spec: ForestPlotSpec): string {
   const rows = spec.rows.slice(0, 12);
+  const two = (v: number) => (Math.abs(v) >= 100 ? String(Math.round(v)) : v.toFixed(2)).replace("-", "−");
   const w = 680;
   const rowH = 30;
   const topPad = spec.title ? 54 : 30;
@@ -641,8 +402,9 @@ function renderForestPlot(spec: ForestPlotSpec): string {
   const vals = rows.flatMap((r) => [r.low, r.high, r.estimate]).filter((v) => Number.isFinite(v) && (!log || v > 0));
   const rawMin = Math.min(nullV, ...(vals.length ? vals : [0.25]));
   const rawMax = Math.max(nullV, ...(vals.length ? vals : [4]));
-  const minX = log ? Math.max(0.05, rawMin * 0.8) : rawMin - Math.abs(rawMax - rawMin) * 0.15;
-  const maxX = log ? Math.min(20, rawMax * 1.25) : rawMax + Math.abs(rawMax - rawMin) * 0.15;
+  const span = Math.abs(rawMax - rawMin);
+  const minX = log ? Math.max(0.02, rawMin * 0.8) : rawMin - span * 0.12;
+  const maxX = log ? Math.min(50, rawMax * 1.25) : rawMax + span * 0.12;
 
   const mx = (v: number) => {
     if (log) {
@@ -677,194 +439,121 @@ function renderForestPlot(spec: ForestPlotSpec): string {
       parts.push(`<rect x="${(xE - sz / 2).toFixed(1)}" y="${(cy - sz / 2).toFixed(1)}" width="${sz.toFixed(1)}" height="${sz.toFixed(1)}" fill="#135d8a"/>`);
     }
     parts.push(`<text x="${studyX}" y="${cy + 4}" font-size="12" font-weight="${r.isSummary ? 700 : 500}" fill="#0f172a">${escXml(r.study)}</text>`);
-    parts.push(`<text x="${numX}" y="${cy + 4}" font-size="12" font-weight="${r.isSummary ? 700 : 500}" fill="#0f172a">${fmtTick(r.estimate)} (${fmtTick(r.low)}–${fmtTick(r.high)})</text>`);
+    parts.push(`<text x="${numX}" y="${cy + 4}" font-size="12" font-weight="${r.isSummary ? 700 : 500}" fill="#0f172a">${two(r.estimate)} (${two(r.low)}–${two(r.high)})</text>`);
   });
 
   parts.push(`<line x1="${plotL}" y1="${bottomY}" x2="${plotR}" y2="${bottomY}" stroke="#0f172a" stroke-width="1.4"/>`);
-  const ticks = log ? [minX, nullV, maxX] : niceTicks(minX, maxX, 4);
-  for (const t of ticks) {
-    const tx = mx(t);
-    parts.push(`<text x="${tx.toFixed(1)}" y="${bottomY + 16}" text-anchor="middle" font-size="11" fill="#475569">${fmtTick(t)}</text>`);
-  }
-  if (spec.leftFavors) parts.push(`<text x="${plotL}" y="${bottomY + 38}" font-size="11" font-weight="600" fill="#475569">← ${escXml(spec.leftFavors)}</text>`);
-  if (spec.rightFavors) parts.push(`<text x="${plotR}" y="${bottomY + 38}" text-anchor="end" font-size="11" font-weight="600" fill="#475569">${escXml(spec.rightFavors)} →</text>`);
+  // On a ratio scale, half and double are the same distance from 1
+  const ratios = [0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 0.75, 1, 1.5, 2, 4, 5, 10, 20, 50].filter((t) => t >= minX * 0.999 && t <= maxX * 1.001);
+  const ticks = log ? (ratios.length > 5 ? ratios.filter((t) => ![0.25, 0.75, 1.5, 4].includes(t)) : ratios) : niceTicks(minX, maxX, 4);
+  for (const t of ticks) parts.push(rule(mx(t), bottomY, mx(t), bottomY + 5, INK, 1.4), text(mx(t), bottomY + 19, fmtTick(t), { fill: MUTED, anchor: "middle" }));
+  if (spec.leftFavors) parts.push(`<text x="${plotL}" y="${bottomY + 42}" font-size="12" font-weight="600" fill="#475569">← ${escXml(spec.leftFavors)}</text>`);
+  if (spec.rightFavors) parts.push(`<text x="${plotR}" y="${bottomY + 42}" text-anchor="end" font-size="12" font-weight="600" fill="#475569">${escXml(spec.rightFavors)} →</text>`);
 
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  return page(w, h, parts.join(""), spec.title);
 }
 
 // ---------- 7. ROC Curve ----------
 
 function renderRocCurve(spec: RocCurveSpec): string {
-  const w = 520;
-  const h = 440;
-  const pad = { l: 74, r: 30, t: spec.title ? 46 : 24, b: 64 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  const mx = (x: number) => pad.l + clamp(x, 0, 1) * pw;
-  const my = (y: number) => pad.t + ph - clamp(y, 0, 1) * ph;
-
-  const parts: string[] = [];
-  for (const t of [0, 0.2, 0.4, 0.6, 0.8, 1.0]) {
-    parts.push(`<line x1="${pad.l}" y1="${my(t).toFixed(1)}" x2="${pad.l + pw}" y2="${my(t).toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${pad.l - 8}" y="${(my(t) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${t.toFixed(1)}</text>`);
-    parts.push(`<line x1="${mx(t).toFixed(1)}" y1="${pad.t}" x2="${mx(t).toFixed(1)}" y2="${pad.t + ph}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${mx(t).toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${t.toFixed(1)}</text>`);
-  }
-  parts.push(`<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${mx(0).toFixed(1)}" y1="${my(0).toFixed(1)}" x2="${mx(1).toFixed(1)}" y2="${my(1).toFixed(1)}" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5,4"/>`);
-
-  spec.curves.forEach((c, idx) => {
+  const [w, h] = [540, 480];
+  const g = Panel.full({ title: spec.title, w, h, x: [0, 1], y: [0, 1.02] });
+  const fifths = [0, 0.2, 0.4, 0.6, 0.8, 1];
+  g.axes({ xLabel: "1 − Specificity (False Positive Rate)", yLabel: "Sensitivity (True Positive Rate)", x: fifths, y: fifths, xFmt: (v) => v.toFixed(1), yFmt: (v) => v.toFixed(1) });
+  g.curve([[0, 0], [1, 1]], { color: "#94a3b8", width: 1.6, dashed: true, quiet: true });
+  const items = spec.curves.map((c, idx) => {
     const color = c.color || PALETTE[idx % PALETTE.length];
-    let pts: [number, number][];
-    if (c.points && c.points.length >= 2) {
-      pts = c.points.map(([x, y]) => [mx(x), my(y)]);
-    } else {
-      const auc = clamp(fin(c.auc, 0.8), 0.51, 0.99);
-      const power = (1 - auc) / auc; // y = x^power gives exact AUC = 1 / (1 + power) = auc
-      pts = [];
-      for (let i = 0; i <= 60; i++) {
-        const x = i / 60;
-        const y = Math.pow(x, power);
-        pts.push([mx(x), my(y)]);
-      }
-    }
-    parts.push(`<path d="${polylinePath(pts)}" fill="none" stroke="${escXml(color)}" stroke-width="2.6"${c.dashed ? ' stroke-dasharray="6,4"' : ""}/>`);
-    const ly = pad.t + ph - 18 - (spec.curves.length - 1 - idx) * 20;
-    parts.push(`<line x1="${pad.l + pw - 190}" y1="${ly}" x2="${pad.l + pw - 168}" y2="${ly}" stroke="${escXml(color)}" stroke-width="2.5"${c.dashed ? ' stroke-dasharray="5,3"' : ""}/>`);
-    parts.push(`<text x="${pad.l + pw - 162}" y="${ly + 4}" font-size="12" font-weight="600" fill="#0f172a">${escXml(c.label)} (AUC ${c.auc.toFixed(2)})</text>`);
+    const auc = clamp(fin(c.auc, 0.8), 0.51, 0.99);
+    // y = x^k has an area of 1 / (1 + k); points are packed near zero, where it climbs fastest
+    const line = c.points && c.points.length >= 2 ? c.points : sample((t) => t, 0, 1, 90).map(([t]): P => [t ** 4, t ** ((4 * (1 - auc)) / auc)]);
+    g.curve(line, { color, dashed: c.dashed });
+    return { label: `${c.label} (AUC ${c.auc.toFixed(2)})`, color, dashed: c.dashed };
   });
-
-  for (const m of spec.markers ?? []) {
-    parts.push(`<circle cx="${mx(m.x).toFixed(1)}" cy="${my(m.y).toFixed(1)}" r="4.5" fill="#0f172a"/>`);
-    parts.push(`<text x="${(mx(m.x) + 8).toFixed(1)}" y="${(my(m.y) + 4).toFixed(1)}" font-size="12" font-weight="700" fill="#0f172a">${escXml(m.label)}</text>`);
-  }
-
-  parts.push(`<text x="${pad.l + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">1 − Specificity (False Positive Rate)</text>`);
-  parts.push(`<text x="20" y="${pad.t + ph / 2}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a" transform="rotate(-90 20 ${pad.t + ph / 2})">Sensitivity (True Positive Rate)</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  const marks = (spec.markers ?? []).map((m) => ({ label: m.label, at: [g.px(clamp(m.x, 0, 1)), g.py(clamp(m.y, 0, 1))] as P }));
+  for (const m of marks) g.keep({ x: m.at[0] - 5, y: m.at[1] - 5, w: 10, h: 10 }).out.push(dot(...m.at));
+  for (const m of marks) g.label(m.label, [m.at]);
+  // Below the diagonal is always empty
+  g.keep({ x: g.at.x, y: g.at.y, w: g.at.w, h: g.at.h * 0.45 }).legend(items);
+  return page(w, h, g.out.join(""), spec.title);
 }
 
 // ---------- 8. Cutoff Distribution (Sensitivity / Specificity Bell Curves) ----------
 
 function renderCutoffDistribution(spec: CutoffDistributionSpec): string {
-  const w = 640;
-  const h = 380;
-  const pad = { l: 48, r: 30, t: spec.title ? 46 : 24, b: 64 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  const hSd = Math.max(0.1, fin(spec.healthySd, 10));
-  const dSd = Math.max(0.1, fin(spec.diseaseSd, 10));
-  const hMean = fin(spec.healthyMean, 40);
-  const dMean = fin(spec.diseaseMean, 70);
-
-  const xMin = Math.min(hMean - 3.3 * hSd, dMean - 3.3 * dSd);
-  const xMax = Math.max(hMean + 3.3 * hSd, dMean + 3.3 * dSd);
-  const pdf = (x: number, mu: number, sd: number) => Math.exp(-0.5 * Math.pow((x - mu) / sd, 2)) / (sd * Math.sqrt(2 * Math.PI));
-  const yMax = Math.max(pdf(hMean, hMean, hSd), pdf(dMean, dMean, dSd)) * 1.15;
-
-  const mx = (x: number) => pad.l + ((x - xMin) / Math.max(1e-6, xMax - xMin)) * pw;
-  const my = (y: number) => pad.t + ph - (y / Math.max(1e-6, yMax)) * ph;
-
-  const parts: string[] = [];
-  for (const xt of niceTicks(xMin, xMax, 6)) {
-    const px = mx(xt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pad.t + ph}" x2="${px.toFixed(1)}" y2="${pad.t + ph + 5}" stroke="#0f172a" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${escXml(fmtTick(xt))}</text>`);
+  const [w, h] = [640, 400];
+  const groups = [
+    { mean: fin(spec.healthyMean, 40), sd: Math.max(0.1, fin(spec.healthySd, 10)), label: spec.healthyLabel || "Without Disease", color: PALETTE[0] },
+    { mean: fin(spec.diseaseMean, 70), sd: Math.max(0.1, fin(spec.diseaseSd, 10)), label: spec.diseaseLabel || "With Disease", color: PALETTE[1] },
+  ];
+  const density = (x: number, m: number, sd: number) => Math.exp(-0.5 * ((x - m) / sd) ** 2) / (sd * Math.sqrt(2 * Math.PI));
+  const xr: [number, number] = [Math.min(...groups.map((d) => d.mean - 3.4 * d.sd)), Math.max(...groups.map((d) => d.mean + 3.4 * d.sd))];
+  const top = Math.max(...groups.map((d) => density(d.mean, d.mean, d.sd)));
+  const y = spec.title ? 76 : 48;
+  const g = new Panel({ x: 34, y, w: w - 68, h: h - y - 64 }, xr, [0, top * 1.16]);
+  for (const d of groups) {
+    const line = sample((x) => density(x, d.mean, d.sd), ...xr, 140);
+    g.out.push(`<path d="${pathOf([[g.px(xr[0]), g.bottom], ...line.map(([a, b]): P => [g.px(a), g.py(b)]), [g.px(xr[1]), g.bottom]])} Z" fill="${d.color}" fill-opacity="0.13"/>`);
+    g.curve(line, { color: d.color });
   }
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-
-  const hPts: [number, number][] = [];
-  const dPts: [number, number][] = [];
-  for (let i = 0; i <= 100; i++) {
-    const x = xMin + (i / 100) * (xMax - xMin);
-    hPts.push([mx(x), my(pdf(x, hMean, hSd))]);
-    dPts.push([mx(x), my(pdf(x, dMean, dSd))]);
-  }
-  const hFill = `${polylinePath(hPts)} L${mx(xMax).toFixed(1)},${pad.t + ph} L${mx(xMin).toFixed(1)},${pad.t + ph} Z`;
-  const dFill = `${polylinePath(dPts)} L${mx(xMax).toFixed(1)},${pad.t + ph} L${mx(xMin).toFixed(1)},${pad.t + ph} Z`;
-  parts.push(`<path d="${hFill}" fill="#135d8a" fill-opacity="0.12" stroke="none"/>`);
-  parts.push(`<path d="${dFill}" fill="#c0392b" fill-opacity="0.12" stroke="none"/>`);
-  parts.push(`<path d="${polylinePath(hPts)}" fill="none" stroke="#135d8a" stroke-width="2.5"/>`);
-  parts.push(`<path d="${polylinePath(dPts)}" fill="none" stroke="#c0392b" stroke-width="2.5"/>`);
-
-  parts.push(`<text x="${mx(hMean).toFixed(1)}" y="${(my(pdf(hMean, hMean, hSd)) - 8).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#135d8a">${escXml(spec.healthyLabel || "Without Disease")}</text>`);
-  parts.push(`<text x="${mx(dMean).toFixed(1)}" y="${(my(pdf(dMean, dMean, dSd)) - 8).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#c0392b">${escXml(spec.diseaseLabel || "With Disease")}</text>`);
-
+  g.out.push(rule(g.at.x, g.bottom, g.right, g.bottom, AXIS, 1.6));
+  for (const t of niceTicks(...xr, 7)) g.out.push(rule(g.px(t), g.bottom, g.px(t), g.bottom + 5, AXIS, 1.4), text(g.px(t), g.bottom + 20, fmtTick(t), { fill: MUTED, anchor: "middle" }));
+  g.out.push(text(g.at.x + g.at.w / 2, g.bottom + 48, spec.xLabel, { size: 13.5, weight: 600, anchor: "middle" }));
   for (const c of spec.cutoffs) {
-    const cx = mx(clamp(c.value, xMin, xMax));
-    parts.push(`<line x1="${cx.toFixed(1)}" y1="${pad.t + 16}" x2="${cx.toFixed(1)}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="2" stroke-dasharray="5,4"/>`);
-    parts.push(`<rect x="${(cx - 12).toFixed(1)}" y="${pad.t}" width="24" height="20" rx="4" fill="#0f172a"/>`);
-    parts.push(`<text x="${cx.toFixed(1)}" y="${pad.t + 14}" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">${escXml(c.label)}</text>`);
+    const x = g.px(clamp(c.value, ...xr));
+    g.out.push(rule(x, g.at.y - 12, x, g.bottom, INK, 2, "6 4"), pill(x, g.at.y - 18, c.label, { size: 13 }).svg);
+    g.keep({ x: x - 3, y: g.at.y, w: 6, h: g.at.h });
   }
-
-  parts.push(`<text x="${pad.l + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">${escXml(spec.xLabel)}</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  for (const d of groups) {
+    const half = measureStr(d.label, 13, true) / 2;
+    const peak = g.py(density(d.mean, d.mean, d.sd));
+    // Over its own peak, or slid outwards when a cutoff runs through there
+    const out = d.mean <= (groups[0].mean + groups[1].mean) / 2 ? -1 : 1;
+    g.label(d.label, [0, 0.35, 0.7, 1].map((k): P => [clamp(g.px(d.mean) + out * k * (half + 10), g.at.x + half + 2, g.right - half - 2), peak]), { color: d.color, prefer: "above", gap: 6 });
+  }
+  return page(w, h, g.out.join(""), spec.title);
 }
 
 // ---------- 9. Grouped Bar Chart with ±SEM ----------
 
 function renderBarChart(spec: BarChartSpec): string {
-  const w = 640;
-  const h = 400;
-  const pad = { l: 74, r: 28, t: spec.title ? 52 : 28, b: 68 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  const allVals = spec.groups.flatMap((g) => g.values.map((v) => v.value + (v.sem ?? 0)));
+  const [w, h] = [640, 420];
+  const names = Array.from(new Set(spec.groups.flatMap((g) => g.values.map((v) => v.series))));
+  const highest = Math.max(...spec.groups.flatMap((g) => g.values.map((v) => v.value + (v.sem ?? 0))), 0);
   const yMin = fin(spec.yRange?.[0], 0);
-  const yMax = Math.max(yMin + 1, fin(spec.yRange?.[1], Math.max(1, ...allVals) * 1.18));
-  const my = (v: number) => pad.t + ph - ((clamp(v, yMin, yMax) - yMin) / (yMax - yMin)) * ph;
-
-  const parts: string[] = [];
-  for (const yt of niceTicks(yMin, yMax, 5)) {
-    const py = my(yt);
-    parts.push(`<line x1="${pad.l}" y1="${py.toFixed(1)}" x2="${pad.l + pw}" y2="${py.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${pad.l - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${escXml(fmtTick(yt))}</text>`);
-  }
-  parts.push(`<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-
-  const nGroups = Math.max(1, spec.groups.length);
-  const groupSlot = pw / nGroups;
-  const seriesNames = Array.from(new Set(spec.groups.flatMap((g) => g.values.map((v) => v.series))));
-
-  spec.groups.forEach((g, gi) => {
-    const nBars = Math.max(1, g.values.length);
-    const barW = Math.min(46, (groupSlot * 0.72) / nBars);
-    const totalW = nBars * barW + (nBars - 1) * 4;
-    const startX = pad.l + gi * groupSlot + (groupSlot - totalW) / 2;
-    g.values.forEach((v, bi) => {
-      const sIdx = Math.max(0, seriesNames.indexOf(v.series));
-      const color = PALETTE[sIdx % PALETTE.length];
-      const bx = startX + bi * (barW + 4);
-      const by = my(v.value);
-      const bh = Math.max(0, my(yMin) - by);
-      parts.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${color}" rx="2"/>`);
-      if (v.sem && v.sem > 0) {
-        const yTop = my(v.value + v.sem);
-        const yBot = my(Math.max(yMin, v.value - v.sem));
-        const cx = bx + barW / 2;
-        parts.push(`<line x1="${cx.toFixed(1)}" y1="${yTop.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yBot.toFixed(1)}" stroke="#0f172a" stroke-width="1.5"/>`);
-        parts.push(`<line x1="${(cx - 4).toFixed(1)}" y1="${yTop.toFixed(1)}" x2="${(cx + 4).toFixed(1)}" y2="${yTop.toFixed(1)}" stroke="#0f172a" stroke-width="1.5"/>`);
-      }
+  // The scale ends on a tick just above the tallest bar
+  const wanted = Math.max(yMin + 1e-6, fin(spec.yRange?.[1], (highest || 1) * 1.05));
+  const ticks = niceTicks(yMin, wanted);
+  const step = ticks.length > 1 ? ticks[1] - ticks[0] : wanted - yMin;
+  const yMax = spec.yRange?.[1] != null ? wanted : Math.ceil(wanted / step - 1e-6) * step;
+  const top = (spec.title ? 54 : 20) + (names.length > 1 ? 26 : 4);
+  const g = new Panel({ x: 74, y: top, w: w - 102, h: h - top - (spec.sigNote ? 62 : 44) }, [0, Math.max(1, spec.groups.length)], [yMin, yMax]);
+  g.axes({ yLabel: spec.yLabel, y: niceTicks(yMin, yMax) });
+  const slot = g.at.w / Math.max(1, spec.groups.length);
+  spec.groups.forEach((group, i) => {
+    const bar = Math.min(48, (slot * 0.72) / Math.max(1, group.values.length));
+    const left = g.at.x + slot * (i + 0.5) - (group.values.length * (bar + 4) - 4) / 2;
+    group.values.forEach((v, k) => {
+      const color = PALETTE[Math.max(0, names.indexOf(v.series)) % PALETTE.length];
+      const x = left + k * (bar + 4);
+      const y = g.py(clamp(v.value, yMin, yMax));
+      g.out.push(`<path d="${pathOf([[x, g.bottom], [x, y], [x + bar, y], [x + bar, g.bottom]])} Z" fill="${color}"/>`);
+      if (!v.sem || v.sem <= 0) return;
+      const [hi, lo, c] = [g.py(Math.min(yMax, v.value + v.sem)), g.py(Math.max(yMin, v.value - v.sem)), x + bar / 2];
+      g.out.push(rule(c, hi, c, lo, INK, 1.6), rule(c - 6, hi, c + 6, hi, INK, 1.6), rule(c - 6, lo, c + 6, lo, INK, 1.6));
     });
-    parts.push(`<text x="${(pad.l + (gi + 0.5) * groupSlot).toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">${escXml(g.category)}</text>`);
+    const size = Math.min(13, (13 * (slot - 6)) / measureStr(group.category, 13, true));
+    g.out.push(text(g.at.x + slot * (i + 0.5), g.bottom + 20, group.category, { size, weight: 600, anchor: "middle" }));
   });
-
-  if (seriesNames.length > 1) {
-    seriesNames.forEach((name, i) => {
-      const lx = pad.l + 10 + i * 130;
-      const ly = pad.t - 12;
-      parts.push(`<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${PALETTE[i % PALETTE.length]}" rx="2"/>`);
-      parts.push(`<text x="${lx + 14}" y="${ly}" font-size="11" font-weight="600" fill="#334155">${escXml(name)}</text>`);
+  g.out.push(rule(g.at.x, g.bottom, g.right, g.bottom, AXIS, 1.6));
+  if (names.length > 1) {
+    let x = g.at.x;
+    names.forEach((name, i) => {
+      g.out.push(`<rect x="${x}" y="${top - 23}" width="13" height="13" rx="2.5" fill="${PALETTE[i % PALETTE.length]}"/>`, text(x + 19, top - 12, name, { size: 12.5, weight: 600 }));
+      x += 40 + measureStr(name, 12.5, true);
     });
   }
-  if (spec.sigNote) parts.push(`<text x="${pad.l + pw}" y="${h - 14}" text-anchor="end" font-size="11" fill="#475569">${escXml(spec.sigNote)}</text>`);
-  parts.push(`<text x="20" y="${pad.t + ph / 2}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a" transform="rotate(-90 20 ${pad.t + ph / 2})">${escXml(spec.yLabel)}</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  if (spec.sigNote) g.out.push(text(g.right, h - 14, spec.sigNote, { fill: MUTED, anchor: "end" }));
+  return page(w, h, g.out.join(""), spec.title);
 }
 
 // ---------- 10. Genetics Pedigree ----------
@@ -1045,167 +734,78 @@ function renderPedigree(spec: PedigreeSpec): string {
     }
   }
 
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  return page(w, h, parts.join(""), spec.title);
 }
 
 // ---------- 11. Davenport Acid-Base Diagram ----------
 
 function renderAcidBase(spec: AcidBaseSpec): string {
-  const w = 640;
-  const h = 420;
-  const pad = { l: 74, r: 30, t: spec.title ? 46 : 24, b: 64 };
-  const pw = w - pad.l - pad.r;
-  const ph = h - pad.t - pad.b;
-
-  const phMin = 7.0;
-  const phMax = 7.8;
-  const hcMin = 0;
-  const hcMax = 50;
-  const mx = (v: number) => pad.l + ((clamp(v, phMin, phMax) - phMin) / (phMax - phMin)) * pw;
-  const my = (v: number) => pad.t + ph - ((clamp(v, hcMin, hcMax) - hcMin) / (hcMax - hcMin)) * ph;
-
-  const parts: string[] = [];
-  for (const ht of [0, 10, 20, 30, 40, 50]) {
-    parts.push(`<line x1="${pad.l}" y1="${my(ht).toFixed(1)}" x2="${pad.l + pw}" y2="${my(ht).toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${pad.l - 8}" y="${(my(ht) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${ht}</text>`);
-  }
-  for (const pt of [7.0, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8]) {
-    parts.push(`<line x1="${mx(pt).toFixed(1)}" y1="${pad.t}" x2="${mx(pt).toFixed(1)}" y2="${pad.t + ph}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${mx(pt).toFixed(1)}" y="${pad.t + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${pt.toFixed(1)}</text>`);
-  }
-  parts.push(`<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-  parts.push(`<line x1="${pad.l}" y1="${pad.t + ph}" x2="${pad.l + pw}" y2="${pad.t + ph}" stroke="#0f172a" stroke-width="1.8"/>`);
-
-  // PCO2 isobars via Henderson-Hasselbalch: [HCO3-] = 0.03 * PCO2 * 10^(pH - 6.1)
+  const g = Panel.full({ title: spec.title, right: 34, x: [7, 7.8], y: [0, 50] });
+  g.axes({ xLabel: "Arterial pH", yLabel: "Plasma [HCO₃⁻] (mEq/L)", x: [7, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8], y: [0, 10, 20, 30, 40, 50], xFmt: (v) => v.toFixed(1) });
+  // Lines of equal PCO2 from Henderson–Hasselbalch: [HCO3-] = 0.03 × PCO2 × 10^(pH − 6.1)
   for (const pco2 of [20, 40, 60, 80]) {
-    const pts: [number, number][] = [];
-    for (let phVal = phMin; phVal <= phMax; phVal += 0.02) {
-      const hco3 = 0.03 * pco2 * Math.pow(10, phVal - 6.1);
-      if (hco3 <= hcMax + 5) pts.push([mx(phVal), my(hco3)]);
-    }
-    if (pts.length >= 2) {
-      parts.push(`<path d="${polylinePath(pts)}" fill="none" stroke="${pco2 === 40 ? "#475569" : "#94a3b8"}" stroke-width="${pco2 === 40 ? 1.8 : 1.2}" stroke-dasharray="${pco2 === 40 ? "none" : "4,3"}"/>`);
-      const last = pts[pts.length - 1];
-      parts.push(`<text x="${Math.min(pad.l + pw - 42, last[0] - 4).toFixed(1)}" y="${Math.max(pad.t + 14, last[1] - 4).toFixed(1)}" font-size="10" font-weight="600" fill="#475569">Pco₂ ${pco2}</text>`);
-    }
+    const line = g.curve(sample((v) => 0.03 * pco2 * 10 ** (v - 6.1), 7, 7.8, 60), { color: pco2 === 40 ? "#475569" : "#94a3b8", width: pco2 === 40 ? 2.2 : 1.6, dashed: pco2 !== 40, quiet: true });
+    const [x, y] = line[line.length - 1];
+    const box = { x: x - 66, y: Math.max(g.at.y + 4, y - 4), w: 58, h: 15 };
+    g.keep(box).out.push(text(x - 8, box.y + 12, `Pco₂ ${pco2}`, { size: 11.5, weight: 600, fill: MUTED, anchor: "end", halo: true }));
   }
-
-  // Normal buffer line & normal ellipse (pH 7.40, HCO3- 24)
-  parts.push(`<line x1="${mx(7.15).toFixed(1)}" y1="${my(30).toFixed(1)}" x2="${mx(7.65).toFixed(1)}" y2="${my(18).toFixed(1)}" stroke="#64748b" stroke-width="1.4" stroke-dasharray="5,4"/>`);
-  parts.push(`<ellipse cx="${mx(7.4).toFixed(1)}" cy="${my(24).toFixed(1)}" rx="16" ry="12" fill="#1e7e4f" fill-opacity="0.16" stroke="#1e7e4f" stroke-width="1.5"/>`);
-
-  for (const pt of spec.points) {
-    const px = mx(pt.ph);
-    const py = my(pt.hco3);
-    parts.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5" fill="#c0392b" stroke="#ffffff" stroke-width="1.5"/>`);
-    parts.push(`<text x="${(px + 8).toFixed(1)}" y="${(py - 6).toFixed(1)}" font-size="13" font-weight="700" fill="#0f172a">${escXml(pt.label)}</text>`);
-  }
-
-  parts.push(`<text x="${pad.l + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">Arterial pH</text>`);
-  parts.push(`<text x="20" y="${pad.t + ph / 2}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a" transform="rotate(-90 20 ${pad.t + ph / 2})">Plasma [HCO₃⁻] (mEq/L)</text>`);
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  g.curve([[7.15, 30], [7.65, 18]], { color: "#64748b", width: 1.6, dashed: true });
+  g.out.push(`<ellipse cx="${g.px(7.4).toFixed(1)}" cy="${g.py(24).toFixed(1)}" rx="16" ry="12" fill="#1e7e4f" fill-opacity="0.18" stroke="#1e7e4f" stroke-width="1.6"/>`);
+  g.keep({ x: g.px(7.4) - 16, y: g.py(24) - 12, w: 32, h: 24 });
+  const marks = spec.points.map((p) => ({ label: p.label, at: [g.px(clamp(p.ph, 7, 7.8)), g.py(clamp(p.hco3, 0, 50))] as P }));
+  for (const m of marks) g.keep({ x: m.at[0] - 6, y: m.at[1] - 6, w: 12, h: 12 }).out.push(dot(...m.at, PALETTE[1], 5.5));
+  for (const m of marks) g.label(m.label, [m.at], { size: 14 });
+  return page(640, 420, g.out.join(""), spec.title);
 }
 
 // ---------- 12. Wiggers Cardiac Cycle Diagram ----------
 
+/** One heartbeat of 0.8 s. The mitral valve shuts at 0.14 s, the aortic opens at 0.21 and shuts at 0.42, the mitral opens at 0.50. */
+const CYCLE: Record<"lv" | "aorta" | "la" | "volume", (t: number) => number> = {
+  lv: through([[0, 6.5], [0.05, 8], [0.09, 11.5], [0.13, 9.5], [0.15, 17], [0.18, 48], [0.21, 80], [0.245, 107], [0.3, 121], [0.35, 116], [0.395, 105], [0.42, 95], [0.445, 58], [0.47, 25], [0.5, 9], [0.54, 4], [0.62, 4.5], [0.8, 6.5]]),
+  aorta: through([[0, 87], [0.1, 83], [0.21, 79], [0.25, 103], [0.303, 117.5], [0.35, 113.5], [0.395, 104], [0.425, 94], [0.445, 98.5], [0.475, 100], [0.56, 96.5], [0.8, 87]]),
+  la: through([[0, 7], [0.05, 9], [0.088, 13], [0.125, 9], [0.142, 9.5], [0.163, 12], [0.21, 5], [0.3, 7], [0.42, 10.5], [0.495, 14], [0.55, 6], [0.63, 5.5], [0.8, 7]]),
+  volume: through([[0, 110], [0.06, 111], [0.11, 118], [0.14, 120], [0.21, 120], [0.25, 102], [0.3, 76], [0.36, 57], [0.42, 50], [0.5, 50], [0.54, 66], [0.59, 88], [0.66, 102], [0.8, 110]]),
+};
+function ecgMv(t: number): number {
+  const wave = (at: number, sd: number, amp: number) => amp * Math.exp(-0.5 * ((t - at) / sd) ** 2);
+  return wave(0.045, 0.014, 0.16) + wave(0.113, 0.0045, -0.12) + wave(0.126, 0.0062, 1.15) + wave(0.14, 0.005, -0.3) + wave(0.335, 0.026, 0.3);
+}
+
 function renderWiggers(spec: WiggersSpec): string {
-  const w = 680;
-  const h = 440;
-  const pad = { l: 74, r: 24, t: spec.title ? 46 : 24, b: 44 };
-  const pw = w - pad.l - pad.r;
-  const duration = 0.8;
-  const mx = (t: number) => pad.l + (clamp(t, 0, duration) / duration) * pw;
+  const [w, h] = [680, 558];
+  const top = spec.title ? 54 : 18;
+  const marks = [...(spec.markers ?? [])].sort((a, b) => a.timeSec - b.timeSec);
+  const box = { x: 74, w: w - 100 };
+  const pressure = new Panel({ ...box, y: top + (marks.length ? 58 : 30), h: 190 }, [0, 0.8], [0, 130]);
+  const volume = new Panel({ ...box, y: pressure.bottom + 14, h: 102 }, [0, 0.8], [40, 130]);
+  const ecg = new Panel({ ...box, y: volume.bottom + 14, h: h - volume.bottom - 44 }, [0, 0.8], [-1.35, 1.35]);
+  pressure.axes({ y: [0, 40, 80, 120], yLabel: "Pressure (mm Hg)", frame: true, size: 11.5 });
+  volume.axes({ y: [50, 120], yLabel: "LV volume (mL)", frame: true, size: 11.5 });
+  ecg.axes({ yLabel: "ECG, sounds", frame: true, size: 11.5 });
+  const lines = [
+    { label: "Left ventricle", color: PALETTE[0], key: "lv" as const, dashed: false },
+    { label: "Aorta", color: PALETTE[1], key: "aorta" as const, dashed: true },
+    { label: "Left atrium", color: PALETTE[2], key: "la" as const, dashed: false },
+  ];
+  for (const l of [lines[1], lines[2], lines[0]]) pressure.curve(sample(CYCLE[l.key], 0, 0.8, 260), { color: l.color, dashed: l.dashed, width: l.key === "la" ? 2.1 : 2.6 });
+  volume.curve(sample(CYCLE.volume, 0, 0.8, 200), { color: PALETTE[3] });
+  ecg.curve(sample((t) => 0.15 + ecgMv(t), 0, 0.8, 420), { color: INK, width: 1.8 });
+  // Heart sounds under the trace
+  const sound = (at: number, amp: number) => ecg.curve(sample((t) => -0.95 + amp * Math.exp(-0.5 * ((t - at) / 0.009) ** 2) * Math.sin((t - at) * 620), at - 0.035, at + 0.035, 80), { color: "#64748b", width: 1.5 });
+  ecg.out.push(rule(ecg.at.x, ecg.py(-0.95), ecg.right, ecg.py(-0.95), "#cbd5e1", 1.2));
+  sound(0.148, 0.32);
+  sound(0.428, 0.26);
+  const labels = [text(ecg.px(0.148), h - 12, "S1", { size: 12.5, weight: 700, anchor: "middle" }), text(ecg.px(0.428), h - 12, "S2", { size: 12.5, weight: 700, anchor: "middle" })];
 
-  const pTop = pad.t;
-  const pH = 170;
-  const vTop = pTop + pH + 18;
-  const vH = 90;
-  const eTop = vTop + vH + 18;
-  const eH = 56;
-
-  const myP = (mm: number) => pTop + pH - (clamp(mm, 0, 140) / 140) * pH;
-  const myV = (ml: number) => vTop + vH - ((clamp(ml, 40, 140) - 40) / 100) * vH;
-
-  const parts: string[] = [];
-  // Pressure panel
-  for (const pt of [0, 40, 80, 120]) {
-    parts.push(`<line x1="${pad.l}" y1="${myP(pt).toFixed(1)}" x2="${pad.l + pw}" y2="${myP(pt).toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`);
-    parts.push(`<text x="${pad.l - 6}" y="${(myP(pt) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#475569">${pt}</text>`);
-  }
-  parts.push(`<rect x="${pad.l}" y="${pTop}" width="${pw}" height="${pH}" fill="none" stroke="#94a3b8" stroke-width="1"/>`);
-  parts.push(`<text x="16" y="${pTop + pH / 2}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a" transform="rotate(-90 16 ${pTop + pH / 2})">Pressure (mm Hg)</text>`);
-
-  const aorticPts: [number, number][] = [];
-  const lvPts: [number, number][] = [];
-  const laPts: [number, number][] = [];
-  const volPts: [number, number][] = [];
-  const ecgPts: [number, number][] = [];
-
-  for (let i = 0; i <= 120; i++) {
-    const t = (i / 120) * duration;
-    // LV pressure
-    let lvp = 6 + 4 * (t / 0.14);
-    if (t >= 0.14 && t < 0.21) lvp = 10 + 72 * ((t - 0.14) / 0.07);
-    else if (t >= 0.21 && t < 0.42) lvp = 82 + 40 * Math.sin(((t - 0.21) / 0.21) * Math.PI);
-    else if (t >= 0.42 && t < 0.50) lvp = 96 - 88 * ((t - 0.42) / 0.08);
-    else if (t >= 0.50) lvp = 5 + 4 * ((t - 0.50) / 0.30);
-
-    // Aortic pressure
-    let aop = 98 - 20 * (t / 0.21);
-    if (t >= 0.21 && t < 0.42) aop = 82 + 40 * Math.sin(((t - 0.21) / 0.21) * Math.PI);
-    else if (t >= 0.42 && t < 0.45) aop = 96 + 8 * Math.sin(((t - 0.42) / 0.03) * Math.PI); // dicrotic notch
-    else if (t >= 0.45) aop = 102 - 22 * ((t - 0.45) / 0.35);
-
-    // LA pressure (a, c, v waves)
-    const lap = 7 + gauss(t, 0.09, 0.03, 5) + gauss(t, 0.19, 0.02, 3.5) + gauss(t, 0.50, 0.04, 6.5);
-
-    // LV volume
-    let lvv = 120;
-    if (t < 0.14) lvv = 112 + 8 * Math.sin((t / 0.14) * (Math.PI / 2));
-    else if (t >= 0.14 && t < 0.21) lvv = 120;
-    else if (t >= 0.21 && t < 0.42) lvv = 120 - 70 * Math.sin(((t - 0.21) / 0.21) * (Math.PI / 2));
-    else if (t >= 0.42 && t < 0.50) lvv = 50;
-    else lvv = 50 + 62 * Math.pow((t - 0.50) / 0.30, 0.6);
-
-    // ECG
-    const ecgMv = gauss(t, 0.06, 0.018, 0.22) + gauss(t, 0.14, 0.01, 0.9) + gauss(t, 0.16, 0.008, -0.22) + gauss(t, 0.38, 0.04, 0.28);
-
-    aorticPts.push([mx(t), myP(aop)]);
-    lvPts.push([mx(t), myP(lvp)]);
-    laPts.push([mx(t), myP(lap)]);
-    volPts.push([mx(t), myV(lvv)]);
-    ecgPts.push([mx(t), eTop + eH * 0.65 - ecgMv * 28]);
-  }
-
-  parts.push(`<path d="${polylinePath(aorticPts)}" fill="none" stroke="#c0392b" stroke-width="2" stroke-dasharray="5,3"/>`);
-  parts.push(`<path d="${polylinePath(lvPts)}" fill="none" stroke="#135d8a" stroke-width="2.5"/>`);
-  parts.push(`<path d="${polylinePath(laPts)}" fill="none" stroke="#1e7e4f" stroke-width="1.8"/>`);
-
-  // Volume panel
-  parts.push(`<rect x="${pad.l}" y="${vTop}" width="${pw}" height="${vH}" fill="none" stroke="#94a3b8" stroke-width="1"/>`);
-  parts.push(`<path d="${polylinePath(volPts)}" fill="none" stroke="#b45309" stroke-width="2.4"/>`);
-  parts.push(`<text x="16" y="${vTop + vH / 2}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a" transform="rotate(-90 16 ${vTop + vH / 2})">LV Vol (mL)</text>`);
-  parts.push(`<text x="${pad.l - 6}" y="${myV(120) + 4}" text-anchor="end" font-size="10" fill="#475569">120</text>`);
-  parts.push(`<text x="${pad.l - 6}" y="${myV(50) + 4}" text-anchor="end" font-size="10" fill="#475569">50</text>`);
-
-  // ECG & Heart sounds strip
-  parts.push(`<rect x="${pad.l}" y="${eTop}" width="${pw}" height="${eH}" fill="none" stroke="#94a3b8" stroke-width="1"/>`);
-  parts.push(`<path d="${polylinePath(ecgPts)}" fill="none" stroke="#0f172a" stroke-width="1.6"/>`);
-  parts.push(`<text x="16" y="${eTop + eH / 2}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a" transform="rotate(-90 16 ${eTop + eH / 2})">ECG</text>`);
-  parts.push(`<text x="${mx(0.14).toFixed(1)}" y="${eTop + eH + 14}" text-anchor="middle" font-size="11" font-weight="700" fill="#334155">S1</text>`);
-  parts.push(`<text x="${mx(0.42).toFixed(1)}" y="${eTop + eH + 14}" text-anchor="middle" font-size="11" font-weight="700" fill="#334155">S2</text>`);
-
-  // Legend
-  parts.push(`<text x="${pad.l + pw - 10}" y="${pTop + 15}" text-anchor="end" font-size="10" font-weight="600" fill="#135d8a">― LV Pressure   <tspan fill="#c0392b">- - Aortic Pressure</tspan>   <tspan fill="#1e7e4f">― LA Pressure</tspan></text>`);
-
-  for (const m of spec.markers ?? []) {
-    const x = mx(m.timeSec);
-    parts.push(`<line x1="${x.toFixed(1)}" y1="${pTop}" x2="${x.toFixed(1)}" y2="${eTop + eH}" stroke="#0f172a" stroke-width="1.5" stroke-dasharray="4,3"/>`);
-    parts.push(`<rect x="${(x - 10).toFixed(1)}" y="${pTop + 2}" width="20" height="18" rx="4" fill="#0f172a"/>`);
-    parts.push(`<text x="${x.toFixed(1)}" y="${pTop + 15}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${escXml(m.label)}</text>`);
-  }
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  // Marker tabs keep clear of each other; each stays joined to its line
+  const tabs = marks.map((m) => ({ x: pressure.px(clamp(m.timeSec, 0, 0.8)), at: 0, w: measureStr(m.label, 12, true) + 20, label: m.label }));
+  tabs.forEach((t, i) => (t.at = Math.max(t.x, i ? tabs[i - 1].at + (tabs[i - 1].w + t.w) / 2 + 3 : box.x)));
+  for (let i = tabs.length - 1; i >= 0; i--) tabs[i].at = Math.min(tabs[i].at, (i + 1 < tabs.length ? tabs[i + 1].at - (tabs[i + 1].w + tabs[i].w) / 2 - 3 : w - 12 - tabs[i].w / 2));
+  const tabY = pressure.at.y - 20;
+  const tabSvg = tabs.map((t) => `<path d="${pathOf([[t.at, tabY + 8], [t.x, pressure.at.y - 3], [t.x, ecg.bottom]])}" fill="none" stroke="${INK}" stroke-width="1.5" stroke-dasharray="5 4"/>` + pill(t.at, tabY, t.label).svg).join("");
+  const body = [keyRow(box.x, top + 10, lines), ...pressure.out, ...volume.out, ...ecg.out, ...labels, tabSvg].join("");
+  return page(w, h, body, spec.title);
 }
 
 // ---------- Public Render & Normalization API ----------
@@ -1239,7 +839,7 @@ export function renderGraphSvg(spec: GraphSpec): string {
     default: {
       const extra = renderExtraGraphSvg(spec);
       if (extra) return extra;
-      return wrapSvg(640, 360, "", spec.title);
+      return page(640, 360, "", spec.title);
     }
   }
 }

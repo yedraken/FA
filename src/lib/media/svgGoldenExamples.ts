@@ -10,8 +10,8 @@ export const GOLDEN_EXAMPLES: Record<DiagramArchetype, MedicalDiagramSpec> = {
     title: "Heme Synthesis & Porphyrias",
     archetype: "pathway",
     compartments: [
-      { id: "c1", label: "Mitochondria", style: "double", fill: "#fffbeb", stroke: "#d97706" },
-      { id: "c2", label: "Cytosol", style: "region", fill: "#eff6ff", stroke: "#2563eb" },
+      { id: "c1", label: "Mitochondria", style: "double" },
+      { id: "c2", label: "Cytosol", style: "region" },
     ],
     nodes: [
       { id: "n1", text: "Glycine +\nSuccinyl-CoA", role: "substrate", compartment: "c1" },
@@ -46,7 +46,7 @@ export const GOLDEN_EXAMPLES: Record<DiagramArchetype, MedicalDiagramSpec> = {
   cycle: {
     title: "Urea Cycle & Hyperammonemia",
     archetype: "cycle",
-    compartments: [{ id: "c1", label: "Hepatocyte (Mitochondria ↔ Cytosol)", style: "region", fill: "#fffbeb", stroke: "#d97706" }],
+    compartments: [{ id: "c1", label: "Hepatocyte (Mitochondria ↔ Cytosol)", style: "region" }],
     nodes: [
       { id: "n1", text: "Carbamoyl\nPhosphate", role: "intermediate", placement: "ring" },
       { id: "n2", text: "Citrulline", role: "intermediate", placement: "ring" },
@@ -80,9 +80,9 @@ export const GOLDEN_EXAMPLES: Record<DiagramArchetype, MedicalDiagramSpec> = {
     title: "Thick Ascending Limb (TAL) Transport",
     archetype: "epithelial_cell",
     compartments: [
-      { id: "c1", label: "Tubular Lumen (Urine)", zone: "lumen", fill: "#eff6ff", stroke: "#2563eb" },
-      { id: "c2", label: "TAL Epithelial Cell", zone: "cell", fill: "#fffbeb", stroke: "#d97706" },
-      { id: "c3", label: "Blood / Interstitium", zone: "blood", fill: "#fef2f2", stroke: "#dc2626" },
+      { id: "c1", label: "Tubular Lumen (Urine)", zone: "lumen" },
+      { id: "c2", label: "TAL Epithelial Cell", zone: "cell" },
+      { id: "c3", label: "Blood / Interstitium", zone: "blood" },
     ],
     nodes: [
       { id: "n1", text: "Na⁺, K⁺, 2Cl⁻", role: "substrate", compartment: "c1", placement: "lumen" },
@@ -114,8 +114,8 @@ export const GOLDEN_EXAMPLES: Record<DiagramArchetype, MedicalDiagramSpec> = {
     title: "Gram-Positive vs Gram-Negative Cell Wall",
     archetype: "comparison_panels",
     compartments: [
-      { id: "p1", label: "Gram-Positive (Purple)", style: "solid", fill: "#f5f3ff", stroke: "#7c3aed" },
-      { id: "p2", label: "Gram-Negative (Pink)", style: "solid", fill: "#fdf2f8", stroke: "#db2777" },
+      { id: "p1", label: "Gram-Positive (Purple)", style: "solid" },
+      { id: "p2", label: "Gram-Negative (Pink)", style: "solid" },
     ],
     nodes: [
       { id: "n1", text: "Thick Peptidoglycan\n+ Teichoic / Lipoteichoic Acid", role: "substrate", compartment: "p1" },
@@ -140,9 +140,9 @@ export const GOLDEN_EXAMPLES: Record<DiagramArchetype, MedicalDiagramSpec> = {
     title: "Neuromuscular Junction & Clinical Disorders",
     archetype: "synapse",
     compartments: [
-      { id: "c1", label: "Presynaptic Motor Neuron Terminal", style: "region", fill: "#eff6ff", stroke: "#2563eb" },
-      { id: "c2", label: "Synaptic Cleft", style: "region", fill: "#f8fafc", stroke: "#64748b" },
-      { id: "c3", label: "Postsynaptic Muscle Motor End Plate", style: "region", fill: "#fffbeb", stroke: "#d97706" },
+      { id: "c1", label: "Presynaptic Motor Neuron Terminal", style: "region" },
+      { id: "c2", label: "Synaptic Cleft", style: "region" },
+      { id: "c3", label: "Postsynaptic Muscle Motor End Plate", style: "region" },
     ],
     nodes: [
       { id: "n1", text: "Voltage-Gated\nCa²⁺ Channel", shape: "channel", compartment: "c1" },
@@ -173,7 +173,7 @@ export const GOLDEN_EXAMPLES: Record<DiagramArchetype, MedicalDiagramSpec> = {
   composite: {
     title: "Ventricular Action Potential & Antiarrhythmics",
     archetype: "composite",
-    compartments: [{ id: "c1", label: "Ion Channels & Class I / III Targets", style: "solid", fill: "#f8fafc", stroke: "#475569" }],
+    compartments: [{ id: "c1", label: "Ion Channels & Class I / III Targets", style: "solid" }],
     nodes: [
       {
         id: "g1",
