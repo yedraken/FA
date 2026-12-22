@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { casesFor, debriefText, filmPage, filmUrl, licenceUrl, RADIOLOGY_CASES, RADIOLOGY_TOPICS } from "../src/lib/ward/radiologyCases";
+import { casesFor, debriefText, filmCredit, filmPage, filmUrl, licenceUrl, RADIOLOGY_CASES, RADIOLOGY_TOPICS } from "../src/lib/ward/radiologyCases";
 import { modality } from "../src/lib/ward/interpretation";
 
 test("every topic has cases, and every case is complete and unique", () => {
@@ -12,7 +12,7 @@ test("every topic has cases, and every case is complete and unique", () => {
     assert.match(c.story, /^\d+-year-old (woman|man|boy|girl)/, `${c.id} says who the patient is`);
     assert.ok(c.question.endsWith("?") && c.findings.length >= 3, c.id);
     for (const text of [c.hint, c.fits, c.next, c.trap, c.author, c.licence]) assert.ok(text.length > 2, c.id);
-    assert.ok(debriefText(c).includes(c.author));
+    assert.ok(debriefText(c, filmCredit(c)).includes(c.author));
     assert.ok(c.licence === "Public domain" || licenceUrl(c.licence), `${c.id} licence link`);
   }
 });

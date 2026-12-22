@@ -66,6 +66,8 @@ export interface TopicClinicalBridge {
   matchedDdxIds: string[];
   wardPearls: string[];
   updatedAt: number;
+  /** Rows with an id starting "film:" hold a radiology practice case for one Reservoir image instead */
+  film?: import("./reservoirCases").FilmCase;
 }
 
 // ---------------------------------------------------------------------------------------------

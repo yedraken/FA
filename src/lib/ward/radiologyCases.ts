@@ -5,7 +5,6 @@
 // case is opened. The stories are written for teaching. They are not the real patients' histories.
 
 import { getText } from "../ai/transport";
-import { stripHtml } from "../media/onlineSearch";
 
 export type RadiologyTopicId = "lungs" | "heart" | "head" | "abdomen" | "bones";
 export type Study = "Chest X-ray" | "Abdominal X-ray" | "CT head" | "CT pulmonary angiogram" | "CT abdomen" | "Ultrasound" | "X-ray";
@@ -18,14 +17,9 @@ export const RADIOLOGY_TOPICS: { id: RadiologyTopicId; label: string; about: str
   { id: "bones", label: "Bones and joints", about: "Fractures, dislocations and arthritis" },
 ];
 
-export interface RadiologyCase {
-  id: string;
-  topic: RadiologyTopicId;
-  study: Study;
-  /** File name on Wikimedia Commons */
-  file: string;
-  author: string;
-  licence: string;
+/** What a practice case says, whoever's film it is */
+export interface CaseText {
+  study: string;
   /** Shown before the film. Must not name the finding or the diagnosis. */
   story: string;
   obs?: string;
@@ -38,6 +32,16 @@ export interface RadiologyCase {
   fits: string;
   next: string;
   trap: string;
+}
+
+export interface RadiologyCase extends CaseText {
+  id: string;
+  topic: RadiologyTopicId;
+  study: Study;
+  /** File name on Wikimedia Commons */
+  file: string;
+  author: string;
+  licence: string;
 }
 
 export const RADIOLOGY_CASES: RadiologyCase[] = [
@@ -621,7 +625,8 @@ export function licenceUrl(licence: string): string | undefined {
 }
 
 /** The debrief as plain text, kept with the saved attempt */
-export const debriefText = (c: RadiologyCase) => [c.diagnosis, ...c.findings.map((f) => `• ${f}`), c.fits, `Next: ${c.next}`, `Watch out: ${c.trap}`, `Film: ${stripHtml(c.author)}, ${c.licence}, Wikimedia Commons`].join("\n");
+export const debriefText = (c: CaseText, credit: string) => [c.diagnosis, ...c.findings.map((f) => `• ${f}`), c.fits, c.next && `Next: ${c.next}`, c.trap && `Watch out: ${c.trap}`, credit].filter(Boolean).join("\n");
+export const filmCredit = (c: RadiologyCase) => `Film: ${c.author}, ${c.licence}, Wikimedia Commons`;
 
 /** Address of a screen-sized copy of a film */
 export async function filmUrl(file: string): Promise<string> {

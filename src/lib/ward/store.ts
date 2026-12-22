@@ -65,7 +65,7 @@ export async function putBridge(b: TopicClinicalBridge): Promise<void> {
 }
 
 export async function allBridges(): Promise<TopicClinicalBridge[]> {
-  return (await getAll("clinicalChains")).sort((a, b) => b.updatedAt - a.updatedAt);
+  return (await getAll("clinicalChains")).filter((b) => !b.film).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export async function putEncounter(e: WardEncounter): Promise<WardEncounter> {
