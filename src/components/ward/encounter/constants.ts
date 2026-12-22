@@ -18,6 +18,16 @@ export const ASK_CHIPS = [
   "What are you most worried might be going on?",
 ];
 
+/** Openers for a relative, carer or witness */
+export const COLLATERAL_CHIPS = [
+  "What are they normally like? Memory, getting about, looking after themselves?",
+  "When were they last completely well, and what changed first?",
+  "Did you see it happen? Tell me exactly what you saw.",
+  "Which tablets do they take, and do they really take them?",
+  "Any alcohol, drugs, falls, recent illness or travel?",
+  "What worries you most about them?",
+];
+
 export interface RosQuestion {
   id: string;
   label: string;

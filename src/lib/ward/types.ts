@@ -174,6 +174,54 @@ export interface WhatIfPivot {
   why: string;
 }
 
+/** How clearly the patient can think and speak (see presentation.ts). Never shown on screen: it would give the case away. */
+export type WardMind =
+  | "clear"
+  | "delirium"
+  | "encephalitis"
+  | "dementia"
+  | "delirium_on_dementia"
+  | "receptive_aphasia"
+  | "expressive_aphasia"
+  | "intoxicated"
+  | "psychosis"
+  | "postictal"
+  | "drowsy"
+  | "unresponsive"
+  | "preverbal";
+
+type SymptomLevel = 0 | 1 | 2 | 3;
+
+/** How the patient comes across on admission. Levels: 0 none, 1 mild, 2 moderate, 3 severe */
+export interface WardPresentation {
+  mind?: WardMind;
+  /** e.g. "hypoactive, worse at night", "keeps asking for her late husband" */
+  mindNote?: string;
+  breathless?: SymptomLevel;
+  pain?: SymptomLevel;
+  voice?: "normal" | "slurred" | "hoarse" | "weak" | "whisper";
+}
+
+/** Who can give the collateral history */
+export interface WardInformant {
+  /** "daughter", "care home nurse", "bystander" */
+  relation: string;
+  name?: string;
+  sex?: "M" | "F";
+  by: "bedside" | "phone";
+  /** How well placed they are, e.g. "lives with her, found her this morning" */
+  knows?: string;
+}
+
+/** How one reply is spoken, kept with the turn so a replay sounds the same */
+export interface WardDelivery {
+  breathless: SymptomLevel;
+  pain: SymptomLevel;
+  emotion?: "calm" | "anxious" | "frightened" | "tearful" | "irritable" | "agitated" | "flat" | "embarrassed" | "cheerful";
+  voice?: WardPresentation["voice"];
+  mind?: WardMind;
+}
+
 /** The hidden truth of a case. Fixed once compiled — the turn resolver may only reveal from it. */
 export interface WardTruthSheet {
   title: string;
@@ -185,6 +233,10 @@ export interface WardTruthSheet {
   sex: "M" | "F";
   vitals: WardVitals;
   history: WardHistoryItem[];
+  presentation?: WardPresentation;
+  informant?: WardInformant;
+  /** What the informant can add: usual self, last seen well, what was witnessed, tablets, drink */
+  collateral?: WardHistoryItem[];
   pmh: string[];
   meds: string[];
   allergies: string[];
@@ -226,6 +278,11 @@ export interface WardTurn {
   /** what came back */
   reply: string;
   revealed?: string[];
+  /** Who answered a history question: the patient unless this says otherwise */
+  source?: "collateral";
+  /** How much usable history came back ("none" for gibberish or silence) */
+  answered?: "full" | "partial" | "none";
+  delivery?: WardDelivery;
   safety?: string;
   /** Case-grounded stabilization verdict returned by the turn resolver on treat/escalate turns */
   stabilized?: boolean;

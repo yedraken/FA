@@ -9,6 +9,7 @@ import { uid } from "../util/id";
 import { buildBedsideGraphSpec, defaultBedsideExhibitCaption, detectBedsideExhibitKind } from "./bedsideExhibits";
 import { curatedLinksFor, CURATED_LINKS } from "./ddxCatalog";
 import { ORDER_CATALOG, findResult, orderDef } from "./orderCatalog";
+import { admissionMind, needsCollateral } from "./presentation";
 import { PENDING_REPEAT_RESULT } from "./reports";
 import { computeMews, computeNews2, parseDiastolicBp, parseSystolicBp, rollModifier, sameDiagnosis } from "./scoring";
 import { compileWardEncounter, formatClinicalItem, questionTopic } from "./service";
@@ -1043,7 +1044,8 @@ export interface CoverageAudit {
 }
 
 export function auditHistoryAndExamCoverage(truth: WardTruthSheet, turns: WardTurn[]): CoverageAudit {
-  const askTurns = (turns ?? []).filter((t) => t.kind === "ask");
+  // Asking a patient who could only answer with gibberish isn't a history taken.
+  const askTurns = (turns ?? []).filter((t) => t.kind === "ask" && t.answered !== "none");
   const askBlob = askTurns
     .map((t) => `${t.input} ${t.reply} ${(t.revealed ?? []).join(" ")}`)
     .join(" ")
@@ -1051,7 +1053,9 @@ export function auditHistoryAndExamCoverage(truth: WardTruthSheet, turns: WardTu
   const examInputs = (turns ?? []).filter((t) => t.kind === "examine").map((t) => t.input);
 
   const hasExplicitHxHy = (truth.history ?? []).some((h) => h.highYield);
-  const hxList = truth.history ?? [];
+  // When the patient couldn't give the history, what the relative knew counts as history too.
+  const fromRelative = needsCollateral(admissionMind(truth)) ? (truth.collateral ?? []).filter((c) => c.highYield) : [];
+  const hxList = [...(truth.history ?? []), ...(hasExplicitHxHy ? fromRelative : [])];
   const askedHx: WardHistoryItem[] = [];
   const missedHx: WardHistoryItem[] = [];
   hxList.forEach((item, idx) => {
@@ -1249,7 +1253,9 @@ export function annotateTurnSignals(enc: WardEncounter): Record<string, TurnSign
       out[t.id] = { signal: "low_yield", reason: "Repeated action" };
       continue;
     }
-    if (t.kind === "ask") {
+    if (t.kind === "ask" && t.answered === "none") {
+      out[t.id] = { signal: "low_yield", reason: "The patient couldn't answer this. A relative, or the notes, might." };
+    } else if (t.kind === "ask") {
       const blob = `${t.input} ${t.reply} ${(t.revealed ?? []).join(" ")}`.toLowerCase();
       const matchedHy = hyTopics.find((h) => historyItemAsked(h, blob));
       if (matchedHy) {

@@ -4,6 +4,7 @@ import { help, record, teaching, type Coaching } from "@/lib/ward/continuity";
 import type { WardEncounter as Case } from "@/lib/ward/types";
 import { uid } from "@/lib/util/id";
 import { btn, input } from "@/components/ui/buttons";
+import { speakAs } from "./useBedsideVoice";
 
 function coach(e: Case, c: Coaching) {
   const r = record(e),
@@ -230,8 +231,7 @@ export function Team({
         },
       ],
     });
-    if (talk && window.speechSynthesis)
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(reply));
+    if (talk) void speakAs(role, e.id, reply);
     M("");
   }
   return (

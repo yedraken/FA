@@ -10,6 +10,8 @@ android
 *.jks
 public/tesseract
 public/pdf-wasm
+public/voice/model
+public/voice/ort
 
 test-results/
 playwright-report/

@@ -18,6 +18,7 @@ import {
   bayesPrompt,
   causalBridgePrompt,
   debriefExtrasPrompt,
+  historyRules,
   mimicComparePrompt,
   registrarHuddlePrompt,
   sctPrompt,
@@ -32,6 +33,7 @@ import type { Exam, OrganSystem, Question } from "../types";
 import { uid } from "../util/id";
 import { curatedLinksFor, matchTopicToDdx, parseDdxJson, slug, type DdxMatch } from "./ddxCatalog";
 import { ORDER_NAMES } from "./orderCatalog";
+import { bedsideState, cannotSpeak, mannerFor, readDelivery, readInformant, readPresentation } from "./presentation";
 import { normalizePanel } from "./scoring";
 import { getBridge, loadCatalog, putBridge } from "./store";
 import type {
@@ -48,6 +50,7 @@ import type {
   TopicClinicalBridge,
   TriageWarmup,
   WardCommit,
+  WardDelivery,
   WardEvaluation,
   WardExamItem,
   WardHistoryItem,
@@ -312,7 +315,7 @@ export async function compileWardEncounter(p: {
   const v = (r.vitals ?? {}) as Record<string, unknown>;
   const ddx = (r.ddx ?? {}) as Record<string, unknown>;
 
-  const history: WardHistoryItem[] = (Array.isArray(r.history) ? r.history : [])
+  const historyItems = (raw: unknown): WardHistoryItem[] => (Array.isArray(raw) ? raw : [])
     .map((it): WardHistoryItem | null => {
       const o = (it ?? {}) as Record<string, unknown>;
       const topic = str(o.topic);
@@ -329,6 +332,10 @@ export async function compileWardEncounter(p: {
       };
     })
     .filter((x): x is WardHistoryItem => !!x);
+  const history = historyItems(r.history);
+  const collateral = historyItems(r.collateral).slice(0, 8);
+  const presentation = readPresentation(r.presentation);
+  const informant = readInformant(r.informant);
 
   const exam: WardExamItem[] = (Array.isArray(r.exam) ? r.exam : [])
     .map((it): WardExamItem | null => {
@@ -400,6 +407,9 @@ export async function compileWardEncounter(p: {
     sex: r.sex === "F" ? "F" : "M",
     vitals: { hr: Math.round(num(v.hr, 90)), bp: str(v.bp) || "120/80", rr: Math.round(num(v.rr, 18)), spo2: Math.round(num(v.spo2, 97)), temp: num(v.temp, 37), ...(v.gcs != null ? { gcs: Math.round(num(v.gcs, 15)) } : {}) },
     history,
+    ...(presentation ? { presentation } : {}),
+    ...(informant ? { informant } : {}),
+    ...(collateral.length ? { collateral } : {}),
     pmh: strs(r.pmh),
     meds: strs(r.meds),
     allergies: strs(r.allergies),
@@ -452,14 +462,19 @@ export async function compileWardEncounter(p: {
 export async function resolveWardTurn(
   truth: WardTruthSheet,
   turns: WardTurn[],
-  action: { kind: string; input: string },
+  action: { kind: string; input: string; source?: WardTurn["source"] },
   clockMin: number,
   signal?: AbortSignal,
   opts?: { noisyPatient?: boolean; personality?: string; currentVitals?: WardVitals; medRec?: MedRecEntry[]; clockEvents?: string[] },
-): Promise<{ reply: string; revealed: string[]; safety?: string; vitalsDelta?: Partial<WardVitals>; stabilized?: boolean }> {
+): Promise<{ reply: string; revealed: string[]; answered?: WardTurn["answered"]; delivery?: WardDelivery; safety?: string; vitalsDelta?: Partial<WardVitals>; stabilized?: boolean }> {
+  const ask = action.kind === "ask";
+  const collateral = ask && action.source === "collateral";
+  const now = bedsideState(truth, opts?.currentVitals ?? truth.vitals);
+  // The personality and the noisy-patient option belong to the patient, not to the relative.
+  const manner = collateral ? "" : ` Maintain a ${mannerFor(opts?.personality, now.mind)} manner. Respond to repetition, reassurance and deterioration consistently.`;
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
-    system: TURN_RESOLVER_SYSTEM,
-    prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits(), opts)+(action.kind==="ask"?" Maintain a "+(opts?.personality||"realistic")+" manner. Respond to repetition, reassurance and deterioration consistently.":""),
+    system: TURN_RESOLVER_SYSTEM + (ask ? historyRules(action.source) : ""),
+    prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits(), collateral ? { ...opts, noisyPatient: false } : opts) + (ask ? manner : ""),
     maxTokens: 1200,
     thinkingBudget: 0,
     signal,
@@ -467,9 +482,16 @@ export async function resolveWardTurn(
   });
   const vitalsDelta = parseVitalsDelta(r.nextVitals ?? r.vitalsDelta);
   const stabilized = typeof r.stabilized === "boolean" ? r.stabilized : undefined;
+  const answered = !ask
+    ? undefined
+    : !collateral && cannotSpeak(now.mind)
+      ? "none"
+      : (["full", "partial", "none"] as const).find((a) => a === r.answered);
   return {
     reply: str(r.reply) || "…",
-    revealed: strs(r.revealed),
+    revealed: answered === "none" ? [] : strs(r.revealed),
+    ...(answered ? { answered } : {}),
+    ...(ask ? { delivery: readDelivery(r.delivery, now, action.source) } : {}),
     ...(str(r.safety) ? { safety: str(r.safety) } : {}),
     ...(vitalsDelta ? { vitalsDelta } : {}),
     ...(stabilized !== undefined ? { stabilized } : {}),

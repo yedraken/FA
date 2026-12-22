@@ -2,8 +2,9 @@
 import { btn, card, input } from "@/components/ui/buttons";
 import { abortWardEncounterRequest } from "@/lib/ward/backgroundRunner";
 import { fmtClock } from "@/lib/ward/engine";
+import { informantLabel } from "@/lib/ward/presentation";
 import { Dictate, Team } from "../Team";
-import { ASK_CHIPS, SIGNAL_BADGE, TREAT_CHIPS, type Tab } from "./constants";
+import { ASK_CHIPS, COLLATERAL_CHIPS, SIGNAL_BADGE, TREAT_CHIPS, type Tab } from "./constants";
 import { CommitTab } from "./CommitTab";
 import { ClockTab } from "./ClockTab";
 import { OrderTab } from "./OrderTab";
@@ -24,6 +25,7 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
     err,
     gate,
     hxStyle,
+    informant,
     jumpToTab,
     logRef,
     patient,
@@ -36,11 +38,16 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
     setTab,
     setText,
     showWarmup,
+    speaker,
+    setSpeaker,
     speedQuota,
+    suggestCollateral,
     tab,
     text,
     turnSignals,
   } = w;
+  const collateral = speaker === "collateral";
+  const askChips = collateral ? COLLATERAL_CHIPS : ASK_CHIPS;
   return (
     <section className={`${card} flex min-h-[520px] flex-col`} aria-label="Encounter">
       <div ref={logRef} className="thin-scroll max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-4 text-sm">
@@ -61,8 +68,8 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
               <strong>Commit &amp; debrief</strong> when ready.
             </p>
             <div className="flex flex-wrap gap-1.5">
-              <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void aiTurn("ask", ASK_CHIPS[0])}>
-                Ask what brought them in
+              <button type="button" className={btn.secondary} disabled={!!busy} onClick={() => void aiTurn("ask", askChips[0])}>
+                {collateral ? `Ask the ${informant.relation} what they're usually like` : "Ask what brought them in"}
               </button>
               <button type="button" className={btn.secondary} onClick={() => jumpToTab("examine")}>
                 Examine patient
@@ -84,7 +91,7 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
                   <span className="min-w-0 flex-1">
                     {fmtClock(t.atMin, enc.mode)} ·{" "}
                     {t.kind === "ask"
-                      ? "You ask"
+                      ? t.source === "collateral" ? `You ask the ${informant.relation}` : "You ask"
                       : t.kind === "examine"
                         ? "You examine"
                         : t.kind === "order"
@@ -121,7 +128,7 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
                   )}
                 </div>
               )}
-              {t.kind==="ask"?patient.reply(t.reply):<div className="whitespace-pre-line">{t.reply}</div>}
+              {t.kind==="ask"?patient.reply(t):<div className="whitespace-pre-line">{t.reply}</div>}
               {sig?.reason && <div className="mt-0.5 text-[11px] italic text-app-muted">↳ {sig.reason}</div>}
               {t.safety && <div className="mt-1 rounded bg-amber-500/15 px-2 py-1 text-xs text-amber-700">⚠ {t.safety}</div>}
             </div>
@@ -184,6 +191,29 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
           {tab==="ask"&&<Dictate set={setText}/>}
           {(tab === "ask" || tab === "treat") && (
             <div className="space-y-2">
+              {tab === "ask" && (
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span id="ward-ask-who" className="text-app-muted">
+                      Ask
+                    </span>
+                    <div className="inline-flex max-w-full overflow-hidden rounded border border-app-border font-medium" role="group" aria-labelledby="ward-ask-who">
+                      {(["patient", "collateral"] as const).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          aria-pressed={speaker === s}
+                          onClick={() => setSpeaker(s)}
+                          className={`min-h-9 px-2.5 py-1 ${speaker === s ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"}`}
+                        >
+                          {s === "patient" ? "Patient" : `Collateral: ${informantLabel(informant)}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {suggestCollateral && <p className="text-xs text-app-muted">That answer didn&apos;t give you a history. Someone who knows the patient might.</p>}
+                </div>
+              )}
               {tab === "ask" && <HistoryPrompts w={w} />}
 
               {/* Home Medication Reconciliation Kardex inside Treat tab */}
@@ -191,7 +221,7 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
 
               {(tab === "treat" || (tab === "ask" && hxStyle === "guided")) && (
                 <div className="flex flex-wrap gap-1">
-                  {(tab === "ask" ? ASK_CHIPS : TREAT_CHIPS).map((c) => (
+                  {(tab === "ask" ? askChips : TREAT_CHIPS).map((c) => (
                     <button
                       key={c}
                       type="button"
@@ -237,7 +267,9 @@ export function TranscriptColumn({ w }: { w: EncounterWorkspaceState }) {
                         ? "History quota complete (5/5) — examine or commit your DDx"
                         : hxStyle === "free_recall"
                           ? "Type your own history question (SOCRATES, red flags, ROS, PMH, meds, social)…"
-                          : "Ask the patient anything…"
+                          : collateral
+                            ? `Ask the ${informant.relation} anything…`
+                            : "Ask the patient anything…"
                       : "What do you give or do? (drug, dose, route; procedure)"
                   }
                 />

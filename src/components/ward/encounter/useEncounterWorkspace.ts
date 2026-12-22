@@ -30,10 +30,11 @@ import {
   speedDrillQuota,
 } from "@/lib/ward/engine";
 import { ORDER_CATALOG, type OrderCategory } from "@/lib/ward/orderCatalog";
+import { bedsideState, cannotSpeak, informantFor } from "@/lib/ward/presentation";
 import { computeMews, computeNews2 } from "@/lib/ward/scoring";
 import { loadCatalog, putEncounter } from "@/lib/ward/store";
 import type { SyndromeDdxSchema, WardCommit, WardEncounter, WardHxStyle, WardOrder, WardTurn } from "@/lib/ward/types";
-import { usePatient } from "../WardTeaching";
+import { useBedsideVoice } from "../useBedsideVoice";
 import { ROS_SYSTEMS, type Tab } from "./constants";
 import { useDebriefCards } from "./useDebriefCards";
 import { useMedRec } from "./useMedRec";
@@ -91,7 +92,18 @@ export function useEncounterWorkspace({ encounter, onChange }: { encounter: Ward
   const logRef = useRef<HTMLDivElement>(null);
   const actionBarRef = useRef<HTMLDivElement>(null);
   const truth = enc.truth!;
-  const patient=usePatient(enc)
+  const patient = useBedsideVoice(enc);
+  const informant = useMemo(() => informantFor(truth), [truth]);
+  // Who the history questions go to. A patient who can't speak at all starts with the relative.
+  const [speaker, setSpeaker] = useState<"patient" | "collateral">(() => {
+    const lastAsked = encounter.turns.filter((t) => t.kind === "ask").at(-1);
+    return lastAsked ? (lastAsked.source ?? "patient") : cannotSpeak(bedsideState(truth, encounter.revealedVitals).mind) ? "collateral" : "patient";
+  });
+  /** The latest answer from the patient was no use, and nobody else has been asked yet */
+  const suggestCollateral =
+    speaker === "patient" &&
+    !enc.turns.some((t) => t.source === "collateral") &&
+    enc.turns.filter((t) => t.kind === "ask").at(-1)?.answered === "none";
   const done = enc.status === "done";
 
   const busy = wardSession.busyByEncounter[enc.id] ?? null;
@@ -175,7 +187,7 @@ export function useEncounterWorkspace({ encounter, onChange }: { encounter: Ward
     }
     if (!hasKey()) return openSettings();
     setText("");
-    const saved = await runWardTurnInBackground(encRef.current.id, kind, t);
+    const saved = await runWardTurnInBackground(encRef.current.id, kind, t, kind === "ask" && speaker === "collateral" ? "collateral" : undefined);
     if (saved) {
       encRef.current = saved;
       setEnc(saved);
@@ -307,7 +319,7 @@ export function useEncounterWorkspace({ encounter, onChange }: { encounter: Ward
   const { askedRosQ, coveredSystems } = useMemo(() => {
     const qSet = new Set<string>();
     const sysSet = new Set<string>();
-    const lowerTurns = enc.turns.filter((t) => t.kind === "ask").map((t) => t.input.toLowerCase());
+    const lowerTurns = enc.turns.filter((t) => t.kind === "ask" && t.answered !== "none").map((t) => t.input.toLowerCase());
     for (const sys of ROS_SYSTEMS) {
       const quickHit = lowerTurns.some((t) => t.includes(sys.quickPrompt.slice(0, 26).toLowerCase()));
       if (quickHit) sysSet.add(sys.id);
@@ -467,6 +479,10 @@ export function useEncounterWorkspace({ encounter, onChange }: { encounter: Ward
     actionBarRef,
     truth,
     patient,
+    informant,
+    speaker,
+    setSpeaker,
+    suggestCollateral,
     done,
     busy,
     err,

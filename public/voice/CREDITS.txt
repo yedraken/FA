@@ -1,0 +1,22 @@
+OFFLINE WARD VOICE: WHAT IT IS MADE FROM
+
+The voices in ward mode are computer-generated. No real person is speaking.
+
+Speech model (public/voice/model, fetched at build time by scripts/fetch-ward-voice.mjs)
+  Supertonic 2 by Supertone Inc., https://huggingface.co/Supertone/supertonic-2
+  8-bit version packaged by the sherpa-onnx project, https://github.com/k2-fsa/sherpa-onnx
+  Example code: MIT licence. For the model weights, see the licence on the model page above; it limits some uses
+  (for example impersonating a real person, or passing generated speech off as real).
+
+Speech engine (public/voice/ort)
+  ONNX Runtime Web by Microsoft, MIT licence, https://github.com/microsoft/onnxruntime
+
+Breaths, gasps and coughs (public/voice/sounds.bin)
+  Real recordings released as CC0 (public domain) on freesound.org, found through the ESC-50 collection
+  (https://github.com/karolpiczak/ESC-50), shortened and evened out in volume. Thank you to:
+    Kuroseishin (95567), nickrave (112557), mcroce (234335), UncleSigmund (30709), Adam_N (166125),
+    Eelke (184871), aneolus (87795), tgfcoder (146873), sagetyrtle (63679), poorenglishjuggler (155650),
+    bowlingballout (87412)
+
+Sighs, groans and sobs (public/voice/sounds.bin)
+  Generated with Supertonic 2 and Supertonic 3, in the same voices the patients speak with.

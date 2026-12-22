@@ -5,6 +5,7 @@ import {economy} from "../economy";
 import { JSON_ONLY } from "./nbmeRules";
 import { guidelineStylePromptHint, type GuidelineStyle } from "../../guidelines";
 import { unitSystemPromptHint, type LabUnitSystem } from "../../units";
+import { BEDSIDE_VOICE_RULES, COLLATERAL_RULES, bedsidePrompt, informantFor } from "../../ward/presentation";
 import type { CausalLink, MedRecEntry, SyndromeDdxSchema, WardModifier, WardPersona, WardTruthSheet, WardTurn } from "../../ward/types";
 
 const ACCURACY = `Medical accuracy is non-negotiable: use correct mechanisms, numbers and associations a USMLE examiner and a ward registrar would both accept. Never invent eponyms, drugs or cut-offs. Where evidence is uncertain, say so briefly.`;
@@ -147,9 +148,13 @@ const MODIFIER_RULES: Record<WardModifier, string> = {
 };
 
 export const TRUTH_SHEET_SYSTEM = `You compile the hidden "truth sheet" for a realistic hospital encounter that a clinician will work up turn by turn (history, examination, orders, treatment, medication reconciliation, the clock).
-CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~2,200 tokens total, 1 crisp sentence per item; debrief extras like mimicMatrix/whatIfPivots/hxFramework are generated lazily on demand):
+CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~2,600 tokens total, 1 crisp sentence per item; debrief extras like mimicMatrix/whatIfPivots/hxFramework are generated lazily on demand):
 - handoff: 2–3 sentences (what the nurse/ED says at handover). NEVER leak the true diagnosis in the handoff!
 - history: 10–12 short { topic, answer, highYield, discriminates, category } items (1 sentence each, in the patient's voice) covering HPI (onset, character, triggers, severity, prior episodes), key Systems Review positives & pertinent negatives, and background (PMH, meds/adherence, social, worry). Mark the 4–6 sharpest DDx-splitting questions with highYield: true and a ≤14-word "discriminates" note explaining which diagnoses it separates. category is one of "risk" | "tempo" | "positive" | "negative" | "background".
+- presentation: how the patient comes across, worked out from THIS diagnosis, background and vitals. mind = "clear" (most patients) | "delirium" | "encephalitis" | "dementia" (long-standing, NOT acutely worse) | "delirium_on_dementia" | "receptive_aphasia" | "expressive_aphasia" | "intoxicated" | "psychosis" | "postictal" | "drowsy" | "unresponsive" | "preverbal" (under 3). Use an altered state whenever the condition would really cause one (sepsis in the frail, hepatic or uraemic encephalopathy, hyponatraemia, hypoglycaemia, hypercapnia, Wernicke's, stroke, after a seizure, overdose), and keep vitals.gcs consistent with it. mindNote = ≤18 words on how it shows in this patient (hypoactive or hyperactive, what they keep saying). breathless and pain = 0 none, 1 mild, 2 moderate, 3 severe (deep acidotic breathing without distress is 0–1). voice = "normal" | "slurred" | "hoarse" | "weak" | "whisper".
+- informant: the one person best placed to give a collateral history: { relation, name, sex, by: "bedside" | "phone", knows (≤14 words: how they know the patient and what they saw) }. Vary it (partner, child, parent, carer, care home nurse, flatmate, bystander, paramedic).
+- collateral: 4–6 { topic, answer, highYield, discriminates } items in the INFORMANT's voice, limited to what they could have seen or been told: usual memory and independence, last seen well, how it came on, anything witnessed, tablets and whether they are really taken, alcohol/drugs. When mind is not "clear", at least 3 must be highYield facts the patient can't give. history[].answer always holds the TRUE facts, even when the patient couldn't say them.
+- The handoff may say the patient is "confused", "drowsy" or "not making sense" as a nurse would, but never the cause.
 - meds: 2–4 regular home medications as PLAIN STRINGS with doses (e.g. ["Ramipril 5 mg PO daily", "Metformin 500 mg PO twice daily"] — NEVER nested objects!). Include realistic sick-day or never-hold med-rec drugs when relevant.
 - exam: 4–6 concise { system, finding, highYield, discriminates } findings by system (omit normal systems; the simulator defaults unmentioned systems to unremarkable). Mark 2–3 key signs highYield: true with a ≤14-word "discriminates" note.
 - results: 6–10 relevant { order, result, abnormal } using EXACT catalogue names, requested units and case-consistent values. Include "Arterial blood gas" as a simulated sample (pH, PaCO2, PaO2, HCO3, lactate, oxygen support, with units separated by semicolons). Include the most relevant imaging study with "Findings: ... Impression: ..." including pertinent negatives. Keep reports concise, no treatment clues. Include "12-lead ECG" with precise pattern/territory when relevant or an occasional benign variant on low-risk admissions.
@@ -160,7 +165,7 @@ CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~2
 - teachingPoints: 3 short one-line pearls.
 ${ACCURACY}
 Output ONLY compact valid JSON (no markdown fences). Note: pmh, meds, allergies, keyActions, dangerousActions, and teachingPoints MUST be arrays of plain strings (never objects):
-{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "", "category": "positive" } ], "pmh": [""], "meds": ["Drug dose route freq"], "allergies": [""], "social": "", "exam": [ { "system": "", "finding": "", "highYield": true, "discriminates": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "topThreeQuestions": ["", "", ""], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "nextVitals": { "hr": 96, "bp": "118/74", "rr": 18, "spo2": 98, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "nextVitals": { "hr": 134, "bp": "86/54", "rr": 28, "spo2": 91, "temp": 38.4 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
+{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "", "category": "positive" } ], "presentation": { "mind": "clear", "mindNote": "", "breathless": 0, "pain": 0, "voice": "normal" }, "informant": { "relation": "", "name": "", "sex": "F", "by": "phone", "knows": "" }, "collateral": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "" } ], "pmh": [""], "meds": ["Drug dose route freq"], "allergies": [""], "social": "", "exam": [ { "system": "", "finding": "", "highYield": true, "discriminates": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "topThreeQuestions": ["", "", ""], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "nextVitals": { "hr": 96, "bp": "118/74", "rr": 18, "spo2": 98, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "nextVitals": { "hr": 134, "bp": "86/54", "rr": 28, "spo2": 91, "temp": 38.4 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
 ${JSON_ONLY}`;
 
 export const DEBRIEF_EXTRAS_SYSTEM = `You generate compact post-case clinical reasoning study extras for a completed ward encounter:
@@ -267,16 +272,23 @@ HARD RULES (hallucination lock):
 Output JSON: { "reply": "", "revealed": ["short facts now known"], "safety": "", "nextVitals": {}, "stabilized": false }
 ${JSON_ONLY}`;
 
+/** History questions carry the rules for how the patient (or the relative) sounds; other actions don't need them. */
+export const historyRules = (source?: WardTurn["source"]): string => `\n\n${BEDSIDE_VOICE_RULES}${source === "collateral" ? `\n\n${COLLATERAL_RULES}` : ""}`;
+
+/** "ask", or who else was asked, for prompts that list the turns */
+const turnLabel = (t: WardTurn, truth: WardTruthSheet): string =>
+  t.kind !== "ask" ? t.kind : `ask${t.source === "collateral" ? ` → ${informantFor(truth).relation}` : ""}${t.answered === "none" ? ", no usable answer" : ""}`;
+
 export function turnPrompt(
   truth: WardTruthSheet,
   turns: WardTurn[],
-  action: { kind: string; input: string },
+  action: { kind: string; input: string; source?: WardTurn["source"] },
   clockMin: number,
   units: LabUnitSystem = "us",
   opts?: { noisyPatient?: boolean; currentVitals?: WardTruthSheet["vitals"]; medRec?: MedRecEntry[]; clockEvents?: string[] },
 ): string {
   const bedside=action.kind==="ask"||action.kind==="examine"
-  const recent = (bedside?turns.filter(t=>!t.input.startsWith("result:")):turns).slice(-8).map((t,i,a) => `[${t.kind}] ${t.input} → ${economy() && i<a.length-3 && t.kind==="ask" ? t.reply.slice(0,120) : t.reply}`).join("\n");
+  const recent = (bedside?turns.filter(t=>!t.input.startsWith("result:")):turns).slice(-8).map((t,i,a) => `[${turnLabel(t,truth)}] ${t.input} → ${economy() && i<a.length-3 && t.kind==="ask" ? t.reply.slice(0,120) : t.reply}`).join("\n");
   const liveV = opts?.currentVitals ?? truth.vitals;
   const allTreatments = turns
     .filter((t) => t.kind === "treat")
@@ -290,18 +302,19 @@ export function turnPrompt(
         .filter((t) => t.kind === "system" && t.input.startsWith("clock:"))
         .map((t) => `T+${t.atMin}m: ${t.reply.split("\n")[0]?.trim() || t.reply}`);
   return [
-    `Truth sheet (hidden from the clinician):\n${JSON.stringify({ ...truth,...(bedside?{results:undefined,keyActions:undefined,seededCausalLink:undefined,history:truth.history.map(({topic,answer})=>({topic,answer})),exam:truth.exam.map(({system,finding})=>({system,finding}))}:{}), teachingPoints: undefined, ddx: undefined, mimicMatrix: undefined, whatIfPivots: undefined, hxFramework: undefined, topThreeQuestions: undefined })}`,
+    `Truth sheet (hidden from the clinician):\n${JSON.stringify({ ...truth,...(bedside?{results:undefined,keyActions:undefined,seededCausalLink:undefined,history:truth.history.map(({topic,answer})=>({topic,answer})),exam:truth.exam.map(({system,finding})=>({system,finding}))}:{}), presentation: undefined, informant: undefined, collateral: undefined, teachingPoints: undefined, ddx: undefined, mimicMatrix: undefined, whatIfPivots: undefined, hxFramework: undefined, topThreeQuestions: undefined })}`,
     liveV ? `Current live vitals at T+${clockMin} min: HR ${liveV.hr}, BP ${liveV.bp}, RR ${liveV.rr}, SpO2 ${liveV.spo2}%${liveV.o2 ? " (on O2)" : " (room air)"}, T ${liveV.temp}°C${liveV.gcs != null ? `, GCS ${liveV.gcs}` : ""}` : "",
     allTreatments.length ? `All treatments given so far:\n${allTreatments.join("\n")}` : "",
     medRecLines.length ? `Home medication reconciliation so far:\n${medRecLines.join("\n")}` : "",
     clockLines.length ? `Clinical course events so far:\n${clockLines.join("\n")}` : "",
     `Preferred lab/clinical units: ${units === "uk" ? "UK (SI: mmol/L, g/L, µmol/L, kPa, °C)" : "US (Conventional: mg/dL, g/dL, mmHg, °C)"}`,
+    action.kind === "ask" ? bedsidePrompt(truth, liveV, action.source) : "",
     opts?.noisyPatient && action.kind === "ask"
       ? "Patient style: REALISTIC NOISY PATIENT MODE ON — include 1–2 harmless irrelevant everyday details, tangents, or mildly erroneous patient self-theories alongside the true answer (without inventing fake clinical abnormalities)."
       : "",
     `Time since admission: ${clockMin} min`,
     recent ? `Recent turns:\n${recent}` : "",
-    `Clinician action [${action.kind}]: ${action.input}`,
+    `Clinician action [${action.kind}${action.source === "collateral" ? ` → ${informantFor(truth).relation}` : ""}]: ${action.input}`,
     "Resolve this turn as JSON.",
   ]
     .filter(Boolean)
@@ -315,6 +328,7 @@ export const REGISTRAR_HUDDLE_SYSTEM = `You are a supportive senior medical regi
 HARD RULES:
 - NEVER name the true diagnosis, secondary diagnosis, or give away the exact test answer.
 - Look at what the student HAS asked/examined/ordered so far vs what high-yield history domains, exam checks, or life-threatening risks remain unexplored in the truth sheet.
+- If the patient can't give a clear history and nobody else has been asked, that is usually the nudge.
 - Give ONE crisp Socratic nudge (≤ 48 words) in a collegial registrar voice — e.g., point out ONE overlooked history domain, a discordant vital/clue, or a must-not-miss category they haven't screened yet.
 ${ACCURACY}
 Output JSON: { "nudge": "" }
@@ -329,7 +343,7 @@ export function registrarHuddlePrompt(
   const doneTurns = turns
     .filter((t) => t.kind !== "system")
     .slice(-14)
-    .map((t) => `[${t.kind}] ${t.input}`)
+    .map((t) => `[${turnLabel(t, truth)}] ${t.input}`)
     .join("\n");
   return [
     `Chief complaint: ${truth.chiefComplaint} (${truth.age}${truth.sex})`,
@@ -357,6 +371,7 @@ Compare what they did (turns, triage warm-up, pre-test DDx before labs, hypothes
 - missedHistory: up to 4 high-yield history items from truth.history that the student NEVER asked about: { topic, answer, why } (why = ≤14 words on how it splits DDx).
 - missedExam: up to 3 high-yield exam systems from truth.exam that the student NEVER checked: { system, finding, why }.
 - turnSignals: for the student's non-system turns (by 0-based index into the turns array shown), tag high-signal or noisy turns: { turnIndex, signal: "pivot" | "rule_out" | "low_yield" | "anchoring", reason }.
+- If truth.presentation.mind is not "clear", judge the history on whether they recognised that the patient couldn't give one, tested orientation or attention, and took a collateral history (turns marked "ask → <relative>"). Credit that under strengths. If they never did, say so in improvements, and put what the informant knew (truth.collateral) in missedHistory. A question that got "no usable answer" does not count as history obtained. Don't mention collateral history when the patient was a clear historian.
 - orderJustificationNote: 1 concise sentence grading whether their hypothesis tags matched their tests (empty if no orders/tags).
 - Also briefly comment in strengths/improvements on: bedside exhibit reads (if any), home med reconciliation, SBAR escalation quality, triage opening questions, and jargon-free patient/family red-flag safety-netting (if provided).
 - score 0–100 overall.
@@ -390,7 +405,7 @@ export function wardGradePrompt(
     opts?.huddleHints?.length
       ? `Mid-case Registrar Huddle nudges used (${opts.huddleHints.length}):\n${opts.huddleHints.map((h) => `- T+${h.atMin}m: ${h.nudge}`).join("\n")}`
       : "",
-    `Turns (${turns.length}):\n${turns.map((t, idx) => `#${idx} ${t.atMin}min [${t.kind}] ${t.input}${t.safety ? ` ⚠ ${t.safety}` : ""}`).join("\n").slice(0, 6000)}`,
+    `Turns (${turns.length}):\n${turns.map((t, idx) => `#${idx} ${t.atMin}min [${turnLabel(t, truth)}] ${t.input}${t.safety ? ` ⚠ ${t.safety}` : ""}`).join("\n").slice(0, 6000)}`,
     `Orders:\n${
       orders
         .map(

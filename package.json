@@ -5,7 +5,8 @@
   "description": "Local-first USMLE Step 1 & Step 2 CK question creator, exam simulator and Socratic tutor.",
   "scripts": {
     "postinstall": "node scripts/copy-pdf-worker.mjs && node scripts/copy-tesseract.mjs",
-    "prebuild": "node scripts/copy-pdf-worker.mjs",
+    "prebuild": "node scripts/copy-pdf-worker.mjs && node scripts/fetch-ward-voice.mjs",
+    "predev": "node scripts/fetch-ward-voice.mjs",
     "dev": "next dev",
     "build": "next build",
     "preview": "npx serve out",
@@ -38,6 +39,7 @@
     "fake-indexeddb": "^6.2.9",
     "marked": "^18.0.0",
     "next": "^16.0.0",
+    "onnxruntime-web": "1.31.1",
     "pdfjs-dist": "^6.2.108",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

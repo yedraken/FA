@@ -12,6 +12,7 @@ import { uid } from "../util/id";
 import { advanceClock, applyTreatmentPhysiology, firedClockSummary, startEncounter, type StartOptions } from "./engine";
 import {attachReport,isPendingRepeatOrder,missingReport} from "./reports";
 import { requestWardReport,gradeWardEncounter, requestRegistrarHuddle, resolveWardTurn } from "./service";
+import { informantFor, informantLabel } from "./presentation";
 import { getEncounter, putEncounter } from "./store";
 import type { WardCommit, WardEncounter, WardTurn } from "./types";
 
@@ -133,6 +134,7 @@ export async function runWardTurnInBackground(
   encId: string,
   kind: "ask" | "treat" | "examine" | "escalate",
   inputText: string,
+  source?: WardTurn["source"],
 ): Promise<WardEncounter | null> {
   const clean = inputText.trim();
   if (!clean) return null;
@@ -144,9 +146,10 @@ export async function runWardTurnInBackground(
   const ctrl = new AbortController();
   rt.turnAbortByEncounter.set(encId, ctrl);
 
+  const from = kind === "ask" ? source : undefined;
   const label =
     kind === "ask"
-      ? "Patient replying…"
+      ? from ? `${informantLabel(informantFor(cur.truth)).split(" · ")[0]} replying…` : "Patient replying…"
       : kind === "examine"
         ? "Checking bedside sign…"
         : kind === "escalate"
@@ -170,7 +173,7 @@ export async function runWardTurnInBackground(
 
   try {
     const fired = firedClockSummary(cur);
-    const res = await resolveWardTurn(cur.truth, cur.turns.filter(t=>!t.coach), { kind, input: clean }, cur.clockMin, ctrl.signal, {
+    const res = await resolveWardTurn(cur.truth, cur.turns.filter(t=>!t.coach), { kind, input: clean, ...(from ? { source: from } : {}) }, cur.clockMin, ctrl.signal, {
       personality:cur.personality,noisyPatient: !!cur.noisyPatient, currentVitals: cur.revealedVitals ?? cur.truth.vitals, medRec: cur.medRec, clockEvents: fired.events,
     });
     const latest = (await getEncounter(encId)) ?? cur;
@@ -181,6 +184,9 @@ export async function runWardTurnInBackground(
       input: clean,
       reply: res.reply,
       revealed: res.revealed,
+      ...(from ? { source: from } : {}),
+      ...(res.answered ? { answered: res.answered } : {}),
+      ...(res.delivery ? { delivery: res.delivery } : {}),
       ...(res.safety ? { safety: res.safety } : {}),
       ...(typeof res.stabilized === "boolean" ? { stabilized: res.stabilized } : {}),
     };
@@ -188,13 +194,15 @@ export async function runWardTurnInBackground(
     if (kind === "treat") {
       updated = applyTreatmentPhysiology(updated, clean, { safety: res.safety, vitalsDelta: res.vitalsDelta });
     }
-    updated = advanceClock(updated, kind === "treat" ? 10 : kind === "escalate" ? 5 : 2, true);
+    // Finding or phoning the relative takes a few minutes the first time.
+    const firstCall = !!from && !latest.turns.some((t) => t.source === "collateral");
+    updated = advanceClock(updated, kind === "treat" ? 10 : kind === "escalate" || firstCall ? 5 : 2, true);
     const saved = await putEncounter(checkpoint(latest,updated));
     upsertBackgroundJob({
       id: jobId,
       kind: "ward",
       title: jobTitle,
-      detail: kind === "ask" ? "Patient replied" : kind === "examine" ? "Exam sign ready" : kind === "escalate" ? "Registrar replied" : "Treatment resolved",
+      detail: kind === "ask" ? (from ? "Collateral history ready" : "Patient replied") : kind === "examine" ? "Exam sign ready" : kind === "escalate" ? "Registrar replied" : "Treatment resolved",
       status: "done",
       href: `/ward/?id=${encodeURIComponent(encId)}`,
     });

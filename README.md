@@ -84,6 +84,15 @@ In a plain **browser**, Gemini, OpenAI, Claude and OpenRouter work directly. Som
 - **Make flashcards** on any note: the AI drafts 1–3 atomic cards, or you write your own. They go into the same **FSRS deck** as your missed questions, and the Anki export includes them.
 - **Generate similar questions** (under any explanation) creates 1–10 new items on the same First Aid fact from different angles. If you missed the question, at least one item hinges on the distractor you picked.
 
+## Ward mode: patients who sound ill, and collateral history
+
+- **Offline voices.** Set **Replies** to *Voice + text* in a ward case. A small speech model that ships with the app reads each answer on the device (Windows, Android and browser), so nothing is sent away and it works without a connection. Each patient, relative and colleague gets their own voice, matched to age and sex. You can fix one voice, or go back to the device's own voices, under **Voice**. If the model can't run, the device's voice takes over.
+- **They sound the way they are.** Breathless patients run out of air mid-sentence, and pain, tears, slurring and exhaustion change the voice. It follows the live observations, so a patient who deteriorates sounds worse and one who is treated settles.
+- **Muddled patients differ by cause.** Encephalitis gives mostly gibberish. Long-standing dementia gives polite, reasonable answers about now and poor ones about recent events. Delirium, delirium on dementia, both kinds of aphasia, intoxication, post-ictal, psychosis and reduced consciousness each behave in their own way.
+- **Collateral history.** Switch **Ask** from *Patient* to the relative, carer or witness, by phone or at the bedside. They know only what they could have seen. Questions that got no usable answer don't count as history taken, and the debrief looks at whether you asked someone else.
+
+The speech model (about 96 MB) is not in the repository. `npm run build` and `npm run dev` fetch it once and check it; see `scripts/fetch-ward-voice.mjs` and `public/voice/CREDITS.txt`.
+
 ## Import NBME, Free 120, UWorld & other questions
 
 The **Import** page (`/import`) turns questions you already have into exams you can take in the simulator, alongside AI-generated ones.
