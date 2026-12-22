@@ -513,8 +513,9 @@ const COND_MODS: Record<CascadeCondId, (m: CascadeEcgModel) => void> = {
   },
   lafb: (m) => {
     m.qrsd = 104;
-    findComp(m, "sep").v = [0.1, 0.3, 0.08];
-    findComp(m, "lv").v = [0.85, -1.05, -0.55];
+    // Starts down and to the right (small q in I and aVL, small r inferiorly), then swings far up and to the left.
+    findComp(m, "sep").v = [-0.14, 0.34, 0.12];
+    findComp(m, "lv").v = [0.85, -1.4, -0.55];
     findComp(m, "bas").v = [0.28, -0.34, -0.14];
   },
   lpfb: (m) => {
@@ -1262,8 +1263,15 @@ export function buildNamedCascadeModel(id: CascadeEcgId, hrOverride?: number): C
       m.t.v = [m.t.v[0] + (0.25 * st[0]) / g, m.t.v[1] + (0.25 * st[1]) / g, m.t.v[2] + (0.25 * st[2]) / g];
       return m;
     }
-    case "posterior_stemi":
-      return buildModel({ wall: "posterior", stage: 2, hr: hr(84) });
+    case "posterior_stemi": {
+      // Mirror image of an anterior STEMI: flat ST depression, tall R and upright T in V1–V3.
+      const m = buildModel({ wall: "posterior", stage: 2, hr: hr(84) });
+      m.st = m.st.map((x) => x * 0.62) as Vec3;
+      m.stShape = "flat";
+      m.t.v = [0.2, 0.2, 0.42];
+      findComp(m, "lv").v = [0.95, 0.72, -0.3];
+      return m;
+    }
     case "left_main": {
       const m = buildModel({ wall: "leftMain", stage: 2, hr: hr(104) });
       m.st = m.st.map((x) => x * 1.7) as Vec3;

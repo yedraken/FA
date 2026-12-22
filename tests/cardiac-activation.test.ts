@@ -6,7 +6,9 @@ import {
   buildConductionScene,
   CONDUCTION_ECG_IDS,
   hasConductionView,
+  INJURIES,
   phaseAt,
+  recipeFor,
   VENTRICULAR_CELLS,
   type ConductionEcgId,
 } from "../src/lib/media/cardiacActivation";
@@ -20,7 +22,9 @@ import {
   leadAxis,
   LEADS,
   leadSignalFn,
+  frontalAxis,
   measureDrawnLead,
+  measureLead,
   rhythmTrackFor,
   traceIntervals,
   type LeadName,
@@ -118,7 +122,11 @@ test("the inferior infarct's ST arrow points at the injured wall and nothing els
   assert.ok(st[1] > 0.2 && Math.abs(st[0]) < st[1]);
   assert.ok(s.plan.injured.some(Boolean));
   s.plan.injured.forEach((hurt, i) => hurt && assert.ok(VENTRICULAR_CELLS[i].y > 530));
-  for (const id of CONDUCTION_ECG_IDS) if (id !== "inferior_rca") assert.ok(!sceneOf(id).plan.injured.some(Boolean));
+  for (const id of CONDUCTION_ECG_IDS) {
+    const injury = recipeFor(id).injury;
+    const marked = sceneOf(id).plan.injured.some(Boolean);
+    assert.equal(marked, !!injury && injury !== "posterior", `${id} marks injured muscle only where this slice cuts it`);
+  }
 });
 
 test("swapped arm leads leave the heart untouched", () => {
@@ -135,7 +143,7 @@ test("every key moment is captioned and shows the phase it is named after", () =
     const phases = new Set(s.moments.map((k) => k.phase));
     for (const p of ["P", "QRS", "ST", "T"] as const) assert.ok(phases.has(p), `${id} has ${p}`);
     assert.equal(phases.has("Delta"), id === "wpw");
-    assert.equal(phases.has("Blocked"), id === "mobitz_1" || id === "complete_heart_block");
+    assert.equal(phases.has("Blocked"), !!recipeFor(id).stopsAt);
     for (const k of s.moments) assert.equal(phaseAt(s, k.t).phase, k.phase);
     for (let t = s.start; t < s.end; t += 11) assert.ok(describeMoment(s, t).text.length > 30, `${id} caption at ${t}`);
   }
@@ -157,4 +165,86 @@ test("Lead Inspector never reports normal-beat numbers for a rhythm that has non
   }
   assert.equal(read("vtach").qrs, "about 150 ms");
   for (const e of CASCADE_ECG_CATALOG) for (const v of Object.values(read(e.id))) assert.doesNotMatch(v, /NaN|Infinity|undefined/);
+});
+
+test("fascicular blocks: the blocked side of the left ventricle fires last and the axis follows", () => {
+  const SIDE_WALL = [728, 440] as const;
+  const APEX = [650, 620] as const;
+  assert.ok(firesAt("lafb", ...SIDE_WALL) > firesAt("lafb", ...APEX) + 20);
+  assert.ok(firesAt("lpfb", ...SIDE_WALL) < firesAt("lpfb", ...APEX));
+  assert.ok(firesAt("bifascicular", ...RV_WALL) > firesAt("bifascicular", ...LV_WALL) + 15);
+  const lafb = buildNamedCascadeModel("lafb");
+  const lpfb = buildNamedCascadeModel("lpfb");
+  assert.ok(frontalAxis(lafb) <= -45 && frontalAxis(lafb) >= -90, `LAFB axis ${frontalAxis(lafb)}`);
+  assert.ok(frontalAxis(lpfb) > 90, `LPFB axis ${frontalAxis(lpfb)}`);
+  assert.ok(frontalAxis(buildNamedCascadeModel("bifascicular")) <= -45);
+  // The small opening waves the captions describe
+  const opening = (m: typeof lafb, lead: LeadName) => beatPotential(m, LEADS[lead], 9);
+  assert.ok(opening(lafb, "aVF") > 0.05 && opening(lafb, "I") < 0 && opening(lafb, "aVL") < 0);
+  assert.ok(opening(lpfb, "aVF") < 0 && opening(lpfb, "aVL") > 0.05);
+  for (const id of ["lafb", "lpfb"] as const) assert.ok(buildNamedCascadeModel(id).qrsd < 120);
+});
+
+test("AV blocks: PR intervals and dropped beats match their names", () => {
+  const prs = (id: ConductionEcgId) => {
+    const s = sceneOf(id);
+    return s.atrial.filter((a) => a.t >= s.start && a.t < s.end).map((a) => (a.qrs == null ? null : Math.round(a.qrs - a.t)));
+  };
+  assert.deepEqual(prs("av_block_1"), [280, 280, 280, 280]);
+  assert.deepEqual(prs("mobitz_2"), [180, 180, 180, null]);
+  assert.deepEqual(prs("av_block_2_1"), [180, null, 180, null]);
+  assert.deepEqual(prs("vagal_av_block"), [170, 170, null, 170, 170]);
+  assert.equal(recipeFor("mobitz_2").stopsAt, "bundles");
+  // P waves stay evenly spaced in Mobitz II and stretch into the dropped beat when the cause is vagal.
+  const gaps = (id: ConductionEcgId) => sceneOf(id).atrial.slice(1).map((a, i) => Math.round(a.t - sceneOf(id).atrial[i].t));
+  assert.equal(new Set(gaps("mobitz_2")).size, 1);
+  assert.ok(gaps("vagal_av_block")[4] > gaps("vagal_av_block")[2] + 150);
+});
+
+test("every ST change a caption claims is there on the trace", () => {
+  const claims: Partial<Record<ConductionEcgId, { up: LeadName[]; down: LeadName[] }>> = {
+    inferior_rca: { up: ["II", "III", "aVF"], down: ["aVL"] },
+    inferior_lcx: { up: ["II", "III", "aVF", "I"], down: ["V1", "V2", "V3"] },
+    anterior_prox: { up: ["V1", "V2", "V3", "V4", "V5", "aVL"], down: ["III", "aVF"] },
+    anterior_wrap: { up: ["V1", "V2", "V3", "V4", "V5", "V6", "II", "III", "aVF"], down: [] },
+    lateral_stemi: { up: ["I", "aVL", "V4", "V5", "V6"], down: ["III"] },
+    high_lateral_stemi: { up: ["aVL", "V2"], down: ["III", "aVF"] },
+    posterior_stemi: { up: ["V8"], down: ["V1", "V2", "V3"] },
+    left_main: { up: ["aVR"], down: ["I", "II", "V4", "V5", "V6"] },
+    lbbb_sgarbossa: { up: ["I", "V5", "V6"], down: [] },
+  };
+  for (const [id, { up, down }] of Object.entries(claims) as [ConductionEcgId, { up: LeadName[]; down: LeadName[] }][]) {
+    const m = buildNamedCascadeModel(id);
+    for (const lead of up) assert.ok(measureLead(m, lead).st >= 0.1, `${id}: ST up in ${lead} (${measureLead(m, lead).st.toFixed(2)})`);
+    for (const lead of down) assert.ok(measureLead(m, lead).st <= -0.05, `${id}: ST down in ${lead} (${measureLead(m, lead).st.toFixed(2)})`);
+  }
+  const st = (id: ConductionEcgId, lead: LeadName) => measureLead(buildNamedCascadeModel(id), lead).st;
+  assert.ok(st("inferior_rca", "III") > st("inferior_rca", "II") && st("inferior_lcx", "II") >= st("inferior_lcx", "III"));
+  // Sgarbossa: ST and QRS point the same way. Plain LBBB: opposite ways.
+  for (const lead of ["I", "V6"] as const) {
+    assert.ok(measureLead(buildNamedCascadeModel("lbbb_sgarbossa"), lead).net > 0 && st("lbbb_sgarbossa", lead) > 0);
+    assert.ok(measureLead(buildNamedCascadeModel("lbbb"), lead).net > 0 && st("lbbb", lead) < 0);
+  }
+  const posterior = buildNamedCascadeModel("posterior_stemi");
+  const normal = buildNamedCascadeModel("normal_sinus");
+  for (const lead of ["V1", "V2", "V3"] as const) {
+    assert.ok(beatPotential(posterior, LEADS[lead], posterior.t.t) > 0.1, `posterior: upright T in ${lead}`);
+    assert.ok(measureLead(posterior, lead).r > measureLead(normal, lead).r, `posterior: taller R in ${lead}`);
+  }
+  assert.ok(measureLead(buildNamedCascadeModel("hyperacute_t"), "V3").t > 2 * measureLead(normal, "V3").t);
+});
+
+test("each injured wall lies the way its ST arrow points", () => {
+  for (const id of CONDUCTION_ECG_IDS) {
+    const { injury } = recipeFor(id);
+    if (!injury || injury === "innerLayer") continue;
+    const s = sceneOf(id);
+    const v = s.vector(s.ventricular[1].t + s.model.qrsd + 60);
+    const face = INJURIES[injury].face;
+    if (face) assert.ok(face.side === "front" ? v[2] > 0 : v[2] < 0, `${id}: ${face.side} wall`);
+    const hurt = VENTRICULAR_CELLS.filter((_, i) => s.plan.injured[i]);
+    if (injury === "lateral") assert.ok(v[0] > Math.abs(v[1]) && hurt.every((c) => c.x > 670));
+    if (injury === "highLateral") assert.ok(v[1] < 0 && hurt.every((c) => c.y < 490));
+    if (injury === "inferolateral" || injury === "wraparound") assert.ok(v[1] > 0);
+  }
 });

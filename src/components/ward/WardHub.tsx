@@ -624,7 +624,7 @@ function EncountersTab({
                     ) : (
                       <span className="rounded bg-app-accent-soft px-2 py-0.5 text-xs font-semibold text-app-accent">In progress</span>
                     )}
-                    <span className="text-xs text-app-muted">{e.status === "done" || !e.blindModifier ? MODIFIER_LABEL[e.modifier].split(" (")[0] : ""}</span>
+                    <span className="text-xs text-app-muted">{e.status === "done" || !e.blindModifier ? MODIFIER_LABEL[e.modifier]?.split(" (")[0] : ""}</span>
                     <button className={btn.ghost} onClick={() => void deleteEncounter(e.id)} aria-label="Delete encounter">
                       ✕
                     </button>

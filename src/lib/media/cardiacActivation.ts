@@ -19,21 +19,62 @@ import { HEART_SHAPES } from "./organPlates";
 
 export type Point = [number, number];
 
-export const CONDUCTION_ECG_IDS = [
-  "normal_sinus",
-  "lbbb",
-  "rbbb",
-  "wpw",
-  "mobitz_1",
-  "complete_heart_block",
-  "inferior_rca",
-  "lead_swap_la_ra",
-] as const satisfies readonly CascadeEcgId[];
-export type ConductionEcgId = (typeof CONDUCTION_ECG_IDS)[number];
+/** What makes each ECG different from a normal beat. Everything else follows from how the wave spreads. */
+interface Recipe {
+  /** Stretches of the conduction system that never conduct */
+  blocked?: PathwayId[];
+  /** Where a dropped beat dies: in the AV node, or below it in the bundle branches */
+  stopsAt?: "node" | "bundles";
+  /** Extra pathway across the fibrous ring */
+  accessory?: boolean;
+  injury?: InjuryId;
+  /** Which P waves to loop over, as [first, how many]. Without it a rhythm shows five seconds. */
+  loop?: [number, number];
+}
+
+const LEFT_BUNDLE: PathwayId[] = ["leftBundle", "leftPosterior", "leftAnterior", "leftPurkinjeLow", "leftPurkinjeHigh"];
+const RIGHT_BUNDLE: PathwayId[] = ["rightBundle", "rightPurkinje"];
+const ANTERIOR_FASCICLE: PathwayId[] = ["leftAnterior", "leftPurkinjeHigh"];
+
+const RECIPES = {
+  normal_sinus: {},
+  // AV blocks
+  av_block_1: { loop: [1, 4] },
+  mobitz_1: { stopsAt: "node", loop: [0, 4] },
+  mobitz_2: { blocked: LEFT_BUNDLE, stopsAt: "bundles", loop: [0, 4] },
+  av_block_2_1: { stopsAt: "node", loop: [0, 4] },
+  vagal_av_block: { stopsAt: "node", loop: [3, 5] },
+  complete_heart_block: { stopsAt: "node" },
+  // Bundle branches, fascicles and pre-excitation
+  lbbb: { blocked: LEFT_BUNDLE },
+  rbbb: { blocked: RIGHT_BUNDLE },
+  lafb: { blocked: ANTERIOR_FASCICLE },
+  lpfb: { blocked: ["leftPosterior", "leftPurkinjeLow"] },
+  bifascicular: { blocked: [...RIGHT_BUNDLE, ...ANTERIOR_FASCICLE] },
+  wpw: { accessory: true },
+  // Occlusion and ischaemia
+  inferior_rca: { injury: "inferior" },
+  inferior_lcx: { injury: "inferolateral" },
+  anterior_prox: { injury: "anterior" },
+  anterior_wrap: { injury: "wraparound" },
+  hyperacute_t: { injury: "anterior" },
+  lateral_stemi: { injury: "lateral" },
+  high_lateral_stemi: { injury: "highLateral" },
+  posterior_stemi: { injury: "posterior" },
+  left_main: { injury: "innerLayer" },
+  lbbb_sgarbossa: { blocked: LEFT_BUNDLE, injury: "lateral" },
+  // Recording fault
+  lead_swap_la_ra: {},
+} satisfies Partial<Record<CascadeEcgId, Recipe>>;
+
+export type ConductionEcgId = keyof typeof RECIPES;
+export const CONDUCTION_ECG_IDS = Object.keys(RECIPES) as ConductionEcgId[];
 
 export function hasConductionView(id: string): id is ConductionEcgId {
-  return (CONDUCTION_ECG_IDS as readonly string[]).includes(id);
+  return Object.hasOwn(RECIPES, id);
 }
+
+export const recipeFor = (id: ConductionEcgId): Recipe => RECIPES[id];
 
 // ---------------------------------------------------------------------------------------------------------------
 // Anatomy: the heart plate cut in the true four-chamber plane, behind the outflow tracts
@@ -58,9 +99,46 @@ export const ANATOMY = {
   valves: "M366 460 C380 476 402 476 418 464 M444 408 C450 430 442 450 426 460 M604 408 C604 430 620 446 642 452 M698 396 C700 420 686 442 664 450",
   superiorVenaCava: "M366 215 L410 215 L408 284 L364 284 Z",
   inferiorVenaCava: "M312 452 L352 470 L354 675 L312 675 Z",
-  /** Inferior (diaphragmatic) wall in this view */
-  inferiorWall: "M424 540 C470 566 540 582 594 586 L642 590 C654 598 664 598 672 592 L686 636 L650 660 L560 650 L420 590 Z",
 } as const;
+
+export interface Injury {
+  /** Short name of the wall for the picture */
+  label: string;
+  /** Injured muscle that this slice cuts through */
+  muscle: string[];
+  /** Injured wall that lies in front of or behind the slice, outlined over the left ventricle */
+  face?: { side: "front" | "back"; d: string };
+  /** Only the layer next to the left ventricular cavity */
+  innerLayer?: boolean;
+}
+export type InjuryId = "inferior" | "inferolateral" | "anterior" | "wraparound" | "lateral" | "highLateral" | "posterior" | "innerLayer";
+
+const INFERIOR_WALL = "M424 540 C470 566 540 582 594 586 L642 590 C654 598 664 598 672 592 L686 636 L650 660 L560 650 L420 590 Z";
+const SEPTUM_AND_APEX = "M512 462 L578 462 C594 530 620 570 642 588 C656 600 676 592 686 566 L748 556 L736 612 L650 660 L560 640 L536 582 L594 584 C552 548 526 506 512 462 Z";
+const FRONT_WALL = "M572 462 C606 446 668 446 708 462 C712 512 696 556 672 578 C652 592 630 570 612 544 C594 518 580 490 572 462 Z";
+
+export const INJURIES: Record<InjuryId, Injury> = {
+  inferior: { label: "inferior wall", muscle: [INFERIOR_WALL] },
+  inferolateral: {
+    label: "inferior wall, reaching the side and back",
+    muscle: ["M540 580 L594 586 L642 590 C654 598 668 596 678 584 C694 556 706 536 711 508 L752 508 L740 604 L650 660 L540 645 Z"],
+    face: { side: "back", d: "M612 530 C642 518 682 512 708 516 C702 546 690 566 676 580 C660 594 640 584 612 530 Z" },
+  },
+  anterior: { label: "front wall, septum and apex", muscle: [SEPTUM_AND_APEX], face: { side: "front", d: FRONT_WALL } },
+  wraparound: { label: "front wall, septum, apex and inferior wall", muscle: [SEPTUM_AND_APEX, INFERIOR_WALL], face: { side: "front", d: FRONT_WALL } },
+  lateral: {
+    label: "side wall and part of the front",
+    muscle: ["M704 392 L760 380 L760 600 L696 620 L676 586 C712 536 717 440 704 392 Z"],
+    face: { side: "front", d: "M648 456 C672 452 694 456 709 462 C712 512 696 556 672 578 C656 548 648 500 648 456 Z" },
+  },
+  highLateral: {
+    label: "upper side wall and part of the front",
+    muscle: ["M700 384 L760 380 L760 482 L708 482 Z"],
+    face: { side: "front", d: "M622 420 C650 412 682 410 706 412 C712 434 713 452 711 470 C682 462 650 462 622 470 Z" },
+  },
+  posterior: { label: "back wall", muscle: [], face: { side: "back", d: "M578 444 C614 428 672 426 708 440 C714 500 698 552 672 576 C636 570 598 520 578 444 Z" } },
+  innerLayer: { label: "inner layer of the left ventricle", muscle: [], innerLayer: true },
+};
 
 export const SA_NODE: Point = [386, 298];
 export const AV_NODE: Point = [466, 387];
@@ -73,10 +151,13 @@ export const PATHWAYS = {
   his: "M466 387 C486 396 512 404 538 428",
   rightBundle: "M538 428 C522 466 552 534 602 590",
   rightPurkinje: "M602 590 C528 586 450 565 402 532",
-  leftBundle: "M538 428 C548 434 554 440 558 450 C566 500 600 556 640 597",
-  leftPurkinje: "M640 597 C662 610 684 598 695 570 C712 532 719 506 718 480",
-  /** Runs over the front of the left ventricle, so it crosses the cavity in a flat view */
+  leftBundle: "M538 428 C548 434 554 440 558 450",
+  /** Supplies the lower septum, apex and inferior wall */
+  leftPosterior: "M558 450 C566 500 600 556 640 597",
+  leftPurkinjeLow: "M640 597 C662 610 684 598 695 570",
+  /** Supplies the upper side wall. Runs over the front of the ventricle, so it crosses the cavity in a flat view. */
   leftAnterior: "M558 450 C600 446 664 450 716 472",
+  leftPurkinjeHigh: "M716 472 C719 504 712 532 695 570",
   accessory: "M330 440 C326 462 338 480 358 484",
 } as const;
 export type PathwayId = keyof typeof PATHWAYS;
@@ -242,7 +323,8 @@ export interface BeatPlan {
   via: number;
   /** When the atrial wave reaches the AV node, ms from P onset */
   avArrival: number;
-  blockedPathways: PathwayId[];
+  /** PR interval of a conducted beat, which also times how far a dropped beat gets */
+  pr: number;
   injured: Uint8Array;
 }
 
@@ -256,7 +338,7 @@ function along(id: PathwayId, t0: number, t1: number, n = 14): Seed[] {
   return Array.from({ length: n + 1 }, (_, i) => ({ at: pointAlong(line, i / n), t: t0 + ((t1 - t0) * i) / n }));
 }
 
-function buildBeatPlan(id: ConductionEcgId, m: CascadeEcgModel): BeatPlan {
+function buildBeatPlan(recipe: Recipe, m: CascadeEcgModel, pr: number): BeatPlan {
   const atrial = fitTo(
     spread(ATRIAL_CELLS, [{ at: SA_NODE, t: 0 }], () => 3.6),
     0,
@@ -269,22 +351,33 @@ function buildBeatPlan(id: ConductionEcgId, m: CascadeEcgModel): BeatPlan {
   });
   const avArrival = atrial[nearest];
 
-  const left = id !== "lbbb";
-  const right = id !== "rbbb";
-  const preexcited = id === "wpw";
+  const open = (id: PathwayId) => !recipe.blocked?.includes(id);
+  const preexcited = !!recipe.accessory;
   // In WPW the AV node still delays its share of the impulse, which therefore arrives second.
   const via = preexcited ? 56 : 0;
   const seeds: Seed[] = [];
   const ventricularRuns: PathwayRun[] = [{ id: "his", from: via - HIS_TO_MUSCLE, to: via - 20 }];
-  if (left) {
+  const run = (id: PathwayId, from: number, to: number) => ventricularRuns.push({ id, from: via + from, to: via + to });
+  if (open("leftBundle")) {
     // The left bundle reaches the septum first, so it depolarises from left to right.
-    seeds.push({ at: [570, 480], t: via }, { at: [582, 516], t: via + 3 }, ...along("leftPurkinje", via + 14, via + 28), { at: [716, 472], t: via + 22 });
-    ventricularRuns.push({ id: "leftBundle", from: via - 20, to: via + 14 }, { id: "leftAnterior", from: via - 14, to: via + 22 }, { id: "leftPurkinje", from: via + 14, to: via + 28 });
+    run("leftBundle", -20, -13);
+    seeds.push({ at: [570, 480], t: via });
   }
-  if (right) {
-    const lag = left ? 14 : 0;
+  if (open("leftPosterior")) {
+    run("leftPosterior", -13, 14);
+    run("leftPurkinjeLow", 14, 22);
+    seeds.push({ at: [582, 516], t: via + 3 }, ...along("leftPurkinjeLow", via + 14, via + 22));
+  }
+  if (open("leftAnterior")) {
+    run("leftAnterior", -13, 22);
+    run("leftPurkinjeHigh", 22, 28);
+    seeds.push(...along("leftPurkinjeHigh", via + 22, via + 28));
+  }
+  if (open("rightBundle")) {
+    const lag = open("leftBundle") ? 14 : 0;
+    run("rightBundle", -20, lag + 2);
+    run("rightPurkinje", lag + 2, lag + 24);
     seeds.push({ at: [566, 556], t: via + lag }, ...along("rightPurkinje", via + lag + 2, via + lag + 24));
-    ventricularRuns.push({ id: "rightBundle", from: via - 20, to: via + lag + 2 }, { id: "rightPurkinje", from: via + lag + 2, to: via + lag + 24 });
   }
   if (preexcited) seeds.push({ at: [358, 484], t: 0 });
 
@@ -296,7 +389,7 @@ function buildBeatPlan(id: ConductionEcgId, m: CascadeEcgModel): BeatPlan {
   );
   // Normally the last muscle to depolarise recovers first, which keeps the T wave upright. When the wave takes an
   // abnormal route, recovery follows that same route and the T wave points away from the QRS.
-  const sameOrder = !left || !right || preexcited ? 1 : -1;
+  const sameOrder = !open("leftBundle") || !open("rightBundle") || preexcited ? 1 : -1;
   const recovery = ventricular.map((t) => m.t.t + sameOrder * 45 * ((2 * t) / qrsEnd - 1));
 
   const atrialRuns: PathwayRun[] = [
@@ -306,7 +399,10 @@ function buildBeatPlan(id: ConductionEcgId, m: CascadeEcgModel): BeatPlan {
   ];
   if (preexcited) ventricularRuns.push({ id: "accessory", from: -12, to: 0 });
 
-  const wall = flattenPath(ANATOMY.inferiorWall);
+  const injury = recipe.injury && INJURIES[recipe.injury];
+  const walls = injury?.muscle.map((d) => flattenPath(d)) ?? [];
+  const leftCavity = cavities[1];
+  const lines = (c: TissueCell) => [0, 1, 2, 3, 4, 5, 6, 7].some((k) => inside(leftCavity, c.x + 14 * Math.cos((k * Math.PI) / 4), c.y + 14 * Math.sin((k * Math.PI) / 4)));
   return {
     atrial,
     ventricular,
@@ -317,8 +413,8 @@ function buildBeatPlan(id: ConductionEcgId, m: CascadeEcgModel): BeatPlan {
     deltaEnd: preexcited ? 45 : 0,
     via,
     avArrival,
-    blockedPathways: left ? (right ? [] : ["rightBundle", "rightPurkinje"]) : ["leftBundle", "leftAnterior", "leftPurkinje"],
-    injured: Uint8Array.from(VENTRICULAR_CELLS, (c) => (id === "inferior_rca" && inside(wall, c.x, c.y) ? 1 : 0)),
+    pr,
+    injured: Uint8Array.from(VENTRICULAR_CELLS, (c) => (walls.some((w) => inside(w, c.x, c.y)) || (injury?.innerLayer && lines(c)) ? 1 : 0)),
   };
 }
 
@@ -349,6 +445,7 @@ export interface KeyMoment {
 
 export interface ConductionScene {
   id: ConductionEcgId;
+  recipe: Recipe;
   model: CascadeEcgModel;
   plan: BeatPlan;
   atrial: AtrialBeat[];
@@ -364,7 +461,7 @@ const tStart = (m: CascadeEcgModel) => m.t.t - m.t.s * 1.22 * 1.9;
 const tEnd = (m: CascadeEcgModel) => m.t.t + m.t.s * 0.78 * 1.9;
 
 export function buildConductionScene(id: ConductionEcgId, m: CascadeEcgModel): ConductionScene {
-  const plan = buildBeatPlan(id, m);
+  const recipe = recipeFor(id);
   const track = rhythmTrackFor(m, 10500);
   let atrial: AtrialBeat[];
   let ventricular: VentricularBeat[];
@@ -373,9 +470,9 @@ export function buildConductionScene(id: ConductionEcgId, m: CascadeEcgModel): C
   if (track) {
     ventricular = track.V.map((v) => ({ t: v.t, from: v.a == null ? "escape" : "av" }));
     atrial = track.A.map((a, i) => ({ t: a.t, qrs: a.blocked ? null : (track.V.find((v) => v.a === i)?.t ?? null) }));
-    start = track.A[0].t - 80;
-    // A whole Wenckebach group (four P waves), or five seconds when atria and ventricles never line up again.
-    end = start + (id === "mobitz_1" ? track.A[4].t - track.A[0].t : 5000);
+    const [first, count] = recipe.loop ?? [0, 0];
+    start = track.A[first].t - 80;
+    end = count ? track.A[first + count].t - 80 : start + 5000;
   } else {
     const beats = Math.ceil(2900 / m.rr);
     ventricular = Array.from({ length: beats + 3 }, (_, k) => ({ t: FIRST_QRS_MS + k * m.rr, from: "av" }));
@@ -383,13 +480,15 @@ export function buildConductionScene(id: ConductionEcgId, m: CascadeEcgModel): C
     start = atrial[1].t - 80;
     end = start + beats * m.rr;
   }
-  const scene: ConductionScene = { id, model: m, plan, atrial, ventricular, start, end, vector: heartVectorFn(m, track)!, moments: [] };
+  const conducted = atrial.find((a) => a.qrs != null);
+  const plan = buildBeatPlan(recipe, m, conducted?.qrs ? conducted.qrs - conducted.t : m.pr);
+  const scene: ConductionScene = { id, recipe, model: m, plan, atrial, ventricular, start, end, vector: heartVectorFn(m, track)!, moments: [] };
 
   const { qrsEnd, deltaEnd } = plan;
   const wanted: KeyMoment[] = [
     ...atrial.flatMap((a): KeyMoment[] => [
       { t: a.t + 45, phase: "P" },
-      a.qrs == null ? { t: a.t + 150, phase: "Blocked" } : { t: (a.t + P_MS + a.qrs) / 2, phase: "PR" },
+      a.qrs == null ? { t: a.t + (recipe.stopsAt === "bundles" ? plan.pr + 15 : 150), phase: "Blocked" } : { t: (a.t + P_MS + a.qrs) / 2, phase: "PR" },
     ]),
     ...ventricular.flatMap((v): KeyMoment[] => [
       ...(deltaEnd ? [{ t: v.t + 27, phase: "Delta" as const }] : [{ t: v.t + 10, phase: "QRS" as const }]),
@@ -422,7 +521,7 @@ export function phaseAt(scene: ConductionScene, t: number): PhaseInfo {
   const atrial = scene.atrial.findLast((a) => t >= a.t);
   if (atrial && t - atrial.t <= P_MS) return { phase: "P", atrial };
   if (atrial && atrial.qrs != null && t < atrial.qrs) return { phase: "PR", atrial };
-  if (atrial && atrial.qrs == null && t - atrial.t < 220) return { phase: "Blocked", atrial };
+  if (atrial && atrial.qrs == null && t - atrial.t < (scene.recipe.stopsAt === "bundles" ? 340 : 220)) return { phase: "Blocked", atrial };
   if (ventricular && rel < tStart(model)) return { phase: "ST", ventricular };
   if (ventricular && rel < tEnd(model)) return { phase: "T", ventricular };
   return { phase: "Rest" };

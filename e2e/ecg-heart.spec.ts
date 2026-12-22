@@ -46,6 +46,18 @@ test("the heart view follows the trace and explains each part of the beat", asyn
   const max = Number(await slider.getAttribute("max"));
   expect(Math.abs(Number(await slider.inputValue()) / max - 0.5)).toBeLessThan(0.02);
 
+  // A posterior infarct adds a lead on the back, and a dropped beat explains where it stopped.
+  await pattern.selectOption("posterior_stemi");
+  await page.getByRole("button", { name: "See this in the heart" }).click();
+  await heart.getByRole("button", { name: "ST segment", exact: true }).click();
+  await expect(heart).toContainText("Lead V2: the arrow points away from it");
+  await heart.getByRole("button", { name: "V8", exact: true }).click();
+  await expect(heart).toContainText("Lead V8: the arrow points towards it");
+  await pattern.selectOption("mobitz_2");
+  await page.getByRole("button", { name: "See this in the heart" }).click();
+  await heart.getByRole("button", { name: "Blocked P", exact: true }).click();
+  await expect(heart).toContainText("stopped below it because the last working bundle failed");
+
   // Nothing spills sideways, and an ECG without a heart view doesn't offer one.
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   await pattern.selectOption("vfib");
