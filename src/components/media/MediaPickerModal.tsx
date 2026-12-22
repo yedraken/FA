@@ -1,5 +1,6 @@
 "use client";
 import {ZoomImage} from "@/components/media/ZoomImage";
+import { ListedImage } from "@/components/media/ListedImage";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { GraphStudio } from "@/components/media/GraphStudio";
@@ -279,8 +280,7 @@ export function MediaPickerModal({
                     className="group flex flex-col overflow-hidden rounded-xl border border-app-border bg-app-surface text-left transition hover:border-app-accent hover:shadow-md"
                   >
                     <div className="flex h-32 w-full items-center justify-center bg-white p-1.5">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={m.dataUrl} alt={m.title} className="max-h-full max-w-full object-contain" />
+                      <ListedImage item={m} className="max-h-full max-w-full object-contain" />
                     </div>
                     <div className="border-t border-app-border p-2 pr-16">
                       <div className="truncate text-xs font-semibold text-app-text group-hover:text-app-accent">{m.title}</div>
@@ -288,7 +288,7 @@ export function MediaPickerModal({
                         {m.system} · {m.kind}
                       </div>
                     </div>
-                  </button><ZoomImage src={m.dataUrl} title={m.title}/></div>
+                  </button><ZoomImage src={() => m.dataUrl} title={m.title}/></div>
                 ))}
               </div>
             )}

@@ -9,6 +9,7 @@ import { EYE_PLATE } from "./plates/eye";
 import { KIDNEY_PLATE } from "./plates/kidney";
 import { PANCREAS_PLATE } from "./plates/pancreas";
 import { UTERUS_PLATE } from "./plates/uterus";
+import { drawnOnDemand } from "./svgPrimitives";
 import { measureStr } from "./svgText";
 
 export type Pt = [number, number];
@@ -1423,7 +1424,7 @@ export function plateMediaItem(plateId: string, stateId: string, toDataUrl: (svg
   const plate = getOrganPlate(plateId);
   const state = plate && getPlateState(plate, stateId);
   if (!plate || !state) return undefined;
-  const item: MediaItem = {
+  const base: Omit<MediaItem, "dataUrl" | "width" | "height"> = {
     id,
     title: plateStateTitle(plate, state),
     caption: state.summary,
@@ -1437,12 +1438,10 @@ export function plateMediaItem(plateId: string, stateId: string, toDataUrl: (svg
     origin: "generated_graph",
     sourceRef: "MQB Built-in Organ Plates",
     attribution: "MQB built-in organ plate (original schematic, $0 API)",
-    dataUrl: toDataUrl(renderOrganPlate(plateId, stateId)),
-    width: W,
-    height: H,
     usage: "teaching",
     createdAt: 0,
   };
+  const item: MediaItem = drawnOnDemand(base, () => ({ dataUrl: toDataUrl(renderOrganPlate(plateId, stateId)), width: W, height: H }));
   mediaCache.set(id, item);
   return item;
 }

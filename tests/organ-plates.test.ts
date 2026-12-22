@@ -179,6 +179,20 @@ test("plates are built-in Reservoir items and the normals are found as reference
   assert.equal(picks[0]?.id, "atlas_plate_heart_normal", "the disease plate compares against its own normal plate");
 });
 
+test("listing built-in figures draws none of them until one is looked at", async () => {
+  const waiting = (m: object) => !!Object.getOwnPropertyDescriptor(m, "dataUrl")?.get;
+  const pool = await listAllMediaWithAtlas(true);
+  const [plate, page] = ["atlas_plate_eye_cataract", "atlas_coagulation"].map((id) => pool.find((m) => m.id === id)!);
+  assert.ok(waiting(plate) && waiting(page));
+  assert.match(plate.dataUrl, /^data:image\/svg\+xml;base64,/);
+  assert.deepEqual([plate.width, plate.height], [1000, 720]);
+  assert.ok(!waiting(plate), "kept once drawn");
+  // A copy (as when saving to the Reservoir) carries the picture and its real size
+  const copy = { ...page };
+  assert.match(copy.dataUrl, /^data:image/);
+  assert.match(Buffer.from(copy.dataUrl.split(",")[1], "base64").toString("utf8"), new RegExp(`width="${copy.width}" height="${copy.height}"`));
+});
+
 test("online normal search words follow the figure's organ and modality", () => {
   assert.equal(normalSearchQuery({ title: "Dilated cardiomyopathy chest radiograph", kind: "radiology" }), "normal chest radiograph");
   assert.equal(normalSearchQuery({ title: "Crescentic glomerulonephritis kidney biopsy", kind: "histology" }), "normal kidney histology");

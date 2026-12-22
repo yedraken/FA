@@ -6,12 +6,14 @@ export function ZoomImage({
   title,
   cover = false,
 }: {
-  src: string;
+  /** A function when the picture should only be made once it is opened */
+  src: string | (() => string);
   title: string;
   cover?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [zoom, set] = useState(1);
+  const [opened, open] = useState(false);
   return (
     <>
       <button
@@ -24,6 +26,7 @@ export function ZoomImage({
         }
         onClick={() => {
           set(1);
+          open(true);
           dialog.current?.showModal();
         }}
       >
@@ -71,9 +74,9 @@ export function ZoomImage({
             key={zoom}
             className="min-h-0 flex-1 overflow-auto overscroll-contain bg-white"
           >
-            <img
+            {opened && <img
               loading="lazy"
-              src={src}
+              src={typeof src === "function" ? src() : src}
               alt={title}
               style={{
                 width: zoom * 100 + "%",
@@ -82,7 +85,7 @@ export function ZoomImage({
                 maxHeight: "none",
                 objectFit: "contain",
               }}
-            />
+            />}
           </div>
         </div>
       </dialog>

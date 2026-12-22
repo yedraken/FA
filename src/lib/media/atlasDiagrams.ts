@@ -12,7 +12,7 @@ import { renderBiochemPathwaySync } from "./biochemPathway";
 import { CANONICAL_PATHWAYS } from "./canonicalPathways";
 import { renderEtcOxPhosSvg, renderNephronDiureticsSvg } from "./physiologyMaps";
 import { layoutMedicalSpec } from "./svgAutoLayout";
-import { svgToDataUrl } from "./svgPrimitives";
+import { drawnOnDemand, svgToDataUrl } from "./svgPrimitives";
 import { renderSceneSvg } from "./svgScene";
 
 /** The same plate as in the pathway library. */
@@ -418,9 +418,12 @@ export function atlasEntryToMediaItem(entry: AtlasDiagramEntry): MediaItem {
   const hit = cachedMediaItems.get(entry.id);
   if (hit) return hit;
 
-  const svg = entry.graphSpec ? renderGraphSvg(entry.graphSpec) : entry.renderSvg!();
-  const size = (side: "width" | "height") => Math.round(Number(svg.match(new RegExp(`^<svg[^>]* ${side}="([\\d.]+)"`))?.[1]) || 1000);
-  const item: MediaItem = {
+  const draw = () => {
+    const svg = entry.graphSpec ? renderGraphSvg(entry.graphSpec) : entry.renderSvg!();
+    const size = (side: "width" | "height") => Math.round(Number(svg.match(new RegExp(`^<svg[^>]* ${side}="([\\d.]+)"`))?.[1]) || 1000);
+    return { dataUrl: svgToDataUrl(svg), width: size("width"), height: size("height") };
+  };
+  const base: Omit<MediaItem, "dataUrl" | "width" | "height"> = {
     id: entry.id,
     title: entry.title,
     caption: entry.caption,
@@ -431,13 +434,11 @@ export function atlasEntryToMediaItem(entry: AtlasDiagramEntry): MediaItem {
     origin: "generated_graph",
     sourceRef: "MQB Built-in High-Yield Atlas",
     attribution: "MQB Built-in High-Yield Medical Visual Atlas ($0 API)",
-    dataUrl: svgToDataUrl(svg),
-    width: size("width"),
-    height: size("height"),
     ...(entry.graphSpec ? { graphSpec: entry.graphSpec } : {}),
     usage: entry.usage,
     createdAt: 0,
   };
+  const item: MediaItem = drawnOnDemand(base, draw);
   cachedMediaItems.set(entry.id, item);
   return item;
 }
