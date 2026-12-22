@@ -29,7 +29,7 @@ test("only real, labelled radiology is offered, and only what is new or relabell
   assert.ok(isPractisable(film("a", "x")));
   assert.ok(!isPractisable(film("a", "x", { usage: "teaching" })));
   assert.ok(!isPractisable(film("a", "x", { kind: "histology" })));
-  assert.ok(!isPractisable(film("a", "x", { feedback: { up: 0, down: 1, blocked: true } })));
+  assert.ok(!isPractisable(film("a", "x", { feedback: { up: 0, down: 1, blocked: true, updatedAt: 1 } })));
   const a = film("a", "Lobar pneumonia");
   const done = new Map([["a", asCase(answer(1), a)]]);
   assert.deepEqual(filmsToSort([a, film("b", "Sarcoidosis"), film("c", "?", { needsLabel: true })], done).map((m) => m.id), ["b"]);
