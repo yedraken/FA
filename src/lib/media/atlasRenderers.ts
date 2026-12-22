@@ -1,7 +1,10 @@
 // Deterministic zero-overlap 1000x800 SVG renderers for the 22 bespoke textbook pathway & schematic diagrams
 // in the Built-In High-Yield Medical Visual Atlas (complementing the 6 parametric GraphSpec atlas entries).
 
+import { renderBiochemPathwaySync } from "./biochemPathway";
+import { CANONICAL_PATHWAYS } from "./canonicalPathways";
 import {escXml} from "./graphEngine";
+import { wrapLines } from "./pathwayStyle";
 import {
   arrow,
   compartment,
@@ -16,155 +19,66 @@ import {
   svgCanvas,
 } from "./svgPrimitives";
 
-/** 1. Urea Cycle spanning Mitochondria & Cytosol with OTC Deficiency highlighted */
-export function renderUreaCycleSvg(): string {
-  const body = [
-    compartment(35, 80, 420, 640, "Mitochondria (Hepatocyte)", "amber"),
-    compartment(480, 80, 485, 640, "Cytosol (Hepatocyte)", "blue"),
-    // Mitochondrial steps
-    substrate(155, 165, 175, 48, ["NH₄⁺ + CO₂ + 2 ATP"], "slate"),
-    enzyme(155, 255, 76, 30, ["CPS-I", "(Rate-limiting)"], "green"),
-    substrate(355, 255, 140, 44, ["N-Acetylglutamate", "(Obligate activator)"], "teal", 11.5),
-    substrate(155, 350, 175, 46, ["Carbamoyl Phosphate"], "blue"),
-    enzyme(280, 445, 72, 30, ["OTC", "(X-linked)"], "green"),
-    drugDiamond(120, 495, 92, 46, ["OTC Deficiency", "↑ NH₃, ↑ Orotic acid", "No ↑ BUN"], "red", 11),
-    substrate(350, 565, 130, 46, ["Ornithine"], "blue"),
-    substrate(350, 350, 128, 46, ["Citrulline"], "blue"),
-    // Cytosolic steps
-    substrate(610, 210, 145, 46, ["Citrulline"], "blue"),
-    substrate(855, 210, 135, 44, ["Aspartate + ATP", "(2nd Nitrogen)"], "slate", 11.5),
-    enzyme(735, 305, 84, 30, ["Argininosuccinate", "Synthetase"], "green", 11),
-    substrate(735, 400, 180, 46, ["Argininosuccinate"], "blue"),
-    enzyme(735, 490, 74, 28, ["Argininosuccinate", "Lyase"], "green", 11),
-    substrate(900, 490, 108, 40, ["Fumarate", "→ TCA Cycle"], "teal", 11),
-    substrate(735, 580, 140, 46, ["Arginine"], "blue"),
-    enzyme(575, 580, 58, 28, ["Arginase"], "green"),
-    substrate(575, 675, 145, 44, ["UREA → Kidney", "(Excreted)"], "teal"),
-    // Arrows
-    arrow(155, 189, 155, 223),
-    arrow(285, 255, 233, 255, { color: "green", label: "+" }),
-    arrow(155, 285, 155, 325),
-    arrow(242, 350, 284, 350),
-    curveArrow("M350,542 L350,475 L350,375", { color: "slate" }),
-    arrow(280, 415, 330, 373, { color: "green" }),
-    inhibit(198, 474, 225, 456, "Defect"),
-    curveArrow("M414,350 C490,350 490,210 535,210", { color: "blue", label: "Export", lx: 472, ly: 280 }),
-    arrow(683, 210, 710, 276),
-    arrow(787, 210, 760, 276),
-    arrow(735, 335, 735, 375),
-    arrow(735, 423, 735, 460),
-    arrow(809, 490, 844, 490, { color: "green" }),
-    arrow(735, 518, 735, 555),
-    arrow(665, 580, 635, 580),
-    arrow(575, 608, 575, 651, { color: "blue" }),
-    curveArrow("M517,580 C475,580 465,565 417,565", { color: "blue", label: "Import", lx: 468, ly: 605 }),
-    curveArrow("M155,373 L155,418 L92,418", { color: "amber", dashed: true, label: "↑ Orotic Acid", lx: 95, ly: 396 }),
-  ].join("");
-  return svgCanvas("The Urea Cycle (Mitochondria & Cytosol)", "Ammonia detoxification · Highlighting X-linked OTC Deficiency (↑ NH₃ + ↑ Orotic acid)", body);
-}
+const plate = (id: string) => renderBiochemPathwaySync(CANONICAL_PATHWAYS.find((p) => p.id === id)!.spec).svg;
 
-/** 2. Purine & Pyrimidine Synthesis + Antimetabolite Drugs */
-export function renderPurinePyrimidineSvg(): string {
-  const body = [
-    compartment(28, 76, 460, 660, "Pyrimidine Synthesis (De Novo)", "violet"),
-    compartment(512, 76, 460, 660, "Purine Synthesis & Salvage", "teal"),
-    // Pyrimidine column
-    substrate(215, 145, 220, 44, ["Glutamine + CO₂ + 2 ATP", "→ Carbamoyl Phosphate (CPS-II)"], "slate", 11.5),
-    enzyme(215, 225, 92, 28, ["Dihydroorotate", "Dehydrogenase"], "green", 11),
-    drugDiamond(408, 225, 68, 34, ["Leflunomide"], "red", 11),
-    substrate(215, 305, 170, 44, ["Orotic Acid → UMP", "(+ PRPP)"], "blue"),
-    enzyme(215, 390, 92, 28, ["Ribonucleotide", "Reductase"], "green", 11),
-    drugDiamond(412, 390, 68, 34, ["Hydroxyurea"], "red", 11),
-    substrate(215, 470, 145, 42, ["UDP → dUDP → dUMP"], "blue", 12),
-    enzyme(215, 555, 92, 28, ["Thymidylate", "Synthase"], "green", 11),
-    drugDiamond(410, 545, 66, 32, ["5-FU", "(5-FdUMP)"], "red", 11),
-    substrate(215, 645, 130, 42, ["dTMP → DNA"], "teal"),
-    enzyme(100, 645, 58, 26, ["DHFR", "(THF)"], "green", 11),
-    drugDiamond(100, 555, 68, 36, ["Methotrexate", "TMP / Pyrimeth."], "red", 10.5),
-    // Purine column
-    substrate(705, 145, 210, 44, ["Ribose-5-P → PRPP", "(PRPP Synthetase)"], "slate", 11.5),
-    enzyme(705, 235, 94, 28, ["PRPP", "Amidotransferase"], "green", 11),
-    drugDiamond(895, 235, 68, 36, ["6-MP /", "Azathioprine"], "red", 10.5),
-    substrate(705, 320, 150, 44, ["IMP (Inosine MP)"], "blue"),
-    enzyme(615, 415, 76, 26, ["IMP Dehydrogenase"], "green", 10.5),
-    drugDiamond(595, 505, 74, 34, ["Mycophenolate", "Ribavirin"], "red", 10.5),
-    substrate(795, 415, 120, 42, ["AMP → dATP"], "blue", 12),
-    substrate(615, 615, 125, 42, ["GMP → dGTP"], "teal", 12),
-    substrate(820, 520, 155, 44, ["Hypoxanthine →", "Xanthine → Uric Acid"], "amber", 11),
-    enzyme(820, 610, 76, 26, ["Xanthine Oxidase"], "green", 10.5),
-    drugDiamond(820, 692, 78, 34, ["Allopurinol /", "Febuxostat"], "red", 10.5),
-    // Connections
-    arrow(215, 167, 215, 195),
-    inhibit(338, 225, 309, 225),
-    arrow(215, 253, 215, 281),
-    arrow(215, 327, 215, 360),
-    inhibit(342, 390, 309, 390),
-    arrow(215, 418, 215, 447),
-    arrow(215, 491, 215, 525),
-    inhibit(342, 549, 309, 553),
-    arrow(215, 583, 215, 622),
-    arrow(158, 635, 185, 580, { color: "green", label: "THF" }),
-    inhibit(100, 591, 100, 617),
-    // Purine connections
-    arrow(705, 167, 705, 205),
-    inhibit(825, 235, 801, 235),
-    arrow(705, 263, 705, 296),
-    arrow(670, 342, 625, 387),
-    arrow(740, 342, 785, 392),
-    inhibit(603, 471, 611, 443),
-    arrow(615, 441, 615, 592, { color: "green" }),
-    arrow(750, 342, 815, 496, { color: "amber", dashed: true, label: "Breakdown", lx: 825, ly: 465 }),
-    arrow(820, 542, 820, 582),
-    inhibit(820, 658, 820, 638),
-  ].join("");
-  return svgCanvas("Purine & Pyrimidine Synthesis + Drug Targets", "Key antimetabolite, immunosuppressant, and gout drug inhibition sites", body);
-}
+/** 1. Urea cycle and 2. purine and pyrimidine synthesis are the same plates as in the pathway library. */
+export const renderUreaCycleSvg = (): string => plate("urea_cycle");
+export const renderPurinePyrimidineSvg = (): string => plate("nucleotide_metabolism");
 
 /** 3. Glycogen & Lysosomal Storage Diseases */
 export function renderStorageDiseasesSvg(): string {
-  const gsdRows = [
-    { y: 155, enz: "Glucose-6-Phosphatase", sub: "G6P (Liver/Kidney)", dis: "Von Gierke (Type I)", note: "Severe fasting hypoglycemia, ↑lactate, ↑uric acid" },
-    { y: 245, enz: "Lysosomal α-1,4-Glucosidase", sub: "Lysosomal Glycogen", dis: "Pompe (Type II)", note: "Cardiomegaly, hypotonia, macroglossia" },
-    { y: 335, enz: "Debranching (α-1,6)", sub: "Limit Dextrins", dis: "Cori (Type III)", note: "Milder hypoglycemia, normal lactate" },
-    { y: 425, enz: "Skeletal Muscle Phosphorylase", sub: "Muscle Glycogen", dis: "McArdle (Type V)", note: "Painful cramps, myoglobinuria, 'second wind'" },
+  type Row = [disease: string, type: string, enzyme: string, builds: string, clues: string];
+  const glycogen: Row[] = [
+    ["Von Gierke", "Type I", "Glucose-6-phosphatase", "Glycogen and G6P in liver and kidney", "Severe fasting hypoglycemia, ↑ lactate, ↑ uric acid, big liver"],
+    ["Pompe", "Type II", "Lysosomal acid α-1,4-glucosidase", "Glycogen in lysosomes", "Cardiomegaly, hypotonia, macroglossia. Pompe trashes the pump"],
+    ["Cori", "Type III", "Debranching enzyme (α-1,6)", "Limit dextrins", "Like Von Gierke but milder, with normal lactate"],
+    ["McArdle", "Type V", "Skeletal muscle phosphorylase", "Glycogen in muscle", "Painful cramps, myoglobinuria, second wind, flat lactate on exercise"],
   ];
-  const lsdRows = [
-    { y: 155, enz: "Hexosaminidase A", sub: "GM2 Ganglioside", dis: "Tay-Sachs", note: "Cherry-red macula, NO hepatosplenomegaly" },
-    { y: 245, enz: "Glucocerebrosidase", sub: "Glucocerebroside", dis: "Gaucher (Most common)", note: "Crumpled tissue paper cells, pancytopenia" },
-    { y: 335, enz: "Sphingomyelinase", sub: "Sphingomyelin", dis: "Niemann-Pick", note: "Cherry-red macula + hepatosplenomegaly, foam cells" },
-    { y: 425, enz: "α-Galactosidase A (XR)", sub: "Ceramide Trihexoside", dis: "Fabry Disease", note: "Acroparesthesias, angiokeratomas, renal failure" },
-    { y: 515, enz: "Galactocerebrosidase", sub: "Galactocerebroside", dis: "Krabbe Disease", note: "Optic atrophy, globoid cells, peripheral neuropathy" },
-    { y: 605, enz: "Iduronate-2-Sulfatase (XR)", sub: "Heparan / Dermatan SO₄", dis: "Hunter Syndrome", note: "Coarse facies, NO corneal clouding, aggressive" },
+  const lysosomal: Row[] = [
+    ["Tay-Sachs", "", "Hexosaminidase A", "GM2 ganglioside", "Cherry-red macula, NO hepatosplenomegaly"],
+    ["Niemann-Pick", "", "Sphingomyelinase", "Sphingomyelin", "Cherry-red macula WITH hepatosplenomegaly, foam cells"],
+    ["Gaucher", "Most common", "Glucocerebrosidase", "Glucocerebroside", "Crumpled tissue paper cells, pancytopenia, hepatosplenomegaly"],
+    ["Krabbe", "", "Galactocerebrosidase", "Galactocerebroside", "Optic atrophy, globoid cells, peripheral neuropathy"],
+    ["Fabry", "X-linked", "α-Galactosidase A", "Ceramide trihexoside", "Burning hands and feet, angiokeratomas, renal failure"],
+    ["Hunter", "X-linked", "Iduronate-2-sulfatase", "Heparan and dermatan sulfate", "Coarse facies, aggressive behavior, NO corneal clouding"],
   ];
-
-  const renderRows = (rows: typeof gsdRows, xBase: number, colTone: "amber" | "violet") =>
-    rows
-      .map((r) =>
-        [
-          enzyme(xBase + 92, r.y, 82, 24, [r.enz], "green", 10),
-          arrow(xBase + 174, r.y, xBase + 206, r.y),
-          substrate(xBase + 268, r.y, 120, 42, [r.sub], colTone === "amber" ? "blue" : "violet", 10.5),
-          arrow(xBase + 328, r.y, xBase + 356, r.y),
-          drugDiamond(xBase + 412, r.y, 56, 30, [r.dis.split(" ")[0], r.dis.split(" ").slice(1).join(" ")], "red", 9.5),
-          `<text x="${xBase + 235}" y="${r.y + 34}" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="#475569">${r.note}</text>`,
-        ].join(""),
-      )
-      .join("");
-
-  const body = [
-    compartment(20, 74, 472, 665, "Glycogen Storage Diseases (AR)", "amber"),
-    compartment(508, 74, 472, 665, "Lysosomal Storage Diseases (AR except Fabry/Hunter XR)", "violet"),
-    renderRows(gsdRows, 24, "amber"),
-    renderRows(lsdRows, 512, "violet"),
-    substrate(256, 565, 410, 120, [
-      "HIGH-YIELD EXAM DISCRIMINATORS",
-      "• Pompe trashes the Pump (heart, liver, muscle)",
-      "• McArdle = Muscle (flat venous lactate with exercise)",
-      "• Tay-Sachs vs Niemann-Pick: BOTH cherry-red spot;",
-      "  Niemann-Pick has Hepatosplenomegaly!",
-    ], "slate", 12),
-  ].join("");
-  return svgCanvas("Glycogen & Lysosomal Storage Diseases", "Deficient enzyme → Accumulated substrate → Classic clinical presentation", body);
+  const W = 1080;
+  const cols = [52, 212, 470, 712];
+  let y = 0;
+  let body = "";
+  const section = (title: string, note: string, rows: Row[], fill: string, stroke: string, ink: string) => {
+    const top = y;
+    let inner = `<text x="52" y="${y + 32}" font-size="13" font-weight="800" letter-spacing="0.9" fill="${ink}" xml:space="preserve">${title}<tspan font-weight="500" letter-spacing="0">  ${note}</tspan></text>`;
+    y += 48;
+    rows.forEach(([disease, type, missing, builds, clues], i) => {
+      const lines = wrapLines(clues, W - 40 - cols[3] - 24, 14);
+      const h = Math.max(54, lines.length * 18.5 + 22);
+      const mid = y + h / 2;
+      const at = (n: number, line: number) => (mid + 5 - ((n - 1) * 18.5) / 2 + line * 18.5).toFixed(1);
+      inner += `<rect x="40" y="${y}" width="${W - 80}" height="${h}" rx="12" fill="#ffffff"${i % 2 ? ' fill-opacity="0.62"' : ""}/>`;
+      const cell = (x: number, texts: string[], attrs: string) => texts.map((t, k) => `<text x="${x}" y="${at(texts.length, k)}" ${attrs}>${escXml(t)}</text>`).join("");
+      inner += type
+        ? `<text x="${cols[0]}" y="${at(2, 0)}" font-size="16" font-weight="800" fill="${ink}">${escXml(disease)}</text><text x="${cols[0]}" y="${at(2, 1)}" font-size="12.5" font-weight="500" fill="#526071">${type}</text>`
+        : cell(cols[0], [disease], `font-size="16" font-weight="800" fill="${ink}"`);
+      const missingLines = wrapLines(missing, cols[2] - cols[1] - 50, 14, true);
+      inner += `<circle cx="${cols[1] + 9}" cy="${mid}" r="9" fill="#a83279"/><path d="M${cols[1] + 5.6},${mid - 3.4} l6.8,6.8 m0,-6.8 l-6.8,6.8" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>`;
+      inner += cell(cols[1] + 28, missingLines, 'font-size="14" font-weight="700" fill="#6b1a4a"');
+      inner += `<path d="M${cols[2] + 5},${mid + 6} v-11 m-4.6,4.6 l4.6,-4.8 l4.6,4.8" fill="none" stroke="#c2690a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+      inner += cell(cols[2] + 20, wrapLines(builds, cols[3] - cols[2] - 40, 14, true), 'font-size="14" font-weight="600" fill="#0f172a"');
+      inner += cell(cols[3], lines, 'font-size="14" fill="#1e293b"');
+      y += h + 7;
+    });
+    y += 9;
+    body += `<rect x="26" y="${top + 6}" width="${W - 52}" height="${y - top - 4}" rx="22" fill="${fill}" stroke="${stroke}" stroke-width="1.7"/>${inner}`;
+    y += 18;
+  };
+  const headY = 122;
+  const heads = ["Disease", "Missing enzyme", "What builds up", "Clues"].map((t, i) => `<text x="${cols[i]}" y="${headY}" font-size="13" font-weight="700" fill="#526071">${t}</text>`).join("");
+  y = headY + 8;
+  section("GLYCOGEN STORAGE DISEASES", "All autosomal recessive", glycogen, "#fff8ec", "#d98a2b", "#8a4b08");
+  section("LYSOSOMAL STORAGE DISEASES", "Autosomal recessive, except Fabry and Hunter", lysosomal, "#f6f3fd", "#a692dd", "#54399b");
+  const H = Math.ceil(y + 8);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" font-family="Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif"><rect width="${W}" height="${H}" fill="#ffffff"/><text x="30" y="34" font-size="12" font-weight="800" letter-spacing="1.6" fill="#17756c">BIOCHEMISTRY  ·  STORAGE DISEASES</text><text x="30" y="66" font-size="27" font-weight="800" letter-spacing="-0.4" fill="#0f172a">Glycogen &amp; Lysosomal Storage Diseases</text><text x="30" y="89" font-size="14.5" fill="#526071">A missing enzyme lets its substrate build up, and where it builds up explains the symptoms</text>${heads}${body}</svg>`;
 }
 
 /** 4. Electron Transport Chain & Oxidative Phosphorylation */

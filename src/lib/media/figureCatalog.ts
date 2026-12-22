@@ -64,13 +64,12 @@ export const catalog: Template[] = [
     group: "Exam figures",
     build: (v, values) => freeformResult(renderExamFigure(f, v, values)),
   })),
-  ...Object.values(GOLDEN_EXAMPLES).map((s): Template => ({
+  // The pathway and cycle examples (heme, urea) only teach the AI the format; the library has full plates of both above.
+  ...Object.values(GOLDEN_EXAMPLES).filter((s) => s.archetype !== "pathway" && s.archetype !== "cycle").map((s): Template => ({
     name: s.title,
     teaching: {
-      pathway:
-        "Follow the carbon skeleton from glycine and succinyl-CoA to haem. The first and last steps occur in mitochondria. A block causes precursors upstream of it to accumulate.",
-      cycle:
-        "The liver combines nitrogen from ammonia and aspartate into urea. Arginase releases urea and regenerates ornithine, allowing another turn.",
+      pathway: "",
+      cycle: "",
       epithelial_cell:
         "Read from the tubular lumen towards blood. The sodium gradient drives salt uptake through NKCC2. Recycling potassium into the lumen helps drive calcium and magnesium reabsorption.",
       comparison_panels:
