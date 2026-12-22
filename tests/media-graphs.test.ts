@@ -357,7 +357,8 @@ test("parseWikimediaResponse & parseOpenIResponse sanitize HTML, filter icons/th
   );
   assert.equal(oi.length, 1);
   assert.equal(oi[0].fullUrl, "https://openi.nlm.nih.gov/imgs/512/PMC999888_f1.png");
-  assert.equal(oi[0].thumbUrl, "https://openi.nlm.nih.gov/imgs/128/PMC999888_f1.png");
+  // The picture shown is the one saved, and Open-i's thumbnails are too small to read.
+  assert.equal(oi[0].thumbUrl, "https://openi.nlm.nih.gov/imgs/512/PMC999888_f1.png");
   assert.equal(oi[0].pageUrl, "https://pmc.ncbi.nlm.nih.gov/articles/PMC999888/");
   assert.equal(oi[0].title, "Chest radiograph showing left pneumothorax");
   assert.equal(oi[0].suggestedKind, "radiology");

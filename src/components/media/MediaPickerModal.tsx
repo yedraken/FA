@@ -12,10 +12,9 @@ import {
   cacheOnlineImageToReservoir,
   ONLINE_CATEGORIES,
   ONLINE_SOURCE_LABELS,
-  searchOnlineMedicalImages,
   type OnlineImageHit,
-  type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
+import { useOnlineSearch } from "./useOnlineSearch";
 import {
   autoTagMediaImage,
   defaultBlindedCaption,
@@ -62,10 +61,7 @@ export function MediaPickerModal({
 
   // Online search state
   const [onlineQ, setOnlineQ] = useState("");
-  const [onlineCat, setOnlineCat] = useState<OnlineSearchCategory>("all");
-  const [onlineHits, setOnlineHits] = useState<OnlineImageHit[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [onlineErr, setOnlineErr] = useState<string | null>(null);
+  const online = useOnlineSearch();
   const [savingHitId, setSavingHitId] = useState<string | null>(null);
 
   // Upload state
@@ -102,24 +98,9 @@ export function MediaPickerModal({
     });
   }, [pool, query, kindFilter]);
 
-  const runOnlineSearch = async (catOverride?: OnlineSearchCategory) => {
-    if (!onlineQ.trim()) return;
-    setSearching(true);
-    setOnlineErr(null);
-    try {
-      const res = await searchOnlineMedicalImages(onlineQ, catOverride ?? onlineCat);
-      setOnlineHits(res.hits);
-      if (res.note) setOnlineErr(res.note);
-    } catch (e) {
-      setOnlineErr((e as Error).message);
-    } finally {
-      setSearching(false);
-    }
-  };
-
   const pickOnlineHit = async (hit: OnlineImageHit) => {
     setSavingHitId(hit.id);
-    setOnlineErr(null);
+    online.setNote(null);
     try {
       const saved = await cacheOnlineImageToReservoir(hit);
       setPool((p) => [saved, ...p]);
@@ -134,7 +115,7 @@ export function MediaPickerModal({
       });
       onClose();
     } catch (e) {
-      setOnlineErr(`Could not cache image: ${(e as Error).message}`);
+      online.setNote(`Could not cache image: ${(e as Error).message}`);
     } finally {
       setSavingHitId(null);
     }
@@ -306,12 +287,12 @@ export function MediaPickerModal({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    void runOnlineSearch();
+                    void online.search(onlineQ, online.category);
                   }
                 }}
               />
-              <button type="button" className={btn.primary} disabled={searching || !onlineQ.trim()} onClick={() => void runOnlineSearch()}>
-                {searching ? "Searching…" : "Search Wikimedia, Wellcome & Open-i"}
+              <button type="button" className={btn.primary} disabled={!onlineQ.trim()} onClick={() => void online.search(onlineQ, online.category)}>
+                {online.searching ? "Searching…" : "Search"}
               </button>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -319,26 +300,25 @@ export function MediaPickerModal({
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => {
-                    setOnlineCat(c.id);
-                    if (onlineQ.trim()) void runOnlineSearch(c.id);
-                  }}
+                  aria-pressed={online.category === c.id}
+                  onClick={() => void online.search(onlineQ, c.id)}
                   className={`rounded-full px-2.5 py-1 text-xs font-medium ${
-                    onlineCat === c.id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"
+                    online.category === c.id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"
                   }`}
                 >
                   {c.label}
                 </button>
               ))}
             </div>
-            {onlineErr && <p className="text-xs text-app-amber">{onlineErr}</p>}
-            {onlineHits.length > 0 && (
-              <div className="grid max-h-[52vh] grid-cols-2 gap-3 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4">
-                {onlineHits.map((hit) => (
+            {online.note && <p role="status" className="text-xs text-app-amber">{online.note}</p>}
+            {online.hits.length > 0 && (
+              <div aria-label="Online images" aria-busy={online.searching} className={`grid max-h-[52vh] grid-cols-2 gap-3 overflow-y-auto pr-1 transition-opacity sm:grid-cols-3 md:grid-cols-4 ${online.searching ? "opacity-40" : ""}`}>
+                {online.hits.map((hit) => (
                   <div key={hit.id} className="flex flex-col overflow-hidden rounded-xl border border-app-border bg-app-surface">
-                    <div className="flex h-32 items-center justify-center bg-white p-1.5">
+                    <div className="relative flex h-32 items-center justify-center bg-white p-1.5">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={hit.thumbUrl} alt={hit.title} className="max-h-full max-w-full object-contain" />
+                      <img src={hit.thumbUrl} alt={hit.title} loading="lazy" onError={() => online.drop(hit.id)} className="max-h-full max-w-full object-contain" />
+                      <ZoomImage src={hit.thumbUrl} title={hit.title} />
                     </div>
                     <div className="flex flex-1 flex-col gap-1 border-t border-app-border p-2">
                       <div className="line-clamp-2 text-xs font-semibold">{hit.title}</div>
@@ -351,11 +331,16 @@ export function MediaPickerModal({
                         disabled={savingHitId === hit.id}
                         onClick={() => void pickOnlineHit(hit)}
                       >
-                        {savingHitId === hit.id ? "Saving…" : "Cache & Attach"}
+                        {savingHitId === hit.id ? "Saving…" : "Save & Attach"}
                       </button>
                     </div>
                   </div>
                 ))}
+                {online.more > 0 && (
+                  <button type="button" className={`${btn.secondary} col-span-full`} onClick={online.showMore}>
+                    Show more ({online.more})
+                  </button>
+                )}
               </div>
             )}
           </div>

@@ -9,10 +9,9 @@ import {
   cacheOnlineImageToReservoir,
   findVerifiedOnlineImageForQuestion,
   ONLINE_CATEGORIES,
-  searchOnlineMedicalImages,
   type OnlineImageHit,
-  type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
+import { useOnlineSearch } from "@/components/media/useOnlineSearch";
 import { defaultBlindedCaption, tokenizeMedicalText } from "@/lib/media/reservoir";
 import { ListedImage } from "@/components/media/ListedImage";
 import { ensureAtlasInReservoir, isBuiltInAtlasId, listAllMediaWithAtlas } from "@/lib/media/atlasDiagrams";
@@ -92,14 +91,11 @@ export function VisualLookupDrawer({
   const [media, setMedia] = useState<MediaItem[]>([]);
   const [loadingReservoir, setLoadingReservoir] = useState(true);
 
-  const [category, setCategory] = useState<OnlineSearchCategory>("all");
-  const [hits, setHits] = useState<OnlineImageHit[]>([]);
-  const [searchingOnline, setSearchingOnline] = useState(false);
+  const online = useOnlineSearch();
   const [autoFinding, setAutoFinding] = useState(false);
   const [attachPlacement, setAttachPlacement] = useState<"stem" | "explanation">(() =>
     replacingImg?.placement ?? (reveal ? "explanation" : "stem"),
   );
-  const [onlineErr, setOnlineErr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [zoom, setZoom] = useState<{ src?: string; item?: MediaItem; title: string; attribution?: string } | null>(null);
@@ -147,23 +143,6 @@ export function VisualLookupDrawer({
     return list;
   }, [media, query, reveal, q]);
 
-  const runOnlineSearch = async (searchText?: string, catOverride?: OnlineSearchCategory) => {
-    const qStr = (searchText ?? query).trim();
-    if (!qStr) return;
-    const cat = catOverride ?? category;
-    setSearchingOnline(true);
-    setOnlineErr(null);
-    try {
-      const res = await searchOnlineMedicalImages(qStr, cat);
-      setHits(res.hits);
-      if (res.note) setOnlineErr(res.note);
-    } catch (e) {
-      setOnlineErr((e as Error).message);
-    } finally {
-      setSearchingOnline(false);
-    }
-  };
-
   const flash = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
@@ -172,7 +151,7 @@ export function VisualLookupDrawer({
   const handleAutoFindWithAi = async () => {
     if (autoFinding) return;
     setAutoFinding(true);
-    setOnlineErr(null);
+    online.setNote(null);
     try {
       const correctChoice = q.choices.find((c) => c.id === q.correctChoiceId)?.text;
       const res = await findVerifiedOnlineImageForQuestion(
@@ -194,7 +173,7 @@ export function VisualLookupDrawer({
         },
       );
       if (!res) {
-        setOnlineErr("No matching open-access image passed the check. Try typing specific visual keywords above.");
+        online.setNote("No matching open-access image passed the check. Try typing specific visual keywords above.");
         return;
       }
       setMedia((prev) => [res.media, ...prev.filter((x) => x.id !== res.media.id)]);
@@ -215,7 +194,7 @@ export function VisualLookupDrawer({
           : `${res.visionChecked ? "Vision AI" : "Online"} → ${res.placement === "stem" ? "Question exhibit" : "Explanation figure"}: ${res.reason}`,
       );
     } catch (e) {
-      setOnlineErr((e as Error).message);
+      online.setNote((e as Error).message);
     } finally {
       setAutoFinding(false);
     }
@@ -277,7 +256,7 @@ export function VisualLookupDrawer({
         flash("Saved to Media Reservoir");
       }
     } catch (e) {
-      setOnlineErr(`Could not download image: ${(e as Error).message}`);
+      online.setNote(`Could not download image: ${(e as Error).message}`);
     } finally {
       setBusyId(null);
     }
@@ -412,7 +391,7 @@ export function VisualLookupDrawer({
                 className="flex gap-1.5"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (tab === "online") void runOnlineSearch();
+                  if (tab === "online") void online.search(query, online.category);
                 }}
               >
                 <input
@@ -427,10 +406,10 @@ export function VisualLookupDrawer({
                 {tab === "online" && (
                   <button
                     type="submit"
-                    disabled={searchingOnline || !query.trim()}
+                    disabled={!query.trim()}
                     className="shrink-0 rounded bg-ex-nav-active px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                   >
-                    {searchingOnline ? "…" : "Search"}
+                    {online.searching ? "…" : "Search"}
                   </button>
                 )}
               </form>
@@ -442,11 +421,9 @@ export function VisualLookupDrawer({
                   <button
                     key={c.id}
                     type="button"
-                    onClick={() => {
-                      setCategory(c.id);
-                      if (query.trim()) void runOnlineSearch(query, c.id);
-                    }}
-                    className={`rounded px-2 py-0.5 text-[11px] ${category === c.id ? "bg-ex-nav-active font-semibold text-white" : "bg-ex-panel text-ex-muted hover:text-ex-text"}`}
+                    aria-pressed={online.category === c.id}
+                    onClick={() => void online.search(query, c.id)}
+                    className={`rounded px-2 py-0.5 text-[11px] ${online.category === c.id ? "bg-ex-nav-active font-semibold text-white" : "bg-ex-panel text-ex-muted hover:text-ex-text"}`}
                   >
                     {c.label}
                   </button>
@@ -464,7 +441,7 @@ export function VisualLookupDrawer({
                       type="button"
                       onClick={() => {
                         setQuery(c);
-                        if (tab === "online") void runOnlineSearch(c);
+                        if (tab === "online") void online.search(c, online.category);
                       }}
                       className="rounded-full border border-ex-border bg-ex-panel px-2 py-0.5 text-[11px] text-ex-text hover:border-ex-nav-active"
                     >
@@ -501,7 +478,7 @@ export function VisualLookupDrawer({
                         type="button"
                         onClick={() => {
                           setTab("online");
-                          void runOnlineSearch(query);
+                          void online.search(query, online.category);
                         }}
                         className="rounded bg-ex-nav-active px-3 py-1.5 font-semibold text-white"
                       >
@@ -580,23 +557,24 @@ export function VisualLookupDrawer({
               )
             ) : (
               <div className="space-y-2.5">
-                {onlineErr && <p className="rounded bg-amber-500/10 px-2.5 py-2 text-xs text-amber-800 dark:text-amber-300">{onlineErr}</p>}
-                {!hits.length && !searchingOnline && !onlineErr && (
+                {online.note && <p role="status" className="rounded bg-amber-500/10 px-2.5 py-2 text-xs text-amber-800 dark:text-amber-300">{online.note}</p>}
+                {online.searching && <p className="text-center text-xs text-ex-muted">Searching…</p>}
+                {!online.hits.length && !online.searching && !online.note && (
                   <p className="py-6 text-center text-xs text-ex-muted">
-                    Search Wikimedia Commons (incl. SVG anatomy diagrams), Wellcome Collection &amp; NIH Open-i for free clinical photos, histology, ECGs, and radiographs.
+                    Search Wikimedia Commons, Wikipedia, Wellcome Collection &amp; NIH Open-i for free clinical photos, histology, ECGs, radiographs and diagrams.
                     {reveal && chips.length > 0 ? " Or click a suggested topic above." : ""}
                   </p>
                 )}
-                {hits.map((h) => (
+                {online.hits.map((h) => (
                   <article key={h.id} className="overflow-hidden rounded-md border border-ex-border bg-ex-panel">
                     <button
                       type="button"
-                      onClick={() => setZoom({ src: h.fullUrl || h.thumbUrl, title: h.title, attribution: h.attribution })}
+                      onClick={() => setZoom({ src: h.thumbUrl || h.fullUrl, title: h.title, attribution: h.attribution })}
                       className="block w-full bg-white p-1.5 text-center"
                       title="Click to enlarge"
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={h.thumbUrl} alt={h.title} className="mx-auto max-h-40 object-contain" loading="lazy" />
+                      <img src={h.thumbUrl} alt={h.title} className="mx-auto max-h-40 object-contain" loading="lazy" onError={() => online.drop(h.id)} />
                     </button>
                     <div className="space-y-1.5 p-2.5 text-xs">
                       <div className="font-semibold leading-snug">{h.title}</div>
@@ -611,7 +589,7 @@ export function VisualLookupDrawer({
                           onClick={() => void handleOnlineAction(h, true)}
                           className="rounded bg-ex-nav-active px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-55"
                         >
-                          {busyId === h.id ? "Saving…" : "Cache & Attach"}
+                          {busyId === h.id ? "Saving…" : "Save & Attach"}
                         </button>
                         <button
                           type="button"
@@ -625,6 +603,11 @@ export function VisualLookupDrawer({
                     </div>
                   </article>
                 ))}
+                {online.more > 0 && (
+                  <button type="button" onClick={online.showMore} className="w-full rounded border border-ex-border bg-ex-panel px-3 py-1.5 text-xs font-medium text-ex-text hover:brightness-95">
+                    Show more ({online.more})
+                  </button>
+                )}
               </div>
             )}
           </div>

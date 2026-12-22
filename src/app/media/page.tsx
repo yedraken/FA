@@ -29,10 +29,9 @@ import {
   cacheOnlineImageToReservoir,
   ONLINE_CATEGORIES,
   ONLINE_SOURCE_LABELS,
-  searchOnlineMedicalImages,
   type OnlineImageHit,
-  type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
+import { useOnlineSearch } from "@/components/media/useOnlineSearch";
 import {
   canAutoLabel,
   candidateToMedia,
@@ -162,10 +161,7 @@ export default function MediaStudioPage() {
 
   // Online search state
   const [onlineQ, setOnlineQ] = useState("");
-  const [onlineCat, setOnlineCat] = useState<OnlineSearchCategory>("all");
-  const [onlineHits, setOnlineHits] = useState<OnlineImageHit[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [onlineErr, setOnlineErr] = useState<string | null>(null);
+  const online = useOnlineSearch();
   const [savingHitId, setSavingHitId] = useState<string | null>(null);
   const [savedHitIds, setSavedHitIds] = useState<Set<string>>(new Set());
 
@@ -610,30 +606,15 @@ export default function MediaStudioPage() {
     }
   };
 
-  const runOnlineSearch = async (catOverride?: OnlineSearchCategory) => {
-    if (!onlineQ.trim()) return;
-    setSearching(true);
-    setOnlineErr(null);
-    try {
-      const res = await searchOnlineMedicalImages(onlineQ, catOverride ?? onlineCat);
-      setOnlineHits(res.hits);
-      if (res.note) setOnlineErr(res.note);
-    } catch (e) {
-      setOnlineErr((e as Error).message);
-    } finally {
-      setSearching(false);
-    }
-  };
-
   const saveOnlineHit = async (hit: OnlineImageHit) => {
     setSavingHitId(hit.id);
-    setOnlineErr(null);
+    online.setNote(null);
     try {
       await cacheOnlineImageToReservoir(hit);
       setSavedHitIds((prev) => new Set(prev).add(hit.id));
       await refresh();
     } catch (e) {
-      setOnlineErr(`Failed to download ${hit.title}: ${(e as Error).message}`);
+      online.setNote(`Failed to download ${hit.title}: ${(e as Error).message}`);
     } finally {
       setSavingHitId(null);
     }
@@ -1350,7 +1331,7 @@ export default function MediaStudioPage() {
           <div>
             <h2 className="text-base font-semibold">Search Free Open-Access Medical Images</h2>
             <p className="mt-0.5 text-xs text-app-muted">
-              Queries Wikimedia Commons (including OpenStax &amp; Servier SVG→PNG anatomy diagrams, CDC PHIL, histology, radiology &amp; ECGs), Wellcome Collection Open Medical Images, and NIH Open-i. Cached locally in your Reservoir with blinded exam captions and explanation-only attribution.
+              Searches Wikimedia Commons, Wikipedia articles, Wellcome Collection and NIH Open-i, best matches first. Saved images go to your Reservoir with a caption that doesn&apos;t give the answer away.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -1362,12 +1343,12 @@ export default function MediaStudioPage() {
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  void runOnlineSearch();
+                  void online.search(onlineQ, online.category);
                 }
               }}
             />
-            <button type="button" className={btn.primary} disabled={searching || !onlineQ.trim()} onClick={() => void runOnlineSearch()}>
-              {searching ? "Searching…" : "Search"}
+            <button type="button" className={btn.primary} disabled={!onlineQ.trim()} onClick={() => void online.search(onlineQ, online.category)}>
+              {online.searching ? "Searching…" : "Search"}
             </button>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -1375,34 +1356,37 @@ export default function MediaStudioPage() {
               <button
                 key={c.id}
                 type="button"
-                onClick={() => {
-                  setOnlineCat(c.id);
-                  if (onlineQ.trim()) void runOnlineSearch(c.id);
-                }}
+                aria-pressed={online.category === c.id}
+                onClick={() => void online.search(onlineQ, c.id)}
                 className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                  onlineCat === c.id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"
+                  online.category === c.id ? "bg-app-accent text-white" : "bg-app-bg text-app-muted hover:text-app-text"
                 }`}
               >
                 {c.label}
               </button>
             ))}
           </div>
-          {onlineErr && <p className="rounded-lg bg-app-amber-soft px-3 py-2 text-xs text-app-amber">{onlineErr}</p>}
-          {onlineHits.length > 0 && (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {onlineHits.map((hit) => {
+          {online.note && <p role="status" className="rounded-lg bg-app-amber-soft px-3 py-2 text-xs text-app-amber">{online.note}</p>}
+          {online.hits.length > 0 && (
+            <div aria-label="Online images" aria-busy={online.searching} className={`grid gap-4 transition-opacity sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${online.searching ? "opacity-40" : ""}`}>
+              {online.hits.map((hit) => {
                 const isSaved = savedHitIds.has(hit.id);
                 return (
                   <article key={hit.id} className="flex flex-col overflow-hidden rounded-xl border border-app-border bg-app-surface">
-                    <div className="flex h-40 items-center justify-center bg-white p-2">
+                    <div className="relative flex h-44 items-center justify-center bg-white p-2">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={hit.thumbUrl} alt={hit.title} className="max-h-full max-w-full object-contain" />
+                      <img src={hit.thumbUrl} alt={hit.title} loading="lazy" onError={() => online.drop(hit.id)} className="max-h-full max-w-full object-contain" />
+                      <ZoomImage cover src={hit.thumbUrl} title={hit.title} />
                     </div>
                     <div className="flex flex-1 flex-col gap-1.5 border-t border-app-border p-3">
                       <div className="line-clamp-2 text-xs font-semibold">{hit.title}</div>
-                      <p className="line-clamp-2 text-[11px] text-app-muted">{hit.description}</p>
+                      {hit.description !== hit.title && <p className="line-clamp-2 text-[11px] text-app-muted">{hit.description}</p>}
                       <div className="text-[10px] text-app-muted">
-                        {ONLINE_SOURCE_LABELS[hit.source]} · {hit.license}
+                        <a href={hit.pageUrl} target="_blank" rel="noreferrer" className="underline hover:text-app-text">
+                          {ONLINE_SOURCE_LABELS[hit.source]}
+                        </a>{" "}
+                        · {hit.license}
+                        {hit.article ? ` · In Wikipedia: ${hit.article}` : ""}
                       </div>
                       <button
                         type="button"
@@ -1417,6 +1401,11 @@ export default function MediaStudioPage() {
                 );
               })}
             </div>
+          )}
+          {online.more > 0 && (
+            <button type="button" className={`${btn.secondary} w-full`} onClick={online.showMore}>
+              Show more ({online.more})
+            </button>
           )}
         </section>
       )}

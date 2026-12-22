@@ -7,7 +7,7 @@
 import { CASCADE_ECG_MAP, type CascadeEcgId } from "../media/cascadeEcg";
 import type { AcidBaseSpec, EcgPresetId, EcgSpec, GraphSpec } from "../media/graphTypes";
 import { fetchImageAsDataUrl } from "../ai/transport";
-import { searchWikimediaImages, type OnlineSearchCategory } from "../media/onlineSearch";
+import { searchOnlineMedicalImages, type OnlineSearchCategory } from "../media/onlineSearch";
 import {mediaCatalogue} from "../db/qbankDb"
 import {allowed,preferred,sameStudy} from "../media/clinicalImages"
 import { getMedia, rankReservoirMedia } from "../media/reservoir";
@@ -496,10 +496,11 @@ export async function resolveBedsideImageExhibit(
   // 2. Fallback to free online medical image search (Wikimedia / Open-i)
   try {
     const cat: OnlineSearchCategory = kind === "smear" ? "microbiology" : "radiology";
-    const modality = kind === "cxr" ? "chest X-ray radiograph" : kind === "ct" ? "CT scan" : kind === "us" ? "ultrasound" : "peripheral blood smear";
-    const query = `${truth.diagnosis} ${modality}`.trim();
-    const hits = await searchWikimediaImages(query, cat);
-    const pick = hits.find((h) => h.thumbUrl && !/diagram|schematic|illustration/i.test(h.title)) ?? hits[0];
+    const modality = kind === "cxr" ? "chest X-ray" : kind === "ct" ? "CT scan" : kind === "us" ? "ultrasound" : "blood smear";
+    const study = kind === "cxr" ? /x-?ray|radiograph|cxr/i : kind === "ct" ? /\bct\b|tomogra/i : kind === "us" ? /ultraso|sonogra|echocardio/i : /smear|film|stain|microscop/i;
+    const { hits } = await searchOnlineMedicalImages(`${truth.diagnosis} ${modality}`.trim(), cat);
+    // The right study, and never a labelled drawing: a CT can't stand in for a chest film.
+    const pick = hits.find((h) => h.suggestedKind !== "diagram" && study.test(`${h.title} ${h.description} ${h.topics ?? ""}`) && !/diagram|schematic|illustration/i.test(h.title));
     if (!pick) return null;
     const dataUrl = await fetchImageAsDataUrl(pick.thumbUrl || pick.fullUrl);
     if (!dataUrl) return null;
