@@ -16,8 +16,8 @@ export interface PlatePart {
   fill?: string;
   stroke?: string;
   strokeWidth?: number;
-  /** Tubes drawn as a stroked centre line: wall colour, lumen colour, outer width */
-  tube?: { d: string; wall: string; lumen: string; width: number; rings?: string; cap?: "round" | "butt" };
+  /** Tubes drawn as a stroked centre line: wall colour, lumen colour, outer width. A hidden tube is drawn by another part and only outlined when highlighted. */
+  tube?: { d: string; wall: string; lumen: string; width: number; rings?: string; cap?: "round" | "butt"; hidden?: boolean };
   /** Extra markup drawn inside the part's group (texture, rings) */
   extra?: string;
   /** Where the label's leader line ends */
@@ -106,7 +106,7 @@ function partMarkup(p: PlatePart): string {
     .join("");
   // Butt ends let a vessel run into the next one, or into a chamber, without a wall drawn across the opening.
   const cap = p.tube?.cap ?? "round";
-  const tube = p.tube
+  const tube = p.tube && !p.tube.hidden
     ? `<path d="${p.tube.d}" fill="none" stroke="${p.tube.wall}" stroke-width="${p.tube.width}" stroke-linecap="${cap}" stroke-linejoin="round"/>` +
       `<path d="${p.tube.d}" fill="none" stroke="${p.tube.lumen}" stroke-width="${Math.max(2, p.tube.width - 7)}" stroke-linecap="${cap}" stroke-linejoin="round"/>` +
       (p.tube.rings ? `<path d="${p.tube.d}" fill="none" stroke="${p.tube.rings}" stroke-width="${Math.max(2, p.tube.width - 9)}" stroke-dasharray="2.5 17" stroke-linejoin="round"/>` : "")
@@ -119,7 +119,7 @@ function highlightMarkup(p: PlatePart): string {
   const outline = asList(p.d)
     .map((d) => `<path d="${d}" fill="#fbbf24" fill-opacity=".18" stroke="#f59e0b" stroke-width="6" stroke-linejoin="round"/>`)
     .join("");
-  const tube = p.tube ? `<path d="${p.tube.d}" fill="none" stroke="#f59e0b" stroke-opacity=".75" stroke-width="${p.tube.width + 10}" stroke-linecap="round"/>` : "";
+  const tube = p.tube ? `<path d="${p.tube.d}" fill="none" stroke="#f59e0b" stroke-opacity=".4" stroke-width="${p.tube.width + 10}" stroke-linecap="round"/>` : "";
   return `<g${p.transform ? ` transform="${p.transform}"` : ""}>${tube}${outline}</g>`;
 }
 
@@ -319,7 +319,7 @@ export function renderOrganPlate(plateId: string, stateId = "normal", opts: Rend
     `<defs>${SHARED_DEFS}${plate.defs ?? ""}</defs>` +
     `<rect width="${W}" height="${H}" fill="#ffffff"/>` +
     `<text x="36" y="44" font-size="25" font-weight="bold" fill="#18364b">${esc(plate.title)}</text>` +
-    `<rect x="36" y="58" width="${Math.round(state.name.length * 8.6 + 22)}" height="26" rx="13" fill="${badgeColor}" fill-opacity=".12" stroke="${badgeColor}" stroke-width="1.2"/>` +
+    `<rect x="36" y="58" width="${Math.round(state.name.length * 8.6 + 30)}" height="26" rx="13" fill="${badgeColor}" fill-opacity=".12" stroke="${badgeColor}" stroke-width="1.2"/>` +
     `<text x="47" y="76" font-size="15" font-weight="bold" fill="${badgeColor}">${esc(state.name)}</text>` +
     layers.map((l) => l.svg).join("") +
     highlights +
@@ -654,74 +654,123 @@ const HEART_STATES: PlateState[] = [
 const LUNG_FILL = "url(#pl-alveoli)";
 const LUNG_STROKE = "#b55d58";
 // Shared boundary points keep the lobes watertight: the fissures are the common edges.
-const RUL = "M404 116 C344 128 300 220 288 330 C340 336 410 334 466 344 C462 260 448 160 404 116 Z";
-const RML = "M466 344 C410 334 340 336 288 330 C287 344 286 358 286 372 C320 440 372 520 414 572 C436 572 456 580 470 592 C478 520 478 420 466 344 Z";
-const RLL = "M286 372 C278 450 276 540 284 612 C320 586 370 572 414 572 C372 520 320 440 286 372 Z";
+const RUL = "M398 108 C340 112 296 200 281 338 C340 345 410 341 465 330 C470 250 462 150 436 118 C426 108 412 106 398 108 Z";
+const RML = "M465 330 C410 341 340 345 281 338 C278 362 276 384 274 408 C306 470 352 530 402 566 C436 566 462 578 474 596 C482 540 478 480 468 430 C462 396 462 362 465 330 Z";
+const RLL = "M274 408 C269 480 267 560 268 622 C300 588 350 566 402 566 C352 530 306 470 274 408 Z";
 const LUL =
-  "M596 116 C656 128 700 210 712 300 C690 400 644 500 600 584 C584 586 568 592 556 600 C548 570 552 540 568 520 C590 494 604 470 596 448 C586 420 548 410 540 380 C536 300 552 160 596 116 Z";
-const LLL = "M712 300 C726 400 728 520 716 616 C680 588 636 578 600 584 C644 500 690 400 712 300 Z";
-const lungTransformEmph = "matrix(1.04 0 0 1.1 -20 -14)";
+  "M602 108 C660 112 704 200 718 330 C721 354 723 378 724 402 C698 470 660 538 612 585 C590 585 566 590 546 602 C548 566 564 546 578 520 C598 484 594 440 572 412 C552 388 536 366 534 318 C530 240 538 150 564 118 C574 108 588 106 602 108 Z";
+const LLL = "M724 402 C731 480 734 560 732 634 C700 602 656 584 612 585 C660 538 698 470 724 402 Z";
+const PLEURA_R = "M398 98 C332 102 286 196 271 334 C262 430 258 545 258 644 C298 602 350 578 402 577 C438 577 466 590 484 611 C492 545 488 480 478 430 C472 390 472 350 476 310 C480 240 472 148 443 110 C430 98 414 96 398 98 Z";
+const PLEURA_L = "M602 98 C670 102 714 196 728 328 C741 430 746 545 743 650 C706 614 656 596 612 596 C588 597 562 604 536 618 C537 566 554 540 568 514 C586 482 582 446 562 420 C540 394 526 368 524 318 C520 240 528 146 556 110 C570 98 588 96 602 98 Z";
+
+const AIRWAY_WALL = "#8796a6";
+const AIRWAY_LUMEN = "#e3e9ef";
+/** Lobar and segmental branches, tapering outwards */
+const airways = (branches: [string, number][]) =>
+  branches.map(([d, w]) => `<path d="${d}" fill="none" stroke="${AIRWAY_WALL}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`).join("") +
+  branches.map(([d, w]) => `<path d="${d}" fill="none" stroke="${AIRWAY_LUMEN}" stroke-width="${w * 0.58}" stroke-linecap="round" stroke-linejoin="round"/>`).join("");
+const RIGHT_AIRWAYS = airways([
+  ["M384 236 L352 214 M392 244 L388 200 M372 226 L346 252", 6],
+  ["M452 300 C430 284 408 264 384 236", 11],
+  ["M424 404 L432 456 M426 420 L396 446", 6],
+  ["M432 346 C424 366 422 384 424 404", 9],
+  ["M344 474 L322 520 M352 456 L310 462 M344 474 L350 516", 6],
+  ["M436 330 C414 372 380 418 344 474", 11],
+  ["M456 298 C446 308 440 318 434 334", 15],
+]);
+const LEFT_AIRWAYS = airways([
+  ["M628 218 L660 196 M622 230 L614 184 M630 214 L668 236", 6],
+  ["M580 304 C604 288 618 258 628 218", 11],
+  ["M612 398 L628 446 M608 380 L640 398", 6],
+  ["M590 312 C602 336 608 366 612 398", 8],
+  ["M684 462 L706 506 M676 446 L708 440 M684 462 L674 512", 6],
+  ["M578 302 C622 330 660 388 684 462", 11],
+]);
 
 const lungParts: PlatePart[] = [
+  { id: "parietal_pleura", name: "Parietal pleura", z: 5, d: [PLEURA_R, PLEURA_L], fill: "#fbf0ef", stroke: "#c79a96", strokeWidth: 2, anchor: [260, 520], side: "left" },
   {
-    id: "parietal_pleura",
-    name: "Parietal pleura",
-    z: 5,
-    d: [
-      "M404 104 C334 118 288 214 276 330 C266 440 266 546 276 628 C330 600 420 590 478 606 L478 118 C462 108 432 100 404 104 Z",
-      "M596 104 C666 118 712 214 724 330 C736 440 736 546 724 632 C670 604 600 600 548 614 L522 118 C538 108 568 100 596 104 Z",
-    ],
-    fill: "#fbf3f2",
-    stroke: "#c79a96",
+    id: "mediastinum",
+    name: "Heart and mediastinum",
+    z: 6,
+    d: "M474 236 C464 300 460 380 470 452 C478 520 480 572 490 604 C508 616 532 614 544 600 C552 560 594 530 594 470 C594 436 560 404 546 372 C530 330 532 280 528 236 Z",
+    fill: "#ecd3d3",
+    stroke: "#d2a9a9",
     strokeWidth: 2,
-    anchor: [270, 480],
-    side: "left",
+    anchor: [520, 480],
+    unlabeled: true,
   },
-  { id: "right_upper_lobe", name: "Right upper lobe", z: 10, d: RUL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [370, 220] },
-  { id: "right_middle_lobe", name: "Right middle lobe", z: 10, d: RML, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [420, 430] },
-  { id: "right_lower_lobe", name: "Right lower lobe", z: 10, d: RLL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [318, 540] },
-  { id: "left_upper_lobe", name: "Left upper lobe", z: 10, d: LUL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [612, 250], side: "right" },
-  { id: "left_lower_lobe", name: "Left lower lobe", z: 10, d: LLL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [682, 520], side: "right" },
-  { id: "lingula", name: "Lingula", z: 11, d: "M556 600 C548 570 552 540 568 520 C590 494 604 470 596 448 C620 480 624 540 600 584 C584 586 568 592 556 600 Z", fill: "none", anchor: [576, 548], side: "right" },
-  { id: "horizontal_fissure", name: "Horizontal fissure", z: 12, d: "M288 330 C340 336 410 334 466 344", stroke: "#7d3532", strokeWidth: 2.5, anchor: [330, 334], side: "left" },
-  { id: "oblique_fissure", name: "Oblique fissure", z: 12, d: ["M286 372 C320 440 372 520 414 572", "M712 300 C690 400 644 500 600 584"], stroke: "#7d3532", strokeWidth: 2.5, anchor: [668, 440], side: "right" },
-  {
-    id: "trachea",
-    name: "Trachea",
-    z: 20,
-    tube: { d: "M500 90 L500 262", wall: "#8796a6", lumen: "#e3e9ef", width: 40, rings: "#b9c5d1" },
-    anchor: [500, 140],
-    side: "left",
-  },
+  { id: "right_upper_lobe", name: "Right upper lobe", z: 10, d: RUL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [336, 270] },
+  { id: "right_middle_lobe", name: "Right middle lobe", z: 10, d: RML, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [398, 500] },
+  { id: "right_lower_lobe", name: "Right lower lobe", z: 10, d: RLL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [306, 562] },
+  { id: "left_upper_lobe", name: "Left upper lobe", z: 10, d: LUL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [676, 280], side: "right" },
+  { id: "left_lower_lobe", name: "Left lower lobe", z: 10, d: LLL, fill: LUNG_FILL, stroke: LUNG_STROKE, strokeWidth: 3, anchor: [708, 560], side: "right" },
+  { id: "lingula", name: "Lingula", z: 11, d: "M592 456 C626 462 652 486 656 534 C642 554 628 570 612 585 C590 585 566 590 546 602 C548 566 564 546 578 520 C590 498 594 476 592 456 Z", fill: "none", anchor: [600, 540], side: "right" },
+  { id: "horizontal_fissure", name: "Horizontal fissure", z: 12, d: "M281 338 C340 345 410 341 465 330", stroke: "#7d3532", strokeWidth: 2.5, anchor: [312, 341], side: "left" },
+  { id: "oblique_fissure", name: "Oblique fissure", z: 12, d: ["M274 408 C306 470 352 530 402 566", "M724 402 C698 470 660 538 612 585"], stroke: "#7d3532", strokeWidth: 2.5, anchor: [698, 462], side: "right" },
+  { id: "right_airways", name: "Right lobar bronchi", z: 18, extra: RIGHT_AIRWAYS, anchor: [420, 270], unlabeled: true },
+  { id: "left_airways", name: "Left lobar bronchi", z: 18, extra: LEFT_AIRWAYS, anchor: [610, 270], unlabeled: true },
   {
     id: "right_main_bronchus",
     name: "Right main bronchus",
-    z: 21,
-    tube: { d: "M500 262 C484 284 466 306 452 334", wall: "#8796a6", lumen: "#e3e9ef", width: 30, rings: "#b9c5d1" },
-    anchor: [470, 302],
+    z: 19,
+    tube: { d: "M494 244 C490 264 474 284 452 302", wall: AIRWAY_WALL, lumen: AIRWAY_LUMEN, width: 28, rings: "#b9c5d1" },
+    extra: `<path d="M454 300 L432 281" stroke="${AIRWAY_LUMEN}" stroke-width="6.4"/><path d="M455 300 C447 309 441 318 436 330" fill="none" stroke="${AIRWAY_LUMEN}" stroke-width="8.7"/>`,
+    anchor: [472, 284],
     side: "left",
   },
   {
     id: "left_main_bronchus",
     name: "Left main bronchus",
-    z: 21,
-    tube: { d: "M500 262 C526 280 556 296 582 318", wall: "#8796a6", lumen: "#e3e9ef", width: 26, rings: "#b9c5d1" },
-    anchor: [552, 294],
+    z: 19,
+    tube: { d: "M506 244 C516 266 544 286 582 304", wall: AIRWAY_WALL, lumen: AIRWAY_LUMEN, width: 23, rings: "#b9c5d1" },
+    extra: `<path d="M580 304 C590 297 598 288 604 278 M578 302 C590 309 600 318 609 329" fill="none" stroke="${AIRWAY_LUMEN}" stroke-width="6.4"/>`,
+    anchor: [554, 290],
     side: "right",
   },
-  { id: "carina", name: "Carina", z: 22, d: "M496 262 L504 262", stroke: "none", anchor: [500, 268], side: "right" },
+  {
+    id: "trachea",
+    name: "Trachea",
+    z: 20,
+    tube: { d: "M500 84 L500 254", wall: AIRWAY_WALL, lumen: AIRWAY_LUMEN, width: 36, rings: "#b9c5d1", cap: "butt" },
+    anchor: [500, 140],
+    side: "left",
+  },
+  { id: "carina", name: "Carina", z: 22, d: "M496 262 L504 262", stroke: "none", anchor: [501, 266], side: "right" },
   {
     id: "diaphragm",
     name: "Diaphragm",
     z: 25,
-    d: ["M272 642 C320 586 420 572 484 608", "M516 616 C580 588 670 592 728 646"],
+    d: ["M254 652 C296 608 350 586 402 586 C444 586 470 598 488 614", "M512 624 C550 602 582 604 612 605 C660 606 708 624 744 656"],
     stroke: "#a5544c",
     strokeWidth: 9,
-    extra: '<path d="M484 608 Q500 618 516 616" fill="none" stroke="#d6b07a" stroke-width="7"/>',
-    anchor: [664, 600],
+    extra: '<path d="M487 613 Q500 626 513 623" fill="none" stroke="#d6b07a" stroke-width="7"/>',
+    anchor: [664, 614],
     side: "right",
   },
 ];
+
+/** Hyperinflated lungs pushed down onto a flat diaphragm */
+const HYPERINFLATED: Record<string, PartOverride> = {
+  right_middle_lobe: { d: "M465 330 C410 341 340 345 281 338 C275 362 271 384 268 408 C296 494 346 580 404 638 C436 638 462 641 480 646 C486 570 480 490 468 430 C462 396 462 362 465 330 Z" },
+  right_lower_lobe: { d: "M268 408 C261 490 258 570 258 650 C306 641 356 637 404 638 C346 580 296 494 268 408 Z" },
+  left_upper_lobe: {
+    d: "M602 108 C660 112 704 200 718 330 C723 354 727 378 730 402 C704 484 664 566 612 640 C588 640 566 643 540 648 C544 590 562 552 578 520 C598 484 594 440 572 412 C552 388 536 366 534 318 C530 240 538 150 564 118 C574 108 588 106 602 108 Z",
+  },
+  left_lower_lobe: { d: "M730 402 C739 490 743 580 742 654 C700 642 656 639 612 640 C664 566 704 484 730 402 Z" },
+  lingula: { d: "M592 456 C632 470 660 510 662 562 C646 590 630 616 612 640 C588 640 566 643 540 648 C544 590 562 552 578 520 C590 498 594 476 592 456 Z" },
+  mediastinum: { d: "M474 236 C464 300 460 380 470 452 C478 540 480 610 486 648 C506 654 526 652 536 646 C546 580 588 540 590 470 C590 436 560 404 546 372 C530 330 532 280 528 236 Z" },
+  oblique_fissure: { d: ["M268 408 C296 494 346 580 404 638", "M730 402 C704 484 664 566 612 640"], anchor: [704, 474] },
+  parietal_pleura: {
+    d: [
+      "M398 98 C332 102 284 196 269 334 C254 430 248 550 248 658 C300 650 350 646 404 646 C438 646 466 649 490 654 C496 570 490 490 478 430 C472 390 472 350 476 310 C480 240 472 148 443 110 C430 98 414 96 398 98 Z",
+      "M602 98 C670 102 714 196 730 328 C746 430 754 550 752 662 C706 650 656 647 612 648 C588 648 562 651 530 656 C533 580 554 540 568 514 C586 482 582 446 562 420 C540 394 526 368 524 318 C520 240 528 146 556 110 C570 98 588 96 602 98 Z",
+    ],
+    anchor: [250, 540],
+  },
+  diaphragm: { d: ["M246 656 C330 648 430 647 488 653", "M512 654 C580 648 680 648 754 658"], extra: '<path d="M487 653 Q500 657 513 654" fill="none" stroke="#d6b07a" stroke-width="7"/>', anchor: [664, 650] },
+};
+const COLLAPSED = "matrix(.42 0 0 .42 296 188)";
 
 const LUNG_STATES: PlateState[] = [
   {
@@ -751,13 +800,13 @@ const LUNG_STATES: PlateState[] = [
     ],
     parts: { right_lower_lobe: { fill: "url(#pl-consolidation)", stroke: "#8e3b33", unlabeled: true } },
     findings: [
-      { id: "consolidation", name: "Consolidated right lower lobe", z: 13, svg: "", anchor: [312, 560], side: "left" },
+      { id: "consolidation", name: "Consolidated right lower lobe", z: 13, svg: "", anchor: [300, 574], side: "left" },
       {
         id: "air_bronchograms",
         name: "Air bronchograms",
         z: 14,
-        svg: '<path d="M332 432 C330 470 334 510 344 552 M334 470 L314 506 M338 500 L364 536 M344 552 L330 580" fill="none" stroke="#fbe8e4" stroke-width="5" stroke-linecap="round"/><path d="M332 432 C330 470 334 510 344 552 M334 470 L314 506 M338 500 L364 536 M344 552 L330 580" fill="none" stroke="#5c2722" stroke-width="1.2" stroke-linecap="round"/>',
-        anchor: [334, 480],
+        svg: '<path d="M286 446 C290 486 300 526 318 562 M292 486 L278 518 M302 522 L334 544 M318 562 L300 588" fill="none" stroke="#fbe8e4" stroke-width="5.5" stroke-linecap="round"/><path d="M286 446 C290 486 300 526 318 562 M292 486 L278 518 M302 522 L334 544 M318 562 L300 588" fill="none" stroke="#5c2722" stroke-width="1.2" stroke-linecap="round"/>',
+        anchor: [294, 496],
         side: "left",
       },
     ],
@@ -776,27 +825,23 @@ const LUNG_STATES: PlateState[] = [
       { text: "The diaphragm is pushed down and flattened; FEV1/FVC falls, total lung capacity rises and DLCO falls.", parts: ["diaphragm"] },
     ],
     parts: {
-      right_upper_lobe: { fill: "url(#pl-emphysema)", transform: lungTransformEmph },
-      right_middle_lobe: { fill: "url(#pl-emphysema)", transform: lungTransformEmph },
-      right_lower_lobe: { fill: "url(#pl-emphysema)", transform: lungTransformEmph },
-      left_upper_lobe: { fill: "url(#pl-emphysema)", transform: lungTransformEmph },
-      left_lower_lobe: { fill: "url(#pl-emphysema)", transform: lungTransformEmph },
-      horizontal_fissure: { transform: lungTransformEmph },
-      oblique_fissure: { transform: lungTransformEmph },
-      lingula: { transform: lungTransformEmph },
-      parietal_pleura: { transform: lungTransformEmph },
-      diaphragm: { d: ["M268 664 C330 648 430 646 486 656", "M514 658 C576 648 664 650 732 666"], extra: '<path d="M486 656 Q500 662 514 658" fill="none" stroke="#d6b07a" stroke-width="7"/>', anchor: [664, 652] },
+      ...HYPERINFLATED,
+      right_upper_lobe: { fill: "url(#pl-emphysema)" },
+      right_middle_lobe: { ...HYPERINFLATED.right_middle_lobe, fill: "url(#pl-emphysema)" },
+      right_lower_lobe: { ...HYPERINFLATED.right_lower_lobe, fill: "url(#pl-emphysema)" },
+      left_upper_lobe: { ...HYPERINFLATED.left_upper_lobe, fill: "url(#pl-emphysema)" },
+      left_lower_lobe: { ...HYPERINFLATED.left_lower_lobe, fill: "url(#pl-emphysema)" },
     },
     findings: [
       {
         id: "bullae",
         name: "Apical bullae (centriacinar)",
         z: 15,
-        svg: '<circle cx="392" cy="168" r="22" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="360" cy="200" r="14" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="604" cy="164" r="20" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="636" cy="196" r="12" fill="#fff" stroke="#b55d58" stroke-width="2"/>',
-        anchor: [392, 168],
+        svg: '<circle cx="396" cy="150" r="20" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="360" cy="178" r="15" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="424" cy="176" r="11" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="606" cy="148" r="19" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="642" cy="176" r="14" fill="#fff" stroke="#b55d58" stroke-width="2"/><circle cx="576" cy="172" r="10" fill="#fff" stroke="#b55d58" stroke-width="2"/>',
+        anchor: [360, 178],
         side: "left",
       },
-      { id: "flat_diaphragm", name: "Flattened hemidiaphragm", z: 26, svg: "", anchor: [360, 650], side: "left" },
+      { id: "flat_diaphragm", name: "Flattened hemidiaphragm", z: 26, svg: "", anchor: [360, 649], side: "left" },
     ],
     tags: ["emphysema", "copd", "centriacinar emphysema", "panacinar emphysema", "alpha-1 antitrypsin deficiency", "hyperinflation", "bullae"],
     matchPhrases: ["emphysema", "centriacinar emphysema", "panacinar emphysema", "alpha-1 antitrypsin", "chronic obstructive pulmonary disease", "copd", "hyperinflation"],
@@ -813,40 +858,43 @@ const LUNG_STATES: PlateState[] = [
       { text: "Hypotension, absent breath sounds and hyperresonance on the right; treat at once with needle decompression, then a chest tube.", parts: ["pleural_air"] },
     ],
     parts: {
-      right_upper_lobe: { transform: "matrix(.42 0 0 .42 285 210)" },
-      right_middle_lobe: { transform: "matrix(.42 0 0 .42 285 210)" },
-      right_lower_lobe: { transform: "matrix(.42 0 0 .42 285 210)" },
-      horizontal_fissure: { transform: "matrix(.42 0 0 .42 285 210)", unlabeled: true },
-      oblique_fissure: { d: "M712 300 C690 400 644 500 600 584" },
-      trachea: { transform: "translate(26 0)" },
-      right_main_bronchus: { transform: "translate(26 0)" },
-      left_main_bronchus: { transform: "translate(26 0)" },
-      carina: { transform: "translate(26 0)" },
-      diaphragm: { d: ["M272 652 C320 628 420 620 484 632", "M516 616 C580 588 670 592 728 646"], extra: '<path d="M484 632 Q500 628 516 616" fill="none" stroke="#d6b07a" stroke-width="7"/>' },
+      right_upper_lobe: { transform: COLLAPSED },
+      right_middle_lobe: { transform: COLLAPSED },
+      right_lower_lobe: { transform: COLLAPSED },
+      horizontal_fissure: { transform: COLLAPSED, unlabeled: true },
+      right_airways: { transform: COLLAPSED },
+      oblique_fissure: { d: "M724 402 C698 470 660 538 612 585" },
+      mediastinum: { transform: "translate(28 0)" },
+      trachea: { tube: { d: "M500 84 C500 140 522 190 528 254" }, anchor: [508, 150] },
+      right_main_bronchus: { transform: "translate(28 0)", extra: "" },
+      left_main_bronchus: { transform: "translate(28 0)" },
+      left_airways: { transform: "translate(28 0)" },
+      carina: { transform: "translate(28 0)" },
+      diaphragm: { d: ["M254 655 C320 642 430 639 492 644", "M512 640 C550 606 582 604 612 605 C660 606 708 624 744 656"], extra: '<path d="M490 644 Q502 647 513 639" fill="none" stroke="#d6b07a" stroke-width="7"/>' },
     },
     findings: [
       {
         id: "pleural_air",
         name: "Air in right pleural space",
         z: 8,
-        svg: '<path d="M404 104 C334 118 288 214 276 330 C266 440 266 546 276 644 C330 624 420 616 478 628 L478 118 C462 108 432 100 404 104 Z" fill="#eef5fb" stroke="#9db8d3" stroke-width="2"/>',
-        anchor: [320, 300],
+        svg: '<path d="M398 98 C332 102 286 196 271 334 C260 430 254 550 256 648 C320 635 430 631 494 637 C506 560 502 480 494 430 C488 390 490 350 498 300 C494 230 480 148 443 110 C430 98 414 96 398 98 Z" fill="#e6f1fb" stroke="#8fb0d0" stroke-width="2"/>',
+        anchor: [330, 250],
         side: "left",
       },
       {
         id: "visceral_pleural_line",
         name: "Collapsed lung (visceral pleural edge)",
         z: 13,
-        svg: '<path d="M456 256 C424 268 404 320 404 380 C404 424 414 462 446 470" fill="none" stroke="#5f7d99" stroke-width="2.5" stroke-dasharray="6 5"/>',
-        anchor: [408, 390],
+        svg: '<path d="M462 226 C428 228 410 276 402 330 C398 372 398 416 400 462" fill="none" stroke="#4d6f90" stroke-width="2.5" stroke-dasharray="6 5"/>',
+        anchor: [402, 344],
         side: "left",
       },
       {
         id: "tracheal_shift",
         name: "Trachea pushed to the left",
         z: 30,
-        svg: '<path d="M548 120 L590 120" stroke="#b42318" stroke-width="4" stroke-linecap="round"/><path d="M588 110 L604 120 L588 130 Z" fill="#b42318"/>',
-        anchor: [590, 120],
+        svg: '<path d="M530 102 L570 102" stroke="#b42318" stroke-width="5" stroke-linecap="round"/><path d="M568 91 L586 102 L568 113 Z" fill="#b42318"/>',
+        anchor: [582, 102],
         side: "right",
       },
     ],
@@ -870,11 +918,11 @@ const LUNG_STATES: PlateState[] = [
         id: "fluid",
         name: "Pleural fluid (meniscus sign)",
         z: 18,
-        svg: '<path d="M550 614 L552 520 C600 502 664 474 724 428 C734 500 734 560 724 632 C670 604 600 600 550 614 Z" fill="url(#pl-fluid)" stroke="#5d8fbf" stroke-width="2.5"/>',
+        svg: '<path d="M537 617 C538 572 552 546 566 518 C616 514 688 478 734 396 C743 480 746 566 743 650 C706 613 656 595 612 595 C588 596 562 603 537 617 Z" fill="url(#pl-fluid)" stroke="#5d8fbf" stroke-width="2.5"/>',
         anchor: [636, 520],
         side: "right",
       },
-      { id: "blunted_angle", name: "Blunted costophrenic angle", z: 19, svg: "", anchor: [716, 610], side: "right" },
+      { id: "blunted_angle", name: "Blunted costophrenic angle", z: 19, svg: "", anchor: [736, 628], side: "right" },
     ],
     tags: ["pleural effusion", "meniscus sign", "blunted costophrenic angle", "transudate", "exudate", "thoracentesis", "light criteria"],
     matchPhrases: ["pleural effusion", "meniscus sign", "blunted costophrenic angle", "light criteria", "thoracentesis", "transudative effusion", "exudative effusion"],
@@ -886,67 +934,89 @@ const LUNG_STATES: PlateState[] = [
 // ---------------------------------------------------------------------------------------------------------------
 
 const RIGHT_LOBE =
-  "M262 250 C280 190 360 160 460 162 C500 163 535 164 560 166 C552 230 552 300 560 360 C520 392 470 440 420 470 C370 498 300 500 270 460 C246 420 246 320 262 250 Z";
-const LEFT_LOBE = "M560 166 C620 168 690 184 740 214 C760 226 756 246 732 256 C680 280 610 320 560 360 C552 300 552 230 560 166 Z";
-const GALLBLADDER = "M400 470 C392 500 412 528 440 526 C468 524 486 496 486 466 C486 440 478 418 470 402 C460 396 440 400 430 410 C414 426 404 446 400 470 Z";
-const GALLBLADDER_DISTENDED = "M392 472 C380 512 410 548 446 546 C482 544 504 506 502 468 C500 440 488 414 474 398 C460 390 436 394 422 408 C404 428 396 448 392 472 Z";
-// The lobes are drawn at 90% about the plate centre; disease states compose their own scale with it.
-const liverTransform = "matrix(.9 0 0 .9 50 33)";
-const cirrhosisTransform = "matrix(.756 0 0 .756 122 80.5)";
-const steatosisTransform = "matrix(.963 0 0 .963 18.5 12.2)";
-const LEFT_LOBE_BLUNT = "M560 166 C620 168 690 184 740 214 C772 234 766 266 734 276 C680 294 610 330 560 366 C552 300 552 230 560 166 Z";
+  "M282 276 C286 214 340 170 420 162 C470 157 520 164 556 176 C550 236 548 286 552 334 C520 352 494 366 468 384 C424 414 372 452 326 458 C288 460 272 420 272 370 C272 336 278 306 282 276 Z";
+const LEFT_LOBE = "M556 176 C610 178 668 190 712 214 C736 228 736 244 712 252 C660 268 604 300 552 334 C548 286 550 236 556 176 Z";
+const LEFT_LOBE_BLUNT = "M556 176 C610 178 668 188 712 210 C748 230 746 262 712 270 C660 282 604 308 552 340 C548 286 550 236 556 176 Z";
+const GALLBLADDER = "M386 480 C376 508 392 536 420 536 C450 536 466 508 474 480 C480 458 490 440 501 424 C494 408 480 400 466 404 C438 416 398 442 386 480 Z";
+const GALLBLADDER_DISTENDED = "M372 486 C358 524 382 558 418 558 C458 558 476 524 484 488 C489 464 496 444 504 426 C496 408 480 400 464 404 C430 416 384 446 372 486 Z";
+// Disease states grow or shrink the liver about the porta hepatis, so the ducts and vessels stay attached.
+const cirrhosisTransform = "matrix(.86 0 0 .86 76.4 47)";
+const steatosisTransform = "matrix(1.05 0 0 1.05 -27.3 -16.8)";
+/** Bumpy cirrhotic surface: overlapping nodules around the edge, then the lobe laid back over them */
+const nodular = (d: string) =>
+  `<path d="${d}" fill="none" stroke="#7c4a22" stroke-width="21" stroke-linecap="round" stroke-dasharray="0.1 17"/><path d="${d}" fill="none" stroke="#cf9558" stroke-width="15" stroke-linecap="round" stroke-dasharray="0.1 17"/><path d="${d}" fill="url(#pl-nodules)"/>`;
+const BILE_WALL = "#4f7a33";
+const BILE = "#9fcf7c";
 
 const liverParts: PlatePart[] = [
-  { id: "ivc", name: "Inferior vena cava", z: 1, d: "M500 104 L540 104 L540 200 L500 200 Z", fill: VESSEL_BLUE, stroke: "#2e4f99", strokeWidth: 2, anchor: [520, 124], side: "right" },
-  { id: "right_lobe", name: "Right lobe", z: 10, d: RIGHT_LOBE, fill: "url(#pl-liver)", stroke: "#6b2622", strokeWidth: 3.5, anchor: [340, 300], transform: liverTransform },
-  { id: "left_lobe", name: "Left lobe", z: 10, d: LEFT_LOBE, fill: "url(#pl-liver)", stroke: "#6b2622", strokeWidth: 3.5, anchor: [660, 236], side: "right", transform: liverTransform },
+  { id: "ivc", name: "Inferior vena cava", z: 1, tube: { d: "M512 100 C508 130 508 160 512 220", wall: VESSEL_BLUE_WALL, lumen: VESSEL_BLUE, width: 44, cap: "butt" }, anchor: [510, 128], side: "right" },
   {
-    id: "falciform_ligament",
-    name: "Falciform ligament",
-    z: 12,
-    d: "M560 140 L560 166 C552 230 552 300 560 360",
-    stroke: "#f3dcc2",
-    strokeWidth: 5,
-    extra: '<path d="M560 360 C562 378 566 392 572 404" fill="none" stroke="#e8c9a5" stroke-width="6" stroke-linecap="round"/>',
-    anchor: [556, 280],
+    id: "portal_vein",
+    name: "Portal vein",
+    z: 5,
+    tube: { d: "M560 320 C562 420 566 530 580 652", wall: "#3e3380", lumen: "#6a5bb5", width: 36, cap: "butt" },
+    extra: '<path d="M588 606 C624 596 660 592 700 594" fill="none" stroke="#3e3380" stroke-width="22"/><path d="M584 607 C624 596 660 592 701 594" fill="none" stroke="#6a5bb5" stroke-width="16"/>',
+    anchor: [570, 560],
     side: "right",
-    transform: liverTransform,
   },
-  { id: "portal_vein", name: "Portal vein", z: 14, d: "M530 660 L568 660 L566 470 C566 430 560 400 552 378 L522 386 C530 410 532 440 532 472 Z", fill: "#6a5bb5", stroke: "#3e3380", strokeWidth: 2.5, anchor: [552, 600], side: "right" },
+  { id: "gallbladder", name: "Gallbladder", z: 6, d: GALLBLADDER, fill: "#78b35e", stroke: "#3f6f2b", strokeWidth: 3, anchor: [414, 508], side: "left", extra: '<path d="M398 486 C404 468 420 450 438 440" fill="none" stroke="#b9dfa3" stroke-width="7" stroke-linecap="round"/>' },
+  {
+    id: "cystic_duct",
+    name: "Cystic duct",
+    z: 7,
+    tube: { d: "M490 412 C502 404 512 412 512 424 C512 438 520 448 536 454", wall: BILE_WALL, lumen: BILE, width: 11 },
+    anchor: [512, 430],
+    side: "left",
+  },
   {
     id: "hepatic_artery",
     name: "Proper hepatic artery",
-    z: 15,
-    tube: { d: "M640 660 C626 600 600 540 586 480 C578 440 560 410 540 392", wall: "#8f2621", lumen: VESSEL_RED, width: 14 },
-    anchor: [606, 540],
+    z: 8,
+    tube: { d: "M588 320 C592 380 598 430 608 476", wall: VESSEL_RED_WALL, lumen: VESSEL_RED, width: 14, cap: "butt" },
+    // Below the branch point: common hepatic artery from the right of the picture, gastroduodenal artery going down
+    extra: `<path d="M606.3 468 L608 476 C618 522 624 590 622 652 M612 482 C622 508 652 520 700 522" fill="none" stroke="${VESSEL_RED_WALL}" stroke-width="14"/><path d="M605.5 464 L608 476 C618 522 624 590 622 653 M607 472 C618 506 652 520 701 522" fill="none" stroke="${VESSEL_RED}" stroke-width="7"/>`,
+    anchor: [600, 436],
     side: "right",
   },
   {
     id: "common_hepatic_duct",
     name: "Common hepatic duct",
-    z: 16,
-    tube: { d: "M520 372 C516 398 514 424 512 452", wall: "#4f7a33", lumen: "#9fcf7c", width: 16 },
-    extra: '<path d="M520 372 L494 350 M520 372 L548 352" stroke="#4f7a33" stroke-width="10" stroke-linecap="round"/><path d="M520 372 L494 350 M520 372 L548 352" stroke="#9fcf7c" stroke-width="5" stroke-linecap="round"/>',
-    anchor: [508, 398],
-    side: "left",
-  },
-  {
-    id: "cystic_duct",
-    name: "Cystic duct",
-    z: 16,
-    tube: { d: "M470 404 C486 418 500 434 512 452", wall: "#4f7a33", lumen: "#9fcf7c", width: 12 },
-    anchor: [488, 424],
+    z: 9,
+    tube: { d: "M546 320 C546 368 540 414 536 456", wall: BILE_WALL, lumen: BILE, width: 17, cap: "butt" },
+    anchor: [543, 392],
     side: "left",
   },
   {
     id: "common_bile_duct",
     name: "Common bile duct",
-    z: 17,
-    tube: { d: "M512 452 C512 520 510 590 506 660", wall: "#4f7a33", lumen: "#9fcf7c", width: 18 },
-    anchor: [510, 580],
+    z: 9,
+    tube: { d: "M536.4 452 L536 456 C530 520 530 580 540 652", wall: BILE_WALL, lumen: BILE, width: 17, cap: "butt" },
+    extra: `<path d="M526 450 L536 454" stroke="${BILE}" stroke-width="5"/>`,
+    anchor: [532, 580],
     side: "left",
   },
-  { id: "gallbladder", name: "Gallbladder", z: 18, d: GALLBLADDER, fill: "#78b35e", stroke: "#3f6f2b", strokeWidth: 3, anchor: [424, 500], side: "left" },
+  { id: "right_lobe", name: "Right lobe", z: 10, d: RIGHT_LOBE, fill: "url(#pl-liver)", stroke: "#6b2622", strokeWidth: 3.5, anchor: [350, 320], extra: '<path d="M306 268 C318 222 366 192 432 184" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="13" stroke-linecap="round"/>' },
+  { id: "left_lobe", name: "Left lobe", z: 10, d: LEFT_LOBE, fill: "url(#pl-liver)", stroke: "#6b2622", strokeWidth: 3.5, anchor: [660, 222], side: "right", extra: '<path d="M586 194 C626 196 662 206 690 220" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="10" stroke-linecap="round"/>' },
+  {
+    id: "falciform_ligament",
+    name: "Falciform ligament",
+    z: 12,
+    d: "M554 156 C547 236 545 290 548 338 L556 336 C553 290 555 236 564 158 Z",
+    fill: "#f3dcc2",
+    stroke: "#c9a27c",
+    strokeWidth: 1.5,
+    extra: '<path d="M552 336 C556 354 564 370 576 382" fill="none" stroke="#c9a27c" stroke-width="9" stroke-linecap="round"/><path d="M552 336 C556 354 564 370 576 382" fill="none" stroke="#f3dcc2" stroke-width="6" stroke-linecap="round"/>',
+    anchor: [552, 280],
+    side: "right",
+  },
+  {
+    id: "hepatic_ducts",
+    name: "Right and left hepatic ducts (inside the liver)",
+    z: 13,
+    extra: `<g opacity=".62" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M546 338 C538 316 516 300 486 292 M516 300 L496 268 M546 338 C558 312 582 292 614 280 M584 292 L596 262" stroke="${BILE_WALL}" stroke-width="10"/><path d="M546 338 C538 316 516 300 486 292 M516 300 L496 268 M546 338 C558 312 582 292 614 280 M584 292 L596 262" stroke="${BILE}" stroke-width="5"/></g>`,
+    anchor: [500, 296],
+    unlabeled: true,
+  },
 ];
 
 const LIVER_STATES: PlateState[] = [
@@ -976,19 +1046,20 @@ const LIVER_STATES: PlateState[] = [
       { text: "Ascites from portal hypertension and low albumin; synthetic failure (INR rises), jaundice and hepatic encephalopathy.", parts: ["ascites"] },
     ],
     parts: {
-      right_lobe: { fill: "url(#pl-nodules)", stroke: "#7c4a22", transform: cirrhosisTransform },
-      left_lobe: { fill: "url(#pl-nodules)", stroke: "#7c4a22", transform: cirrhosisTransform },
+      right_lobe: { fill: "url(#pl-nodules)", stroke: "#7c4a22", transform: cirrhosisTransform, extra: nodular(RIGHT_LOBE) },
+      left_lobe: { fill: "url(#pl-nodules)", stroke: "#7c4a22", transform: cirrhosisTransform, extra: nodular(LEFT_LOBE) },
       falciform_ligament: { transform: cirrhosisTransform },
-      portal_vein: { d: "M522 660 L576 660 L574 470 C574 430 566 400 556 378 L516 386 C524 410 524 440 524 472 Z" },
+      hepatic_ducts: { transform: cirrhosisTransform },
+      portal_vein: { tube: { width: 52 } },
     },
     findings: [
-      { id: "nodules", name: "Regenerative nodules and fibrosis", z: 13, svg: "", anchor: [360, 300], side: "left" },
-      { id: "dilated_portal", name: "Dilated portal vein (portal hypertension)", z: 20, svg: "", anchor: [570, 620], side: "right" },
+      { id: "nodules", name: "Regenerative nodules and fibrosis", z: 13, svg: "", anchor: [370, 268], side: "left" },
+      { id: "dilated_portal", name: "Dilated portal vein (portal hypertension)", z: 20, svg: "", anchor: [582, 630], side: "right" },
       {
         id: "ascites",
         name: "Ascites",
         z: 3,
-        svg: '<path d="M262 548 C320 530 400 536 460 548 C560 566 660 534 742 548 C754 600 724 646 672 656 L332 656 C282 646 252 600 262 548 Z" fill="url(#pl-fluid)" stroke="#5d8fbf" stroke-width="2"/>',
+        svg: '<path d="M258 540 Q300 532 340 540 T424 540 T508 540 T592 540 T676 540 T746 540 C752 596 722 644 668 656 L336 656 C282 644 252 596 258 540 Z" fill="url(#pl-fluid)" stroke="#5d8fbf" stroke-width="2"/>',
         anchor: [300, 600],
         side: "left",
       },
@@ -1011,10 +1082,11 @@ const LIVER_STATES: PlateState[] = [
       right_lobe: { fill: "url(#pl-fat)", stroke: "#a8802e", transform: steatosisTransform },
       left_lobe: { d: LEFT_LOBE_BLUNT, fill: "url(#pl-fat)", stroke: "#a8802e", transform: steatosisTransform },
       falciform_ligament: { transform: steatosisTransform },
+      hepatic_ducts: { transform: steatosisTransform },
     },
     findings: [
-      { id: "fatty_change", name: "Enlarged, pale yellow liver", z: 13, svg: "", anchor: [320, 330], side: "left" },
-      { id: "round_edge", name: "Rounded inferior edge", z: 13, svg: "", anchor: [718, 272], side: "right" },
+      { id: "fatty_change", name: "Enlarged, pale yellow liver", z: 13, svg: "", anchor: [310, 386], side: "left" },
+      { id: "round_edge", name: "Rounded inferior edge", z: 13, svg: "", anchor: [722, 264], side: "right" },
     ],
     tags: ["hepatic steatosis", "fatty liver", "masld", "nafld", "alcoholic fatty liver", "macrovesicular steatosis"],
     matchPhrases: ["hepatic steatosis", "fatty liver", "fatty change", "macrovesicular steatosis", "nonalcoholic fatty liver", "masld", "nafld"],
@@ -1030,25 +1102,25 @@ const LIVER_STATES: PlateState[] = [
       { text: "Chemical then bacterial inflammation thickens the wall: RUQ pain, fever, Murphy sign and leukocytosis.", parts: ["inflamed_wall", "gallbladder"] },
       { text: "The common bile duct stays clear, so bilirubin is usually normal (a stone in the duct itself causes obstructive jaundice).", parts: ["common_bile_duct"] },
     ],
-    parts: { gallbladder: { d: GALLBLADDER_DISTENDED, fill: "#86b86a", stroke: "#b42318", strokeWidth: 7, anchor: [420, 512], unlabeled: true } },
+    parts: { gallbladder: { d: GALLBLADDER_DISTENDED, fill: "#86b86a", stroke: "#b42318", strokeWidth: 8, anchor: [420, 512], unlabeled: true, extra: "" } },
     findings: [
       {
         id: "stones",
         name: "Cholesterol gallstones",
         z: 19,
-        svg: '<path d="M428 500 l12 -6 l10 8 l-4 12 l-14 2 z M452 520 l10 -4 l8 8 l-6 10 l-12 -2 z M420 524 l9 -2 l6 8 l-7 8 l-10 -4 z M448 476 l9 -3 l7 7 l-5 9 l-10 -2 z" fill="#e2c773" stroke="#7f6420" stroke-width="2"/>',
-        anchor: [440, 512],
+        svg: '<path d="M404 512 l12 -6 l10 8 l-4 12 l-14 2 z M432 526 l11 -4 l8 9 l-6 11 l-13 -2 z M396 534 l10 -2 l7 8 l-8 8 l-11 -4 z M432 490 l10 -3 l8 8 l-6 9 l-11 -2 z" fill="#e2c773" stroke="#7f6420" stroke-width="2" stroke-linejoin="round"/>',
+        anchor: [416, 518],
         side: "left",
       },
       {
         id: "impacted_stone",
         name: "Stone impacted in cystic duct",
         z: 20,
-        svg: '<path d="M478 406 l9 -4 l7 6 l-3 9 l-10 1 z" fill="#e2c773" stroke="#7f6420" stroke-width="2"/>',
-        anchor: [484, 410],
+        svg: '<path d="M490 410 l9 -6 l10 6 l-2 11 l-12 2 z" fill="#e2c773" stroke="#7f6420" stroke-width="2" stroke-linejoin="round"/>',
+        anchor: [500, 413],
         side: "left",
       },
-      { id: "inflamed_wall", name: "Thick, inflamed gallbladder wall", z: 21, svg: "", anchor: [498, 488], side: "left" },
+      { id: "inflamed_wall", name: "Thick, inflamed gallbladder wall", z: 21, svg: "", anchor: [370, 500], side: "left" },
     ],
     tags: ["acute cholecystitis", "cholelithiasis", "gallstones", "cholesterol stones", "cystic duct obstruction", "murphy sign", "biliary colic"],
     matchPhrases: ["acute cholecystitis", "cholelithiasis", "gallstones", "cholesterol gallstones", "cystic duct obstruction", "murphy sign", "biliary colic"],
@@ -1061,104 +1133,118 @@ const LIVER_STATES: PlateState[] = [
 
 const GUT_WALL = "#b5624f";
 const GUT_LUMEN = "#f0b7a1";
+const STOMACH = "#eaa793";
 const COLON_WALL = "#a3664a";
 const COLON_LUMEN = "#e9c2a2";
 
-const ILEUM_TERMINAL = "M454 566 C424 578 400 572 376 562";
+const ILEUM_TERMINAL = "M456 578 C426 592 392 588 346 568";
 const SMALL_BOWEL =
-  "M586 334 C612 360 640 392 620 410 C596 432 540 404 500 414 C452 426 420 452 444 470 C470 490 560 456 606 474 C646 490 640 524 604 530 C560 538 500 506 462 520 C424 534 432 560 460 562 C500 566 540 540 580 548 C612 554 604 578 574 580 C540 582 488 572 454 566";
-const ASC_COLON = "M332 556 C324 500 322 400 330 304";
-const TRANS_COLON = "M330 304 C334 276 362 268 392 284 C444 330 520 372 580 356 C630 342 672 292 702 274";
-const DESC_COLON = "M702 274 C732 262 740 292 732 340 C726 410 726 480 728 540";
-const SIGMOID = "M728 540 C732 588 684 610 636 590 C596 574 566 584 540 600";
-const RECTUM = "M540 600 C530 616 526 634 526 652";
-const HAUSTRA = "#d7a684";
+  "M588 376 C590 394 606 402 632 406 C672 414 670 448 628 446 C580 444 540 430 490 434 C440 438 398 424 384 446 C372 472 410 480 450 474 C510 466 580 472 636 472 C678 474 676 510 636 508 C580 506 520 500 470 504 C430 506 388 502 384 524 C384 546 420 544 456 540 C510 534 560 530 602 536 C634 542 628 566 596 564 C550 562 500 558 456 578";
+const ASC_COLON = "M330 570 C318 490 314 410 320 338";
+const TRANS_COLON = "M320 338 C323 300 352 292 384 310 C440 342 510 392 580 376 C640 362 672 306 688 280 C700 258 724 262 724 298";
+const DESC_COLON = "M724 298 C726 360 724 440 722 512";
+const SIGMOID = "M722 512 C720 566 690 592 648 582 C606 570 574 558 540 572 C514 584 504 600 504 618";
+const RECTUM = "M504 618 C504 630 506 640 508 654";
+const CECUM = "M310 552 C296 584 300 636 337 636 C374 636 378 596 350 548 Z";
+const HAUSTRA = "#c98f6b";
+const join = (...segments: string[]) => segments.map((d, i) => (i ? d.replace(/^M[-\d. ]+/, "") : d)).join(" ");
+
+/**
+ * The large bowel drawn in one piece, so there are no seams between its parts. A chain of rounded beads along a tube
+ * gives the haustra; the smooth stretch has lost them.
+ */
+function largeBowel(sacculated: string, smooth: string): string {
+  const line = (d: string, colour: string, width: number, extra = "") => `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${width}" stroke-linejoin="round"${extra}/>`;
+  const beads = ' stroke-linecap="round" stroke-dasharray="0.1 25" stroke-dashoffset="-13"';
+  return (
+    line(CECUM, COLON_WALL, 5) +
+    line(sacculated, COLON_WALL, 46, beads) +
+    line(sacculated, COLON_WALL, 37) +
+    (smooth ? line(smooth, COLON_WALL, 37) : "") +
+    `<path d="${CECUM}" fill="${COLON_LUMEN}"/>` +
+    line(sacculated, COLON_LUMEN, 40, beads) +
+    line(sacculated, COLON_LUMEN, 31) +
+    (smooth ? line(smooth, COLON_LUMEN, 31) : "") +
+    line(sacculated, HAUSTRA, 24, ' stroke-dasharray="2 23" stroke-dashoffset="-24.5"')
+  );
+}
 
 const gutParts: PlatePart[] = [
   {
     id: "esophagus",
     name: "Esophagus",
     z: 5,
-    tube: { d: "M520 56 C520 96 524 126 546 160", wall: GUT_WALL, lumen: GUT_LUMEN, width: 26 },
-    anchor: [522, 98],
+    tube: { d: "M528 54 C526 96 530 130 552 168", wall: GUT_WALL, lumen: STOMACH, width: 27, cap: "butt" },
+    anchor: [527, 98],
     side: "left",
   },
   {
     id: "stomach",
     name: "Stomach",
     z: 6,
-    d: "M546 156 C556 124 618 112 660 140 C706 172 716 234 690 276 C664 316 608 332 560 322 C536 316 518 306 510 294 L522 266 C542 280 580 288 614 276 C644 264 654 232 642 204 C630 178 596 172 574 184 C564 190 556 176 546 156 Z",
-    fill: "#e7a28f",
+    d: "M538 167 L542 174 C549 187 563 192 574 204 C592 222 592 246 576 264 C558 282 532 284 507 275 L499 308 C520 322 548 332 584 326 C640 316 690 280 702 226 C714 174 696 124 644 108 C604 96 566 116 562 162 Z",
+    fill: STOMACH,
     stroke: GUT_WALL,
     strokeWidth: 4,
-    extra: '<path d="M594 212 C612 228 628 246 638 264 M604 196 C628 208 652 228 668 256 M664 172 C684 196 694 222 694 246" fill="none" stroke="#c98370" stroke-width="2"/>',
-    anchor: [672, 206],
+    extra: `<path d="M546 157 L560 181" stroke="${STOMACH}" stroke-width="19.5"/><path d="M604 136 C652 136 680 178 668 226 C656 268 616 296 560 304 M600 160 C638 164 652 196 642 230 C632 262 600 284 558 292 M594 184 C618 194 624 220 614 242" fill="none" stroke="#c98370" stroke-width="2.5" stroke-linecap="round"/>`,
+    anchor: [686, 200],
     side: "right",
   },
   {
     id: "pylorus",
     name: "Pylorus",
     z: 8,
-    d: "M508 270 L524 268 L526 296 L510 298 Z",
+    d: "M500 272 L512 275 L504 312 L492 308 Z",
     fill: "none",
-    extra: '<path d="M516 268 L518 298" stroke="#8f3b2b" stroke-width="6" stroke-linecap="round"/>',
-    anchor: [514, 284],
+    extra: '<path d="M508 274 C503 284 500 298 499 309" stroke="#8f3b2b" stroke-width="7" stroke-linecap="round" fill="none"/>',
+    anchor: [502, 292],
     side: "left",
   },
   {
     id: "duodenum",
     name: "Duodenum",
-    z: 7,
-    tube: { d: "M516 282 C488 280 456 278 442 296 C428 316 428 350 444 368 C462 388 528 386 562 376 C580 370 586 354 586 334", wall: GUT_WALL, lumen: GUT_LUMEN, width: 26 },
-    anchor: [432, 330],
+    z: 5,
+    tube: { d: "M506 293 C470 284 432 292 420 318 C408 346 412 382 428 400 C448 422 500 418 540 408 C568 400 586 390 588 372", wall: GUT_WALL, lumen: GUT_LUMEN, width: 28, cap: "butt" },
+    anchor: [446, 297],
     side: "left",
   },
   {
     id: "small_intestine",
     name: "Jejunum and ileum",
     z: 6,
-    tube: { d: SMALL_BOWEL, wall: GUT_WALL, lumen: GUT_LUMEN, width: 22 },
-    anchor: [634, 498],
+    tube: { d: SMALL_BOWEL, wall: GUT_WALL, lumen: GUT_LUMEN, width: 27, rings: "#df9d88" },
+    anchor: [662, 490],
     side: "right",
   },
   {
     id: "terminal_ileum",
     name: "Terminal ileum",
     z: 9,
-    tube: { d: ILEUM_TERMINAL, wall: GUT_WALL, lumen: GUT_LUMEN, width: 22 },
-    anchor: [414, 573],
-    side: "left",
-  },
-  {
-    id: "cecum",
-    name: "Cecum",
-    z: 10,
-    d: "M306 568 C302 600 318 622 342 622 C366 622 376 602 374 574 C372 552 358 542 338 542 C320 542 308 552 306 568 Z",
-    fill: COLON_LUMEN,
-    stroke: COLON_WALL,
-    strokeWidth: 5,
-    anchor: [316, 596],
+    tube: { d: ILEUM_TERMINAL, wall: GUT_WALL, lumen: GUT_LUMEN, width: 27, cap: "butt" },
+    anchor: [414, 588],
     side: "left",
   },
   {
     id: "appendix",
     name: "Appendix",
     z: 9,
-    tube: { d: "M338 618 C338 632 344 644 360 650", wall: COLON_WALL, lumen: "#e6b294", width: 12 },
-    anchor: [356, 648],
+    tube: { d: "M348 626 C352 646 368 652 386 642", wall: COLON_WALL, lumen: "#e6b294", width: 12 },
+    anchor: [382, 644],
     side: "left",
   },
-  { id: "ascending_colon", name: "Ascending colon", z: 11, tube: { d: ASC_COLON, wall: COLON_WALL, lumen: COLON_LUMEN, width: 40, rings: HAUSTRA }, anchor: [318, 440], side: "left" },
-  { id: "transverse_colon", name: "Transverse colon", z: 12, tube: { d: TRANS_COLON, wall: COLON_WALL, lumen: COLON_LUMEN, width: 38, rings: HAUSTRA }, anchor: [470, 336], side: "left" },
-  { id: "descending_colon", name: "Descending colon", z: 11, tube: { d: DESC_COLON, wall: COLON_WALL, lumen: COLON_LUMEN, width: 36, rings: HAUSTRA }, anchor: [736, 420], side: "right" },
-  { id: "sigmoid_colon", name: "Sigmoid colon", z: 11, tube: { d: SIGMOID, wall: COLON_WALL, lumen: COLON_LUMEN, width: 34, rings: HAUSTRA }, anchor: [664, 600], side: "right" },
-  { id: "rectum", name: "Rectum", z: 11, tube: { d: RECTUM, wall: COLON_WALL, lumen: COLON_LUMEN, width: 34 }, anchor: [532, 640], side: "right" },
+  { id: "large_bowel", name: "Large bowel", z: 10, extra: largeBowel(join(ASC_COLON, TRANS_COLON, DESC_COLON, SIGMOID), RECTUM), anchor: [318, 440], unlabeled: true },
+  { id: "cecum", name: "Cecum", z: 11, d: CECUM, fill: "none", anchor: [316, 600], side: "left" },
+  { id: "ascending_colon", name: "Ascending colon", z: 11, tube: { d: ASC_COLON, wall: COLON_WALL, lumen: COLON_LUMEN, width: 40, hidden: true }, anchor: [318, 450], side: "left" },
+  { id: "transverse_colon", name: "Transverse colon", z: 12, tube: { d: TRANS_COLON, wall: COLON_WALL, lumen: COLON_LUMEN, width: 40, hidden: true }, anchor: [452, 349], side: "left" },
+  { id: "descending_colon", name: "Descending colon", z: 11, tube: { d: DESC_COLON, wall: COLON_WALL, lumen: COLON_LUMEN, width: 40, hidden: true }, anchor: [724, 420], side: "right" },
+  { id: "sigmoid_colon", name: "Sigmoid colon", z: 11, tube: { d: SIGMOID, wall: COLON_WALL, lumen: COLON_LUMEN, width: 40, hidden: true }, anchor: [664, 584], side: "right" },
+  { id: "rectum", name: "Rectum", z: 11, tube: { d: RECTUM, wall: COLON_WALL, lumen: COLON_LUMEN, width: 37, hidden: true }, anchor: [507, 640], side: "right" },
 ];
 
 const inflamed = (d: string, width: number) =>
   `<path d="${d}" fill="none" stroke="#8a1f1c" stroke-width="${width + 6}" stroke-linecap="round"/><path d="${d}" fill="none" stroke="url(#pl-cobble)" stroke-width="${width}" stroke-linecap="round"/>`;
 const colitis = (d: string, width: number) =>
-  `<path d="${d}" fill="none" stroke="#9b2420" stroke-width="${width + 4}" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#d9584b" stroke-width="${width - 4}" stroke-linecap="round"/>`;
+  `<path d="${d}" fill="none" stroke="#9b2420" stroke-width="${width}"/><path d="${d}" fill="none" stroke="#d9584b" stroke-width="${width - 7}"/>`;
 
 const GUT_STATES: PlateState[] = [
   {
@@ -1187,9 +1273,9 @@ const GUT_STATES: PlateState[] = [
       { text: "Complications: strictures (string sign), fistulas, perianal disease, B12 and bile acid malabsorption with gallstones and oxalate kidney stones.", parts: ["terminal_ileum", "rectal_sparing"] },
     ],
     findings: [
-      { id: "terminal_ileitis", name: "Terminal ileitis (cobblestoning)", z: 13, svg: inflamed(ILEUM_TERMINAL, 26), anchor: [430, 574], side: "left" },
-      { id: "skip_lesion", name: "Skip lesion in colon", z: 13, svg: inflamed("M580 356 C604 349 628 338 650 320", 38), anchor: [622, 342], side: "right" },
-      { id: "rectal_sparing", name: "Rectum spared", z: 13, svg: "", anchor: [530, 630], side: "right" },
+      { id: "terminal_ileitis", name: "Terminal ileitis (cobblestoning)", z: 13, svg: inflamed("M450 581 C426 591 402 588 382 582", 26), anchor: [430, 587], side: "left" },
+      { id: "skip_lesion", name: "Skip lesion in colon", z: 13, svg: inflamed("M600 369 C636 354 659 324 675 301", 38), anchor: [640, 346], side: "right" },
+      { id: "rectal_sparing", name: "Rectum spared", z: 13, svg: "", anchor: [507, 638], side: "right" },
     ],
     parts: { rectum: { unlabeled: true } },
     tags: ["crohn disease", "terminal ileitis", "skip lesions", "transmural inflammation", "cobblestone mucosa", "noncaseating granulomas", "inflammatory bowel disease"],
@@ -1206,14 +1292,15 @@ const GUT_STATES: PlateState[] = [
       { text: "Crypt abscesses and ulcers bleed: bloody diarrhea with tenesmus; regenerating mucosa forms pseudopolyps; chronic disease loses haustra (lead-pipe colon).", parts: ["pseudopolyps", "colitis"] },
       { text: "The terminal ileum is spared (except backwash ileitis). Risks: toxic megacolon and colorectal cancer; smoking is protective.", parts: ["terminal_ileum"] },
     ],
+    parts: { large_bowel: { extra: largeBowel(join(ASC_COLON, TRANS_COLON), join(DESC_COLON, SIGMOID, RECTUM)) } },
     findings: [
-      { id: "colitis", name: "Continuous colitis from the rectum", z: 13, svg: colitis(RECTUM, 34) + colitis(SIGMOID, 34) + colitis(DESC_COLON, 36), anchor: [730, 520], side: "right" },
+      { id: "colitis", name: "Continuous colitis from the rectum", z: 13, svg: colitis(join(DESC_COLON, SIGMOID, RECTUM), 38), anchor: [718, 530], side: "right" },
       {
         id: "pseudopolyps",
         name: "Pseudopolyps, loss of haustra",
         z: 14,
-        svg: '<circle cx="730" cy="376" r="5" fill="#f2c2b0"/><circle cx="727" cy="436" r="4" fill="#f2c2b0"/><circle cx="729" cy="496" r="5" fill="#f2c2b0"/><circle cx="692" cy="596" r="4" fill="#f2c2b0"/><circle cx="590" cy="584" r="4.5" fill="#f2c2b0"/>',
-        anchor: [730, 376],
+        svg: '<circle cx="728" cy="346" r="5" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/><circle cx="719" cy="392" r="4" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/><circle cx="728" cy="440" r="5" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/><circle cx="717" cy="486" r="4.5" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/><circle cx="706" cy="560" r="5" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/><circle cx="652" cy="578" r="4.5" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/><circle cx="604" cy="572" r="5" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/><circle cx="548" cy="572" r="4" fill="#f6cdbd" stroke="#9b2420" stroke-width="1.2"/>',
+        anchor: [728, 346],
         side: "right",
       },
     ],
@@ -1233,9 +1320,9 @@ const GUT_STATES: PlateState[] = [
     ],
     parts: { appendix: { tube: { wall: "#8a1f1c", lumen: "#d9584b", width: 22 }, unlabeled: true } },
     findings: [
-      { id: "fecalith", name: "Fecalith obstructing the lumen", z: 15, svg: '<ellipse cx="338" cy="626" rx="7" ry="5" fill="#6b4a2a" stroke="#3a2614" stroke-width="1.5"/>', anchor: [338, 626], side: "left" },
-      { id: "inflamed_appendix", name: "Distended, inflamed appendix", z: 4, svg: '<path d="M338 618 C338 632 344 644 360 650" fill="none" stroke="#f59e8b" stroke-opacity=".45" stroke-width="30" stroke-linecap="round"/>', anchor: [362, 650], side: "left" },
-      { id: "mcburney", name: "McBurney point (RLQ tenderness)", z: 16, svg: '<circle cx="396" cy="612" r="9" fill="none" stroke="#b42318" stroke-width="3"/><path d="M387 612 H405 M396 603 V621" stroke="#b42318" stroke-width="2"/>', anchor: [396, 612], side: "left" },
+      { id: "fecalith", name: "Fecalith obstructing the lumen", z: 15, svg: '<ellipse cx="352" cy="640" rx="7" ry="5.5" fill="#6b4a2a" stroke="#3a2614" stroke-width="1.5"/>', anchor: [352, 640], side: "left" },
+      { id: "inflamed_appendix", name: "Distended, inflamed appendix", z: 4, svg: '<path d="M348 626 C352 646 368 652 386 642" fill="none" stroke="#f59e8b" stroke-opacity=".5" stroke-width="32" stroke-linecap="round"/>', anchor: [384, 642], side: "left" },
+      { id: "mcburney", name: "McBurney point (RLQ tenderness)", z: 16, svg: '<circle cx="410" cy="614" r="9" fill="#fff" stroke="#b42318" stroke-width="3"/><path d="M401 614 H419 M410 605 V623" stroke="#b42318" stroke-width="2"/>', anchor: [410, 614], side: "left" },
     ],
     tags: ["acute appendicitis", "fecalith", "mcburney point", "periumbilical pain", "right lower quadrant pain", "appendix"],
     matchPhrases: ["appendicitis", "acute appendicitis", "fecalith", "mcburney point", "psoas sign", "rovsing sign"],
@@ -1256,16 +1343,16 @@ const GUT_STATES: PlateState[] = [
         id: "ulcer",
         name: "Duodenal bulb ulcer",
         z: 14,
-        svg: '<ellipse cx="482" cy="281" rx="10" ry="7" fill="#f4e1a8" stroke="#8a1f1c" stroke-width="4"/>',
-        anchor: [482, 281],
+        svg: '<ellipse cx="474" cy="290" rx="10" ry="7" fill="#f4e1a8" stroke="#8a1f1c" stroke-width="4"/>',
+        anchor: [474, 290],
         side: "left",
       },
       {
         id: "antral_gastritis",
         name: "H. pylori antral gastritis",
         z: 14,
-        svg: '<path d="M540 302 C562 312 594 314 620 302" fill="none" stroke="#c0392b" stroke-width="7" stroke-dasharray="2 8" stroke-linecap="round"/>',
-        anchor: [590, 311],
+        svg: '<path d="M522 306 C548 316 582 314 610 302" fill="none" stroke="#c0392b" stroke-width="7" stroke-dasharray="2 8" stroke-linecap="round"/>',
+        anchor: [584, 312],
         side: "right",
       },
     ],
