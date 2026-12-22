@@ -1,5 +1,6 @@
 "use client";
 import {ZoomImage} from "@/components/media/ZoomImage";
+import { ListedImage } from "@/components/media/ListedImage";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -755,10 +756,9 @@ export default function MediaStudioPage() {
                     type="button"
                     onClick={() => setAtlasPreview(m)}
                     className="relative flex h-44 w-full items-center justify-center bg-white p-2 text-center"
-                    title="Click to inspect full 1000×800 diagram"
+                    title="Click to see it full size"
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={m.dataUrl} alt={m.title} className="max-h-full max-w-full object-contain" />
+                    <ListedImage item={m} className="max-h-full max-w-full object-contain" />
                     <span className="absolute left-2 top-2 rounded bg-emerald-800/90 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
                       {m.system}
                     </span>

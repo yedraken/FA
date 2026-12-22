@@ -64,7 +64,7 @@ test("the mechanism viewer steps through a disease and wipes to normal", async (
   await page.getByRole("button", { name: /High-Yield Atlas/ }).click();
   const gallery = page.getByTestId("organ-plates");
   await expect(gallery).toBeVisible();
-  await expect(gallery.getByRole("img")).toHaveCount(4);
+  await expect(gallery.getByRole("img")).toHaveCount(9);
   await gallery.getByRole("button", { name: "Dilated cardiomyopathy" }).click();
 
   const viewer = page.getByRole("dialog", { name: "Heart mechanism viewer" });

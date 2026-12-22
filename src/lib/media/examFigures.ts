@@ -1,5 +1,5 @@
 import type { OrganSystem } from "../types";
-import { escXml } from "./graphEngine";
+import { escXml } from "./svgText";
 
 // Synthetic teaching figures. Numeric axes are generated from the same scales as the traces.
 const ink = "#172d49",

@@ -1,9 +1,16 @@
-// Organ teaching plates: original schematic illustrations of the heart, lungs, liver and GI tract, each with named
-// parts and a normal state plus disease states. Every state renders deterministically to SVG (no AI call), so the
+// Organ teaching plates: original schematic illustrations of the heart, lungs, liver and GI tract (here) and of the
+// kidney, brain, eye, pancreas and uterus (in plates/), each with named parts and a normal state plus disease states. Every state renders deterministically to SVG (no AI call), so the
 // same plate gives the labelled teaching figure, the built-in normal reference for "Compare with normal", and the
 // interactive normal-to-disease mechanism viewer. Parts are <g data-part="..."> groups with stable ids.
 
 import type { MediaItem, OrganSystem } from "../types";
+import { BRAIN_PLATE } from "./plates/brain";
+import { EYE_PLATE } from "./plates/eye";
+import { KIDNEY_PLATE } from "./plates/kidney";
+import { PANCREAS_PLATE } from "./plates/pancreas";
+import { UTERUS_PLATE } from "./plates/uterus";
+import { drawnOnDemand } from "./svgPrimitives";
+import { measureStr } from "./svgText";
 
 export type Pt = [number, number];
 
@@ -61,6 +68,8 @@ export interface PlateState {
   findings?: PlateFinding[];
   tags: string[];
   matchPhrases: string[];
+  /** Words that mean a different condition, however well the phrases match */
+  avoid?: string[];
 }
 
 export interface OrganPlate {
@@ -175,7 +184,14 @@ export function spreadLabels(targets: number[], heights: number[] = [], top = LA
 export function labelLines(text: string, max = LABEL_CHARS): string[] {
   if (text.length <= max) return [text];
   const lines = wrap(text, max);
-  return lines.length <= 2 ? lines : [lines[0], lines.slice(1).join(" ")];
+  if (lines.length !== 2) return [lines[0], lines.slice(1).join(" ")];
+  // Two lines of about the same length, rather than a last word on its own
+  for (let w = max - 1; w > max / 2; w--) {
+    const next = wrap(text, w);
+    if (next.length > 2) break;
+    lines.splice(0, 2, ...next);
+  }
+  return lines;
 }
 
 function wrap(text: string, max: number): string[] {
@@ -312,14 +328,14 @@ export function renderOrganPlate(plateId: string, stateId = "normal", opts: Rend
   }
 
   const badgeColor = state.kind === "normal" ? "#15803d" : "#b42318";
-  const caption = wrap(state.summary, 112).slice(0, 2);
+  const caption = labelLines(state.summary, 124);
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" font-family="Arial, Helvetica, sans-serif" data-plate="${plate.id}" data-state="${state.id}">` +
     `<title>${esc(`${plate.title} · ${state.name}`)}</title>` +
     `<defs>${SHARED_DEFS}${plate.defs ?? ""}</defs>` +
     `<rect width="${W}" height="${H}" fill="#ffffff"/>` +
     `<text x="36" y="44" font-size="25" font-weight="bold" fill="#18364b">${esc(plate.title)}</text>` +
-    `<rect x="36" y="58" width="${Math.round(state.name.length * 8.6 + 30)}" height="26" rx="13" fill="${badgeColor}" fill-opacity=".12" stroke="${badgeColor}" stroke-width="1.2"/>` +
+    `<rect x="36" y="58" width="${Math.round(measureStr(state.name, 15, true) * 0.98 + 24)}" height="26" rx="13" fill="${badgeColor}" fill-opacity=".12" stroke="${badgeColor}" stroke-width="1.2"/>` +
     `<text x="47" y="76" font-size="15" font-weight="bold" fill="${badgeColor}">${esc(state.name)}</text>` +
     layers.map((l) => l.svg).join("") +
     highlights +
@@ -1366,6 +1382,11 @@ export const ORGAN_PLATES: OrganPlate[] = [
   { id: "lungs", organ: "Lungs", title: "Lungs and airways · anterior view", system: "Respiratory", parts: lungParts, states: LUNG_STATES, tags: ["lung", "lungs", "respiratory"] },
   { id: "liver", organ: "Liver", title: "Liver, gallbladder and bile ducts", system: "Gastrointestinal", parts: liverParts, states: LIVER_STATES, tags: ["liver", "hepatic", "biliary"] },
   { id: "gi", organ: "GI tract", title: "Gastrointestinal tract · anterior view", system: "Gastrointestinal", parts: gutParts, states: GUT_STATES, tags: ["gastrointestinal", "bowel", "gut"] },
+  KIDNEY_PLATE,
+  BRAIN_PLATE,
+  EYE_PLATE,
+  PANCREAS_PLATE,
+  UTERUS_PLATE,
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1403,7 +1424,7 @@ export function plateMediaItem(plateId: string, stateId: string, toDataUrl: (svg
   const plate = getOrganPlate(plateId);
   const state = plate && getPlateState(plate, stateId);
   if (!plate || !state) return undefined;
-  const item: MediaItem = {
+  const base: Omit<MediaItem, "dataUrl" | "width" | "height"> = {
     id,
     title: plateStateTitle(plate, state),
     caption: state.summary,
@@ -1417,12 +1438,10 @@ export function plateMediaItem(plateId: string, stateId: string, toDataUrl: (svg
     origin: "generated_graph",
     sourceRef: "MQB Built-in Organ Plates",
     attribution: "MQB built-in organ plate (original schematic, $0 API)",
-    dataUrl: toDataUrl(renderOrganPlate(plateId, stateId)),
-    width: W,
-    height: H,
     usage: "teaching",
     createdAt: 0,
   };
+  const item: MediaItem = drawnOnDemand(base, () => ({ dataUrl: toDataUrl(renderOrganPlate(plateId, stateId)), width: W, height: H }));
   mediaCache.set(id, item);
   return item;
 }
@@ -1441,6 +1460,7 @@ export function matchPlateState(input: { title?: string; testedConcept?: string;
   if (!primary && !secondary) return null;
   let best: { plate: OrganPlate; state: PlateState; score: number } | null = null;
   for (const { plate, state } of allPlateStates()) {
+    if (state.avoid?.some((word) => primary.includes(word))) continue;
     let score = 0;
     for (const phrase of state.matchPhrases) {
       const re = new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
@@ -1457,12 +1477,17 @@ export function matchPlateState(input: { title?: string; testedConcept?: string;
 export function plateRequest(prompt: string): { plateId: string; stateId: string } | null {
   const s = prompt.toLowerCase().replace(/[-·:–—_]+/g, " ").replace(/\s+/g, " ").trim();
   if (!s || s.length > 120) return null;
-  if (/\b(pathway|cascade|flowchart|graph|curve|loop|equation|ecg|ekg|histology|stain|micrograph|x ray|radiograph|ct|mri|compare|versus|vs)\b/.test(s)) return null;
+  if (/\b(pathway|cascade|flowchart|graph|curve|loop|equation|ecg|ekg|histology|stain|micrograph|x ray|radiograph|ct|mri|compare|versus|vs|drugs?|treatment|management|algorithm|feedback|axis)\b/.test(s)) return null;
   const organs: [string, RegExp][] = [
     ["heart", /\b(heart|cardiac)\b/],
     ["lungs", /\b(lungs?|pulmonary lobes?|bronchial tree|airways)\b/],
     ["liver", /\b(liver|hepatic|gallbladder|biliary)\b/],
     ["gi", /\b(gi tract|gastrointestinal tract|digestive (tract|system)|bowel|intestines?|colon)\b/],
+    ["kidney", /\b(kidneys?|renal)\b/],
+    ["brain", /\b(brain|cerebrum|basal ganglia)\b/],
+    ["eye", /\b(eyes?|eyeball)\b/],
+    ["pancreas", /\b(pancreas|pancreatic)\b/],
+    ["uterus", /\b(uterus|uterine|ovary|ovaries|ovarian|fallopian tubes?|female reproductive (tract|system|organs))\b/],
   ];
   const disease = matchPlateState({ title: s });
   if (disease && disease.state.kind === "disease" && disease.score >= 10) return { plateId: disease.plate.id, stateId: disease.state.id };
@@ -1471,7 +1496,7 @@ export function plateRequest(prompt: string): { plateId: string; stateId: string
   // Plain anatomy requests only: "draw the heart", "normal liver anatomy", "labelled lungs".
   const rest = s
     .replace(new RegExp(organ[1].source, "g"), " ")
-    .replace(/\b(please|draw|show|me|the|a|an|of|human|gross|labelled|labeled|normal|anatomy|anatomical|diagram|illustration|plate|structure|section|view|four chamber|anterior|frontal|coronal|and|with|its|parts|lobes?|chambers?|ducts?|bile|airways|trachea|bronchi|tract|teaching|picture|image|figure|sketch|schematic)\b/g, " ")
+    .replace(/\b(please|draw|show|me|the|a|an|of|human|gross|labelled|labeled|normal|anatomy|anatomical|diagram|illustration|plate|structure|internal|cross|cut|cutaway|section|view|four chamber|anterior|frontal|coronal|horizontal|cortex|medulla|ventricles?|duodenum|spleen|and|with|its|parts|lobes?|chambers?|ducts?|bile|airways|trachea|bronchi|tract|teaching|picture|image|figure|sketch|schematic)\b/g, " ")
     .trim();
   return rest ? null : { plateId: organ[0], stateId: "normal" };
 }

@@ -14,6 +14,7 @@ import {
   type OnlineSearchCategory,
 } from "@/lib/media/onlineSearch";
 import { defaultBlindedCaption, tokenizeMedicalText } from "@/lib/media/reservoir";
+import { ListedImage } from "@/components/media/ListedImage";
 import { ensureAtlasInReservoir, isBuiltInAtlasId, listAllMediaWithAtlas } from "@/lib/media/atlasDiagrams";
 import type { MediaItem, Question, QuestionImage } from "@/lib/types";
 import { uid } from "@/lib/util/id";
@@ -528,10 +529,9 @@ export function VisualLookupDrawer({
                             <div className="mx-auto w-full">
                               <MedicalGraph spec={item.graphSpec} />
                             </div>
-                          ) : item.dataUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={item.dataUrl} alt={item.title} className="mx-auto max-h-40 object-contain" />
-                          ) : null}
+                          ) : (
+                            <ListedImage item={item} className="mx-auto max-h-40 object-contain" />
+                          )}
                         </button>
                         <div className="space-y-1.5 p-2.5 text-xs">
                           <div className="flex items-start justify-between gap-2">

@@ -2,7 +2,9 @@
 // Action Potential, Nephron PCT TF/P Ratio, Autonomic BP/HR Tracing, Lung Compliance,
 // Spirometry Volume-Time Spirogram, Jugular Venous Pulse (JVP), and Pharmacokinetics Curves.
 
-import {renderReactions} from "./reactionMap";
+import { renderReactions } from "./reactionMap";
+import { dot, keyRow, MUTED, page, PALETTE, Panel, pathOf, pill, rule, sample, text, through, type P } from "./graphKit";
+import { measureStr } from "./svgText";
 import type {
   ActionPotentialOverlayId,
   ActionPotentialSpec,
@@ -28,203 +30,70 @@ import type {
   SpirogramSpec,
 } from "./graphTypes";
 
-const PALETTE = ["#135d8a", "#c0392b", "#1e7e4f", "#b45309", "#0f766e", "#6d28d9", "#374151"];
-
-function escXml(s: unknown): string {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function fin(v: unknown, fallback: number): number {
-  const n = typeof v === "number" ? v : Number(v);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function wrapSvg(w: number, h: number, body: string, title?: string): string {
-  const titleBar = title
-    ? `<text x="${w / 2}" y="26" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${escXml(title)}</text>`
-    : "";
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#ffffff">`,
-    `<rect x="0" y="0" width="${w}" height="${h}" fill="#ffffff"/>`,
-    titleBar,
-    body,
-    `</svg>`,
-  ].join("");
-}
-
-function polylinePath(pts: [number, number][]): string {
-  if (!pts.length) return "";
-  return pts
-    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${fin(x, 0).toFixed(1)},${fin(y, 0).toFixed(1)}`)
-    .join(" ");
-}
+const full = (g: Panel, title?: string, h = 420) => page(640, h, g.out.join(""), title);
 
 // ---------- 13. Cardiac Action Potential (Ventricular & Pacemaker) ----------
 
-function ventricularCurve(overlay: ActionPotentialOverlayId): [number, number][] {
-  // x in ms [0..450], y in mV [-100..40]
-  let rmp = -90;
-  let upstrokeEnd = 58; // phase 0 duration (normal 58ms - 50ms = 8ms)
-  let peak = 25;
-  const notch = 8;
-  let plateauEnd = 240;
-  let repolEnd = 310;
-
-  if (overlay === "class_ia") {
-    upstrokeEnd = 74;
-    peak = 16;
-    plateauEnd = 295;
-    repolEnd = 375;
-  } else if (overlay === "class_ib") {
-    upstrokeEnd = 62;
-    plateauEnd = 195;
-    repolEnd = 255;
-  } else if (overlay === "class_ic") {
-    upstrokeEnd = 86;
-    peak = 10;
-    plateauEnd = 245;
-    repolEnd = 315;
-  } else if (overlay === "class_iii") {
-    plateauEnd = 310;
-    repolEnd = 395;
-  } else if (overlay === "hyperkalemia") {
-    rmp = -74;
-    upstrokeEnd = 76;
-    peak = 12;
-    plateauEnd = 215;
-    repolEnd = 280;
-  } else if (overlay === "hypocalcemia") {
-    plateauEnd = 305;
-    repolEnd = 375;
-  }
-
-  return [
-    [0, rmp],
-    [50, rmp],
-    [upstrokeEnd, peak],
-    [upstrokeEnd + 16, notch],
-    [upstrokeEnd + 34, notch + 2],
-    [plateauEnd, notch - 4],
-    [(plateauEnd + repolEnd) / 2, -45],
-    [repolEnd, rmp],
-    [440, rmp],
-  ];
+interface ApShape {
+  rest: number;
+  /** End of phase 0, ms */
+  up: number;
+  peak: number;
+  /** End of the plateau, and back at rest, ms */
+  plateau: number;
+  repol: number;
+}
+const VENTRICULAR: Record<string, Partial<ApShape>> = {
+  class_ia: { up: 74, peak: 16, plateau: 290, repol: 375 },
+  class_ib: { up: 62, plateau: 190, repol: 255 },
+  class_ic: { up: 86, peak: 10, plateau: 245, repol: 315 },
+  class_iii: { plateau: 310, repol: 395 },
+  hyperkalemia: { rest: -74, up: 76, peak: 12, plateau: 210, repol: 280 },
+  hypocalcemia: { plateau: 305, repol: 375 },
+};
+function ventricularCurve(overlay: ActionPotentialOverlayId): P[] {
+  const c: ApShape = { rest: -90, up: 58, peak: 25, plateau: 235, repol: 310, ...VENTRICULAR[overlay] };
+  const mid = (c.plateau + c.repol) / 2;
+  const fn = through([
+    [0, c.rest], [48, c.rest], [51, c.rest + 5], [c.up - 1, c.peak - 6], [c.up + 3, c.peak], [c.up + 16, 8], [c.up + 34, 9],
+    [(c.up + 34 + c.plateau) / 2, 6], [c.plateau, -4], [mid, -45], [c.repol - 10, c.rest + 12], [c.repol + 16, c.rest], [450, c.rest],
+  ]);
+  return sample(fn, 0, 450, 225);
 }
 
-function pacemakerCurve(overlay: ActionPotentialOverlayId): [number, number][] {
-  // x in ms [0..900], y in mV [-80..20]
-  const slowSlope = overlay === "class_ii" || overlay === "class_iv";
-  const period = slowSlope ? 520 : 340;
-  const thresh = overlay === "class_iv" ? -32 : -40;
-  const peak = overlay === "class_iv" ? 4 : 14;
-  const pts: [number, number][] = [];
-  for (let t = 0; t <= 880; t += 6) {
-    const ph = t % period;
-    const f = ph / period;
-    let v = -62;
-    if (f < 0.45) {
-      // Phase 4 slow depolarization (If funny current)
-      v = -62 + (thresh - -62) * (f / 0.45);
-    } else if (f < 0.65) {
-      // Phase 0 Ca2+ upstroke
-      const u = (f - 0.45) / 0.2;
-      v = thresh + (peak - thresh) * Math.sin((u * Math.PI) / 2);
-    } else {
-      // Phase 3 K+ repolarization
-      const u = (f - 0.65) / 0.35;
-      v = peak - (peak - -62) * (0.5 - 0.5 * Math.cos(u * Math.PI));
-    }
-    pts.push([t, v]);
-  }
-  return pts;
+function pacemakerCurve(overlay: ActionPotentialOverlayId): P[] {
+  const slowed = overlay === "class_ii" || overlay === "class_iv";
+  const calciumBlocked = overlay === "class_iv";
+  // Beta blockers flatten phase 4; calcium-channel blockers also slow and lower the upstroke
+  const [climb, rise, fall] = [slowed ? 285 : 150, calciumBlocked ? 100 : 62, 135];
+  const [threshold, peak] = [calciumBlocked ? -36 : -40, calciumBlocked ? 4 : 14];
+  const beat = through([
+    [0, -62], [climb * 0.5, -53], [climb, threshold], [climb + rise * 0.55, peak - 14], [climb + rise, peak],
+    [climb + rise + fall * 0.25, peak - 13], [climb + rise + fall * 0.62, -40], [climb + rise + fall * 0.9, -60], [climb + rise + fall, -62],
+  ]);
+  const period = climb + rise + fall;
+  return sample((t) => beat(t % period), 0, 900, 300);
 }
 
 export function renderActionPotential(spec: ActionPotentialSpec): string {
-  const w = 640;
-  const h = 400;
-  const pLeft = 72;
-  const pRight = 28;
-  const pTop = spec.title ? 46 : 26;
-  const pBot = 62;
-  const pw = w - pLeft - pRight;
-  const ph = h - pTop - pBot;
-
-  const isPace = spec.cellType === "pacemaker";
-  const xMax = isPace ? 900 : 450;
-  const yMin = isPace ? -80 : -100;
-  const yMax = isPace ? 25 : 40;
-  const sx = (x: number) => pLeft + (x / xMax) * pw;
-  const sy = (y: number) => pTop + ph - ((y - yMin) / (yMax - yMin)) * ph;
-
-  const parts: string[] = [];
-  const yTicks = isPace ? [-80, -60, -40, -20, 0, 20] : [-100, -80, -60, -40, -20, 0, 20, 40];
-  for (const yt of yTicks) {
-    const py = sy(yt);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="${yt === 0 ? "#cbd5e1" : "#eef2f6"}" stroke-width="1"/>`);
-    parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}</text>`);
-  }
-  const xTicks = isPace ? [0, 200, 400, 600, 800] : [0, 100, 200, 300, 400];
-  for (const xt of xTicks) {
-    const px = sx(xt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pTop}" x2="${px.toFixed(1)}" y2="${pTop + ph}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pTop + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${xt}</text>`);
-  }
-  parts.push(`<line x1="${pLeft}" y1="${pTop}" x2="${pLeft}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<line x1="${pLeft}" y1="${pTop + ph}" x2="${pLeft + pw}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<text x="${pLeft + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">Time (ms)</text>`);
-  parts.push(`<text x="20" y="${pTop + ph / 2}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b" transform="rotate(-90 20 ${pTop + ph / 2})">Membrane Potential (mV)</text>`);
-
-  // Threshold reference line
-  const threshY = sy(isPace ? -40 : -70);
-  parts.push(`<line x1="${pLeft}" y1="${threshY.toFixed(1)}" x2="${pLeft + pw}" y2="${threshY.toFixed(1)}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 4"/>`);
-  parts.push(`<text x="${pLeft + pw - 4}" y="${(threshY - 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b">Threshold</text>`);
-
-  const basePts = (isPace ? pacemakerCurve("none") : ventricularCurve("none")).map(([x, y]): [number, number] => [sx(x), sy(y)]);
-  const hasOverlay = spec.overlay && spec.overlay !== "none";
-  parts.push(`<path d="${polylinePath(basePts)}" fill="none" stroke="${hasOverlay ? "#64748b" : "#135d8a"}" stroke-width="${hasOverlay ? "2" : "2.8"}" ${hasOverlay ? 'stroke-dasharray="6 4"' : ""}/>`);
-
-  if (hasOverlay) {
-    const ovPts = (isPace ? pacemakerCurve(spec.overlay!) : ventricularCurve(spec.overlay!)).map(([x, y]): [number, number] => [sx(x), sy(y)]);
-    parts.push(`<path d="${polylinePath(ovPts)}" fill="none" stroke="#c0392b" stroke-width="2.8"/>`);
-  }
-
+  const pace = spec.cellType === "pacemaker";
+  const g = Panel.full({ title: spec.title, x: [0, pace ? 900 : 450], y: pace ? [-80, 52] : [-100, 45] });
+  g.axes({ xLabel: "Time (ms)", yLabel: "Membrane Potential (mV)", x: pace ? [0, 200, 400, 600, 800] : [0, 100, 200, 300, 400], y: pace ? [-80, -60, -40, -20, 0, 20] : [-100, -80, -60, -40, -20, 0, 20, 40] });
+  const threshold = pace ? -40 : -70;
+  g.out.push(rule(g.at.x, g.py(threshold), g.right, g.py(threshold), "#94a3b8", 1.3, "4 4"));
+  const overlay = spec.overlay && spec.overlay !== "none" ? spec.overlay : null;
+  const shape = pace ? pacemakerCurve : ventricularCurve;
+  const base = shape("none");
+  g.curve(base, { color: overlay ? "#64748b" : PALETTE[0], dashed: !!overlay, width: overlay ? 2.2 : 2.8 });
+  if (overlay) g.curve(shape(overlay), { color: PALETTE[1], width: 2.8 });
   if (spec.labelPhases !== false) {
-    const phaseMarks: [number, number, string][] = isPace
-      ? [
-          [75, -57, "Phase 4"],
-          [170, -14, "Phase 0"],
-          [285, -18, "Phase 3"],
-        ]
-      : [
-          [38, -28, "0"],
-          [72, 24, "1"],
-          [155, 16, "2"],
-          [282, -32, "3"],
-          [390, -80, "4"],
-        ];
-    for (const [x, y, lbl] of phaseMarks) {
-      parts.push(`<text x="${sx(x).toFixed(1)}" y="${sy(y).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#135d8a">${lbl}</text>`);
-    }
+    const at = (t: number): P => [g.px(t), g.py(base[Math.round((t / (pace ? 900 : 450)) * (base.length - 1))][1])];
+    const phases: [string, number[]][] = pace ? [["Phase 4", [90, 75, 415, 440]], ["Phase 0", [180, 190, 525, 535]], ["Phase 3", [255, 270, 602, 617]]] : [["0", [56, 57]], ["1", [68, 64]], ["2", [160, 140, 185]], ["3", [272, 262, 285]], ["4", [410, 425, 25]]];
+    for (const [name, spots] of phases) g.label(name, spots.map(at), { color: PALETTE[0], prefer: name === "Phase 4" || name === "2" || name === "4" || name === "1" ? "above" : "side", gap: name === "2" ? 12 : 9 });
   }
-
-  // Legend
-  const lx = pLeft + pw - 190;
-  const ly = pTop + 10;
-  parts.push(`<rect x="${lx}" y="${ly}" width="182" height="${hasOverlay ? 44 : 24}" rx="6" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1"/>`);
-  parts.push(`<line x1="${lx + 10}" y1="${ly + 12}" x2="${lx + 30}" y2="${ly + 12}" stroke="${hasOverlay ? "#64748b" : "#135d8a"}" stroke-width="2.2" ${hasOverlay ? 'stroke-dasharray="5 3"' : ""}/>`);
-  parts.push(`<text x="${lx + 36}" y="${ly + 16}" font-size="11" fill="#1e293b">Baseline (${isPace ? "SA/AV node" : "Myocyte"})</text>`);
-  if (hasOverlay) {
-    const ovLabel = spec.overlayLabel || "With intervention";
-    parts.push(`<line x1="${lx + 10}" y1="${ly + 31}" x2="${lx + 30}" y2="${ly + 31}" stroke="#c0392b" stroke-width="2.6"/>`);
-    parts.push(`<text x="${lx + 36}" y="${ly + 35}" font-size="11" font-weight="600" fill="#c0392b">${escXml(ovLabel)}</text>`);
-  }
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  g.legend([{ label: pace ? "Baseline (SA/AV node)" : "Baseline (Myocyte)", color: overlay ? "#64748b" : PALETTE[0], dashed: !!overlay }, ...(overlay ? [{ label: spec.overlayLabel || "With intervention", color: PALETTE[1] }] : [])]);
+  g.label("Threshold", [[g.right - 34, g.py(threshold)], [g.at.x + 40, g.py(threshold)], [g.px(pace ? 460 : 200), g.py(threshold)]], { size: 11.5, color: "#64748b", prefer: "above", gap: 3 });
+  return full(g, spec.title);
 }
 
 // ---------- 14. Nephron PCT [TF/P] Concentration Ratio ----------
@@ -241,57 +110,22 @@ const SOLUTE_DEFS: Record<NephronSoluteId, { label: string; fn: (p: number) => n
 };
 
 export function renderNephronTfp(spec: NephronTfpSpec): string {
-  const w = 640;
-  const h = 400;
-  const pLeft = 72;
-  const pRight = 118;
-  const pTop = spec.title ? 46 : 26;
-  const pBot = 62;
-  const pw = w - pLeft - pRight;
-  const ph = h - pTop - pBot;
-
   const solutes: NephronSoluteId[] = spec.solutes?.length ? spec.solutes : ["pah", "inulin", "cl", "na", "hco3", "glucose"];
-  const yMax = solutes.includes("pah") ? 4.0 : 3.2;
-  const sx = (pct: number) => pLeft + (pct / 100) * pw;
-  const sy = (val: number) => pTop + ph - (Math.min(yMax, Math.max(0, val)) / yMax) * ph;
-
-  const parts: string[] = [];
-  for (let yt = 0; yt <= Math.ceil(yMax); yt += 1) {
-    const py = sy(yt);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="${yt === 1 ? "#94a3b8" : "#eef2f6"}" stroke-width="${yt === 1 ? "1.3" : "1"}" ${yt === 1 ? 'stroke-dasharray="4 4"' : ""}/>`);
-    parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt.toFixed(1)}</text>`);
-  }
-  for (const xt of [0, 25, 50, 75, 100]) {
-    const px = sx(xt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pTop}" x2="${px.toFixed(1)}" y2="${pTop + ph}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pTop + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${xt}%</text>`);
-  }
-  parts.push(`<line x1="${pLeft}" y1="${pTop}" x2="${pLeft}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<line x1="${pLeft}" y1="${pTop + ph}" x2="${pLeft + pw}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<text x="${pLeft + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">Distance Along Proximal Convoluted Tubule (%)</text>`);
-  parts.push(`<text x="20" y="${pTop + ph / 2}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b" transform="rotate(-90 20 ${pTop + ph / 2})">Tubular Fluid / Plasma [TF/P] Ratio</text>`);
-
-  const labelYUsed: number[] = [];
-  solutes.forEach((sol, idx) => {
-    const def = SOLUTE_DEFS[sol];
-    if (!def) return;
-    const pts: [number, number][] = [];
-    for (let i = 0; i <= 50; i++) {
-      const f = i / 50;
-      pts.push([sx(f * 100), sy(def.fn(f))]);
-    }
-    const color = def.color || PALETTE[idx % PALETTE.length];
-    parts.push(`<path d="${polylinePath(pts)}" fill="none" stroke="${color}" stroke-width="2.5"/>`);
-    let ly = pts[pts.length - 1][1] + 4;
-    for (const prev of labelYUsed) {
-      if (Math.abs(ly - prev) < 14) ly = prev + 14;
-    }
-    labelYUsed.push(ly);
-    const lbl = spec.blinded ? `Curve ${String.fromCharCode(65 + idx)}` : def.label;
-    parts.push(`<text x="${pLeft + pw + 8}" y="${ly.toFixed(1)}" font-size="11" font-weight="700" fill="${color}">${escXml(lbl)}</text>`);
+  const g = Panel.full({ title: spec.title, right: 112, x: [0, 100], y: [0, solutes.includes("pah") ? 4 : 3.4] });
+  g.axes({ xLabel: "Distance Along Proximal Convoluted Tubule (%)", yLabel: "Tubular Fluid / Plasma [TF/P] Ratio", x: [0, 25, 50, 75, 100], y: solutes.includes("pah") ? [0, 1, 2, 3, 4] : [0, 1, 2, 3], xFmt: (v) => `${v}%`, yFmt: (v) => v.toFixed(1) });
+  g.out.push(rule(g.at.x, g.py(1), g.right, g.py(1), "#94a3b8", 1.4, "4 4"));
+  const names = solutes.flatMap((id, i) => {
+    const def = SOLUTE_DEFS[id];
+    if (!def) return [];
+    const line = g.curve(sample((v) => def.fn(v / 100), 0, 100, 80), { color: def.color });
+    return [{ label: spec.blinded ? `Curve ${String.fromCharCode(65 + i)}` : def.label, color: def.color, y: line[line.length - 1][1] }];
   });
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  // Names line up with the ends of their curves, moved apart where two ends meet
+  names.sort((a, b) => a.y - b.y);
+  names.forEach((n, i) => (n.y = Math.max(n.y, i ? names[i - 1].y + 17 : 0)));
+  for (let i = names.length - 1; i >= 0; i--) names[i].y = Math.min(names[i].y, i + 1 < names.length ? names[i + 1].y - 17 : g.bottom - 2);
+  for (const n of names) g.out.push(text(g.right + 10, n.y + 4.5, n.label, { size: 13, weight: 700, fill: n.color }));
+  return full(g, spec.title);
 }
 
 // ---------- 15. Autonomic BP & HR Drug Tracing ----------
@@ -312,89 +146,43 @@ const AUTO_PROFILES: Record<AutonomicDrugPresetId, AutoProfile> = {
 };
 
 export function renderAutonomicTracing(spec: AutonomicTracingSpec): string {
-  const w = 640;
-  const h = spec.showHr !== false ? 420 : 280;
-  const pLeft = 68;
-  const pRight = 24;
-  const pTop = spec.title ? 46 : 26;
-  const pw = w - pLeft - pRight;
-  const bpH = spec.showHr !== false ? 185 : 195;
-  const hrTop = pTop + bpH + 34;
-  const hrH = 115;
-
+  const rate = spec.showHr !== false;
+  const [w, h] = [640, rate ? 460 : 300];
+  const top = spec.title ? 54 : 18;
   const prof = AUTO_PROFILES[spec.drug] ?? AUTO_PROFILES.norepinephrine;
-  const sx = (t: number) => pLeft + (t / 100) * pw;
-  const syBp = (mmhg: number) => pTop + bpH - ((mmhg - 30) / 160) * bpH;
-  const syHr = (bpm: number) => hrTop + hrH - ((bpm - 30) / 130) * hrH;
+  // Given at 22, full effect from 42 to 68, then wearing off
+  const effect = (t: number) => (t <= 22 ? 0 : t < 42 ? 0.5 - 0.5 * Math.cos(((t - 22) / 20) * Math.PI) : t <= 68 ? 1 : 0.5 + 0.5 * Math.cos(((t - 68) / 32) * Math.PI));
+  const during = ([from, to]: [number, number]) => (t: number) => from + (to - from) * effect(t);
+  const [systolic, diastolic, bpm] = [during(prof.sbp), during(prof.dbp), during(prof.hr)];
 
-  // Smooth response envelope: baseline 0..22, drug onset at 22, peak 45..70, decay 70..100
-  const env = (t: number) => {
-    if (t <= 22) return 0;
-    if (t < 42) return 0.5 - 0.5 * Math.cos(((t - 22) / 20) * Math.PI);
-    if (t <= 68) return 1;
-    return 0.5 + 0.5 * Math.cos(((t - 68) / 32) * Math.PI);
-  };
+  const bp = new Panel({ x: 74, y: top + 58, w: w - 100, h: rate ? 190 : h - top - 58 - 38 }, [0, 100], [30, 185]);
+  bp.axes({ y: [40, 80, 120, 160], yLabel: "Blood Pressure (mm Hg)", frame: true });
+  // Beats come faster and slower with the heart rate
+  const wave = through([[0, 0], [0.06, 0.25], [0.17, 1], [0.3, 0.72], [0.38, 0.5], [0.44, 0.57], [0.7, 0.24], [1, 0]]);
+  let phase = 0;
+  const pulse = sample((t) => t, 0, 100, 1400).map(([t]): P => {
+    phase += (bpm(t) / 72) * (32 / 1400);
+    return [t, diastolic(t) + (systolic(t) - diastolic(t)) * wave(phase % 1)];
+  });
+  bp.curve(pulse, { color: "#7fb0dc", width: 1.4 });
+  bp.curve(sample(systolic, 0, 100), { color: PALETTE[0], width: 2.2 });
+  bp.curve(sample(diastolic, 0, 100), { color: PALETTE[0], width: 2.2 });
+  bp.curve(sample((t) => diastolic(t) + (systolic(t) - diastolic(t)) / 3, 0, 100), { color: PALETTE[1], width: 2.6, dashed: true });
 
-  const parts: string[] = [];
-  // BP panel
-  for (const yt of [40, 80, 120, 160]) {
-    const py = syBp(yt);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}</text>`);
+  const body = [keyRow(bp.at.x, top + 10, [{ label: "Systolic and diastolic", color: PALETTE[0] }, { label: "Mean arterial pressure", color: PALETTE[1], dashed: true }]), ...bp.out];
+  let low = bp.bottom;
+  if (rate) {
+    const hr = new Panel({ x: 74, y: bp.bottom + 16, w: w - 100, h: h - bp.bottom - 16 - 38 }, [0, 100], [30, 160]);
+    hr.axes({ y: [40, 80, 120], yLabel: "Heart Rate (bpm)", frame: true });
+    hr.curve(sample(bpm, 0, 100), { color: PALETTE[2], width: 2.8 });
+    body.push(...hr.out);
+    low = hr.bottom;
   }
-  parts.push(`<rect x="${pLeft}" y="${pTop}" width="${pw}" height="${bpH}" fill="none" stroke="#334155" stroke-width="1.3"/>`);
-  parts.push(`<text x="18" y="${pTop + bpH / 2}" text-anchor="middle" font-size="11" font-weight="600" fill="#1e293b" transform="rotate(-90 18 ${pTop + bpH / 2})">Blood Pressure (mm Hg)</text>`);
-
-  // Drug infusion arrow
-  const ax = sx(22);
-  parts.push(`<line x1="${ax.toFixed(1)}" y1="${pTop}" x2="${ax.toFixed(1)}" y2="${spec.showHr !== false ? hrTop + hrH : pTop + bpH}" stroke="#b45309" stroke-width="1.4" stroke-dasharray="4 3"/>`);
-  parts.push(`<rect x="${(ax + 4).toFixed(1)}" y="${pTop + 6}" width="114" height="20" rx="4" fill="#fef3c7" stroke="#f59e0b"/>`);
-  parts.push(`<text x="${(ax + 10).toFixed(1)}" y="${pTop + 20}" font-size="11" font-weight="700" fill="#92400e">↑ ${escXml(spec.drugLabel || "Drug given")}</text>`);
-
-  const sbpPts: [number, number][] = [];
-  const dbpPts: [number, number][] = [];
-  const mapPts: [number, number][] = [];
-  const pulsePts: [number, number][] = [];
-  for (let i = 0; i <= 160; i++) {
-    const t = (i / 160) * 100;
-    const e = env(t);
-    const s = prof.sbp[0] + (prof.sbp[1] - prof.sbp[0]) * e;
-    const d = prof.dbp[0] + (prof.dbp[1] - prof.dbp[0]) * e;
-    const m = d + (s - d) / 3;
-    const osc = Math.sin(i * 1.45);
-    const val = (s + d) / 2 + ((s - d) / 2) * osc;
-    sbpPts.push([sx(t), syBp(s)]);
-    dbpPts.push([sx(t), syBp(d)]);
-    mapPts.push([sx(t), syBp(m)]);
-    pulsePts.push([sx(t), syBp(val)]);
-  }
-  parts.push(`<path d="${polylinePath(pulsePts)}" fill="none" stroke="#93c5fd" stroke-width="1.1"/>`);
-  parts.push(`<path d="${polylinePath(sbpPts)}" fill="none" stroke="#135d8a" stroke-width="2.1"/>`);
-  parts.push(`<path d="${polylinePath(dbpPts)}" fill="none" stroke="#135d8a" stroke-width="2.1"/>`);
-  parts.push(`<path d="${polylinePath(mapPts)}" fill="none" stroke="#c0392b" stroke-width="2.3" stroke-dasharray="5 3"/>`);
-
-  // Mini BP legend
-  parts.push(`<text x="${pLeft + pw - 8}" y="${pTop + 16}" text-anchor="end" font-size="10" font-weight="600" fill="#135d8a">SBP / DBP (solid) · <tspan fill="#c0392b">MAP (dashed)</tspan></text>`);
-
-  if (spec.showHr !== false) {
-    for (const yt of [40, 80, 120, 150]) {
-      const py = syHr(yt);
-      parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="#eef2f6" stroke-width="1"/>`);
-      parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}</text>`);
-    }
-    parts.push(`<rect x="${pLeft}" y="${hrTop}" width="${pw}" height="${hrH}" fill="none" stroke="#334155" stroke-width="1.3"/>`);
-    parts.push(`<text x="18" y="${hrTop + hrH / 2}" text-anchor="middle" font-size="11" font-weight="600" fill="#1e293b" transform="rotate(-90 18 ${hrTop + hrH / 2})">Heart Rate (bpm)</text>`);
-    const hrPts: [number, number][] = [];
-    for (let i = 0; i <= 100; i++) {
-      const e = env(i);
-      const hr = prof.hr[0] + (prof.hr[1] - prof.hr[0]) * e;
-      hrPts.push([sx(i), syHr(hr)]);
-    }
-    parts.push(`<path d="${polylinePath(hrPts)}" fill="none" stroke="#1e7e4f" stroke-width="2.6"/>`);
-    parts.push(`<text x="${pLeft + pw / 2}" y="${h - 10}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">Time →</text>`);
-  }
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  const x = bp.px(22);
+  const label = spec.drugLabel || "Drug given";
+  body.push(rule(x, bp.at.y - 8, x, low, "#b45309", 1.6, "5 4"), pill(Math.min(x, w - 20 - measureStr(label, 12, true) / 2), bp.at.y - 19, label, { fill: "#fff4dc", stroke: "#d98a2b", color: "#8a4b08" }).svg);
+  body.push(text(bp.at.x + bp.at.w / 2, h - 14, "Time →", { size: 13.5, weight: 600, anchor: "middle" }));
+  return page(w, h, body.join(""), spec.title);
 }
 
 // ---------- 16. Pulmonary Compliance (Volume vs Transpulmonary Pressure) ----------
@@ -408,34 +196,6 @@ const COMPLIANCE_PARAMS: Record<LungComplianceCurveId, { label: string; vMax: nu
 };
 
 export function renderLungCompliance(spec: LungComplianceSpec): string {
-  const w = 640;
-  const h = 400;
-  const pLeft = 72;
-  const pRight = 28;
-  const pTop = spec.title ? 46 : 26;
-  const pBot = 62;
-  const pw = w - pLeft - pRight;
-  const ph = h - pTop - pBot;
-
-  const sx = (p: number) => pLeft + (p / 35) * pw;
-  const sy = (v: number) => pTop + ph - (v / 8) * ph;
-
-  const parts: string[] = [];
-  for (const yt of [0, 2, 4, 6, 8]) {
-    const py = sy(yt);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}</text>`);
-  }
-  for (const xt of [0, 5, 10, 15, 20, 25, 30, 35]) {
-    const px = sx(xt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pTop}" x2="${px.toFixed(1)}" y2="${pTop + ph}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pTop + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${xt}</text>`);
-  }
-  parts.push(`<line x1="${pLeft}" y1="${pTop}" x2="${pLeft}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<line x1="${pLeft}" y1="${pTop + ph}" x2="${pLeft + pw}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<text x="${pLeft + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">Transpulmonary Pressure (cm H₂O)</text>`);
-  parts.push(`<text x="20" y="${pTop + ph / 2}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b" transform="rotate(-90 20 ${pTop + ph / 2})">Lung Volume (L)</text>`);
-
   const curves = spec.curves?.length
     ? spec.curves
     : [
@@ -443,43 +203,18 @@ export function renderLungCompliance(spec: LungComplianceSpec): string {
         { id: "normal" as const, label: "Curve B (Normal)", dashed: true },
         { id: "fibrosis" as const, label: "Curve C" },
       ];
-
-  curves.forEach((c, idx) => {
+  const g = Panel.full({ title: spec.title, x: [0, 35], y: [0, 8] });
+  g.axes({ xLabel: "Transpulmonary Pressure (cm H₂O)", yLabel: "Lung Volume (L)", x: [0, 5, 10, 15, 20, 25, 30, 35], y: [0, 2, 4, 6, 8] });
+  const items = curves.map((c) => {
     const p = COMPLIANCE_PARAMS[c.id] ?? COMPLIANCE_PARAMS.normal;
-    const pts: [number, number][] = [];
-    for (let i = 0; i <= 60; i++) {
-      const pres = (i / 60) * 34;
-      const vol = p.base + (p.vMax - p.base) * (1 - Math.exp(-p.k * pres));
-      pts.push([sx(pres), sy(vol)]);
-    }
-    const color = p.color || PALETTE[idx % PALETTE.length];
-    parts.push(`<path d="${polylinePath(pts)}" fill="none" stroke="${color}" stroke-width="2.6" ${c.dashed ? 'stroke-dasharray="6 4"' : ""}/>`);
-    if (spec.showHysteresis && c.id === "normal") {
-      // Inspiration limb lies below expiration limb
-      const insp: [number, number][] = [];
-      for (let i = 0; i <= 60; i++) {
-        const pres = (i / 60) * 34;
-        const expV = p.base + (p.vMax - p.base) * (1 - Math.exp(-p.k * pres));
-        const lag = Math.sin((pres / 34) * Math.PI) * 0.95;
-        insp.push([sx(pres), sy(Math.max(p.base, expV - lag))]);
-      }
-      parts.push(`<path d="${polylinePath(insp)}" fill="none" stroke="${color}" stroke-width="1.8" stroke-dasharray="3 3"/>`);
-    }
+    const volume = (v: number) => p.base + (p.vMax - p.base) * (1 - Math.exp(-p.k * v));
+    g.curve(sample(volume, 0, 34), { color: p.color, dashed: c.dashed });
+    // Breathing in needs more pressure for the same volume than breathing out
+    if (spec.showHysteresis && c.id === "normal") g.curve(sample((v) => Math.max(p.base, volume(v) - Math.sin((v / 34) * Math.PI) * 0.95), 0, 34), { color: p.color, dashed: true, width: 1.9 });
+    return { label: c.label || p.label, color: p.color, dashed: c.dashed };
   });
-
-  // Legend bottom-right
-  const lx = pLeft + pw - 210;
-  const ly = pTop + ph - (curves.length * 19 + 14);
-  parts.push(`<rect x="${lx}" y="${ly}" width="202" height="${curves.length * 19 + 10}" rx="6" fill="#ffffff" fill-opacity="0.93" stroke="#cbd5e1"/>`);
-  curves.forEach((c, i) => {
-    const p = COMPLIANCE_PARAMS[c.id] ?? COMPLIANCE_PARAMS.normal;
-    const color = p.color || PALETTE[i % PALETTE.length];
-    const rowY = ly + 15 + i * 19;
-    parts.push(`<line x1="${lx + 10}" y1="${rowY - 4}" x2="${lx + 30}" y2="${rowY - 4}" stroke="${color}" stroke-width="2.5" ${c.dashed ? 'stroke-dasharray="5 3"' : ""}/>`);
-    parts.push(`<text x="${lx + 36}" y="${rowY}" font-size="11" fill="#1e293b">${escXml(c.label || p.label)}</text>`);
-  });
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  g.legend(items);
+  return full(g, spec.title);
 }
 
 // ---------- 17. Spirometry Volume–Time Spirogram ----------
@@ -491,103 +226,56 @@ const SPIRO_PARAMS: Record<SpirogramPatternId, { rv: number; erv: number; tv: nu
 };
 
 export function renderSpirogram(spec: SpirogramSpec): string {
-  const w = 640;
-  const h = 400;
-  const pLeft = 68;
-  const pRight = spec.showVolumeBrackets !== false ? 148 : 30;
-  const pTop = spec.title ? 46 : 26;
-  const pBot = 58;
-  const pw = w - pLeft - pRight;
-  const ph = h - pTop - pBot;
-
   const p = SPIRO_PARAMS[spec.pattern] ?? SPIRO_PARAMS.normal;
   const frc = p.rv + p.erv;
   const tlc = frc + p.tv + p.irv;
   const vc = p.erv + p.tv + p.irv;
+  const brackets = spec.showVolumeBrackets !== false;
+  const g = Panel.full({ title: spec.title, right: brackets ? 184 : 28, x: [0, 14], y: [0, 7.6] });
+  g.axes({ xLabel: "Time (s)", yLabel: "Lung Volume (L)", x: [0, 2, 4, 6, 8, 10, 12, 14], y: [0, 1, 2, 3, 4, 5, 6, 7] });
+  const levels: [string, number][] = [["TLC", tlc], ["FRC", frc], ["RV", p.rv]];
+  for (const [, v] of levels) g.out.push(rule(g.at.x, g.py(v), g.right, g.py(v), "#94a3b8", 1.3, "4 4"));
 
-  const sx = (t: number) => pLeft + (t / 14) * pw;
-  const sy = (v: number) => pTop + ph - (v / 7.5) * ph;
-
-  const parts: string[] = [];
-  for (const yt of [0, 1, 2, 3, 4, 5, 6, 7]) {
-    const py = sy(yt);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}</text>`);
-  }
-  parts.push(`<line x1="${pLeft}" y1="${pTop}" x2="${pLeft}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<line x1="${pLeft}" y1="${pTop + ph}" x2="${pLeft + pw}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<text x="${pLeft + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">Time (s)</text>`);
-  parts.push(`<text x="18" y="${pTop + ph / 2}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b" transform="rotate(-90 18 ${pTop + ph / 2})">Lung Volume (L)</text>`);
-
-  // Horizontal dashed guide lines for RV, FRC, TLC
-  for (const [val, lbl] of [
-    [p.rv, "RV"],
-    [frc, "FRC"],
-    [tlc, "TLC"],
-  ] as [number, string][]) {
-    const py = sy(val);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 4"/>`);
-    parts.push(`<text x="${pLeft + 6}" y="${(py - 4).toFixed(1)}" font-size="10" font-weight="600" fill="#64748b">${lbl} (${val.toFixed(1)} L)</text>`);
-  }
-
-  // Tidal breathing (0..4.5s), maximal inhale to TLC (4.5..6.0s), forced exhale to RV (6.0..10.5s), tidal return (10.5..14s)
-  const pts: [number, number][] = [];
-  for (let i = 0; i <= 220; i++) {
-    const t = (i / 220) * 14;
-    let vol = frc;
-    if (t < 4.5) {
-      vol = frc + (p.tv / 2) * (1 - Math.cos((t / 1.5) * Math.PI * 2));
-    } else if (t < 6.0) {
-      const u = (t - 4.5) / 1.5;
-      vol = frc + (tlc - frc) * (0.5 - 0.5 * Math.cos(u * Math.PI));
-    } else if (t < 10.5) {
-      const dt = t - 6.0;
-      const k = spec.pattern === "obstructive" ? 0.72 : spec.pattern === "restrictive" ? 2.1 : 1.65;
-      vol = p.rv + vc * Math.exp(-k * dt);
-    } else {
-      const u = (t - 10.5) / 3.5;
-      vol = p.rv + (frc - p.rv) * Math.min(1, u * 2.5) + (u > 0.4 ? (p.tv / 2) * (1 - Math.cos(((t - 11.9) / 1.5) * Math.PI * 2)) : 0);
-    }
-    pts.push([sx(t), sy(vol)]);
-  }
-  parts.push(`<path d="${polylinePath(pts)}" fill="none" stroke="#135d8a" stroke-width="2.6"/>`);
+  // Quiet breathing, a full breath in, everything out as fast as possible, then quiet breathing again
+  const quiet = (t: number) => frc + (p.tv / 2) * (1 - Math.cos((t / 1.5) * Math.PI * 2));
+  const k = -Math.log(1 - p.fev1Ratio);
+  const forced = (t: number) => p.rv + vc * Math.exp(-k * t);
+  const back = through([[10.4, forced(4.4)], [10.6, forced(4.6)], [11.9, frc]]);
+  const volume = (t: number) => (t < 4.5 ? quiet(t) : t < 6 ? frc + (tlc - frc) * (0.5 - 0.5 * Math.cos(((t - 4.5) / 1.5) * Math.PI)) : t < 10.5 ? forced(t - 6) : t < 11.9 ? back(t) : quiet(t - 11.9));
+  g.curve(sample(volume, 0, 14, 420), { color: PALETTE[0], width: 2.8 });
 
   if (spec.showForcedCurve !== false) {
-    const t1 = 7.0; // 1s after forced expiration starts at t=6.0
-    const fev1 = vc * p.fev1Ratio;
-    const x1 = sx(t1);
-    const yTop = sy(tlc);
-    const y1 = sy(tlc - fev1);
-    parts.push(`<line x1="${x1.toFixed(1)}" y1="${yTop.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="#c0392b" stroke-width="2"/>`);
-    parts.push(`<circle cx="${x1.toFixed(1)}" cy="${y1.toFixed(1)}" r="3.5" fill="#c0392b"/>`);
-    parts.push(`<text x="${(x1 + 6).toFixed(1)}" y="${((yTop + y1) / 2 + 4).toFixed(1)}" font-size="11" font-weight="700" fill="#c0392b">FEV₁/FVC ≈ ${Math.round(p.fev1Ratio * 100)}%</text>`);
+    const [x, y0, y1] = [g.px(7), g.py(tlc), g.py(forced(1))];
+    g.out.push(rule(x, y0, x, y1, PALETTE[1], 2.2), rule(x - 5, y0, x + 5, y0, PALETTE[1], 2.2), dot(x, y1, PALETTE[1]));
+    g.keep({ x: x - 3, y: y0, w: 6, h: y1 - y0 + 6 });
+    g.label(`FEV₁/FVC ≈ ${Math.round(p.fev1Ratio * 100)}%`, [[x + 4, (y0 + y1) / 2], [x + 4, y0 + 20]], { color: PALETTE[1] });
   }
+  for (const [name, v] of levels) g.label(`${name} (${v.toFixed(1)} L)`, [g.px(1.6), g.px(12.6), g.px(10.2), g.px(8.5)].map((x): P => [x, g.py(v)]), { size: 12, color: "#526071", prefer: "above", gap: 3 });
 
-  if (spec.showVolumeBrackets !== false) {
-    const bx1 = pLeft + pw + 14;
-    const bx2 = pLeft + pw + 74;
-    const drawBracket = (x: number, vLow: number, vHigh: number, lbl: string, color: string) => {
-      const y1 = sy(vHigh);
-      const y2 = sy(vLow);
-      parts.push(`<path d="M${x},${y1.toFixed(1)} H${x + 6} V${y2.toFixed(1)} H${x}" fill="none" stroke="${color}" stroke-width="1.6"/>`);
-      parts.push(`<text x="${x + 11}" y="${((y1 + y2) / 2 + 4).toFixed(1)}" font-size="11" font-weight="700" fill="${color}">${lbl}</text>`);
+  if (brackets) {
+    const bracket = (x: number, lo: number, hi: number, name: string, color: string) => {
+      const [y1, y2] = [g.py(hi) + 1.5, g.py(lo) - 1.5];
+      g.out.push(`<path d="${pathOf([[x, y1], [x + 7, y1], [x + 7, y2], [x, y2]])}" fill="none" stroke="${color}" stroke-width="1.8"/>`, text(x + 13, (y1 + y2) / 2 + 4.5, name, { size: 12.5, weight: 700, fill: color }));
     };
-    drawBracket(bx1, frc + p.tv, tlc, "IRV", "#135d8a");
-    drawBracket(bx1, frc, frc + p.tv, "TV", "#0f766e");
-    drawBracket(bx1, p.rv, frc, "ERV", "#b45309");
-    drawBracket(bx1, 0, p.rv, "RV", "#64748b");
-    drawBracket(bx2, p.rv, tlc, "VC", "#c0392b");
-    drawBracket(bx2, 0, frc, "FRC", "#475569");
+    // The four volumes, then the capacities they add up to
+    const [a, b, c] = [14, 72, 128].map((x) => g.right + x);
+    bracket(a, frc + p.tv, tlc, "IRV", PALETTE[0]);
+    bracket(a, frc, frc + p.tv, "TV", PALETTE[5]);
+    bracket(a, p.rv, frc, "ERV", PALETTE[3]);
+    bracket(a, 0, p.rv, "RV", "#64748b");
+    bracket(b, frc, tlc, "IC", PALETTE[4]);
+    bracket(b, 0, frc, "FRC", "#475569");
+    bracket(c, p.rv, tlc, "VC", PALETTE[1]);
   }
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  return full(g, spec.title);
 }
 
 // ---------- 18. Jugular Venous Pulse (JVP) Waveform ----------
 
 function sampleJvp(pattern: JvpPatternId, u: number): number {
   // u in [0..1] one cardiac cycle; returns height in cm H2O [2..16]
-  const gauss = (center: number, sd: number) => Math.exp(-0.5 * Math.pow((u - center) / sd, 2));
+  // Summed over the beats before and after, so one beat runs smoothly into the next
+  const gauss = (center: number, sd: number) => [-1, 0, 1].reduce((sum, k) => sum + Math.exp(-0.5 * ((u + k - center) / sd) ** 2), 0);
   let base = 6.0;
   let a = 3.2 * gauss(0.14, 0.055);
   let c = 1.6 * gauss(0.28, 0.04);
@@ -618,327 +306,217 @@ function sampleJvp(pattern: JvpPatternId, u: number): number {
 }
 
 export function renderJvpWaveform(spec: JvpWaveformSpec): string {
-  const w = 640;
-  const h = 360;
-  const pLeft = 68;
-  const pRight = 24;
-  const pTop = spec.title ? 46 : 26;
-  const pBot = 54;
-  const pw = w - pLeft - pRight;
-  const ph = h - pTop - pBot;
-
-  const sx = (t: number) => pLeft + (t / 2) * pw; // 2 cardiac cycles
-  const sy = (v: number) => pTop + ph - ((v - 1) / 17) * ph;
-
-  const parts: string[] = [];
-  for (const yt of [4, 8, 12, 16]) {
-    const py = sy(yt);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}</text>`);
-  }
-  parts.push(`<line x1="${pLeft}" y1="${pTop}" x2="${pLeft}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<line x1="${pLeft}" y1="${pTop + ph}" x2="${pLeft + pw}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<text x="${pLeft + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">Cardiac Cycles (Time →)</text>`);
-  parts.push(`<text x="18" y="${pTop + ph / 2}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b" transform="rotate(-90 18 ${pTop + ph / 2})">Jugular Venous Pressure (cm H₂O)</text>`);
-
-  if (spec.showNormalRef && spec.pattern !== "normal") {
-    const refPts: [number, number][] = [];
-    for (let i = 0; i <= 200; i++) {
-      const t = (i / 200) * 2;
-      refPts.push([sx(t), sy(sampleJvp("normal", t % 1))]);
-    }
-    parts.push(`<path d="${polylinePath(refPts)}" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="5 4"/>`);
-  }
-
-  const pts: [number, number][] = [];
-  for (let i = 0; i <= 240; i++) {
-    const t = (i / 240) * 2;
-    pts.push([sx(t), sy(sampleJvp(spec.pattern, t % 1))]);
-  }
-  parts.push(`<path d="${polylinePath(pts)}" fill="none" stroke="#135d8a" stroke-width="2.8"/>`);
-
+  const heights = (pattern: JvpPatternId) => sample((t) => sampleJvp(pattern, t % 1), 0, 2, 300);
+  const g = Panel.full({ title: spec.title, h: 380, x: [0, 2], y: [1, 18] });
+  g.axes({ yLabel: "Jugular Venous Pressure (cm H₂O)", xLabel: "Time (two cardiac cycles)", y: [4, 8, 12, 16] });
+  const compare = !!spec.showNormalRef && spec.pattern !== "normal";
+  if (compare) g.curve(heights("normal"), { color: "#94a3b8", dashed: true, width: 2 });
+  g.curve(heights(spec.pattern), { color: PALETTE[0], width: 2.8 });
   if (spec.labelWaves !== false) {
-    const markers: [number, string, number][] =
+    const waves: [string, number, 1 | -1][] =
       spec.pattern === "tricuspid_regurg"
-        ? [
-            [0.14, "a", -12],
-            [0.48, "c–v", -12],
-            [0.8, "y", 16],
-          ]
-        : [
-            ...(spec.pattern === "afib" ? [] : ([[0.14, "a", -12]] as [number, string, number][])),
-            [0.28, "c", -10],
-            [0.42, "x", 16],
-            [0.66, "v", -12],
-            [0.82, "y", 16],
-          ];
-    for (const [u, lbl, dy] of markers) {
-      const x = sx(u);
-      const y = sy(sampleJvp(spec.pattern, u)) + dy;
-      parts.push(`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#c0392b">${lbl}</text>`);
+        ? [["a", 0.14, 1], ["c–v", 0.48, 1], ["y", 0.8, -1]]
+        : [...(spec.pattern === "afib" ? [] : ([["a", 0.14, 1]] as [string, number, 1 | -1][])), ["c", 0.28, 1], ["x", 0.42, -1], ["v", 0.66, 1], ["y", 0.82, -1]];
+    for (const [name, u, up] of waves) {
+      // On the real top or bottom of the wave, wherever its neighbours have moved it
+      const near = sample((v) => sampleJvp(spec.pattern, v), u - 0.05, u + 0.05, 40);
+      const [x, y] = near.reduce((a, b) => (up * b[1] > up * a[1] ? b : a));
+      const [px, py] = [g.px(x), g.py(y) + (up > 0 ? -9 : 18)];
+      g.keep({ x: px - 9, y: py - 11, w: 18, h: 14 }).out.push(text(px, py, name, { size: 14, weight: 700, fill: PALETTE[1], anchor: "middle", halo: true }));
     }
   }
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
+  if (compare) g.legend([{ label: "Patient", color: PALETTE[0] }, { label: "Normal", color: "#94a3b8", dashed: true }]);
+  return full(g, spec.title, 380);
 }
 
 // ---------- 19. Pharmacokinetics Concentration–Time Curve ----------
 
 export function renderPkCurve(spec: PkCurveSpec): string {
-  const w = 640;
-  const h = 400;
-  const pLeft = 72;
-  const pRight = 28;
-  const pTop = spec.title ? 46 : 26;
-  const pBot = 62;
-  const pw = w - pLeft - pRight;
-  const ph = h - pTop - pBot;
-
-  const sx = (t: number, tMax = 6) => pLeft + (t / tMax) * pw;
-  const sy = (c: number) => pTop + ph - (Math.min(105, Math.max(0, c)) / 105) * ph;
-
-  const parts: string[] = [];
-  for (const yt of [0, 25, 50, 75, 100]) {
-    const py = sy(yt);
-    parts.push(`<line x1="${pLeft}" y1="${py.toFixed(1)}" x2="${pLeft + pw}" y2="${py.toFixed(1)}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${pLeft - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#475569">${yt}</text>`);
-  }
-  for (const xt of [0, 1, 2, 3, 4, 5, 6]) {
-    const px = sx(xt);
-    parts.push(`<line x1="${px.toFixed(1)}" y1="${pTop}" x2="${px.toFixed(1)}" y2="${pTop + ph}" stroke="#eef2f6" stroke-width="1"/>`);
-    parts.push(`<text x="${px.toFixed(1)}" y="${pTop + ph + 18}" text-anchor="middle" font-size="11" fill="#475569">${xt} t½</text>`);
-  }
-  parts.push(`<line x1="${pLeft}" y1="${pTop}" x2="${pLeft}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<line x1="${pLeft}" y1="${pTop + ph}" x2="${pLeft + pw}" y2="${pTop + ph}" stroke="#334155" stroke-width="1.6"/>`);
-  parts.push(`<text x="${pLeft + pw / 2}" y="${h - 14}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b">Time (Half-Lives)</text>`);
-  parts.push(`<text x="20" y="${pTop + ph / 2}" text-anchor="middle" font-size="12" font-weight="600" fill="#1e293b" transform="rotate(-90 20 ${pTop + ph / 2})">Plasma Concentration (% Css or Cmax)</text>`);
-
-  const lbls = spec.labelCurves ?? [];
-  const legend: { label: string; color: string; dashed?: boolean }[] = [];
-
-  if (spec.pattern === "loading_vs_maintenance") {
-    const cssY = sy(80);
-    parts.push(`<line x1="${pLeft}" y1="${cssY.toFixed(1)}" x2="${pLeft + pw}" y2="${cssY.toFixed(1)}" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4 4"/>`);
-    parts.push(`<text x="${pLeft + pw - 4}" y="${(cssY - 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b">Steady State (Css)</text>`);
-    const maint: [number, number][] = [];
-    const load: [number, number][] = [];
-    for (let i = 0; i <= 120; i++) {
-      const t = (i / 120) * 6;
-      const cMaint = 80 * (1 - Math.pow(0.5, t));
-      const cLoad = 80 + 8 * Math.sin(t * Math.PI * 2) * Math.exp(-0.25 * t);
-      maint.push([sx(t), sy(cMaint)]);
-      load.push([sx(t), sy(t === 0 ? 88 : cLoad)]);
-    }
-    parts.push(`<path d="${polylinePath(load)}" fill="none" stroke="#c0392b" stroke-width="2.6"/>`);
-    parts.push(`<path d="${polylinePath(maint)}" fill="none" stroke="#135d8a" stroke-width="2.6" stroke-dasharray="6 4"/>`);
-    legend.push({ label: lbls[0] || "Loading dose + maintenance", color: "#c0392b" });
-    legend.push({ label: lbls[1] || "Constant infusion (4–5 t½)", color: "#135d8a", dashed: true });
-  } else if (spec.pattern === "first_vs_zero_order") {
-    const first: [number, number][] = [];
-    const zero: [number, number][] = [];
-    for (let i = 0; i <= 100; i++) {
-      const t = (i / 100) * 6;
-      first.push([sx(t), sy(100 * Math.pow(0.5, t))]);
-      zero.push([sx(t), sy(Math.max(0, 100 - 20 * t))]);
-    }
-    parts.push(`<path d="${polylinePath(first)}" fill="none" stroke="#135d8a" stroke-width="2.7"/>`);
-    parts.push(`<path d="${polylinePath(zero)}" fill="none" stroke="#c0392b" stroke-width="2.7" stroke-dasharray="6 4"/>`);
-    legend.push({ label: lbls[0] || "First-order (constant fraction)", color: "#135d8a" });
-    legend.push({ label: lbls[1] || "Zero-order (constant amount)", color: "#c0392b", dashed: true });
-  } else if (spec.pattern === "iv_vs_oral") {
-    const iv: [number, number][] = [];
-    const oral: [number, number][] = [];
-    for (let i = 0; i <= 120; i++) {
-      const t = (i / 120) * 6;
-      iv.push([sx(t), sy(98 * Math.exp(-0.693 * t))]);
-      const cOral = 118 * (Math.exp(-0.693 * t) - Math.exp(-2.6 * t));
-      oral.push([sx(t), sy(Math.max(0, cOral))]);
-    }
-    parts.push(`<path d="${polylinePath(iv)}" fill="none" stroke="#135d8a" stroke-width="2.7"/>`);
-    parts.push(`<path d="${polylinePath(oral)}" fill="none" stroke="#1e7e4f" stroke-width="2.7"/>`);
-    legend.push({ label: lbls[0] || "IV bolus (F = 100%)", color: "#135d8a" });
-    legend.push({ label: lbls[1] || "Oral dose (F < 100%, Tmax)", color: "#1e7e4f" });
-  } else {
-    // Therapeutic window
-    const yMtc = sy(82);
-    const yMec = sy(35);
-    parts.push(`<rect x="${pLeft}" y="${yMtc.toFixed(1)}" width="${pw}" height="${(yMec - yMtc).toFixed(1)}" fill="#dcfce7" fill-opacity="0.65"/>`);
-    parts.push(`<line x1="${pLeft}" y1="${yMtc.toFixed(1)}" x2="${pLeft + pw}" y2="${yMtc.toFixed(1)}" stroke="#c0392b" stroke-width="1.5" stroke-dasharray="5 3"/>`);
-    parts.push(`<text x="${pLeft + 6}" y="${(yMtc - 4).toFixed(1)}" font-size="10" font-weight="700" fill="#c0392b">Minimum Toxic Concentration (MTC)</text>`);
-    parts.push(`<line x1="${pLeft}" y1="${yMec.toFixed(1)}" x2="${pLeft + pw}" y2="${yMec.toFixed(1)}" stroke="#1e7e4f" stroke-width="1.5" stroke-dasharray="5 3"/>`);
-    parts.push(`<text x="${pLeft + 6}" y="${(yMec + 12).toFixed(1)}" font-size="10" font-weight="700" fill="#1e7e4f">Minimum Effective Concentration (MEC)</text>`);
-    const curve: [number, number][] = [];
-    for (let i = 0; i <= 140; i++) {
-      const t = (i / 140) * 6;
-      const doseIdx = Math.floor(t);
-      const dt = t - doseIdx;
-      const peak = Math.min(72, 48 + doseIdx * 8);
-      const val = peak * Math.exp(-0.52 * dt);
-      curve.push([sx(t), sy(val)]);
-    }
-    parts.push(`<path d="${polylinePath(curve)}" fill="none" stroke="#135d8a" stroke-width="2.5"/>`);
-    legend.push({ label: lbls[0] || "Repeated dosing in window", color: "#135d8a" });
-  }
-
-  if (legend.length) {
-    const lx = pLeft + pw - 215;
-    const ly = pTop + 10;
-    parts.push(`<rect x="${lx}" y="${ly}" width="206" height="${legend.length * 19 + 10}" rx="6" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1"/>`);
-    legend.forEach((item, i) => {
-      const ry = ly + 15 + i * 19;
-      parts.push(`<line x1="${lx + 10}" y1="${ry - 4}" x2="${lx + 30}" y2="${ry - 4}" stroke="${item.color}" stroke-width="2.5" ${item.dashed ? 'stroke-dasharray="5 3"' : ""}/>`);
-      parts.push(`<text x="${lx + 36}" y="${ry}" font-size="11" fill="#1e293b">${escXml(item.label)}</text>`);
-    });
-  }
-
-  return wrapSvg(w, h, parts.join(""), spec.title);
-}
-
-// ---------- 8. Epithelial / Cell Membrane Transport ----------
-
-function renderMembraneTransport(spec: MembraneTransportSpec): string {
-  const w = 680;
-  const h = 390;
-  const parts: string[] = [];
-
-  const lumenLabel = spec.lumenLabel || "Apical Lumen";
-  const cellLabel = spec.cellLabel || "Epithelial Cell";
-  const bloodLabel = spec.bloodLabel || "Interstitium / Blood";
-
-  // 3 compartments: Lumen (left), Cell (center with bilayer walls), Blood (right)
-  parts.push(`<rect x="18" y="48" width="166" height="296" rx="10" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1.4"/>`);
-  parts.push(`<rect x="196" y="48" width="288" height="296" rx="12" fill="#fefce8" stroke="#eab308" stroke-width="2.6"/>`);
-  parts.push(`<rect x="496" y="48" width="166" height="296" rx="10" fill="#ffe4e6" stroke="#fda4af" stroke-width="1.4"/>`);
-
-  // Subtle lipid bilayer double-lines on apical (x=196) & basolateral (x=484) borders
-  parts.push(`<line x1="201" y1="54" x2="201" y2="338" stroke="#ca8a04" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.55"/>`);
-  parts.push(`<line x1="479" y1="54" x2="479" y2="338" stroke="#ca8a04" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.55"/>`);
-
-  parts.push(`<text x="101" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#0369a1">${escXml(lumenLabel)}</text>`);
-  parts.push(`<text x="340" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#854d0e">${escXml(cellLabel)}</text>`);
-  parts.push(`<text x="579" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#be123c">${escXml(bloodLabel)}</text>`);
-
-  const apical = (spec.transporters || []).filter((t) => t.side !== "basolateral").slice(0, 3);
-  const baso = (spec.transporters || []).filter((t) => t.side === "basolateral").slice(0, 3);
-
-  const drawChannel = (t: MembraneTransporter, idx: number, total: number, isBaso: boolean) => {
-    const cx = isBaso ? 484 : 196;
-    const span = 232;
-    const cy = 96 + ((idx + 0.5) * span) / Math.max(1, total);
-    const label = t.blindedLabel ? `Transporter ${t.blindedLabel}` : t.name;
-
-    // Channel protein oval sitting across the lipid bilayer
-    parts.push(`<ellipse cx="${cx}" cy="${cy.toFixed(1)}" rx="30" ry="20" fill="${t.atp ? "#ede9fe" : "#ffffff"}" stroke="${t.atp ? "#7c3aed" : "#0284c7"}" stroke-width="2.2"/>`);
-    parts.push(`<text x="${cx}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">${escXml(label.slice(0, 14))}</text>`);
-    if (t.atp) {
-      parts.push(`<rect x="${cx - 16}" y="${(cy + 16).toFixed(1)}" width="32" height="14" rx="7" fill="#7c3aed"/>`);
-      parts.push(`<text x="${cx}" y="${(cy + 26).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">ATP</text>`);
-    }
-
-    // Draw solute flux arrows crossing the membrane
-    const solutes = (t.solutes || []).slice(0, 3);
-    solutes.forEach((sol, si) => {
-      const oy = cy + (si - (solutes.length - 1) / 2) * 18;
-      // "in" = into cell: apical goes left->right, basolateral goes right->left
-      const leftToRight = isBaso ? sol.dir === "out" : sol.dir === "in";
-      const xStart = leftToRight ? cx - 72 : cx + 72;
-      const xEnd = leftToRight ? cx + 72 : cx - 72;
-      const col = sol.dir === "in" ? "#0369a1" : "#b45309";
-      parts.push(`<line x1="${xStart}" y1="${oy.toFixed(1)}" x2="${xEnd}" y2="${oy.toFixed(1)}" stroke="${col}" stroke-width="2" opacity="0.85"/>`);
-      const tipDir = leftToRight ? 1 : -1;
-      parts.push(`<polygon points="${xEnd},${oy.toFixed(1)} ${xEnd - tipDir * 7},${(oy - 4).toFixed(1)} ${xEnd - tipDir * 7},${(oy + 4).toFixed(1)}" fill="${col}"/>`);
-      const lblX = leftToRight ? xStart - 4 : xStart + 4;
-      const anchor = leftToRight ? "end" : "start";
-      parts.push(`<text x="${lblX}" y="${(oy + 4).toFixed(1)}" text-anchor="${anchor}" font-size="10.5" font-weight="600" fill="#0f172a">${escXml(sol.label)}</text>`);
-    });
-
-    // Optional drug / genetic inhibition T-bar
-    if (t.inhibitedBy) {
-      const ix = isBaso ? cx + 36 : cx - 36;
-      const iy = cy - 34;
-      parts.push(`<line x1="${ix}" y1="${iy.toFixed(1)}" x2="${cx}" y2="${(cy - 21).toFixed(1)}" stroke="#dc2626" stroke-width="2"/>`);
-      parts.push(`<line x1="${cx - 7}" y1="${(cy - 21).toFixed(1)}" x2="${cx + 7}" y2="${(cy - 21).toFixed(1)}" stroke="#dc2626" stroke-width="2.5"/>`);
-      parts.push(`<text x="${ix}" y="${(iy - 3).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#dc2626">⊖ ${escXml(t.inhibitedBy.slice(0, 22))}</text>`);
-    }
+  const g = Panel.full({ title: spec.title, x: [0, 6], y: [0, 108] });
+  g.axes({ xLabel: "Time (Half-Lives)", yLabel: "Plasma Concentration (%)", x: [0, 1, 2, 3, 4, 5, 6], y: [0, 25, 50, 75, 100] });
+  const names = spec.labelCurves ?? [];
+  const items: { label: string; color: string; dashed?: boolean }[] = [];
+  const draw = (label: string, color: string, points: P[], dashed = false) => {
+    g.curve(points, { color, dashed, width: 2.8 });
+    items.push({ label: names[items.length] || label, color, dashed });
+  };
+  const level = (v: number, label: string, color: string, above: boolean) => {
+    g.out.push(rule(g.at.x, g.py(v), g.right, g.py(v), color, 1.5, "5 4"));
+    const y = g.py(v) + (above ? -6 : 15);
+    g.keep({ x: g.at.x + 8, y: y - 12, w: measureStr(label, 12, true), h: 15 }).out.push(text(g.at.x + 10, y, label, { size: 12, weight: 700, fill: color, halo: true }));
   };
 
-  apical.forEach((t, i) => drawChannel(t, i, apical.length, false));
-  baso.forEach((t, i) => drawChannel(t, i, baso.length, true));
-
-  if (spec.note) {
-    parts.push(`<text x="${w / 2}" y="${h - 14}" text-anchor="middle" font-size="11" fill="#475569">${escXml(spec.note)}</text>`);
+  if (spec.pattern === "loading_vs_maintenance") {
+    level(80, "Steady state (Css)", "#64748b", false);
+    draw("Loading dose + maintenance", PALETTE[1], sample((t) => 80 + 14 * 0.5 ** (t * 2.6), 0, 6));
+    draw("Constant infusion (4–5 t½)", PALETTE[0], sample((t) => 80 * (1 - 0.5 ** t), 0, 6), true);
+  } else if (spec.pattern === "first_vs_zero_order") {
+    draw("First-order (constant fraction)", PALETTE[0], sample((t) => 100 * 0.5 ** t, 0, 6));
+    draw("Zero-order (constant amount)", PALETTE[1], [[0, 100], [5, 0], [6, 0]], true);
+  } else if (spec.pattern === "iv_vs_oral") {
+    draw("IV bolus (F = 100%)", PALETTE[0], sample((t) => 98 * Math.exp(-0.693 * t), 0, 6));
+    draw("Oral dose (F < 100%, Tmax)", PALETTE[2], sample((t) => 118 * (Math.exp(-0.693 * t) - Math.exp(-2.6 * t)), 0, 6));
+  } else {
+    // A dose every half-life: each peak is the new dose plus what is left of the earlier ones
+    const [toxic, effective, dose] = [88, 33, 38];
+    g.out.push(`<rect x="${g.at.x}" y="${g.py(toxic).toFixed(1)}" width="${g.at.w}" height="${(g.py(effective) - g.py(toxic)).toFixed(1)}" fill="#1e7e4f" fill-opacity="0.09"/>`);
+    level(toxic, "Minimum toxic concentration", PALETTE[1], true);
+    level(effective, "Minimum effective concentration", PALETTE[2], false);
+    const line: P[] = [[0, 0]];
+    for (let i = 0, left = 0; i < 6; i++) {
+      const peak = left + dose;
+      line.push(...sample((t) => peak * 0.5 ** (t - i), i, i + 1, 20));
+      left = peak / 2;
+    }
+    draw("Repeated doses", PALETTE[0], line);
   }
-
-  return wrapSvg(w, h, parts.join(""), spec.title || spec.caption);
+  g.legend(items);
+  return full(g, spec.title);
 }
 
-// ---------- 9. Circular Metabolic / Organ Cycle Wheel ----------
+// ---------- 20. Epithelial / Cell Membrane Transport ----------
 
+function renderMembraneTransport(spec: MembraneTransportSpec): string {
+  const w = 760;
+  const ROW = 21;
+  const [xa, xb] = [226, 534];
+  const top = spec.title || spec.caption ? 50 : 18;
+  const parts: string[] = [];
+  const body: string[] = [];
 
+  const blocks = (side: "apical" | "basolateral") => (spec.transporters || []).filter((t) => (t.side === "basolateral") === (side === "basolateral")).slice(0, 3).map((t) => ({ t, rows: (t.solutes || []).slice(0, 3), h: 24 + Math.max(2, Math.min(3, t.solutes?.length || 0)) * ROW + (t.atp ? 12 : 0) + (t.inhibitedBy ? 34 : 0) }));
+  const sides = [blocks("apical"), blocks("basolateral")];
+  const need = Math.max(...sides.map((list) => list.reduce((sum, b) => sum + b.h, 0) + (list.length + 1) * 22));
+  const inner = Math.max(210, need);
+  const [y0, y1] = [top + 34, top + 34 + inner];
 
-// ---------- 10. Endocrine / Homeostatic Multi-Tier Feedback Axis ----------
+  const area = (x: number, width: number, fill: string, stroke: string, ink: string, name: string) => {
+    const size = Math.min(13.5, (13.5 * (width - 20)) / measureStr(name, 13.5, true));
+    return `<rect x="${x}" y="${top}" width="${width}" height="${y1 - top}" rx="16" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>` + text(x + width / 2, top + 23, name, { size, weight: 700, fill: ink, anchor: "middle" });
+  };
+  parts.push(area(18, xa - 18, "#f1f7fd", "#7fb0dc", "#1f5688", spec.lumenLabel || "Apical Lumen"), area(xb, w - 18 - xb, "#fdf2f1", "#e19a94", "#9b2c25", spec.bloodLabel || "Interstitium / Blood"), area(xa, xb - xa, "#fffaf0", "#d98a2b", "#8a4b08", spec.cellLabel || "Epithelial Cell"));
+  // The two membranes: a row of lipid heads on each face
+  for (const x of [xa, xb]) {
+    parts.push(`<rect x="${x - 8}" y="${top + 1}" width="16" height="${y1 - top - 2}" fill="#fbe3bd"/>`);
+    for (let y = top + 6; y < y1 - 3; y += 9.5) parts.push(`<circle cx="${x - 7}" cy="${y.toFixed(1)}" r="3.4" fill="#e0a04a"/><circle cx="${x + 7}" cy="${y.toFixed(1)}" r="3.4" fill="#e0a04a"/>`);
+  }
+
+  const arrow = (x1: number, x2: number, y: number, color: string) => {
+    const d = Math.sign(x2 - x1);
+    return rule(x1, y, x2 - d * 8, y, color, 2.4) + `<path d="${pathOf([[x2, y], [x2 - d * 10.5, y - 5], [x2 - d * 8, y], [x2 - d * 10.5, y + 5]])} Z" fill="${color}"/>`;
+  };
+  sides.forEach((list, s) => {
+    const cx = s ? xb : xa;
+    const free = (inner - list.reduce((sum, b) => sum + b.h, 0)) / (list.length + 1);
+    let y = y0 + free;
+    for (const { t, rows, h } of list) {
+      const tall = Math.max(2, rows.length) * ROW;
+      const yTop = y + 22;
+      const name = t.blindedLabel ? `Transporter ${t.blindedLabel}` : t.name;
+      const tint = t.atp ? { fill: "#efe9fb", stroke: "#7650b8" } : { fill: "#e0f1ee", stroke: "#23796b" };
+      body.push(`<rect x="${cx - 23}" y="${yTop}" width="46" height="${tall}" rx="15" fill="${tint.fill}" stroke="${tint.stroke}" stroke-width="2.2"/>`);
+      body.push(text(cx, yTop - 8, name, { size: 13, weight: 700, anchor: "middle", halo: true }));
+      rows.forEach((sol, i) => {
+        const ry = yTop + tall / 2 + (i - (rows.length - 1) / 2) * ROW;
+        // "in" means into the cell: rightwards on the lumen side, leftwards on the blood side
+        const right = s ? sol.dir === "out" : sol.dir === "in";
+        const [from, to] = right ? [cx - 62, cx + 62] : [cx + 62, cx - 62];
+        body.push(arrow(from, to, ry, sol.dir === "in" ? "#1f5c99" : "#b45309"), text(from + (right ? -7 : 7), ry + 4.6, sol.label, { size: 13, weight: 600, anchor: right ? "end" : "start" }));
+      });
+      let low = yTop + tall;
+      if (t.atp) {
+        body.push(pill(cx, low + 3, "ATP", { fill: "#7650b8", size: 11 }).svg);
+        low += 12;
+      }
+      if (t.inhibitedBy) {
+        // The drug sits outside the cell and points up at what it blocks
+        const label = t.inhibitedBy.slice(0, 26);
+        const width = Math.min(172, measureStr(label, 12.5, true) + 38);
+        const x = s ? Math.min(cx + 26, w - 24 - width) : Math.max(24, cx - 26 - width);
+        const cy = low + 24;
+        const size = Math.min(12.5, (12.5 * (width - 36)) / measureStr(label, 12.5, true));
+        body.push(`<path d="${pathOf([[s ? x : x + width, cy], [cx, cy], [cx, low + 5]])} M${cx - 8},${low + 5} h16" fill="none" stroke="#cf3a30" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`);
+        body.push(`<rect x="${x.toFixed(1)}" y="${cy - 13}" width="${width.toFixed(1)}" height="26" rx="9" fill="#fdf0ef" stroke="#cf3a30" stroke-opacity="0.55" stroke-width="1.3"/><circle cx="${(x + 15).toFixed(1)}" cy="${cy}" r="7.5" fill="#cf3a30"/><path d="M-3.6,0 H2 M2,-3.6 V3.6" transform="translate(${(x + 15).toFixed(1)} ${cy})" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round"/>`, text(x + 28, cy + 4.4, label, { size, weight: 700, fill: "#7c1d17" }));
+      }
+      y += h + free;
+    }
+  });
+  let h = y1 + 18;
+  if (spec.note) {
+    const size = Math.min(13, (13 * (w - 40)) / measureStr(spec.note, 13));
+    body.push(text(w / 2, y1 + 26, spec.note, { size, fill: MUTED, anchor: "middle" }));
+    h += 24;
+  }
+  return page(w, h, [...parts, ...body].join(""), spec.title || spec.caption);
+}
+
+// ---------- 21. Endocrine / Homeostatic Multi-Tier Feedback Axis ----------
 
 function renderFeedbackAxis(spec: FeedbackAxisSpec): string {
   const w = 640;
   const tiers = (spec.tiers || []).slice(0, 4);
-  const h = Math.max(300, 95 + tiers.length * 78);
+  const top = spec.title || spec.caption ? 54 : 22;
+  const [BH, STEP] = [54, 96];
+  const bw = Math.min(300, Math.max(210, ...tiers.map((t) => Math.max(measureStr(t.organ, 15, true), measureStr(t.hormone || "", 13)) + 36)));
+  const cx = 292;
+  const [left, right] = [cx - bw / 2, cx + bw / 2];
   const parts: string[] = [];
-  const boxW = 240;
-  const boxH = 44;
-  const bx = 135;
-
-  const statusBadge = (st?: "high" | "low" | "normal") =>
-    st === "high" ? { txt: "↑ HIGH", fill: "#fee2e2", col: "#b91c1c" } : st === "low" ? { txt: "↓ LOW", fill: "#dbeafe", col: "#1d4ed8" } : null;
-
-  const centers: { x: number; y: number }[] = [];
+  const TONES = [
+    { fill: "#f3ecfb", stroke: "#9a77cc", ink: "#3f2270" },
+    { fill: "#e4f1fb", stroke: "#4a90c4", ink: "#123a5a" },
+    { fill: "#e5f5ec", stroke: "#4fa377", ink: "#144a2f" },
+  ];
+  const mid = (i: number) => top + i * STEP + BH / 2;
   tiers.forEach((tier, i) => {
-    const y = 56 + i * 76;
-    centers.push({ x: bx + boxW / 2, y: y + boxH / 2 });
-    const bg = i === 0 ? "#f5f3ff" : i === tiers.length - 1 ? "#ecfdf5" : "#eff6ff";
-    const stroke = i === 0 ? "#8b5cf6" : i === tiers.length - 1 ? "#10b981" : "#3b82f6";
-    parts.push(`<rect x="${bx}" y="${y}" width="${boxW}" height="${boxH}" rx="10" fill="${bg}" stroke="${stroke}" stroke-width="2"/>`);
-    parts.push(`<text x="${bx + boxW / 2}" y="${y + (tier.hormone ? 19 : 26)}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${escXml(tier.organ)}</text>`);
-    if (tier.hormone) {
-      parts.push(`<text x="${bx + boxW / 2}" y="${y + 35}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">${escXml(tier.hormone)}</text>`);
-    }
-    const badge = statusBadge(tier.status);
-    if (badge) {
-      parts.push(`<rect x="${bx - 76}" y="${y + 11}" width="64" height="22" rx="11" fill="${badge.fill}"/>`);
-      parts.push(`<text x="${bx - 44}" y="${y + 26}" text-anchor="middle" font-size="10" font-weight="700" fill="${badge.col}">${badge.txt}</text>`);
+    const y = top + i * STEP;
+    const tone = TONES[i === 0 ? 0 : i === tiers.length - 1 ? 2 : 1];
+    parts.push(`<rect x="${left}" y="${y}" width="${bw}" height="${BH}" rx="13" fill="${tone.fill}" stroke="${tone.stroke}" stroke-width="1.8"/>`);
+    const fit = (s: string, size: number) => Math.min(size, (size * (bw - 20)) / measureStr(s, size, true));
+    parts.push(text(cx, y + (tier.hormone ? 24 : 32), tier.organ, { size: fit(tier.organ, 15), weight: 700, fill: tone.ink, anchor: "middle" }));
+    if (tier.hormone) parts.push(text(cx, y + 42, tier.hormone, { size: fit(tier.hormone, 13), weight: 600, fill: MUTED, anchor: "middle" }));
+    if (tier.status === "high" || tier.status === "low") {
+      const high = tier.status === "high";
+      parts.push(pill(left - 48, mid(i), high ? "↑ High" : "↓ Low", { fill: high ? "#fbe4e1" : "#dfebf8", color: high ? "#9b2c25" : "#1f4e79", size: 12.5 }).svg);
     }
     if (i < tiers.length - 1) {
-      const ay1 = y + boxH;
-      const ay2 = y + 76;
-      parts.push(`<line x1="${bx + boxW / 2}" y1="${ay1}" x2="${bx + boxW / 2}" y2="${ay2 - 6}" stroke="#059669" stroke-width="2.2"/>`);
-      parts.push(`<polygon points="${bx + boxW / 2},${ay2} ${bx + boxW / 2 - 5},${ay2 - 9} ${bx + boxW / 2 + 5},${ay2 - 9}" fill="#059669"/>`);
-      parts.push(`<text x="${bx + boxW / 2 + 12}" y="${(ay1 + ay2) / 2 + 4}" font-size="11" font-weight="700" fill="#059669">+</text>`);
+      const [y1, y2] = [y + BH, y + STEP - 3];
+      parts.push(rule(cx, y1, cx, y2 - 9, "#23875a", 2.6), `<path d="${pathOf([[cx, y2], [cx - 6, y2 - 12], [cx, y2 - 9], [cx + 6, y2 - 12]])} Z" fill="#23875a"/>`);
+      const my = (y1 + y2) / 2 - 3;
+      parts.push(`<circle cx="${cx + 20}" cy="${my}" r="8.5" fill="#ffffff" stroke="#23875a" stroke-width="1.7"/><path d="M${cx + 16},${my} h8 m-4,-4 v8" stroke="#23875a" stroke-width="2" stroke-linecap="round"/>`);
     }
   });
 
-  // Negative feedback loop curving up the right side from bottom tier back to tier 0 & tier 1
-  if (centers.length >= 2) {
-    const bot = centers[centers.length - 1];
-    const top = centers[0];
-    const loopX = bx + boxW + 105;
-    parts.push(
-      `<path d="M ${bx + boxW} ${bot.y} C ${loopX} ${bot.y}, ${loopX} ${top.y}, ${bx + boxW + 6} ${top.y}" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-dasharray="6 4"/>`,
-    );
-    // T-bar negative feedback head on top tier
-    parts.push(`<line x1="${bx + boxW + 6}" y1="${top.y - 7}" x2="${bx + boxW + 6}" y2="${top.y + 7}" stroke="#dc2626" stroke-width="2.8"/>`);
-    if (centers.length >= 3) {
-      const mid = centers[1];
-      parts.push(`<line x1="${loopX - 24}" y1="${mid.y}" x2="${bx + boxW + 6}" y2="${mid.y}" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="5 3"/>`);
-      parts.push(`<line x1="${bx + boxW + 6}" y1="${mid.y - 6}" x2="${bx + boxW + 6}" y2="${mid.y + 6}" stroke="#dc2626" stroke-width="2.5"/>`);
+  // What the last gland makes holds back everything above it
+  if (tiers.length >= 2) {
+    const last = tiers.length - 1;
+    const x = right + 46;
+    const red = "#cf3a30";
+    const stops = Array.from({ length: Math.min(last, 2) }, (_v, i) => i);
+    const curve = `M${right + 2},${mid(last)} H${x - 14} Q${x},${mid(last)} ${x},${mid(last) - 14} V${mid(0) + 14} Q${x},${mid(0)} ${x - 14},${mid(0)} H${right + 6}`;
+    parts.push(`<path d="${curve}" fill="none" stroke="${red}" stroke-width="2.4" stroke-dasharray="7 4.5"/>`);
+    for (const i of stops) {
+      if (i) parts.push(rule(x, mid(i), right + 6, mid(i), red, 2.4, "7 4.5"));
+      parts.push(rule(right + 5, mid(i) - 9, right + 5, mid(i) + 9, red, 3));
     }
-    const fbLabel = spec.feedbackLabel || "Negative feedback (−)";
-    parts.push(`<text x="${loopX + 10}" y="${(top.y + bot.y) / 2}" font-size="10.5" font-weight="700" fill="#dc2626">${escXml(fbLabel.slice(0, 24))}</text>`);
+    const label = (spec.feedbackLabel || "Negative feedback (−)").slice(0, 40);
+    const lines = measureStr(label, 13, true) > w - x - 22 ? halves(label) : [label];
+    lines.forEach((l, i) => parts.push(text(x + 11, (mid(0) + mid(last)) / 2 + 5 + (i - (lines.length - 1) / 2) * 17, l, { size: Math.min(13, (13 * (w - x - 18)) / measureStr(l, 13, true)), weight: 700, fill: red })));
   }
 
+  let h = top + Math.max(0, tiers.length - 1) * STEP + BH + 24;
   if (spec.defectNote) {
-    parts.push(`<text x="${w / 2}" y="${h - 14}" text-anchor="middle" font-size="11" font-weight="600" fill="#b91c1c">${escXml(spec.defectNote)}</text>`);
+    parts.push(text(w / 2, h + 8, spec.defectNote, { size: Math.min(13, (13 * (w - 40)) / measureStr(spec.defectNote, 13, true)), weight: 600, fill: "#9b2c25", anchor: "middle" }));
+    h += 28;
   }
+  return page(w, h, parts.join(""), spec.title || spec.caption);
+}
 
-  return wrapSvg(w, h, parts.join(""), spec.title || spec.caption);
+/** Splits a short label at the space nearest its middle. */
+function halves(s: string): string[] {
+  const cuts = [...s.matchAll(/\s/g)].map((m) => m.index!);
+  if (!cuts.length) return [s];
+  const at = cuts.reduce((a, b) => (Math.abs(b - s.length / 2) < Math.abs(a - s.length / 2) ? b : a));
+  return [s.slice(0, at), s.slice(at + 1)];
 }
 
 // ---------- Normalization for Extended Graph Kinds ----------

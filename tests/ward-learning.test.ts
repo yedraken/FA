@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { kidneyPlate, kidneyRequest } from "../src/lib/media/kidneyPlate";
+import { plateRequest, renderOrganPlate } from "../src/lib/media/organPlates";
 import { wardCards } from "../src/lib/conceptStore";
 import { teachingMatch, sameStudy } from "../src/lib/media/clinicalImages";
 import { rankReservoirMedia } from "../src/lib/media/reservoir";
 import type { MediaItem } from "../src/lib/types";
 import type { WardEncounter } from "../src/lib/ward/types";
 test("coronal plate for basic kidney prompts only", () => {
-  for (const s of ["Kidney anatomy", "Draw the human kidney", "renal anatomy"]) assert.ok(kidneyRequest(s));
-  assert.ok(!kidneyRequest("kidney anatomy flowchart"));
-  assert.match(kidneyPlate(), /Renal pyramid/);
+  for (const s of ["Kidney anatomy", "Draw the human kidney", "renal anatomy"]) assert.deepEqual(plateRequest(s), { plateId: "kidney", stateId: "normal" });
+  assert.equal(plateRequest("kidney anatomy flowchart"), null);
+  assert.match(renderOrganPlate("kidney"), /Renal pyramid/);
 });
 test("teaching images stay in explanations and match modality", () => {
   const item = {

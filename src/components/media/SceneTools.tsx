@@ -1,7 +1,7 @@
 "use client";
 import { useState, useRef } from "react";
 import type { DiagramScene, SceneOp, Box } from "@/lib/media/svgScene";
-import { sceneResult } from "@/lib/media/customSvgAi";
+import { sceneResult, svgViewBox } from "@/lib/media/customSvgAi";
 import { addFlashcards } from "@/lib/notes";
 import { btn } from "../ui/buttons";
 import type { OrganSystem } from "@/lib/types";
@@ -29,18 +29,23 @@ export function SceneTools({
   if (!n) return null;
   const count = Math.min(scene.nodes.length, step || scene.nodes.length);
   const ids = new Set(scene.nodes.slice(0, count).map((a) => a.id));
-  const image = sceneResult({
+  const drawing = sceneResult({
     ...scene,
     nodes: scene.nodes.slice(0, count),
     edges: step
       ? scene.edges.filter((e) => ids.has(e.from) && ids.has(e.to))
       : scene.edges,
-  }).dataUrl;
+  });
+  const image = drawing.dataUrl;
+  // The picture is trimmed to its contents, so handles are placed within what it shows, not within the full grid
+  const view = svgViewBox(drawing.svg);
+  const kx = scene.canvas.w / w;
+  const ky = scene.canvas.h / h;
   async function cards() {
     save(true);
     try {
       const drafts = scene.nodes
-        .filter((a) => a.text.trim())
+        .filter((a) => a.text.trim() && !a.id.startsWith("_") && a.role !== "pearl")
         .slice(0, 24)
         .map((a, i) => ({
           front: "Which label belongs at ? (" + (i + 1) + ")",
@@ -75,8 +80,8 @@ export function SceneTools({
           const d = drag.current;
           if (!d) return;
           const r = e.currentTarget.getBoundingClientRect();
-          const dx = ((e.clientX - d.x) * w) / r.width,
-            dy = ((e.clientY - d.y) * h) / r.height;
+          const dx = ((e.clientX - d.x) * view.w) / r.width / kx,
+            dy = ((e.clientY - d.y) * view.h) / r.height / ky;
           const [a, b, c, f] = d.box;
           const x = Math.max(0, Math.min(w - c + a, a + dx)),
             y = Math.max(0, Math.min(h - f + b, b + dy));
@@ -212,10 +217,10 @@ export function SceneTools({
   );
   function style([x, y, r, b]: number[]) {
     return {
-      left: (x / w) * 100 + "%",
-      top: (y / h) * 100 + "%",
-      width: ((r - x) / w) * 100 + "%",
-      height: ((b - y) / h) * 100 + "%",
+      left: ((x * kx - view.x) / view.w) * 100 + "%",
+      top: ((y * ky - view.y) / view.h) * 100 + "%",
+      width: (((r - x) * kx) / view.w) * 100 + "%",
+      height: (((b - y) * ky) / view.h) * 100 + "%",
     };
   }
 }

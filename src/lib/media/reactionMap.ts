@@ -1,5 +1,5 @@
 import type { MetabolicCycleSpec } from "./graphTypes";
-import { escXml } from "./graphEngine";
+import { escXml } from "./svgText";
 export const navy = "#132f49",
   teal = "#087566",
   red = "#a33339",

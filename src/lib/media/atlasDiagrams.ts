@@ -6,207 +6,19 @@ import type { GraphSpec } from "./graphTypes";
 import { renderGraphSvg } from "./graphEngine";
 import { saveMedia, listMedia } from "./reservoir";
 import { allPlateStates, parsePlateMediaId, plateMediaItem } from "./organPlates";
-import {
-  arrow,
-  curveInhibit,
-  drugDiamond,
-  enzyme,
-  panelBox,
-  substrate,
-  svgCanvas,
-  svgToDataUrl,
-} from "./svgPrimitives";
-import {
-  renderAdrenalSteroidogenesisSvg,
-  renderAntibioticCellSvg,
-  renderArachidonicAcidSvg,
-  renderAutonomicReceptorsSvg,
-  renderBaroreceptorReflexSvg,
-  renderBrachialPlexusSvg,
-  renderCoagulationCascadeSvg,
-  renderComplementCascadeSvg,
-  renderEtcOxPhosSvg,
-  renderGramAlgorithmSvg,
-  renderHivReplicationSvg,
-  renderHypersensitivitySvg,
-  renderNephronDiureticsSvg,
-  renderO2HbCurveSvg,
-  renderPharyngealArchesSvg,
-  renderPurinePyrimidineSvg,
-  renderRaasPathwaySvg,
-  renderStarlingForcesSvg,
-  renderStorageDiseasesSvg,
-  renderTcellBcellActivationSvg,
-  renderUreaCycleSvg,
-  renderVqMismatchSvg,
-} from "./atlasRenderers";
+import { renderAntibioticCellSvg, renderBrachialPlexusSvg, renderPharyngealArchesSvg, renderStarlingForcesSvg, renderStorageDiseasesSvg, renderVqMismatchSvg } from "./atlasPlates";
+import { ATLAS_SPECS } from "./atlasSpecs";
+import { renderBiochemPathwaySync } from "./biochemPathway";
+import { CANONICAL_PATHWAYS } from "./canonicalPathways";
+import { renderEtcOxPhosSvg, renderNephronDiureticsSvg } from "./physiologyMaps";
+import { layoutMedicalSpec } from "./svgAutoLayout";
+import { drawnOnDemand, svgToDataUrl } from "./svgPrimitives";
+import { renderSceneSvg } from "./svgScene";
 
-/** Side-by-side Pacemaker (SA/AV Node) + Ventricular Myocyte Action Potentials with ion channels & antiarrhythmics */
-function renderDualCardiacApSvg(): string {
-  const body = [
-    panelBox(
-      26,
-      78,
-      462,
-      655,
-      "Pacemaker Action Potential (SA / AV Node)",
-      "teal",
-      [
-        // Axes
-        `<line x1="88" y1="430" x2="455" y2="430" stroke="#334155" stroke-width="2"/>`,
-        `<line x1="88" y1="430" x2="88" y2="150" stroke="#334155" stroke-width="2"/>`,
-        `<text x="78" y="170" text-anchor="end" font-size="11" fill="#475569">+20</text>`,
-        `<text x="78" y="250" text-anchor="end" font-size="11" fill="#475569">0 mV</text>`,
-        `<text x="78" y="340" text-anchor="end" font-size="11" fill="#475569">−40</text>`,
-        `<text x="78" y="405" text-anchor="end" font-size="11" fill="#475569">−60</text>`,
-        `<line x1="88" y1="340" x2="450" y2="340" stroke="#94a3b8" stroke-dasharray="5 4" stroke-width="1.3"/>`,
-        `<text x="448" y="334" text-anchor="end" font-size="10.5" fill="#64748b">Threshold (−40 mV)</text>`,
-        // Pacemaker waveform: Phase 4 slope -> Phase 0 Ca2+ upstroke -> Phase 3 K+ repolarization -> Phase 4
-        `<path d="M96,400 L185,340 Q218,225 245,215 Q285,220 325,400 L425,340" fill="none" stroke="#0d9488" stroke-width="3.6"/>`,
-        `<text x="135" y="395" font-size="11.5" font-weight="700" fill="#134e4a">Phase 4 (If Na⁺)</text>`,
-        `<text x="160" y="268" font-size="11.5" font-weight="700" fill="#2563eb">Phase 0 (Ca²⁺)</text>`,
-        `<text x="310" y="280" font-size="11.5" font-weight="700" fill="#b45309">Phase 3 (K⁺ out)</text>`,
-        substrate(257, 505, 415, 92, [
-          "KEY PACEMAKER FEATURES (No Phase 1 or 2!)",
-          "• Phase 4: Funny Na⁺ current (If) → automaticity slope",
-          "• Phase 0: L-type Ca²⁺ influx (slow upstroke)",
-          "• Phase 3: K⁺ efflux repolarization",
-        ], "slate", 11.5),
-        drugDiamond(257, 645, 198, 56, [
-          "Class II (β-Blockers) & Class IV (Verapamil/Diltiazem)",
-          "↓ Phase 4 slope & ↓ Phase 0 Ca²⁺ → ↓ HR & ↑ PR interval",
-          "(Ivabradine selectively blocks If channels)",
-        ], "red", 10.5),
-      ].join(""),
-    ),
-    panelBox(
-      512,
-      78,
-      462,
-      655,
-      "Ventricular Myocyte Action Potential (Fast Response)",
-      "blue",
-      [
-        `<line x1="574" y1="430" x2="945" y2="430" stroke="#334155" stroke-width="2"/>`,
-        `<line x1="574" y1="430" x2="574" y2="150" stroke="#334155" stroke-width="2"/>`,
-        `<text x="564" y="175" text-anchor="end" font-size="11" fill="#475569">+20</text>`,
-        `<text x="564" y="220" text-anchor="end" font-size="11" fill="#475569">0 mV</text>`,
-        `<text x="564" y="408" text-anchor="end" font-size="11" fill="#475569">−90</text>`,
-        // Ventricular AP waveform: Phase 4 (-90) -> Phase 0 rapid Na+ -> Phase 1 K+ notch -> Phase 2 Ca2+/K+ plateau -> Phase 3 K+ -> Phase 4
-        `<path d="M582,405 L635,405 L645,172 L660,210 L768,215 L830,405 L930,405" fill="none" stroke="#2563eb" stroke-width="3.6"/>`,
-        `<text x="615" y="295" text-anchor="end" font-size="11.5" font-weight="700" fill="#1e3a8a">Ph 0 (Na⁺)</text>`,
-        `<text x="676" y="182" font-size="11" font-weight="700" fill="#475569">Ph 1 (K⁺)</text>`,
-        `<text x="716" y="242" text-anchor="middle" font-size="11.5" font-weight="700" fill="#16a34a">Ph 2 Plateau (Ca²⁺ in = K⁺ out)</text>`,
-        `<text x="845" y="305" font-size="11.5" font-weight="700" fill="#b45309">Ph 3 (K⁺ out)</text>`,
-        `<text x="880" y="394" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">Ph 4 (−90)</text>`,
-        substrate(743, 505, 415, 92, [
-          "KEY VENTRICULAR MYOCYTE FEATURES",
-          "• Phase 0: Fast voltage-gated Na⁺ influx (↑ slope = conduction)",
-          "• Phase 2 Plateau: L-type Ca²⁺ influx triggers contraction",
-          "• Phase 3: Delayed rectifier K⁺ efflux (sets QT interval)",
-        ], "slate", 11.5),
-        drugDiamond(743, 645, 198, 56, [
-          "Class I (Na⁺ blockers: IA/IB/IC) → ↓ Phase 0 slope (↑ QRS)",
-          "Class III (Amiodarone, Sotalol, Dofetilide) → Block Ph 3 K⁺",
-          "→ Prolong APD & QT interval (watch for Torsades!)",
-        ], "red", 10.5),
-      ].join(""),
-    ),
-  ].join("");
-  return svgCanvas("Cardiac Action Potentials (Pacemaker vs Ventricular Myocyte)", "Phases 0–4, ionic currents, and Vaughan-Williams Classes I–IV antiarrhythmic targets", body, { showLegend: false });
-}
-
-/** 3-Column Hypothalamic-Pituitary Axes (Thyroid · Cortisol/HPA · Gonadal) with Red Negative Feedback */
-function renderHpaAxesSvg(): string {
-  const drawAxis = (
-    x: number,
-    title: string,
-    tone: "blue" | "amber" | "violet",
-    h1: [string, string],
-    h2: [string, string],
-    h3: [string, string],
-    pearls: string[],
-  ) => {
-    const cx = x + 150;
-    return panelBox(
-      x,
-      82,
-      300,
-      650,
-      title,
-      tone,
-      [
-        substrate(cx, 168, 200, 56, h1, "slate", 12),
-        arrow(cx, 196, cx, 250, { color: "green", label: "+" }),
-        enzyme(cx, 286, 102, 34, h2, "green", 11.5),
-        arrow(cx, 320, cx, 382, { color: "green", label: "+" }),
-        substrate(cx, 418, 210, 58, h3, tone, 12),
-        // Red negative feedback loops back to Pituitary & Hypothalamus
-        curveInhibit(`M${cx + 105},418 C${cx + 138},418 ${cx + 138},286 ${cx + 104},286`, "−", cx + 132, 352),
-        curveInhibit(`M${cx - 105},418 C${cx - 138},418 ${cx - 138},168 ${cx - 102},168`, "− Feedback", cx - 108, 295),
-        substrate(cx, 590, 268, 195, pearls, "slate", 11),
-      ].join(""),
-    );
-  };
-
-  const body = [
-    drawAxis(
-      26,
-      "1. Thyroid Axis (HPT)",
-      "blue",
-      ["Hypothalamus", "TRH (+ stimulates Prolactin!)"],
-      ["Anterior Pituitary", "TSH"],
-      ["Thyroid Gland", "T₄ → T₃ (Peripheral 5'-Deiodinase)"],
-      [
-        "HIGH-YIELD CLINICAL PATTERNS",
-        "• Primary Hypo (Hashimoto):",
-        "  ↑ TSH, ↓ Free T₄",
-        "• Primary Hyper (Graves):",
-        "  ↓ TSH, ↑ Free T₄ (TSHR Ab)",
-        "• Central Hypo (Pituitary):",
-        "  ↓/Normal TSH, ↓ Free T₄",
-        "• PTU blocks TPO + 5'-deiodinase",
-      ],
-    ),
-    drawAxis(
-      350,
-      "2. Cortisol Axis (HPA)",
-      "amber",
-      ["Hypothalamus", "CRH (Pulsatile; ↑ stress)"],
-      ["Anterior Pituitary", "ACTH (from POMC + MSH)"],
-      ["Adrenal Cortex (Fasciculata)", "CORTISOL (Diurnal peak AM)"],
-      [
-        "HIGH-YIELD CLINICAL PATTERNS",
-        "• Primary Adrenal (Addison):",
-        "  ↑ ACTH (hyperpigmentation!), ↓ Cortisol",
-        "• Cushing Disease (Pituitary):",
-        "  ↑ ACTH, ↑ Cortisol (suppresses",
-        "  with HIGH-dose dexamethasone)",
-        "• Exogenous Steroids:",
-        "  ↓ CRH, ↓ ACTH, adrenal atrophy",
-      ],
-    ),
-    drawAxis(
-      674,
-      "3. Gonadal Axis (HPG)",
-      "violet",
-      ["Hypothalamus", "Pulsatile GnRH (Tonic = ↓ LH/FSH!)"],
-      ["Anterior Pituitary", "LH & FSH"],
-      ["Gonads (Testes / Ovaries)", "Testosterone · Estradiol · Inhibin"],
-      [
-        "HIGH-YIELD CLINICAL PATTERNS",
-        "• Primary Hypogonadism (Klinefelter/",
-        "  Turner): ↑↑ LH/FSH, ↓ Sex steroids",
-        "• Kallmann (Anosmia + ↓ GnRH):",
-        "  ↓ LH/FSH, ↓ Sex steroids",
-        "• Continuous Leuprolide (GnRH ag.):",
-        "  Downregulates pituitary → ↓ LH/FSH",
-        "• Inhibin selectively inhibits FSH",
-      ],
-    ),
-  ].join("");
-  return svgCanvas("Hypothalamic–Pituitary Endocrine Feedback Axes", "Thyroid (HPT), Adrenal Cortisol (HPA) & Gonadal (HPG) · Red dashed ⊣ = Negative Feedback", body, { showLegend: false });
-}
+/** The same plate as in the pathway library. */
+const pathway = (id: string) => (): string => renderBiochemPathwaySync(CANONICAL_PATHWAYS.find((p) => p.id === id)!.spec).svg;
+/** A plan from atlasSpecs.ts, placed and drawn by the diagram engine. */
+const planned = (id: keyof typeof ATLAS_SPECS) => (): string => renderSceneSvg(layoutMedicalSpec(ATLAS_SPECS[id]).scene).svg;
 
 export interface AtlasDiagramEntry {
   id: string;
@@ -236,7 +48,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["urea cycle", "otc", "ornithine transcarbamylase", "carbamoyl phosphate", "cps1", "ammonia", "hyperammonemia", "orotic acid", "citrulline", "arginine", "n-acetylglutamate"],
     matchPhrases: ["urea cycle", "ornithine transcarbamylase", "otc deficiency", "carbamoyl phosphate synthetase", "hyperammonemia", "orotic aciduria", "argininosuccinate", "n-acetylglutamate"],
-    renderSvg: renderUreaCycleSvg,
+    renderSvg: pathway("urea_cycle"),
   },
   {
     id: "atlas_purine_pyrimidine",
@@ -248,7 +60,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["purine", "pyrimidine", "methotrexate", "5-fu", "fluorouracil", "hydroxyurea", "6-mp", "azathioprine", "mycophenolate", "ribavirin", "leflunomide", "allopurinol", "febuxostat", "thymidylate synthase", "dhfr", "xanthine oxidase", "prpp"],
     matchPhrases: ["purine synthesis", "pyrimidine synthesis", "thymidylate synthase", "ribonucleotide reductase", "dihydroorotate dehydrogenase", "imp dehydrogenase", "leflunomide", "5-fluorouracil", "5-fu", "hydroxyurea", "6-mercaptopurine", "mycophenolate", "allopurinol", "xanthine oxidase"],
-    renderSvg: renderPurinePyrimidineSvg,
+    renderSvg: pathway("nucleotide_metabolism"),
   },
   {
     id: "atlas_storage_diseases",
@@ -346,7 +158,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["action potential", "pacemaker", "sa node", "ventricular myocyte", "funny current", "antiarrhythmic", "class i", "class ii", "class iii", "class iv", "amiodarone", "lidocaine", "verapamil", "phase 0", "phase 2", "phase 4"],
     matchPhrases: ["cardiac action potential", "pacemaker action potential", "ventricular action potential", "funny current", "class i antiarrhythmic", "class iii antiarrhythmic", "phase 0 depolarization", "phase 2 plateau", "phase 4 slope"],
-    renderSvg: renderDualCardiacApSvg,
+    renderSvg: planned("atlas_cardiac_ap"),
   },
   {
     id: "atlas_baroreceptor",
@@ -358,7 +170,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["baroreceptor", "carotid sinus", "aortic arch", "cn ix", "cn x", "medulla", "nts", "sympathetic", "reflex tachycardia", "orthostatic hypotension", "hemorrhage", "map"],
     matchPhrases: ["baroreceptor reflex", "carotid sinus", "reflex tachycardia", "reflex bradycardia", "orthostatic hypotension", "nucleus tractus solitarius", "hemorrhagic shock compensation"],
-    renderSvg: renderBaroreceptorReflexSvg,
+    renderSvg: planned("atlas_baroreceptor"),
   },
   {
     id: "atlas_starling_edema",
@@ -401,7 +213,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["oxygen hemoglobin", "dissociation curve", "p50", "right shift", "left shift", "cadet", "2,3-bpg", "bohr effect", "hbf", "myoglobin", "carbon monoxide", "methemoglobinemia"],
     matchPhrases: ["oxygen-hemoglobin", "oxygen hemoglobin dissociation", "dissociation curve", "2,3-bpg", "bohr effect", "right shift", "left shift", "methemoglobinemia", "fetal hemoglobin"],
-    renderSvg: renderO2HbCurveSvg,
+    renderSvg: planned("atlas_o2_hb_curve"),
   },
   {
     id: "atlas_vq_mismatch",
@@ -426,7 +238,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["gram positive", "gram negative", "catalase", "coagulase", "hemolysis", "staphylococcus", "streptococcus", "optochin", "bacitracin", "lactose fermenter", "oxidase", "pseudomonas", "salmonella", "shigella", "enterococcus"],
     matchPhrases: ["gram-positive cocci", "gram positive cocci", "catalase-positive", "coagulase-positive", "beta-hemolytic", "alpha-hemolytic", "lactose fermenter", "oxidase-positive", "macconkey agar"],
-    renderSvg: renderGramAlgorithmSvg,
+    renderSvg: planned("atlas_gram_algorithm"),
   },
   {
     id: "atlas_antibiotic_cell",
@@ -450,7 +262,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["hiv", "antiretroviral", "art", "nrti", "nnrti", "protease inhibitor", "integrase inhibitor", "maraviroc", "enfuvirtide", "tenofovir", "dolutegravir", "gp120", "gp41", "ccr5", "cd4"],
     matchPhrases: ["hiv replication", "antiretroviral", "reverse transcriptase", "integrase inhibitor", "protease inhibitor", "maraviroc", "enfuvirtide", "dolutegravir", "tenofovir", "gp120", "gp41"],
-    renderSvg: renderHivReplicationSvg,
+    renderSvg: planned("atlas_hiv_replication"),
   },
   // --- Immunology ---
   {
@@ -463,7 +275,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["hypersensitivity", "type i", "type ii", "type iii", "type iv", "anaphylaxis", "ige", "mast cell", "goodpasture", "serum sickness", "arthus", "contact dermatitis", "ppd", "delayed type"],
     matchPhrases: ["type i hypersensitivity", "type ii hypersensitivity", "type iii hypersensitivity", "type iv hypersensitivity", "hypersensitivity reaction", "serum sickness", "arthus reaction", "delayed-type hypersensitivity"],
-    renderSvg: renderHypersensitivitySvg,
+    renderSvg: planned("atlas_hypersensitivity"),
   },
   {
     id: "atlas_complement",
@@ -475,7 +287,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["complement", "c3", "c3b", "c5a", "mac", "membrane attack complex", "c1-inh", "hereditary angioedema", "daf", "cd55", "cd59", "pnh", "eculizumab", "neisseria", "opsonization"],
     matchPhrases: ["complement cascade", "membrane attack complex", "c3 convertase", "c1 esterase inhibitor", "hereditary angioedema", "paroxysmal nocturnal hemoglobinuria", "eculizumab", "c5-c9 deficiency", "terminal complement"],
-    renderSvg: renderComplementCascadeSvg,
+    renderSvg: planned("atlas_complement"),
   },
   {
     id: "atlas_tcell_bcell",
@@ -487,7 +299,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["t-cell activation", "b-cell activation", "two-signal", "mhc", "tcr", "cd28", "b7", "cd40", "cd40l", "hyper-igm", "ctla-4", "pd-1", "ipilimumab", "pembrolizumab", "anergy", "class switching"],
     matchPhrases: ["two-signal", "costimulation", "cd28", "cd40l", "hyper-igm", "class switching", "ctla-4", "pd-1", "pembrolizumab", "ipilimumab", "t-cell anergy", "antigen-presenting cell"],
-    renderSvg: renderTcellBcellActivationSvg,
+    renderSvg: planned("atlas_tcell_bcell"),
   },
   // --- Renal, Endocrine, Heme, Pharm, Neuro, Embryo ---
   {
@@ -512,7 +324,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["raas", "renin", "angiotensin", "aldosterone", "ace inhibitor", "lisinopril", "arb", "losartan", "aliskiren", "spironolactone", "bradykinin", "juxtaglomerular", "efferent arteriole"],
     matchPhrases: ["renin-angiotensin", "raas", "angiotensin ii", "ace inhibitor", "angiotensin receptor blocker", "juxtaglomerular", "aldosterone effect", "aliskiren", "bradykinin cough"],
-    renderSvg: renderRaasPathwaySvg,
+    renderSvg: planned("atlas_raas"),
   },
   {
     id: "atlas_hpa_axes",
@@ -524,7 +336,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["hypothalamus", "pituitary", "thyroid", "trh", "tsh", "cortisol", "crh", "acth", "cushing", "addison", "gnrh", "lh", "fsh", "kallmann", "leuprolide", "negative feedback", "hpa axis"],
     matchPhrases: ["hypothalamic-pituitary", "hpa axis", "negative feedback", "cushing disease", "addison disease", "primary hypothyroidism", "graves disease", "kallmann syndrome", "pulsatile gnrh", "leuprolide"],
-    renderSvg: renderHpaAxesSvg,
+    renderSvg: planned("atlas_hpa_axes"),
   },
   {
     id: "atlas_coagulation",
@@ -536,7 +348,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["coagulation", "clotting cascade", "warfarin", "heparin", "lmwh", "enoxaparin", "apixaban", "rivaroxaban", "dabigatran", "tpa", "alteplase", "hemophilia", "factor viii", "factor ix", "aptt", "pt", "inr", "antithrombin"],
     matchPhrases: ["coagulation cascade", "intrinsic pathway", "extrinsic pathway", "warfarin mechanism", "unfractionated heparin", "antithrombin iii", "hemophilia a", "hemophilia b", "factor xa inhibitor", "direct thrombin inhibitor", "fibrinolysis", "tissue plasminogen activator"],
-    renderSvg: renderCoagulationCascadeSvg,
+    renderSvg: planned("atlas_coagulation"),
   },
   {
     id: "atlas_adrenal_steroids",
@@ -548,7 +360,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["adrenal", "steroidogenesis", "cah", "congenital adrenal hyperplasia", "21-hydroxylase", "11-beta-hydroxylase", "17-alpha-hydroxylase", "aldosterone", "cortisol", "zona glomerulosa", "zona fasciculata", "17-oh progesterone"],
     matchPhrases: ["congenital adrenal hyperplasia", "21-hydroxylase", "11-beta-hydroxylase", "11β-hydroxylase", "17-alpha-hydroxylase", "17α-hydroxylase", "adrenal steroidogenesis", "zona glomerulosa", "11-deoxycorticosterone"],
-    renderSvg: renderAdrenalSteroidogenesisSvg,
+    renderSvg: pathway("adrenal_steroidogenesis"),
   },
   {
     id: "atlas_arachidonic_acid",
@@ -560,7 +372,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["arachidonic acid", "eicosanoid", "prostaglandin", "thromboxane", "txa2", "pgi2", "leukotriene", "cox-1", "cox-2", "pla2", "phospholipase a2", "aspirin", "nsaid", "celecoxib", "zileuton", "montelukast"],
     matchPhrases: ["arachidonic acid", "phospholipase a2", "cyclooxygenase", "thromboxane a2", "prostacyclin", "5-lipoxygenase", "leukotriene", "zileuton", "montelukast", "celecoxib", "aspirin-exacerbated"],
-    renderSvg: renderArachidonicAcidSvg,
+    renderSvg: pathway("arachidonic_acid"),
   },
   {
     id: "atlas_brachial_plexus",
@@ -584,7 +396,7 @@ export const BUILTIN_ATLAS: AtlasDiagramEntry[] = [
     usage: "teaching",
     tags: ["gpcr", "g-protein", "gq", "gs", "gi", "ip3", "dag", "camp", "adenylyl cyclase", "phospholipase c", "alpha-1", "beta-1", "beta-2", "muscarinic", "cholera toxin", "pertussis toxin"],
     matchPhrases: ["second messenger", "g-protein coupled", "gpcr", "ip3 and dag", "phospholipase c", "adenylyl cyclase", "gq receptor", "gs receptor", "gi receptor", "pertussis toxin", "cholera toxin"],
-    renderSvg: renderAutonomicReceptorsSvg,
+    renderSvg: planned("atlas_autonomic_gpcr"),
   },
   {
     id: "atlas_pharyngeal_arches",
@@ -606,8 +418,12 @@ export function atlasEntryToMediaItem(entry: AtlasDiagramEntry): MediaItem {
   const hit = cachedMediaItems.get(entry.id);
   if (hit) return hit;
 
-  const svg = entry.graphSpec ? renderGraphSvg(entry.graphSpec) : entry.renderSvg!();
-  const item: MediaItem = {
+  const draw = () => {
+    const svg = entry.graphSpec ? renderGraphSvg(entry.graphSpec) : entry.renderSvg!();
+    const size = (side: "width" | "height") => Math.round(Number(svg.match(new RegExp(`^<svg[^>]* ${side}="([\\d.]+)"`))?.[1]) || 1000);
+    return { dataUrl: svgToDataUrl(svg), width: size("width"), height: size("height") };
+  };
+  const base: Omit<MediaItem, "dataUrl" | "width" | "height"> = {
     id: entry.id,
     title: entry.title,
     caption: entry.caption,
@@ -618,13 +434,11 @@ export function atlasEntryToMediaItem(entry: AtlasDiagramEntry): MediaItem {
     origin: "generated_graph",
     sourceRef: "MQB Built-in High-Yield Atlas",
     attribution: "MQB Built-in High-Yield Medical Visual Atlas ($0 API)",
-    dataUrl: svgToDataUrl(svg),
-    width: entry.graphSpec ? 640 : 1000,
-    height: entry.graphSpec ? 420 : 800,
     ...(entry.graphSpec ? { graphSpec: entry.graphSpec } : {}),
     usage: entry.usage,
     createdAt: 0,
   };
+  const item: MediaItem = drawnOnDemand(base, draw);
   cachedMediaItems.set(entry.id, item);
   return item;
 }

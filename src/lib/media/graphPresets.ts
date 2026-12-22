@@ -44,7 +44,7 @@ export const GRAPH_PRESETS: GraphPreset[] = [
     tags: ["ec50", "emax", "antagonist", "competitive", "noncompetitive", "dose response"],
     spec: {
       kind: "xy_curves",
-      xLabel: "Agonist Concentration (log M)",
+      xLabel: "Agonist Concentration (nM, log scale)",
       yLabel: "Response (% Max)",
       xRange: [0.01, 1000],
       yRange: [0, 110],
