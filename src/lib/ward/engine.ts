@@ -10,7 +10,7 @@ import { buildBedsideGraphSpec, defaultBedsideExhibitCaption, detectBedsideExhib
 import { curatedLinksFor, CURATED_LINKS } from "./ddxCatalog";
 import { ORDER_CATALOG, findResult, orderDef } from "./orderCatalog";
 import { PENDING_REPEAT_RESULT } from "./reports";
-import { computeMews, computeNews2, parseSystolicBp, rollModifier, sameDiagnosis } from "./scoring";
+import { computeMews, computeNews2, parseDiastolicBp, parseSystolicBp, rollModifier, sameDiagnosis } from "./scoring";
 import { compileWardEncounter, formatClinicalItem, questionTopic } from "./service";
 import { getBridge, loadCatalog, putEncounter } from "./store";
 import type {
@@ -85,17 +85,143 @@ function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
 }
 
+function resolveVitalNumber(
+  baseVal: number,
+  rawVal: number | undefined,
+  min: number,
+  max: number,
+  relMaxPositive: number,
+  decimals = 0,
+): number {
+  if (rawVal == null || !Number.isFinite(rawVal) || rawVal === 0) return baseVal;
+  const target = rawVal < 0 || rawVal <= relMaxPositive ? baseVal + rawVal : rawVal;
+  const factor = decimals > 0 ? 10 ** decimals : 1;
+  return clamp(Math.round(target * factor) / factor, min, max);
+}
+
+function resolveBpTarget(baseBp: string, rawBp?: string): string {
+  if (typeof rawBp !== "string") return baseBp;
+  const trimmed = rawBp.trim();
+  const rel = trimmed.match(/^([+-]\d{1,3})\s*\/\s*([+-]?\d{1,3})(?:\s*mmhg)?$/i);
+  if (rel && (trimmed.includes("+") || trimmed.includes("-")) && (/[+-]/.test(rel[2]) || Math.abs(Number(rel[2])) <= 40)) {
+    const sbp = clamp(Math.round(parseSystolicBp(baseBp) + Number(rel[1])), 50, 250);
+    const dbp = clamp(Math.round(parseDiastolicBp(baseBp) + Number(rel[2])), 25, Math.min(150, sbp - 10));
+    return `${sbp}/${dbp}`;
+  }
+  const abs = trimmed.match(/(\d{2,3})\s*\/\s*(\d{2,3})/);
+  if (abs) {
+    const s = Number(abs[1]);
+    const d = Number(abs[2]);
+    if (s >= 40 && d >= 20) {
+      const sbp = clamp(Math.round(s), 50, 250);
+      const dbp = clamp(Math.round(d), 25, Math.min(150, sbp - 10));
+      return `${sbp}/${dbp}`;
+    }
+  }
+  return baseBp;
+}
+
 export function applyVitalsDelta(base: WardVitals, delta?: Partial<WardVitals>): WardVitals {
   if (!delta) return base;
   return {
-    hr: delta.hr != null && Number.isFinite(delta.hr) ? clamp(Math.round(delta.hr), 30, 220) : base.hr,
-    bp: typeof delta.bp === "string" && /\d+\s*\/\s*\d+/.test(delta.bp) ? delta.bp.trim() : base.bp,
-    rr: delta.rr != null && Number.isFinite(delta.rr) ? clamp(Math.round(delta.rr), 6, 48) : base.rr,
-    spo2: delta.spo2 != null && Number.isFinite(delta.spo2) ? clamp(Math.round(delta.spo2), 60, 100) : base.spo2,
-    temp: delta.temp != null && Number.isFinite(delta.temp) ? clamp(Math.round(delta.temp * 10) / 10, 33.0, 42.0) : base.temp,
-    ...(delta.gcs != null || base.gcs != null ? { gcs: clamp(Math.round(delta.gcs ?? base.gcs ?? 15), 3, 15) } : {}),
+    hr: resolveVitalNumber(base.hr, delta.hr, 30, 220, 24),
+    bp: resolveBpTarget(base.bp, delta.bp),
+    rr: resolveVitalNumber(base.rr, delta.rr, 6, 48, 5),
+    spo2: resolveVitalNumber(base.spo2, delta.spo2, 60, 100, 25),
+    temp: resolveVitalNumber(base.temp, delta.temp, 33.0, 42.0, 5, 1),
+    ...(delta.gcs != null || base.gcs != null
+      ? { gcs: resolveVitalNumber(base.gcs ?? 15, delta.gcs, 3, 15, 2) }
+      : {}),
     ...(delta.o2 != null || base.o2 != null ? { o2: delta.o2 ?? base.o2 } : {}),
   };
+}
+
+const hrSeverity = (hr: number) => (hr >= 60 && hr <= 90 ? 0 : hr < 60 ? (60 - hr) * 1.5 : hr - 90);
+const sbpSeverity = (bp: string) => {
+  const sbp = parseSystolicBp(bp);
+  return sbp >= 111 && sbp <= 140 ? 0 : sbp < 111 ? (111 - sbp) * 1.5 : (sbp - 140) * 0.7;
+};
+const rrSeverity = (rr: number) => (rr >= 12 && rr <= 20 ? 0 : rr < 12 ? (12 - rr) * 3 : (rr - 20) * 2);
+const spo2Severity = (spo2: number) => Math.max(0, 96 - spo2);
+const tempSeverity = (temp: number) => (temp >= 36.1 && temp <= 37.8 ? 0 : temp < 36.1 ? (36.1 - temp) * 2 : temp - 37.8);
+const gcsSeverity = (gcs?: number) => Math.max(0, 15 - (gcs ?? 15));
+
+function pickDirectional<T>(
+  cur: T,
+  cand: T,
+  adm: T,
+  sev: (v: T) => number,
+  mode: "stabilized" | "missed" | "neutral",
+): T {
+  if (mode === "neutral") return cand;
+  const sCur = sev(cur);
+  const sCand = sev(cand);
+  if (mode === "missed") {
+    // Deterioration branch never accidentally heals a worse live vital (e.g. drug-induced crash).
+    return sCand >= sCur ? cand : cur;
+  }
+  // Stabilized branch preserves improvements already achieved past the pre-baked target,
+  // while still permitting intentional secondary complications worse than admission (e.g. causal domino).
+  const sAdm = sev(adm);
+  if (sCur < sCand && sCand <= sAdm) return cur;
+  return cand;
+}
+
+/** Merges a pre-compiled clock branch target with live vitals so it never contradicts prior treatments. */
+export function mergeClockBranchVitals(
+  current: WardVitals,
+  target: Partial<WardVitals>,
+  mode: "stabilized" | "missed" | "neutral",
+  admission: WardVitals = current,
+): WardVitals {
+  const cand = applyVitalsDelta(current, target);
+  if (mode === "neutral") return cand;
+  const nextGcs =
+    cand.gcs != null || current.gcs != null
+      ? pickDirectional(current.gcs ?? 15, cand.gcs ?? 15, admission.gcs ?? 15, gcsSeverity, mode)
+      : undefined;
+  const nextO2 =
+    mode === "missed" && current.o2 === true
+      ? true
+      : target.o2 != null
+        ? target.o2
+        : current.o2;
+  return {
+    hr: pickDirectional(current.hr, cand.hr, admission.hr, hrSeverity, mode),
+    bp: pickDirectional(current.bp, cand.bp, admission.bp, sbpSeverity, mode),
+    rr: pickDirectional(current.rr, cand.rr, admission.rr, rrSeverity, mode),
+    spo2: pickDirectional(current.spo2, cand.spo2, admission.spo2, spo2Severity, mode),
+    temp: pickDirectional(current.temp, cand.temp, admission.temp, tempSeverity, mode),
+    ...(nextGcs != null ? { gcs: nextGcs } : {}),
+    ...(nextO2 != null ? { o2: nextO2 } : {}),
+  };
+}
+
+/** Collects fired clinical clock milestones and any branch labEffects for AI turn/report context. */
+export function firedClockSummary(enc: WardEncounter): { events: string[]; labEffects: string[] } {
+  const events: string[] = [];
+  const labEffects: string[] = [];
+  const clock = enc.truth?.clock ?? [];
+  for (const t of enc.turns ?? []) {
+    if (t.kind !== "system" || !t.input.startsWith("clock:")) continue;
+    const firstLine = t.reply.split("\n")[0]?.trim();
+    if (firstLine) events.push(`T+${t.atMin}m: ${firstLine}`);
+    const parts = t.input.split(":");
+    const node =
+      parts.length >= 3 && Number.isFinite(Number(parts[1]))
+        ? clock[Number(parts[1])]
+        : clock.find((c) => c.atMin === t.atMin);
+    if (!node) continue;
+    const branch = t.reply.includes("[Stabilizing]")
+      ? node.ifStabilized
+      : t.reply.includes("Deteriorating")
+        ? node.ifMissed
+        : undefined;
+    for (const eff of branch?.labEffects ?? []) {
+      if (eff && !labEffects.includes(eff)) labEffects.push(eff);
+    }
+  }
+  return { events, labEffects };
 }
 
 async function findLink(linkId?: string, chainId?: string, ddxSchemaLinks: CausalLink[] = []): Promise<CausalLink | undefined> {
@@ -251,7 +377,13 @@ export function isPatientStabilized(enc: WardEncounter, node?: WardClockNode): b
     (truth.dangerousActions ?? []).some((d) => dangerousActionTriggered(enc, d, studentBlob));
   if (hadDanger) return false;
 
-  const targets = [...(node?.expectedActions ?? []), ...(truth.keyActions ?? [])];
+  const targets = Array.from(
+    new Map(
+      [...(node?.expectedActions ?? []), ...(truth.keyActions ?? [])]
+        .map((t) => [t.trim().toLowerCase(), t] as const)
+        .filter(([k]) => Boolean(k)),
+    ).values(),
+  );
   if (!targets.length) return actionTurns.some((t) => t.kind === "treat" || t.kind === "escalate");
 
   const matched = targets.filter((t) => actionMatches(studentBlob, t)).length;
@@ -668,18 +800,22 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
   }
 
   // 3. Branched physiological clock nodes (ifStabilized vs ifMissed, with full legacy fallback)
+  const missedNodeTimes = new Set<number>();
   (truth.clock ?? []).forEach((node, idx) => {
     const key = `clock:${idx}:${node.atMin}`;
     const legacyKey = `clock:${node.atMin}`;
     if (node.atMin > from && node.atMin <= to && !existingTurns.some((t) => t.input === key || t.input === legacyKey)) {
       const stabilized = isPatientStabilized(enc, node);
       const branch = node.ifStabilized || node.ifMissed ? (stabilized ? node.ifStabilized : node.ifMissed) : undefined;
+      const branchMode: "stabilized" | "missed" | "neutral" =
+        branch && branch === node.ifStabilized ? "stabilized" : branch && branch === node.ifMissed ? "missed" : "neutral";
+      if (branchMode === "missed") missedNodeTimes.add(node.atMin);
       const eventText = branch?.event || node.event;
       const findings = branch?.findings ?? node.findings ?? [];
       const delta = branch?.vitalsDelta ?? node.vitals;
 
       if (delta && Object.keys(delta).length > 0) {
-        liveVitals = applyVitalsDelta(liveVitals, delta);
+        liveVitals = mergeClockBranchVitals(liveVitals, delta, branchMode, truth.vitals);
         vitalsLog.push(toVitalsEntry(liveVitals, node.atMin, node.label || (stabilized ? "Stabilizing" : "Deteriorating")));
       }
 
@@ -702,7 +838,18 @@ export function advanceClock(enc: WardEncounter, minutes: number, silent = false
     turns.push({id:uid("t"),kind:"system",atMin:task.due,input:task.label,reply:"Nurse · HR "+obs.hr+" · BP "+obs.bp+" · RR "+obs.rr+" · SpO₂ "+obs.spo2+"%"})
   }
   vitalsLog.sort((a,b)=>a.atMin-b.atMin)
-  const crisis=vitalsLog.find(v=>v.atMin>from&&computeNews2(v).risk==="high")
+  let prevObs: WardVitals = [...vitalsLog].reverse().find((v) => v.atMin <= from) ?? truth.vitals;
+  let crisis: VitalsEntry | undefined;
+  for (const v of vitalsLog) {
+    if (v.atMin <= from) continue;
+    const n2 = computeNews2(v);
+    const prevN2 = computeNews2(prevObs);
+    if (n2.risk === "high" && (prevN2.risk !== "high" || n2.score > prevN2.score || missedNodeTimes.has(v.atMin))) {
+      crisis = v;
+      break;
+    }
+    prevObs = v;
+  }
   if(crisis&&!existingTurns.some(t=>t.kind==="escalate"||t.input==="Senior rescue")){
     turns.push({id:uid("t"),kind:"system",atMin:crisis.atMin,input:"Senior rescue",reply:"Nurse · I’ve called the registrar. Registrar · I’ll lead the immediate review. Give me your SBAR and review the observation trend."})
   }

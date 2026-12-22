@@ -6,8 +6,11 @@ import { buildBedsideGraphSpec, detectBedsideExhibitKind, inferEcgPreset } from 
 import {
   advanceClock,
   applyTreatmentPhysiology,
+  applyVitalsDelta,
+  firedClockSummary,
   getVitalsLog,
   isPatientStabilized,
+  mergeClockBranchVitals,
   minutesToNextEvent,
   normalizeMedList,
   placeOrder,
@@ -16,7 +19,7 @@ import {
   toVitalsEntry,
   updateMedRecNote,
 } from "../src/lib/ward/engine";
-import { formatClinicalItem } from "../src/lib/ward/service";
+import { buildWardReportPayload, formatClinicalItem, parseVitalsDelta } from "../src/lib/ward/service";
 import { truthSheetPrompt, turnPrompt } from "../src/lib/ai/prompts/wardPrompts";
 import { analyzeWardBlindSpots, computeMews, computeNews2, summarizeWardStats } from "../src/lib/ward/scoring";
 import type { WardEncounter, WardTruthSheet } from "../src/lib/ward/types";
@@ -272,6 +275,151 @@ describe("Feature 1: NEWS2/MEWS, dynamic physiology, branched clock & serial rep
     assert.equal(getVitalsLog(legacy).length, 1);
     const next = advanceClock(legacy, 65);
     assert.ok(next.turns.some((t) => t.reply.includes("Legacy event text")));
+  });
+
+  it("handles signed relative vital offsets and placeholder zeros safely without clamping to arrest values", () => {
+    const base = { hr: 122, bp: "94/60", rr: 26, spo2: 92, temp: 38.6, gcs: 15, o2: false };
+
+    // Relative signed deltas must adjust from base rather than clamping to 30/6/60/33.0
+    const rel = applyVitalsDelta(base, { hr: -14, bp: "+16/+10", rr: -4, spo2: 5, temp: -0.6, gcs: -2, o2: true });
+    assert.deepEqual(rel, { hr: 108, bp: "110/70", rr: 22, spo2: 97, temp: 38.0, gcs: 13, o2: true });
+
+    // Placeholder zeros & empty strings must leave baseline untouched
+    const parsedEmpty = parseVitalsDelta({ hr: "", rr: 0, bp: "0/0", temp: "" });
+    const zeroed = applyVitalsDelta(base, parsedEmpty);
+    assert.deepEqual(zeroed, base);
+
+    // Real absolute extreme values still apply verbatim
+    const absExtreme = applyVitalsDelta(base, { hr: 34, bp: "76/44", rr: 8, spo2: 84, temp: 35.2, gcs: 3 });
+    assert.deepEqual(absExtreme, { hr: 34, bp: "76/44", rr: 8, spo2: 84, temp: 35.2, gcs: 3, o2: false });
+  });
+
+  it("merges clock-branch vitals directionally so pre-baked nodes never contradict live interventions", () => {
+    const admission = { hr: 122, bp: "94/60", rr: 26, spo2: 94, temp: 37.2, gcs: 15 };
+
+    // 1. Unsafe drug already crashed BP to 72/42 and student started O2 -> ifMissed (bp 84/52, o2 false) must NOT heal BP or remove O2
+    const crashed = { hr: 134, bp: "72/42", rr: 28, spo2: 96, temp: 37.3, gcs: 15, o2: true };
+    const afterMissed = mergeClockBranchVitals(
+      crashed,
+      { hr: 130, bp: "84/52", rr: 32, spo2: 91, temp: 37.4, gcs: 12, o2: false },
+      "missed",
+      admission,
+    );
+    assert.equal(afterMissed.bp, "72/42"); // kept worse BP
+    assert.equal(afterMissed.hr, 134); // kept worse HR
+    assert.equal(afterMissed.rr, 32); // accepted worse RR
+    assert.equal(afterMissed.spo2, 91); // accepted worse SpO2
+    assert.equal(afterMissed.gcs, 12); // accepted worse GCS
+    assert.equal(afterMissed.o2, true); // kept O2 support on
+
+    // 2. Treatments already improved HR to 84 -> ifStabilized (hr 96) keeps 84, while causal-domino new fever (38.9 > admission 37.2) is allowed
+    const improved = { hr: 84, bp: "118/74", rr: 17, spo2: 99, temp: 37.1, gcs: 15, o2: true };
+    const afterStab = mergeClockBranchVitals(
+      improved,
+      { hr: 96, bp: "112/70", rr: 19, spo2: 98, temp: 38.9 },
+      "stabilized",
+      admission,
+    );
+    assert.equal(afterStab.hr, 84);
+    assert.equal(afterStab.temp, 38.9);
+  });
+
+  it("fires Senior rescue only on new/worsening high NEWS2 or missed deterioration, never on flat obs or improvement", () => {
+    // Admission NEWS2 = 7 (high). Delegating a 5-min nurse obs keeps NEWS2 = 7 -> must NOT trigger Senior rescue.
+    const admittedHigh = makeDkaEncounter({ tasks: [{ due: 5, label: "Nurse · repeat observations" }] });
+    const afterObs = advanceClock(admittedHigh, 5);
+    assert.ok(!afterObs.turns.some((t) => t.input === "Senior rescue"));
+
+    // Patient admitted at NEWS2 11 improves to NEWS2 7 on an ifStabilized node -> must NOT trigger Senior rescue.
+    const severeAdm = makeDkaEncounter({
+      revealedVitals: { hr: 136, bp: "84/52", rr: 28, spo2: 93, temp: 37.4, gcs: 15 },
+      vitalsLog: [toVitalsEntry({ hr: 136, bp: "84/52", rr: 28, spo2: 93, temp: 37.4, gcs: 15 }, 0, "Admission")],
+      turns: [
+        { id: "t0", atMin: 0, kind: "system", input: "Page", reply: "Severe DKA" },
+        { id: "t1", atMin: 10, kind: "treat", input: "Resuscitated", reply: "Responding.", stabilized: true },
+      ],
+    });
+    severeAdm.truth!.clock = [
+      {
+        atMin: 60,
+        label: "1-hour review",
+        event: "Improving",
+        findings: ["Better perfusion"],
+        expectedActions: [],
+        ifStabilized: {
+          event: "Gradually improving.",
+          findings: ["BP rising"],
+          vitalsDelta: { hr: 122, bp: "94/60", rr: 26, spo2: 98, temp: 37.2, gcs: 15 }, // NEWS2 = 7 (down from 11)
+        },
+      },
+    ];
+    const afterImprove = advanceClock(severeAdm, 65);
+    assert.ok(!afterImprove.turns.some((t) => t.input === "Senior rescue"));
+
+    // Unstabilized ifMissed deterioration node keeps/worsens high NEWS2 -> MUST fire Senior rescue.
+    const missed = advanceClock(makeDkaEncounter(), 130);
+    assert.ok(missed.turns.some((t) => t.input === "Senior rescue"));
+  });
+
+  it("preserves full treatment, med-rec, and fired clock-event memory in turnPrompt and report payloads", () => {
+    let enc = makeDkaEncounter();
+    enc.truth!.clock[0].ifMissed!.labEffects = ["Potassium rising to 5.9 mmol/L; pH dropping"];
+    enc = setMedRecDecision(enc, "Ramipril 5 mg PO daily", "hold", "Hypotensive / AKI risk");
+    enc = {
+      ...enc,
+      turns: [
+        ...enc.turns,
+        { id: "t_early", atMin: 5, kind: "treat", input: "IV crystalloid bolus 1L", reply: "Started." },
+        // Push 10 filler turns after the early treatment so turns.slice(-8) would drop it
+        ...Array.from({ length: 10 }, (_, i) => ({
+          id: `t_fill_${i}`,
+          atMin: 10 + i * 2,
+          kind: "ask" as const,
+          input: `Follow-up question ${i}`,
+          reply: "No change.",
+        })),
+      ],
+    };
+    enc = advanceClock(enc, 130); // fires clock node at T+120m (ifMissed)
+
+    const fired = firedClockSummary(enc);
+    assert.equal(fired.events.length, 1);
+    assert.ok(fired.labEffects.includes("Potassium rising to 5.9 mmol/L; pH dropping"));
+
+    // turnPrompt must still include early treatment, med-rec, and fired clock event beyond the 8-turn window
+    const tp = turnPrompt(enc.truth!, enc.turns, { kind: "treat", input: "Start IV KCl" }, enc.clockMin, "us", {
+      currentVitals: enc.revealedVitals,
+      medRec: enc.medRec,
+      clockEvents: fired.events,
+    });
+    assert.ok(tp.includes("IV crystalloid bolus 1L"));
+    assert.ok(tp.includes("HOLD Ramipril 5 mg PO daily"));
+    assert.ok(tp.includes("2-hour review"));
+
+    // Both late baseline reports AND repeat reports receive liveVitals, treatments, clockEvents, and labEffects
+    const baselinePayload = buildWardReportPayload(enc.truth!, "Arterial blood gas", {
+      treatments: ["T+5m: IV crystalloid bolus 1L"],
+      clockMin: enc.clockMin,
+      liveVitals: enc.revealedVitals,
+      clockEvents: fired.events,
+      labEffects: fired.labEffects,
+    });
+    assert.deepEqual(baselinePayload.vitals, enc.revealedVitals);
+    assert.deepEqual(baselinePayload.expectedLabEffects, fired.labEffects);
+    assert.equal((baselinePayload.clinicalEventsSoFar as string[]).length, 1);
+
+    const repeatPayload = buildWardReportPayload(enc.truth!, "VBG / ABG", {
+      repeatNumber: 2,
+      priorResult: "pH 7.12, K+ 3.6",
+      treatments: ["T+5m: IV crystalloid bolus 1L"],
+      clockMin: enc.clockMin,
+      liveVitals: enc.revealedVitals,
+      clockEvents: fired.events,
+      labEffects: fired.labEffects,
+    });
+    assert.deepEqual(repeatPayload.liveVitals, enc.revealedVitals);
+    assert.deepEqual(repeatPayload.expectedLabEffects, fired.labEffects);
+    assert.equal((repeatPayload.clinicalEventsSoFar as string[]).length, 1);
   });
 });
 

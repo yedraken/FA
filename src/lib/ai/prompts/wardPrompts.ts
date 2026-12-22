@@ -156,11 +156,11 @@ CONCISENESS BUDGET (CRITICAL — keep the entire JSON compact and fast, under ~2
 - ddx: likely (2–3), mustNotMiss (3–5), mimics (2–3).
 - keyActions: 4–6 concise steps (tests, treatments, med-rec, escalation). dangerousActions: 2–4 tempting wrong moves.
 - topThreeQuestions: array of exactly 3 crisp, highest-yield opening history questions an attending would ask immediately after this handover.
-- clock: 1–2 nodes for a single encounter, 2–3 nodes for a 48h shift, 0–1 node for a speed_hx drill. Each node has crisp 1-sentence "ifStabilized" and "ifMissed" branches with "event", 1–2 short "findings", and an explicit clinically accurate "vitalsDelta" (NEVER omit vitalsDelta if vitals change — the engine will never fabricate vitals!).
+- clock: 1–2 nodes for a single encounter, 2–3 nodes for a 48h shift, 0–1 node for a speed_hx drill. Each node has crisp 1-sentence "ifStabilized" and "ifMissed" branches with "event", 1–2 short "findings", and explicit clinically accurate ABSOLUTE target vitals in "nextVitals" (never signed offsets; NEVER omit nextVitals if vitals change — the engine will never fabricate vitals!).
 - teachingPoints: 3 short one-line pearls.
 ${ACCURACY}
 Output ONLY compact valid JSON (no markdown fences). Note: pmh, meds, allergies, keyActions, dangerousActions, and teachingPoints MUST be arrays of plain strings (never objects):
-{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "", "category": "positive" } ], "pmh": [""], "meds": ["Drug dose route freq"], "allergies": [""], "social": "", "exam": [ { "system": "", "finding": "", "highYield": true, "discriminates": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "topThreeQuestions": ["", "", ""], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "vitalsDelta": { "hr": 0, "bp": "90/60", "rr": 0, "spo2": 0, "temp": 38.0 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
+{ "title": "", "setting": "", "handoff": "", "chiefComplaint": "", "age": 0, "sex": "M" | "F", "vitals": { "hr": 0, "bp": "120/80", "rr": 0, "spo2": 0, "temp": 37.0, "gcs": 15 }, "history": [ { "topic": "", "answer": "", "highYield": true, "discriminates": "", "category": "positive" } ], "pmh": [""], "meds": ["Drug dose route freq"], "allergies": [""], "social": "", "exam": [ { "system": "", "finding": "", "highYield": true, "discriminates": "" } ], "results": [ { "order": "", "result": "", "abnormal": true } ], "diagnosis": "", "secondaryDiagnosis": "", "ddx": { "likely": [], "mustNotMiss": [], "mimics": [] }, "keyActions": [], "dangerousActions": [], "topThreeQuestions": ["", "", ""], "clock": [ { "atMin": 0, "label": "", "event": "", "findings": [], "expectedActions": [], "ifStabilized": { "event": "", "findings": [], "nextVitals": { "hr": 96, "bp": "118/74", "rr": 18, "spo2": 98, "temp": 37.0 } }, "ifMissed": { "event": "", "findings": [], "nextVitals": { "hr": 134, "bp": "86/54", "rr": 28, "spo2": 91, "temp": 38.4 } } } ], "modifier": "clean", "modifierDetail": "", "teachingPoints": [] }
 ${JSON_ONLY}`;
 
 export const DEBRIEF_EXTRAS_SYSTEM = `You generate compact post-case clinical reasoning study extras for a completed ward encounter:
@@ -255,16 +255,16 @@ HARD RULES (hallucination lock):
   • When REALISTIC NOISY PATIENT MODE is enabled on an "ask" turn: behave like a real, slightly tangential bedside patient! Still answer the question honestly from the truth sheet (NEVER invent fake abnormal clinical signs, exam findings, or labs), but naturally weave in 1–2 harmless irrelevant details, everyday tangents, or mildly erroneous patient self-theories (e.g. blaming spicy food or new shoes, mentioning a neighbour's unrelated ailment, an old harmless knee twist, or vaguely describing a tablet like "the little white blood pressure one" until pressed). Keep noisy ask replies natural and ≤ 95 words.
 - Examination: answer as an objective clinical finding.
 - Treatments (CRITICAL — CASE-GROUNDED PHYSIOLOGY ONLY):
-  • The simulator engine has ZERO hardcoded drug-class vital rules. YOU are solely responsible for medically accurate physiology grounded in THIS patient's exact diagnosis, comorbidities, current live vitals, and dangerousActions!
+  • The simulator engine has ZERO hardcoded drug-class vital rules. YOU are solely responsible for medically accurate physiology grounded in THIS patient's exact diagnosis, comorbidities, current live vitals, prior treatments/med-rec, and dangerousActions!
   • Never assume a drug generically "helps" — evaluate it against the true pathophysiology (e.g. aggressive IV fluid bolus in cardiogenic pulmonary edema/decompensated HFrEF worsens SpO2, RR, and crackles; GTN/nitrates in RV MI or critical aortic stenosis drop BP sharply; IV insulin without K+ check/repletion in DKA risks arrhythmia/hypokalemia; non-selective beta-blockers in cocaine chest pain or decompensated shock worsen hemodynamics; high-flow uncontrolled O2 in chronic CO2-retaining COPD risks hypercapnic somnolence).
-  • Return exact post-intervention absolute targets in "vitalsDelta" ({ hr, bp, rr, spo2, temp, gcs, o2 }) ONLY for vitals that should genuinely shift over the next ~10 minutes; return {} if vitals do not meaningfully shift immediately (e.g. antibiotics take hours, not 10 minutes, to drop fever).
+  • Return exact post-intervention ABSOLUTE target vitals in "nextVitals" ({ hr, bp, rr, spo2, temp, gcs, o2 } — never signed +/- offsets) ONLY for vitals that should genuinely shift over the next ~10 minutes; return {} if vitals do not meaningfully shift immediately (e.g. antibiotics take hours, not 10 minutes, to drop fever).
   • Flag "safety" (one sentence, in the voice of the nurse/pharmacist querying it) whenever the action matches dangerousActions or is clinically unsafe/contraindicated for THIS patient.
-  • On EVERY "treat" or "escalate" turn, return boolean "stabilized": true ONLY if the cumulative treatments/actions so far meaningfully address the core acute physiological threat without an uncorrected dangerous intervention; otherwise false.
+  • On EVERY "treat" or "escalate" turn, return boolean "stabilized": true ONLY if the cumulative treatments/med-rec/actions so far meaningfully address the core acute physiological threat without an uncorrected dangerous intervention; otherwise false.
 - SBAR Escalation (when action kind is "escalate"): answer as the on-call Senior Registrar / ICU Fellow receiving their SBAR phone call!
   • If the clinician calls WITHOUT basic vitals, key bedside workup (e.g. ECG/VBG/glucose when relevant), or a clear Ask/Recommendation, push back realistically like a busy registrar ("Hold on — what are their current observations/VBG/ECG? Get those right now and call me straight back if they drop their pressure.").
   • If they frame acuity clearly with SBAR (vitals, key abnormality, clear assessment & specific ask), back them up immediately ("Good catch, I'm on my way down / ICU bed alerted — start X while I scrub in.").
 - Keep focused crisp replies ≤ 65 words, and open/noisy/SBAR replies ≤ 110 words.
-Output JSON: { "reply": "", "revealed": ["short facts now known"], "safety": "", "vitalsDelta": {}, "stabilized": false }
+Output JSON: { "reply": "", "revealed": ["short facts now known"], "safety": "", "nextVitals": {}, "stabilized": false }
 ${JSON_ONLY}`;
 
 export function turnPrompt(
@@ -273,14 +273,28 @@ export function turnPrompt(
   action: { kind: string; input: string },
   clockMin: number,
   units: LabUnitSystem = "us",
-  opts?: { noisyPatient?: boolean; currentVitals?: WardTruthSheet["vitals"] },
+  opts?: { noisyPatient?: boolean; currentVitals?: WardTruthSheet["vitals"]; medRec?: MedRecEntry[]; clockEvents?: string[] },
 ): string {
   const bedside=action.kind==="ask"||action.kind==="examine"
   const recent = (bedside?turns.filter(t=>!t.input.startsWith("result:")):turns).slice(-8).map((t,i,a) => `[${t.kind}] ${t.input} → ${economy() && i<a.length-3 && t.kind==="ask" ? t.reply.slice(0,120) : t.reply}`).join("\n");
   const liveV = opts?.currentVitals ?? truth.vitals;
+  const allTreatments = turns
+    .filter((t) => t.kind === "treat")
+    .map((t) => `T+${t.atMin}m: ${t.input}${t.safety ? ` [SAFETY: ${t.safety}]` : ""}`);
+  const medRecLines = opts?.medRec?.length
+    ? opts.medRec.map((m) => `${m.decision.toUpperCase()} ${m.med}${m.adjustedOrder ? ` → ${m.adjustedOrder}` : ""}${m.note ? ` (${m.note})` : ""}`)
+    : turns.filter((t) => t.kind === "medrec").map((t) => `T+${t.atMin}m: ${t.input}`);
+  const clockLines = opts?.clockEvents?.length
+    ? opts.clockEvents
+    : turns
+        .filter((t) => t.kind === "system" && t.input.startsWith("clock:"))
+        .map((t) => `T+${t.atMin}m: ${t.reply.split("\n")[0]?.trim() || t.reply}`);
   return [
     `Truth sheet (hidden from the clinician):\n${JSON.stringify({ ...truth,...(bedside?{results:undefined,keyActions:undefined,seededCausalLink:undefined,history:truth.history.map(({topic,answer})=>({topic,answer})),exam:truth.exam.map(({system,finding})=>({system,finding}))}:{}), teachingPoints: undefined, ddx: undefined, mimicMatrix: undefined, whatIfPivots: undefined, hxFramework: undefined, topThreeQuestions: undefined })}`,
     liveV ? `Current live vitals at T+${clockMin} min: HR ${liveV.hr}, BP ${liveV.bp}, RR ${liveV.rr}, SpO2 ${liveV.spo2}%${liveV.o2 ? " (on O2)" : " (room air)"}, T ${liveV.temp}°C${liveV.gcs != null ? `, GCS ${liveV.gcs}` : ""}` : "",
+    allTreatments.length ? `All treatments given so far:\n${allTreatments.join("\n")}` : "",
+    medRecLines.length ? `Home medication reconciliation so far:\n${medRecLines.join("\n")}` : "",
+    clockLines.length ? `Clinical course events so far:\n${clockLines.join("\n")}` : "",
     `Preferred lab/clinical units: ${units === "uk" ? "UK (SI: mmol/L, g/L, µmol/L, kPa, °C)" : "US (Conventional: mg/dL, g/dL, mmHg, °C)"}`,
     opts?.noisyPatient && action.kind === "ask"
       ? "Patient style: REALISTIC NOISY PATIENT MODE ON — include 1–2 harmless irrelevant everyday details, tangents, or mildly erroneous patient self-theories alongside the true answer (without inventing fake clinical abnormalities)."

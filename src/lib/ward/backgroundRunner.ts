@@ -9,7 +9,7 @@ import {
   upsertBackgroundJob,
 } from "../jobs/jobStore";
 import { uid } from "../util/id";
-import { advanceClock, applyTreatmentPhysiology, startEncounter, type StartOptions } from "./engine";
+import { advanceClock, applyTreatmentPhysiology, firedClockSummary, startEncounter, type StartOptions } from "./engine";
 import {attachReport,isPendingRepeatOrder,missingReport} from "./reports";
 import { requestWardReport,gradeWardEncounter, requestRegistrarHuddle, resolveWardTurn } from "./service";
 import { getEncounter, putEncounter } from "./store";
@@ -169,8 +169,9 @@ export async function runWardTurnInBackground(
   });
 
   try {
+    const fired = firedClockSummary(cur);
     const res = await resolveWardTurn(cur.truth, cur.turns.filter(t=>!t.coach), { kind, input: clean }, cur.clockMin, ctrl.signal, {
-      personality:cur.personality,noisyPatient: !!cur.noisyPatient, currentVitals: cur.revealedVitals ?? cur.truth.vitals,
+      personality:cur.personality,noisyPatient: !!cur.noisyPatient, currentVitals: cur.revealedVitals ?? cur.truth.vitals, medRec: cur.medRec, clockEvents: fired.events,
     });
     const latest = (await getEncounter(encId)) ?? cur;
     const turn: WardTurn = {
@@ -239,19 +240,19 @@ export async function runReportInBackground(encId:string,orderId:string){
     const treatments = cur.turns
       .filter((t) => t.kind === "treat" || t.kind === "medrec")
       .map((t) => `T+${t.atMin}m: ${t.input}${t.safety ? ` [SAFETY: ${t.safety}]` : ""}`);
+    const fired = firedClockSummary(cur);
     const report=await requestWardReport(
       cur.truth,
       order.label,
       ctrl.signal,
-      isRepeat
-        ? {
-            repeatNumber: order.repeatNumber ?? 2,
-            priorResult: priorOrder?.result,
-            treatments,
-            clockMin: cur.clockMin,
-            liveVitals: cur.revealedVitals ?? cur.truth.vitals,
-          }
-        : undefined,
+      {
+        ...(isRepeat ? { repeatNumber: order.repeatNumber ?? 2, priorResult: priorOrder?.result } : {}),
+        treatments,
+        clockMin: cur.clockMin,
+        liveVitals: cur.revealedVitals ?? cur.truth.vitals,
+        clockEvents: fired.events,
+        labEffects: fired.labEffects,
+      },
     )
     const latest=await getEncounter(encId)
     ctrl.signal.throwIfAborted()

@@ -241,16 +241,30 @@ export async function generateBayesianDrill(topic: string, context?: string): Pr
 // ---------------------------------------------------------------------------------------------
 // Encounters
 
-function parseVitalsDelta(raw: unknown): Partial<WardVitals> | undefined {
+function parseFiniteVital(v: unknown): number | undefined {
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v.trim());
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+export function parseVitalsDelta(raw: unknown): Partial<WardVitals> | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const o = raw as Record<string, unknown>;
   const out: Partial<WardVitals> = {};
-  if (o.hr != null && Number.isFinite(Number(o.hr))) out.hr = Math.round(Number(o.hr));
-  if (typeof o.bp === "string" && /\d+\s*\/\s*\d+/.test(o.bp)) out.bp = o.bp.trim();
-  if (o.rr != null && Number.isFinite(Number(o.rr))) out.rr = Math.round(Number(o.rr));
-  if (o.spo2 != null && Number.isFinite(Number(o.spo2))) out.spo2 = Math.round(Number(o.spo2));
-  if (o.temp != null && Number.isFinite(Number(o.temp))) out.temp = Number(o.temp);
-  if (o.gcs != null && Number.isFinite(Number(o.gcs))) out.gcs = Math.round(Number(o.gcs));
+  const hr = parseFiniteVital(o.hr);
+  if (hr != null) out.hr = Math.round(hr);
+  if (typeof o.bp === "string" && /[+-]?\d{1,3}\s*\/\s*[+-]?\d{1,3}/.test(o.bp)) out.bp = o.bp.trim();
+  const rr = parseFiniteVital(o.rr);
+  if (rr != null) out.rr = Math.round(rr);
+  const spo2 = parseFiniteVital(o.spo2);
+  if (spo2 != null) out.spo2 = Math.round(spo2);
+  const temp = parseFiniteVital(o.temp);
+  if (temp != null) out.temp = temp;
+  const gcs = parseFiniteVital(o.gcs);
+  if (gcs != null) out.gcs = Math.round(gcs);
   if (typeof o.o2 === "boolean") out.o2 = o.o2;
   return Object.keys(out).length ? out : undefined;
 }
@@ -260,7 +274,7 @@ function parseClockBranch(raw: unknown): ClockBranch | undefined {
   const o = raw as Record<string, unknown>;
   const event = str(o.event);
   if (!event) return undefined;
-  const vd = parseVitalsDelta(o.vitalsDelta ?? o.vitals);
+  const vd = parseVitalsDelta(o.nextVitals ?? o.vitalsDelta ?? o.vitals);
   const labEffects = strs(o.labEffects);
   return {
     event,
@@ -441,7 +455,7 @@ export async function resolveWardTurn(
   action: { kind: string; input: string },
   clockMin: number,
   signal?: AbortSignal,
-  opts?: { noisyPatient?: boolean; personality?: string; currentVitals?: WardVitals },
+  opts?: { noisyPatient?: boolean; personality?: string; currentVitals?: WardVitals; medRec?: MedRecEntry[]; clockEvents?: string[] },
 ): Promise<{ reply: string; revealed: string[]; safety?: string; vitalsDelta?: Partial<WardVitals>; stabilized?: boolean }> {
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
     system: TURN_RESOLVER_SYSTEM,
@@ -451,7 +465,7 @@ export async function resolveWardTurn(
     signal,
     label: `ward:turn ${action.kind}`,
   });
-  const vitalsDelta = parseVitalsDelta(r.vitalsDelta);
+  const vitalsDelta = parseVitalsDelta(r.nextVitals ?? r.vitalsDelta);
   const stabilized = typeof r.stabilized === "boolean" ? r.stabilized : undefined;
   return {
     reply: str(r.reply) || "…",
@@ -689,54 +703,97 @@ export async function structureDdxWithAi(text: string): Promise<SyndromeDdxSchem
   return parseDdxJson(JSON.stringify(raw.schemas ?? []));
 }
 
+export interface WardReportContext {
+  repeatNumber?: number;
+  priorResult?: string;
+  treatments?: string[];
+  clockMin?: number;
+  liveVitals?: WardVitals;
+  clockEvents?: string[];
+  labEffects?: string[];
+}
+
+export function buildWardReportPayload(
+  t: WardTruthSheet,
+  label: string,
+  ctx?: WardReportContext,
+): Record<string, unknown> {
+  const { age, sex, diagnosis, secondaryDiagnosis, vitals, chiefComplaint, exam, results, dangerousActions, keyActions } = t;
+  const gas = /blood gas|\bvbg\b|\babg\b/i.test(label);
+  const liveVitals = ctx?.liveVitals ?? vitals;
+  const treatments = ctx?.treatments ?? [];
+  const clockEvents = ctx?.clockEvents ?? [];
+  const labEffects = ctx?.labEffects ?? [];
+
+  if (ctx?.repeatNumber != null) {
+    return {
+      test: label,
+      repeatNumber: ctx.repeatNumber,
+      atMin: ctx.clockMin ?? 0,
+      units: getLabUnits(),
+      format: gas
+        ? "pH, PCO2, PO2, HCO3, K+, glucose (if relevant), lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type."
+        : "Concise lab line with requested units and comparison to prior value (under 45 words).",
+      priorResult: ctx.priorResult ?? "(not previously resulted)",
+      treatmentsGivenSoFar: treatments.length ? treatments : ["(none yet)"],
+      liveVitals,
+      ...(clockEvents.length ? { clinicalEventsSoFar: clockEvents } : {}),
+      ...(labEffects.length ? { expectedLabEffects: labEffects } : {}),
+      age,
+      sex,
+      diagnosis,
+      secondaryDiagnosis,
+      chiefComplaint,
+      keyActions,
+      dangerousActions,
+      baselineResults: results.map((res) => `${res.order}: ${res.result}`),
+    };
+  }
+
+  return {
+    test: label,
+    ...(ctx?.clockMin != null ? { atMin: ctx.clockMin } : {}),
+    units: getLabUnits(),
+    format: gas
+      ? "pH, PCO2, PO2, HCO3, lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type."
+      : "Findings: ... Impression: ... (under 70 words)",
+    age,
+    sex,
+    diagnosis,
+    secondaryDiagnosis,
+    vitals: liveVitals,
+    ...(treatments.length ? { treatmentsGivenSoFar: treatments } : {}),
+    ...(clockEvents.length ? { clinicalEventsSoFar: clockEvents } : {}),
+    ...(labEffects.length ? { expectedLabEffects: labEffects } : {}),
+    chiefComplaint,
+    exam: exam.map((e) => e.finding),
+    results: results.map((res) => res.order + " " + res.result),
+  };
+}
+
 export async function requestWardReport(
   t: WardTruthSheet,
   label: string,
   signal: AbortSignal,
-  repeatContext?: {
-    repeatNumber: number;
-    priorResult?: string;
-    treatments: string[];
-    clockMin: number;
-    liveVitals?: WardVitals;
-  },
+  reportContext?: WardReportContext,
 ): Promise<{ result: string; abnormal: boolean; trendNote?: string }> {
-  const { age, sex, diagnosis, secondaryDiagnosis, vitals, chiefComplaint, exam, results, dangerousActions, keyActions } = t;
   const gas = /blood gas|\bvbg\b|\babg\b/i.test(label);
-  if (repeatContext) {
+  const payload = buildWardReportPayload(t, label, reportContext);
+  if (reportContext?.repeatNumber != null) {
     const r = await callJson<{ result?: string; abnormal?: boolean; trendNote?: string }>(tutorAiConfig(), {
       label: "ward:report-repeat",
       signal,
       thinkingBudget: 0,
       maxTokens: 500,
       system:
-        'Write a physiologically accurate, case-grounded REPEAT serial lab/blood gas result for a fictional teaching case. Ground every number strictly in the patient diagnosis, comorbidities, baseline/prior result, elapsed time, live vitals, and the exact treatments given or omitted (e.g., if insulin was given in DKA without potassium repletion, potassium falls realistically; if shock/sepsis has not received appropriate resuscitation, lactate persists or worsens; if ACS, troponin shows an appropriate serial delta). Return JSON {"result":"...","abnormal":boolean,"trendNote":"short 4-8 word trend summary"}. No management instructions, answer key, or teaching commentary.',
-      prompt: JSON.stringify({
-        test: label,
-        repeatNumber: repeatContext.repeatNumber,
-        atMin: repeatContext.clockMin,
-        units: getLabUnits(),
-        format: gas
-          ? "pH, PCO2, PO2, HCO3, K+, glucose (if relevant), lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type."
-          : "Concise lab line with requested units and comparison to prior value (under 45 words).",
-        priorResult: repeatContext.priorResult ?? "(not previously resulted)",
-        treatmentsGivenSoFar: repeatContext.treatments.length ? repeatContext.treatments : ["(none yet)"],
-        liveVitals: repeatContext.liveVitals ?? vitals,
-        age,
-        sex,
-        diagnosis,
-        secondaryDiagnosis,
-        chiefComplaint,
-        keyActions,
-        dangerousActions,
-        baselineResults: results.map((res) => `${res.order}: ${res.result}`),
-      }),
+        'Write a physiologically accurate, case-grounded REPEAT serial lab/blood gas result for a fictional teaching case. Ground every number strictly in the patient diagnosis, comorbidities, baseline/prior result, elapsed time, live vitals, clinical course events, and the exact treatments given or omitted (e.g., if insulin was given in DKA without potassium repletion, potassium falls realistically; if shock/sepsis has not received appropriate resuscitation, lactate persists or worsens; if ACS, troponin shows an appropriate serial delta). Return JSON {"result":"...","abnormal":boolean,"trendNote":"short 4-8 word trend summary"}. No management instructions, answer key, or teaching commentary.',
+      prompt: JSON.stringify(payload),
     });
     const result = str(r.result);
     if (!result || typeof r.abnormal !== "boolean" || (gas && !/pH\s*[:=]?\s*\d/i.test(result))) {
       throw Error("Incomplete simulated repeat report");
     }
-    const trendNote = str(r.trendNote) || `Repeat #${repeatContext.repeatNumber}`;
+    const trendNote = str(r.trendNote) || `Repeat #${reportContext.repeatNumber}`;
     return { result, abnormal: r.abnormal, trendNote };
   }
 
@@ -745,22 +802,8 @@ export async function requestWardReport(
     signal,
     thinkingBudget: 0,
     maxTokens: 450,
-    system: 'Write a simulated baseline test report for a fictional teaching case. Keep consistent with all supplied observations. Return JSON {"result":"...","abnormal":boolean}. No management, answer key or teaching commentary.',
-    prompt: JSON.stringify({
-      test: label,
-      units: getLabUnits(),
-      format: gas
-        ? "pH, PCO2, PO2, HCO3, lactate, oxygen support. Separate fields with semicolons. Include units and respect specimen type."
-        : "Findings: ... Impression: ... (under 70 words)",
-      age,
-      sex,
-      diagnosis,
-      secondaryDiagnosis,
-      vitals,
-      chiefComplaint,
-      exam: exam.map((e) => e.finding),
-      results: results.map((res) => res.order + " " + res.result),
-    }),
+    system: 'Write a simulated baseline test report for a fictional teaching case. Keep consistent with all supplied observations, live vitals, treatments given, and clinical course events. Return JSON {"result":"...","abnormal":boolean}. No management, answer key or teaching commentary.',
+    prompt: JSON.stringify(payload),
   });
   const result = str(r.result);
   if (!result || typeof r.abnormal !== "boolean" || (gas && !/pH\s*[:=]?\s*\d/i.test(result))) {

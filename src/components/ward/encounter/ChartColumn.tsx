@@ -1,4 +1,5 @@
 /** Chart column: live vitals with the NEWS2/MEWS flowsheet, the illness script, bedside exhibits to read, and results. */
+import { useState } from "react";
 import { btn, card } from "@/components/ui/buttons";
 import { fmtClock, fmtDuration, isSerializableOrder, saveOrderStudentRead } from "@/lib/ward/engine";
 import { isPendingRepeatOrder, missingReport, reportKind } from "@/lib/ward/reports";
@@ -9,6 +10,7 @@ import { news2BadgeClass } from "./constants";
 import type { EncounterWorkspaceState } from "./useEncounterWorkspace";
 
 export function ChartColumn({ w }: { w: EncounterWorkspaceState }) {
+  const [showAllVitals, setShowAllVitals] = useState(false);
   const {
     busy,
     cacheExhibitImage,
@@ -33,6 +35,7 @@ export function ChartColumn({ w }: { w: EncounterWorkspaceState }) {
     vitalsLog,
     wait,
   } = w;
+  const visibleVitals = showAllVitals || vitalsLog.length <= 6 ? vitalsLog : vitalsLog.slice(-6);
   return (
     <section className={`${card} space-y-3 p-4 text-sm`} aria-label="Chart">
       <div>
@@ -43,9 +46,20 @@ export function ChartColumn({ w }: { w: EncounterWorkspaceState }) {
       {/* Live Vitals + NEWS2 / MEWS Trend Flowsheet */}
       {vitalsLog.length > 0 && (
         <div>
-          <div className="mb-1 flex items-center justify-between text-xs font-bold uppercase tracking-wide text-app-muted">
+          <div className="mb-1 flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wide text-app-muted">
             <span>Vitals &amp; Early Warning Flowsheet</span>
-            <span>{vitalsLog.length} obs</span>
+            <span className="flex items-center gap-2">
+              <span>{vitalsLog.length} obs</span>
+              {vitalsLog.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllVitals((s) => !s)}
+                  className="text-[11px] font-semibold normal-case text-app-accent hover:underline"
+                >
+                  {showAllVitals ? "Recent 6" : `Show all (${vitalsLog.length})`}
+                </button>
+              )}
+            </span>
           </div>
           <div className="overflow-x-auto rounded border border-app-border">
             <table className="w-full min-w-[280px] border-collapse text-[11px] tabular-nums">
@@ -61,10 +75,13 @@ export function ChartColumn({ w }: { w: EncounterWorkspaceState }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-app-border/60">
-                {vitalsLog.slice(-6).map((v, idx) => {
+                {visibleVitals.map((v, idx) => {
                   const n2 = computeNews2(v);
+                  const rowTitle = [v.note, v.gcs != null ? `GCS ${v.gcs}` : "", v.o2 ? "Supplemental O₂" : ""]
+                    .filter(Boolean)
+                    .join(" · ");
                   return (
-                    <tr key={`${v.atMin}-${idx}`} title={v.note || undefined}>
+                    <tr key={`${v.atMin}-${idx}`} title={rowTitle || undefined}>
                       <td className="px-1.5 py-1 font-medium whitespace-nowrap">
                         {fmtClock(v.atMin, enc.mode)}
                         {v.note ? <div className="max-w-[78px] truncate text-[9px] font-normal text-app-muted">{v.note}</div> : null}
@@ -79,6 +96,9 @@ export function ChartColumn({ w }: { w: EncounterWorkspaceState }) {
                       <td className="px-1.5 py-1 text-right whitespace-nowrap">
                         <span className={`rounded px-1 py-0.5 font-bold ${news2BadgeClass(n2.risk)}`}>{v.news2}</span>
                         <span className="ml-0.5 text-app-muted">/{v.mews}</span>
+                        {v.gcs != null && v.gcs < 15 && (
+                          <div className="mt-0.5 text-[9px] font-semibold text-red-600 dark:text-red-400">GCS {v.gcs}</div>
+                        )}
                       </td>
                     </tr>
                   );
