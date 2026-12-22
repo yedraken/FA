@@ -17,7 +17,7 @@ export interface PlatePart {
   stroke?: string;
   strokeWidth?: number;
   /** Tubes drawn as a stroked centre line: wall colour, lumen colour, outer width */
-  tube?: { d: string; wall: string; lumen: string; width: number; rings?: string };
+  tube?: { d: string; wall: string; lumen: string; width: number; rings?: string; cap?: "round" | "butt" };
   /** Extra markup drawn inside the part's group (texture, rings) */
   extra?: string;
   /** Where the label's leader line ends */
@@ -104,9 +104,11 @@ function partMarkup(p: PlatePart): string {
   const shapes = asList(p.d)
     .map((d) => `<path d="${d}" fill="${p.fill ?? "none"}" stroke="${p.stroke ?? "none"}" stroke-width="${p.strokeWidth ?? 0}" stroke-linejoin="round"/>`)
     .join("");
+  // Butt ends let a vessel run into the next one, or into a chamber, without a wall drawn across the opening.
+  const cap = p.tube?.cap ?? "round";
   const tube = p.tube
-    ? `<path d="${p.tube.d}" fill="none" stroke="${p.tube.wall}" stroke-width="${p.tube.width}" stroke-linecap="round" stroke-linejoin="round"/>` +
-      `<path d="${p.tube.d}" fill="none" stroke="${p.tube.lumen}" stroke-width="${Math.max(2, p.tube.width - 7)}" stroke-linecap="round" stroke-linejoin="round"/>` +
+    ? `<path d="${p.tube.d}" fill="none" stroke="${p.tube.wall}" stroke-width="${p.tube.width}" stroke-linecap="${cap}" stroke-linejoin="round"/>` +
+      `<path d="${p.tube.d}" fill="none" stroke="${p.tube.lumen}" stroke-width="${Math.max(2, p.tube.width - 7)}" stroke-linecap="${cap}" stroke-linejoin="round"/>` +
       (p.tube.rings ? `<path d="${p.tube.d}" fill="none" stroke="${p.tube.rings}" stroke-width="${Math.max(2, p.tube.width - 9)}" stroke-dasharray="2.5 17" stroke-linejoin="round"/>` : "")
     : "";
   const body = shapes + tube + (p.extra ?? "");
@@ -334,112 +336,152 @@ export function renderOrganPlate(plateId: string, stateId = "normal", opts: Rend
 const BLUE_BLOOD = "#c9d8f2";
 const RED_BLOOD = "#f7c6bf";
 const VESSEL_RED = "#d8433b";
+const VESSEL_RED_WALL = "#8f2621";
 const VESSEL_BLUE = "#4a6fc4";
+const VESSEL_BLUE_WALL = "#2e4f99";
 const LEAFLET = "#fbf3e4";
+const ATRIAL_WALL = "#b9525a";
+const MUSCLE_EDGE = "#74202b";
 
-const HEART_OUTLINE =
-  "M330 262 C296 300 286 400 318 476 C356 556 492 620 622 650 C660 660 694 640 704 600 C726 520 730 400 704 322 C690 282 662 258 626 250 C590 240 560 238 540 240 L410 240 C380 240 352 248 330 262 Z";
-const HEART_OUTLINE_DCM =
-  "M322 262 C280 302 268 412 300 492 C342 578 482 640 622 656 C672 662 714 640 730 592 C754 506 758 394 724 316 C706 278 670 252 630 246 C592 238 560 238 540 240 L410 240 C378 240 346 248 322 262 Z";
-const RA = "M334 280 C314 310 310 380 332 420 L420 420 C440 380 442 312 424 284 C400 266 356 268 334 280 Z";
-const RV = "M340 452 L424 452 C438 440 452 420 466 404 L512 404 C512 470 528 540 548 590 C500 598 440 580 400 556 C366 532 344 498 340 452 Z";
-const LA = "M560 262 C600 252 650 258 676 284 C694 304 694 340 676 366 L580 366 C556 344 548 290 560 262 Z";
-const LV = "M582 398 L676 398 C700 452 700 540 672 600 C656 630 632 636 616 616 C590 576 574 490 582 398 Z";
-const AORTA =
-  "M430 240 L430 150 C430 96 500 72 580 72 C660 72 712 102 712 160 L712 300 L676 300 L676 162 C676 126 636 108 584 108 C520 108 480 126 480 154 L480 240 Z";
-const AORTA_DILATED =
-  "M416 240 L416 150 C416 90 494 64 580 64 C662 64 712 100 712 160 L712 300 L676 300 L676 162 C676 128 636 112 588 112 C530 112 494 130 494 156 L494 240 Z";
-const AORTIC_ROOT = "M480 240 C480 300 540 350 600 400 L564 404 C516 362 430 300 430 240 Z";
-const AORTIC_ROOT_DILATED = "M494 240 C494 300 544 350 600 400 L564 404 C512 362 416 300 416 240 Z";
-const ARCH_BRANCHES = "M500 86 L486 40 M580 72 L580 30 M650 82 L664 40";
+/**
+ * Chamber outlines, shared with the ECG conduction view so both show the same heart. The ventricles form a cone
+ * tilted down and to the patient's left (viewer's right) with the left ventricle at the apex.
+ */
+export const HEART_SHAPES = {
+  ventricles:
+    "M344 460 C350 508 404 556 492 592 C552 616 604 644 650 644 C698 644 734 598 744 526 C752 462 742 406 716 372 C680 366 612 372 560 382 L520 366 L470 366 L446 388 L354 450 Z",
+  rightAtrium: "M352 292 C320 316 304 378 312 428 C316 458 338 470 360 454 L444 398 C452 360 450 318 432 294 C410 272 374 272 352 292 Z",
+  rightVentricle: "M362 456 L446 400 C462 392 472 384 476 370 L518 370 C512 438 538 526 594 584 C528 578 446 556 402 520 C380 502 366 482 362 456 Z",
+  leftAtrium: "M564 292 C592 268 664 266 696 290 C720 312 716 352 698 388 L604 398 C570 380 546 326 564 292 Z",
+  leftVentricle: "M562 408 L700 388 C716 436 712 514 686 566 C676 592 656 600 642 588 C604 548 572 478 562 408 Z",
+} as const;
+
+const VENTRICLES_DCM =
+  "M336 460 C340 514 396 566 486 602 C548 626 604 652 654 652 C712 652 752 600 760 522 C764 456 750 402 720 370 C680 366 612 372 560 382 L520 366 L470 366 L446 388 L346 450 Z";
+const AORTA_BULGE = "M430 252 C396 212 402 138 450 100 C470 84 492 73 514 71";
+const AORTIC_ROOT = "M580 402 C566 340 462 318 452 232";
+const AORTA_ARCH = "M452.6 237 L452 232 C446 128 500 92 572 92 C648 92 688 124 690 190";
+const ARCH_BRANCHES = "M508 88 C500 72 494 58 490 40 M570 75 L570 32 M632 86 C640 70 646 58 650 40";
+const branchMarkup = (d: string) =>
+  `<path d="${d}" fill="none" stroke="${VESSEL_RED_WALL}" stroke-width="22"/><path d="${d}" fill="none" stroke="${VESSEL_RED}" stroke-width="16"/>`;
+/** Leaflets with their chordae: leaflet curves are drawn as a pale band with a darker edge. */
+const leafletMarkup = (leaflets: string, chordae = "") =>
+  (chordae ? `<path d="${chordae}" fill="none" stroke="#b79f78" stroke-width="1.8" stroke-linecap="round"/>` : "") +
+  `<path d="${leaflets}" fill="none" stroke="#8a7350" stroke-width="8" stroke-linecap="round"/><path d="${leaflets}" fill="none" stroke="${LEAFLET}" stroke-width="5" stroke-linecap="round"/>`;
+/** Papillary muscle: outlined where it stands in the cavity, open where it joins the wall. */
+const papillary = (d: string) => `<path d="${d}" fill="#bf4c54" stroke="#8d2f39" stroke-width="1.6" stroke-linejoin="round"/>`;
+const RV_PAPILLARY = papillary("M448 545 C452 528 460 514 466 512 C476 514 480 538 488 563");
+const LV_PAPILLARY = papillary("M709 466 C696 474 684 486 685 494 C688 502 698 506 705 518") + papillary("M583 498 C600 498 616 500 621 508 C622 518 614 530 611 550");
+const MITRAL_CHORDAE = "M644 446 L621 509 M628 436 L618 508 M664 444 L686 492 M684 432 L690 486";
+const MITRAL_LEAFLETS = "M606 400 C606 424 622 440 644 446 M698 390 C700 414 686 436 664 444";
 
 const heartParts: PlatePart[] = [
-  { id: "descending_aorta", name: "Descending aorta", z: 1, d: "M676 240 L712 240 L712 330 L676 330 Z", fill: VESSEL_RED, stroke: "#8f2621", strokeWidth: 2, anchor: [706, 318], unlabeled: true },
+  {
+    id: "descending_aorta",
+    name: "Descending aorta",
+    z: 1,
+    tube: { d: "M690 176 L690 300", wall: VESSEL_RED_WALL, lumen: VESSEL_RED, width: 40, cap: "butt" },
+    anchor: [700, 250],
+    unlabeled: true,
+  },
   {
     id: "right_pulmonary_artery",
     name: "Right pulmonary artery",
     z: 2,
-    tube: { d: "M520 182 C470 176 420 172 352 178", wall: "#2e4f99", lumen: VESSEL_BLUE, width: 28 },
-    anchor: [410, 175],
+    tube: { d: "M540 204 C480 192 410 194 346 208", wall: VESSEL_BLUE_WALL, lumen: VESSEL_BLUE, width: 34, cap: "butt" },
+    anchor: [418, 198],
     side: "left",
   },
   {
     id: "aorta",
     name: "Aortic arch",
     z: 3,
-    d: AORTA,
-    fill: VESSEL_RED,
-    stroke: "#8f2621",
-    strokeWidth: 2.5,
-    anchor: [600, 80],
+    tube: { d: AORTA_ARCH, wall: VESSEL_RED_WALL, lumen: VESSEL_RED, width: 48, cap: "butt" },
+    anchor: [612, 96],
     side: "right",
-    extra: `<path d="${ARCH_BRANCHES}" stroke="#8f2621" stroke-width="20" stroke-linecap="round"/><path d="${ARCH_BRANCHES}" stroke="${VESSEL_RED}" stroke-width="14" stroke-linecap="round"/>`,
+    extra: branchMarkup(ARCH_BRANCHES),
   },
-  { id: "myocardium", name: "Left ventricular wall", z: 10, d: HEART_OUTLINE, fill: "url(#pl-myo)", stroke: "#74202b", strokeWidth: 4, anchor: [714, 470], side: "right" },
-  { id: "aortic_root", name: "Aortic root", z: 12, d: AORTIC_ROOT, fill: "#e8645c", stroke: "#8f2621", strokeWidth: 2, anchor: [448, 258], side: "left" },
-  { id: "right_atrium", name: "Right atrium", z: 20, d: RA, fill: BLUE_BLOOD, stroke: "#7c96c9", strokeWidth: 2, anchor: [360, 332] },
-  { id: "right_ventricle", name: "Right ventricle", z: 20, d: RV, fill: BLUE_BLOOD, stroke: "#7c96c9", strokeWidth: 2, anchor: [420, 512] },
-  { id: "left_atrium", name: "Left atrium", z: 20, d: LA, fill: RED_BLOOD, stroke: "#d48b82", strokeWidth: 2, anchor: [640, 300], side: "right" },
-  { id: "left_ventricle", name: "Left ventricle", z: 20, d: LV, fill: RED_BLOOD, stroke: "#d48b82", strokeWidth: 2, anchor: [634, 520], side: "right" },
-  { id: "septum", name: "Interventricular septum", z: 21, d: "M512 404 L582 398 C574 490 590 576 616 616 C600 620 570 606 548 590 C528 540 512 470 512 404 Z", fill: "none", anchor: [552, 500], side: "right" },
+  {
+    id: "inferior_vena_cava",
+    name: "Inferior vena cava",
+    z: 5,
+    tube: { d: "M334 632 C332 570 330 510 334 440", wall: VESSEL_BLUE_WALL, lumen: VESSEL_BLUE, width: 42, cap: "butt" },
+    anchor: [328, 590],
+    side: "left",
+  },
+  { id: "myocardium", name: "Left ventricular wall", z: 10, d: HEART_SHAPES.ventricles, fill: "url(#pl-myo)", stroke: MUSCLE_EDGE, strokeWidth: 3.5, anchor: [730, 500], side: "right" },
+  {
+    id: "superior_vena_cava",
+    name: "Superior vena cava",
+    z: 18,
+    tube: { d: "M388 104 C390 170 390 230 386 300", wall: VESSEL_BLUE_WALL, lumen: VESSEL_BLUE, width: 44, cap: "butt" },
+    anchor: [389, 150],
+    side: "left",
+  },
+  { id: "right_atrium", name: "Right atrium", z: 20, d: HEART_SHAPES.rightAtrium, fill: BLUE_BLOOD, stroke: ATRIAL_WALL, strokeWidth: 10, anchor: [376, 360] },
+  { id: "left_atrium", name: "Left atrium", z: 20, d: HEART_SHAPES.leftAtrium, fill: RED_BLOOD, stroke: ATRIAL_WALL, strokeWidth: 10, anchor: [656, 318], side: "right" },
+  { id: "right_ventricle", name: "Right ventricle", z: 21, d: HEART_SHAPES.rightVentricle, fill: BLUE_BLOOD, stroke: "#8d3b52", strokeWidth: 2, anchor: [440, 482], extra: RV_PAPILLARY },
+  { id: "left_ventricle", name: "Left ventricle", z: 21, d: HEART_SHAPES.leftVentricle, fill: RED_BLOOD, stroke: "#9b3a42", strokeWidth: 2, anchor: [654, 550], side: "right", extra: LV_PAPILLARY },
+  { id: "septum", name: "Interventricular septum", z: 22, d: "M520 374 L560 408 C570 478 602 548 642 588 C628 602 610 598 594 584 C538 526 514 438 520 374 Z", fill: "none", anchor: [566, 500], side: "right" },
+  {
+    id: "aortic_root",
+    name: "Aortic root",
+    z: 23,
+    tube: { d: AORTIC_ROOT, wall: VESSEL_RED_WALL, lumen: VESSEL_RED, width: 48, cap: "butt" },
+    anchor: [462, 284],
+    side: "left",
+  },
   {
     id: "tricuspid_valve",
     name: "Tricuspid valve",
-    z: 22,
-    d: "M346 416 L418 416 L418 456 L346 456 Z",
+    z: 24,
+    d: "M364 442 L436 394 L446 410 L374 458 Z",
     fill: BLUE_BLOOD,
-    extra: `<path d="M348 430 Q356 466 378 478 M416 430 Q408 466 388 478" fill="none" stroke="#8a7350" stroke-width="8" stroke-linecap="round"/><path d="M348 430 Q356 466 378 478 M416 430 Q408 466 388 478" fill="none" stroke="${LEAFLET}" stroke-width="5" stroke-linecap="round"/>`,
-    anchor: [350, 440],
+    extra: leafletMarkup("M364 452 C378 468 400 468 416 456 M444 398 C450 420 442 442 424 452", "M416 456 L464 514 M400 464 L460 516 M424 452 L468 513 M440 434 L470 515"),
+    anchor: [368, 455],
+    side: "left",
   },
   {
     id: "mitral_valve",
     name: "Mitral valve",
-    z: 22,
-    d: "M590 362 L668 362 L668 402 L590 402 Z",
+    z: 24,
+    d: "M603 389 L692 377 L694 397 L605 409 Z",
     fill: RED_BLOOD,
-    extra: `<path d="M592 376 Q602 414 624 426 M666 376 Q656 414 636 426" fill="none" stroke="#8a7350" stroke-width="8" stroke-linecap="round"/><path d="M592 376 Q602 414 624 426 M666 376 Q656 414 636 426" fill="none" stroke="${LEAFLET}" stroke-width="5" stroke-linecap="round"/>`,
-    anchor: [664, 384],
+    extra: leafletMarkup(MITRAL_LEAFLETS, MITRAL_CHORDAE),
+    anchor: [697, 398],
     side: "right",
   },
   {
     id: "aortic_valve",
     name: "Aortic valve",
-    z: 23,
-    extra: `<path d="M566 398 Q576 382 584 396 Q592 382 600 396" fill="none" stroke="#8a7350" stroke-width="6" stroke-linecap="round"/><path d="M566 398 Q576 382 584 396 Q592 382 600 396" fill="none" stroke="${LEAFLET}" stroke-width="3.5" stroke-linecap="round"/>`,
-    anchor: [584, 392],
-    side: "right",
-  },
-  {
-    id: "pulmonary_trunk",
-    name: "Pulmonary trunk",
-    z: 30,
-    d: "M466 406 C470 340 496 300 500 240 L500 186 L546 186 L546 244 C542 300 516 346 512 406 Z",
-    fill: VESSEL_BLUE,
-    stroke: "#2e4f99",
-    strokeWidth: 2.5,
-    extra: `<path d="M470 408 Q480 396 489 407 Q498 396 508 407" fill="none" stroke="${LEAFLET}" stroke-width="3.5" stroke-linecap="round"/>`,
-    anchor: [530, 262],
+    z: 25,
+    extra: `<path d="M560 402 Q570 418 580 402 Q590 418 600 398" fill="none" stroke="#8a7350" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M560 402 Q570 418 580 402 Q590 418 600 398" fill="none" stroke="${LEAFLET}" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>`,
+    anchor: [582, 404],
     side: "right",
   },
   {
     id: "left_pulmonary_artery",
     name: "Left pulmonary artery",
-    z: 31,
-    tube: { d: "M530 182 C590 172 660 174 726 192", wall: "#2e4f99", lumen: VESSEL_BLUE, width: 28 },
-    anchor: [700, 184],
+    z: 30,
+    tube: { d: "M516 204 C574 182 652 186 734 214", wall: VESSEL_BLUE_WALL, lumen: VESSEL_BLUE, width: 34, cap: "butt" },
+    anchor: [708, 205],
     side: "right",
   },
-  { id: "superior_vena_cava", name: "Superior vena cava", z: 32, d: "M346 104 L392 104 L392 288 C380 296 358 296 346 288 Z", fill: VESSEL_BLUE, stroke: "#2e4f99", strokeWidth: 2.5, anchor: [368, 140], side: "left" },
-  { id: "inferior_vena_cava", name: "Inferior vena cava", z: 32, d: "M288 640 L330 640 L330 430 C330 412 318 400 300 396 L288 396 Z", fill: VESSEL_BLUE, stroke: "#2e4f99", strokeWidth: 2.5, anchor: [306, 600], side: "left" },
+  {
+    id: "pulmonary_trunk",
+    name: "Pulmonary trunk",
+    z: 31,
+    tube: { d: "M497 374 C496 318 524 272 528 212", wall: VESSEL_BLUE_WALL, lumen: VESSEL_BLUE, width: 46, cap: "butt" },
+    extra: `<path d="M548 199 L484 199" fill="none" stroke="${VESSEL_BLUE}" stroke-width="27"/><path d="M477 372 Q487 386 497 373 Q507 386 517 372" fill="none" stroke="#8a7350" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M477 372 Q487 386 497 373 Q507 386 517 372" fill="none" stroke="${LEAFLET}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+    anchor: [520, 268],
+    side: "right",
+  },
   {
     id: "pulmonary_veins",
     name: "Pulmonary veins",
-    z: 32,
-    d: ["M690 276 L738 268 L742 294 L692 300 Z", "M692 320 L742 324 L740 350 L690 344 Z"],
-    fill: VESSEL_RED,
-    stroke: "#8f2621",
-    strokeWidth: 2,
-    anchor: [728, 334],
+    z: 19,
+    tube: { d: "M748 288 C730 290 716 296 698 304 M750 342 C734 342 718 342 700 340", wall: VESSEL_RED_WALL, lumen: VESSEL_RED, width: 26, cap: "butt" },
+    anchor: [738, 342],
     side: "right",
   },
 ];
@@ -471,24 +513,25 @@ const HEART_STATES: PlateState[] = [
       { text: "The mitral annulus stretches, the leaflets no longer meet and functional mitral regurgitation enlarges the left atrium.", parts: ["mitral_valve", "functional_mr", "left_atrium"] },
     ],
     parts: {
-      myocardium: { d: HEART_OUTLINE_DCM, anchor: [740, 470] },
-      left_ventricle: { d: "M578 398 L692 398 C726 458 730 556 698 612 C676 644 638 648 616 624 C580 584 566 482 578 398 Z", anchor: [646, 540] },
-      right_ventricle: { d: "M326 452 L424 452 C438 440 452 420 466 404 L514 404 C512 482 528 560 550 616 C496 626 428 602 386 572 C344 542 326 502 326 452 Z", anchor: [420, 530] },
-      left_atrium: { d: "M558 256 C604 244 664 250 696 280 C716 302 716 344 694 372 L582 372 C552 348 544 290 558 256 Z", anchor: [646, 300] },
-      right_atrium: { d: "M326 280 C302 312 298 384 322 424 L420 424 C440 382 444 312 424 282 C398 262 350 264 326 280 Z" },
-      mitral_valve: {
-        extra: `<path d="M592 376 Q600 404 608 420 M666 376 Q660 404 650 420" fill="none" stroke="#8a7350" stroke-width="8" stroke-linecap="round"/><path d="M592 376 Q600 404 608 420 M666 376 Q660 404 650 420" fill="none" stroke="${LEAFLET}" stroke-width="5" stroke-linecap="round"/>`,
+      myocardium: { d: VENTRICLES_DCM, anchor: [752, 470] },
+      left_ventricle: {
+        d: "M556 410 L704 386 C746 440 748 530 716 592 C700 624 660 632 636 612 C590 566 562 486 556 410 Z",
+        anchor: [664, 566],
+        extra: papillary("M734 476 C722 486 708 496 709 504 C712 512 724 518 738 532") + papillary("M574 498 C590 504 608 512 614 522 C614 534 606 546 604 566"),
       },
-      inferior_vena_cava: { d: "M280 650 L322 650 L322 436 C322 416 310 404 292 400 L280 400 Z" },
+      right_ventricle: { d: "M354 456 L446 400 C462 392 472 384 476 370 L518 370 C510 444 536 540 590 604 C520 596 436 570 392 532 C370 512 358 486 354 456 Z", extra: papillary("M448 566 C450 538 458 514 466 512 C476 514 480 546 490 584") },
+      left_atrium: { d: "M558 286 C590 256 676 254 708 284 C732 310 726 354 700 388 L604 398 C564 380 538 324 558 286 Z" },
+      right_atrium: { d: "M346 288 C312 314 294 378 304 430 C308 462 334 472 356 456 L444 398 C454 360 452 314 434 288 C410 264 370 266 346 288 Z" },
+      mitral_valve: { extra: leafletMarkup("M606 400 C600 420 606 440 616 454 M698 390 C710 408 708 430 696 446", "M616 454 L612 520 M610 440 L606 520 M696 446 L710 500 M704 430 L716 494") },
     },
     findings: [
-      { id: "lv_thin_wall", name: "Thin, dilated walls", z: 40, svg: "", anchor: [742, 560], side: "right" },
+      { id: "lv_thin_wall", name: "Thin, dilated walls", z: 40, svg: "", anchor: [742, 580], side: "right" },
       {
         id: "functional_mr",
         name: "Functional mitral regurgitation",
         z: 41,
-        svg: '<path d="M629 432 C626 404 632 380 640 352" fill="none" stroke="#b42318" stroke-width="5" stroke-dasharray="7 5" stroke-linecap="round"/><path d="M630 344 L648 350 L636 364 Z" fill="#b42318"/>',
-        anchor: [640, 356],
+        svg: '<path d="M656 470 C652 430 646 398 642 362" fill="none" stroke="#b42318" stroke-width="5" stroke-dasharray="7 6" stroke-linecap="round"/><path d="M631 364 L640 342 L653 361 Z" fill="#b42318"/>',
+        anchor: [645, 384],
         side: "right",
       },
     ],
@@ -508,29 +551,27 @@ const HEART_STATES: PlateState[] = [
       { text: "Risks: sudden cardiac death in young athletes from ventricular arrhythmia. Avoid dehydration, vasodilators and inotropes.", parts: ["septal_hypertrophy"] },
     ],
     parts: {
-      right_ventricle: { d: "M340 452 L424 452 C436 440 446 424 458 404 L490 404 C480 470 484 540 502 586 C468 592 430 578 400 556 C366 532 344 498 340 452 Z" },
-      left_ventricle: { d: "M614 404 L668 404 C684 452 682 524 664 572 C652 598 636 600 628 584 C616 550 606 470 614 404 Z", anchor: [644, 500] },
-      left_atrium: { d: "M558 256 C604 244 664 250 696 280 C716 302 716 344 694 372 L582 372 C552 348 544 290 558 256 Z", anchor: [646, 300] },
-      septum: { d: "M490 404 L614 404 C606 470 616 550 628 584 C600 594 530 594 502 586 C484 540 480 470 490 404 Z", unlabeled: true },
-      mitral_valve: {
-        extra: `<path d="M600 376 Q590 404 604 428 M666 376 Q658 414 640 426" fill="none" stroke="#8a7350" stroke-width="8" stroke-linecap="round"/><path d="M600 376 Q590 404 604 428 M666 376 Q658 414 640 426" fill="none" stroke="${LEAFLET}" stroke-width="5" stroke-linecap="round"/>`,
-      },
+      right_ventricle: { d: "M362 456 L446 400 C460 392 470 384 476 370 L510 370 C486 434 494 508 536 566 C486 560 436 546 402 520 C380 502 366 482 362 456 Z" },
+      left_ventricle: { d: "M601 409 L700 388 C708 436 700 510 678 556 C670 574 656 578 648 564 C628 524 610 470 601 409 Z", anchor: [664, 538], extra: papillary("M617 484 C632 492 646 498 648 506 C648 514 640 522 636 536") + papillary("M702 468 C692 476 682 484 682 492 C684 500 690 506 695 514") },
+      left_atrium: { d: "M558 286 C590 256 676 254 708 284 C732 310 726 354 700 388 L604 398 C564 380 538 324 558 286 Z" },
+      septum: { d: "M512 374 L560 404 L606 412 C612 470 628 524 648 564 C650 584 640 596 620 598 C590 596 560 582 536 566 C494 508 486 434 512 374 Z", unlabeled: true },
+      mitral_valve: { extra: leafletMarkup("M612 398 C604 412 602 424 608 436 M698 390 C698 414 684 434 662 442", "M608 436 L647 503 M650 438 L648 503 M664 442 L683 490 M682 428 L684 486") },
     },
     findings: [
       {
         id: "septal_hypertrophy",
         name: "Asymmetric septal hypertrophy",
         z: 40,
-        svg: '<path d="M512 420 C500 480 506 548 530 590 M600 420 C590 480 600 548 618 590" fill="none" stroke="#7a1c24" stroke-width="3" stroke-dasharray="5 6"/>',
-        anchor: [556, 470],
+        svg: '<path d="M508 412 C500 470 512 526 546 566 M596 424 C602 480 618 532 638 572" fill="none" stroke="#6b151d" stroke-width="3" stroke-dasharray="5 6"/>',
+        anchor: [562, 490],
         side: "right",
       },
       {
         id: "sam",
         name: "SAM: outflow obstruction",
         z: 41,
-        svg: '<path d="M612 432 C600 416 590 404 586 392" fill="none" stroke="#b42318" stroke-width="4" stroke-linecap="round"/><path d="M578 396 L590 380 L596 398 Z" fill="#b42318"/>',
-        anchor: [600, 418],
+        svg: '<path d="M632 470 C626 452 616 436 606 424" fill="none" stroke="#b42318" stroke-width="5" stroke-linecap="round"/><path d="M596 430 L597 410 L615 420 Z" fill="#b42318"/>',
+        anchor: [612, 432],
         side: "right",
       },
     ],
@@ -553,8 +594,8 @@ const HEART_STATES: PlateState[] = [
         id: "infarct",
         name: "Infarcted myocardium (LAD territory)",
         z: 15,
-        svg: '<path d="M512 470 C520 540 552 600 600 640 C640 662 690 652 704 600 C708 588 711 576 713 562 L688 556 C684 586 678 604 664 614 C640 632 620 630 606 610 C590 586 576 530 576 470 Z" fill="#e6d6a8" stroke="#9c6b1f" stroke-width="3" stroke-dasharray="8 5"/><path d="M548 560 L560 572 M600 612 L612 624 M676 616 L688 626" stroke="#9c6b1f" stroke-width="3"/>',
-        anchor: [686, 626],
+        svg: '<path d="M531 470 C544 516 566 554 594 584 C580 584 566 582 552 579 C570 606 612 642 650 642 C690 642 720 612 734 568 L690 556 C678 590 658 602 642 588 C616 560 594 520 579 476 Z" fill="#e6d6a8" stroke="#9c6b1f" stroke-width="3" stroke-dasharray="8 5" stroke-linejoin="round"/><path d="M560 512 L574 520 M590 560 L602 570 M628 610 L636 622 M690 596 L702 606" stroke="#9c6b1f" stroke-width="3" stroke-linecap="round"/>',
+        anchor: [694, 612],
         side: "right",
       },
     ],
@@ -573,13 +614,13 @@ const HEART_STATES: PlateState[] = [
       { text: "Symptoms (syncope, angina, dyspnea) mean fixed outflow obstruction and limited survival without valve replacement; pulsus parvus et tardus.", parts: ["calcified_valve"] },
     ],
     parts: {
-      left_ventricle: { d: "M604 406 L668 406 C686 454 684 528 662 584 C650 610 632 614 622 598 C606 566 596 482 604 406 Z", anchor: [640, 510] },
-      aorta: { d: AORTA_DILATED },
-      aortic_root: { d: AORTIC_ROOT_DILATED },
+      left_ventricle: { d: "M584 410 L694 391 C700 440 694 506 674 550 C666 568 652 572 643 558 C616 516 594 464 584 410 Z", anchor: [656, 540], extra: papillary("M600 474 C616 484 632 494 635 502 C636 510 628 518 625 532") + papillary("M698 462 C688 470 676 480 676 488 C678 496 686 502 691 512") },
+      mitral_valve: { extra: leafletMarkup(MITRAL_LEAFLETS, "M644 446 L636 502 M628 436 L632 498 M664 444 L677 487 M684 432 L681 482") },
+      aorta: { extra: `<path d="${AORTA_BULGE} L522 96 C478 104 450 140 453 232 L456 258 Z" fill="${VESSEL_RED}"/><path d="${AORTA_BULGE}" fill="none" stroke="${VESSEL_RED_WALL}" stroke-width="3.5"/>` + branchMarkup(ARCH_BRANCHES) },
       aortic_valve: {
         unlabeled: true,
         extra:
-          '<path d="M564 400 Q574 384 584 394 Q594 384 602 398" fill="none" stroke="#6b5a45" stroke-width="10" stroke-linecap="round"/><path d="M564 400 Q574 384 584 394 Q594 384 602 398" fill="none" stroke="#e7dccb" stroke-width="6" stroke-linecap="round"/>',
+          '<path d="M560 402 Q568 414 578 400 M582 400 Q592 414 600 398" fill="none" stroke="#6b5a45" stroke-width="12" stroke-linecap="round"/><path d="M560 402 Q568 414 578 400 M582 400 Q592 414 600 398" fill="none" stroke="#e7dccb" stroke-width="8" stroke-linecap="round"/>',
       },
     },
     findings: [
@@ -587,17 +628,17 @@ const HEART_STATES: PlateState[] = [
         id: "calcified_valve",
         name: "Calcified, narrowed aortic valve",
         z: 42,
-        svg: '<circle cx="570" cy="392" r="5" fill="#f1efe9" stroke="#6b5a45" stroke-width="1.5"/><circle cx="586" cy="389" r="4" fill="#f1efe9" stroke="#6b5a45" stroke-width="1.5"/><circle cx="598" cy="395" r="4.5" fill="#f1efe9" stroke="#6b5a45" stroke-width="1.5"/>',
-        anchor: [584, 386],
+        svg: '<circle cx="567" cy="409" r="5" fill="#f1efe9" stroke="#6b5a45" stroke-width="1.5"/><circle cx="580" cy="400" r="4" fill="#f1efe9" stroke="#6b5a45" stroke-width="1.5"/><circle cx="593" cy="407" r="4.5" fill="#f1efe9" stroke="#6b5a45" stroke-width="1.5"/>',
+        anchor: [594, 405],
         side: "right",
       },
-      { id: "poststenotic", name: "Post-stenotic dilation", z: 40, svg: "", anchor: [418, 200], side: "left" },
+      { id: "poststenotic", name: "Post-stenotic dilation", z: 40, svg: "", anchor: [418, 176], side: "left" },
       {
         id: "concentric_lvh",
         name: "Concentric left ventricular hypertrophy",
         z: 40,
-        svg: '<path d="M690 430 C706 490 704 560 678 610" fill="none" stroke="#7a1c24" stroke-width="3" stroke-dasharray="5 6"/>',
-        anchor: [700, 560],
+        svg: '<path d="M716 424 C726 486 714 566 676 606" fill="none" stroke="#6b151d" stroke-width="3" stroke-dasharray="5 6"/>',
+        anchor: [710, 556],
         side: "right",
       },
     ],

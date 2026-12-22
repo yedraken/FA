@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
+import { waitForAppDb } from "./appDb";
 
 // The post-answer figure controls on a real question: feedback teaches the matcher, removal happens at once,
 // replacement falls back to Visual Lookup without a Vision model, and the normal-vs-disease view opens with
 // an automatically chosen normal reference.
 
 async function seed(page: Page) {
+  await waitForAppDb(page);
   await page.evaluate(async () => {
     const draw = (label: string, color: string) => {
       const c = document.createElement("canvas");
@@ -58,6 +60,7 @@ async function seed(page: Page) {
 }
 
 async function storedFigure(page: Page) {
+  await waitForAppDb(page);
   return page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((res) => {
       const r = indexedDB.open("fa-step1-qbank");

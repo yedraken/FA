@@ -9,15 +9,17 @@ import {
   buildNamedCascadeModel,
   CASCADE_ECG_MAP,
   compute12LeadCellBoxes,
-  frontalAxis,
   LEAD_FACES,
-  measureLead,
+  measureDrawnLead,
   renderCascade12LeadSvg,
   renderCascadeRhythmStripSvg,
+  traceIntervals,
   type CascadeEcgId,
   type LeadName,
 } from "@/lib/media/cascadeEcg";
 import type { EcgSpec } from "@/lib/media/graphTypes";
+import { hasConductionView } from "@/lib/media/cardiacActivation";
+import { ConductionViewer } from "./ConductionViewer";
 
 function resolveCascadeId(spec: EcgSpec): CascadeEcgId {
   if (spec.cascadeId && spec.cascadeId in CASCADE_ECG_MAP) return spec.cascadeId;
@@ -83,6 +85,7 @@ export function InteractiveCascadeEcg({
   const [selectedLead, setSelectedLead] = useState<LeadName | null>(null);
   const [showCalipers, setShowCalipers] = useState<boolean>(false);
   const [highlightSt, setHighlightSt] = useState<boolean>(false);
+  const [showHeart, setShowHeart] = useState<boolean>(false);
   const [revealMarkers, setRevealMarkers] = useState<boolean>(!!spec.revealQrsMarkers);
 
   const model = useMemo(() => buildNamedCascadeModel(cascadeId, spec.heartRate), [cascadeId, spec.heartRate]);
@@ -129,10 +132,11 @@ export function InteractiveCascadeEcg({
 
   const measurement = useMemo(() => {
     if (!selectedLead) return null;
-    return measureLead(model, selectedLead);
+    return measureDrawnLead(model, selectedLead);
   }, [model, selectedLead]);
 
-  const axisDeg = useMemo(() => frontalAxis(model), [model]);
+  const intervals = useMemo(() => traceIntervals(model), [model]);
+  const deflection = (mv: number | null) => (mv == null ? "—" : voltage(mv, gain));
   const isArtefact = model.artefact === "tremor" || model.artefact === "movement_vt";
 
   return (
@@ -293,6 +297,16 @@ export function InteractiveCascadeEcg({
         </div>
       </div>
 
+      {/* The heart behind the trace gives the diagnosis away, so it only appears once the answer is out. */}
+      {allowTeachingOverlays && hasConductionView(cascadeId) && (
+        <>
+          <button type="button" className={btn.primary} aria-expanded={showHeart} onClick={() => setShowHeart((v) => !v)}>
+            {showHeart ? "Hide the heart" : "See this in the heart"}
+          </button>
+          {showHeart && <ConductionViewer key={cascadeId} ecgId={cascadeId} model={model} />}
+        </>
+      )}
+
       <ReadingGuide
         speed={speed}
         gain={gain}
@@ -315,25 +329,25 @@ export function InteractiveCascadeEcg({
               </div>
               <div className="flex flex-wrap gap-3 font-mono text-[11px]">
                 <span>
-                  R: <strong>{voltage(measurement.r, gain)}</strong>
+                  R: <strong>{deflection(measurement.r)}</strong>
                 </span>
                 <span>
-                  S: <strong>{voltage(measurement.s, gain)}</strong>
+                  S: <strong>{deflection(measurement.s)}</strong>
                 </span>
                 <span>
-                  ST (J+50): <strong>{voltage(measurement.st, gain)}</strong>
+                  ST (J+50): <strong>{deflection(measurement.st)}</strong>
                 </span>
                 <span>
-                  T: <strong>{voltage(measurement.t, gain)}</strong>
+                  T: <strong>{deflection(measurement.t)}</strong>
                 </span>
                 <span>
-                  QRS: <strong>{Math.round(model.qrsd)} ms</strong>
+                  QRS: <strong>{intervals.qrs}</strong>
                 </span>
                 <span>
-                  PR: <strong>{model.af ? "—" : `${Math.round(model.pr)} ms`}</strong>
+                  PR: <strong>{intervals.pr}</strong>
                 </span>
                 <span>
-                  Axis: <strong>{axisDeg}°</strong>
+                  Axis: <strong>{intervals.axis}</strong>
                 </span>
               </div>
             </div>
@@ -343,9 +357,8 @@ export function InteractiveCascadeEcg({
                 Tap any lead box above to view its anatomical wall and objective millimetre measurements.
               </span>
               <span className="font-mono text-[11px]">
-                QRS: <strong>{Math.round(model.qrsd)} ms</strong> · PR:{" "}
-                <strong>{model.af ? "—" : `${Math.round(model.pr)} ms`}</strong> · Frontal Axis:{" "}
-                <strong>{axisDeg}°</strong>
+                QRS: <strong>{intervals.qrs}</strong> · PR: <strong>{intervals.pr}</strong> · Frontal Axis:{" "}
+                <strong>{intervals.axis}</strong>
               </span>
             </div>
           )}

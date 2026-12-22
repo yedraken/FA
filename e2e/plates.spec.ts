@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { waitForAppDb } from "./appDb";
 
 // Organ plates and normal references: the mechanism viewer from the Media atlas and from an answered question,
 // and open-licence normals found online for "Compare with normal" (the image services are stubbed here).
@@ -6,6 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
 const PNG_1PX = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
 async function seedQuestion(page: Page, title: string) {
+  await waitForAppDb(page);
   await page.evaluate(async (factTitle) => {
     const c = document.createElement("canvas");
     c.width = 320;
