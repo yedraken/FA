@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { type BiochemPathwaySpec, type PathwayLens, renderBiochemPathwaySync, renderBiochemPathwayElk } from "../src/lib/media/biochemPathway";
+import { type BiochemPathwaySpec, type PathwayLens, parseBiochemPathwaySpec, renderBiochemPathwaySync, renderBiochemPathwayElk } from "../src/lib/media/biochemPathway";
 import { CANONICAL_PATHWAYS } from "../src/lib/media/canonicalPathways";
+import { arrangements } from "../src/lib/media/pathwayArrange";
+import { splitDetail } from "../src/lib/media/pathwayStyle";
+import { LIPID_TRANSPORT } from "./helpers/lipidTransport";
 
 type Pt = [number, number];
 interface Box {
@@ -100,6 +103,14 @@ test("a quiz plate doesn't give the hidden names away", () => {
   }
 });
 
+test("focusing on ApoC-II leaves ApoC-III alone", () => {
+  const spec = CANONICAL_PATHWAYS.find((p) => p.id === "lipid_transport")!.spec;
+  // A highlighted card or enzyme has an amber outline
+  const lit = (term: string) => [...renderBiochemPathwaySync(spec, { focusTerms: [term] }).svg.matchAll(/data-(?:regulator|reaction)="([^"]+)"[^>]*><rect[^>]*stroke="#f59e0b"/g)].map((m) => m[1]);
+  assert.deepEqual(lit("apoc-ii").sort(), ["lt2", "lt2_def", "lt4", "lt4_def"]);
+  assert.deepEqual(lit("apoc-iii").sort(), ["lt2", "lt2_inh", "lt4", "lt4_inh"]);
+});
+
 test("a pathway with rejoining branches falls back to ELK with its arrows attached", async () => {
   const spec: BiochemPathwaySpec = {
     title: "Fructose metabolism",
@@ -127,4 +138,54 @@ test("a pathway with rejoining branches falls back to ELK with its arrows attach
   assert.equal(out.engineUsed, "elk");
   check(spec, out.svg);
   assert.throws(() => renderBiochemPathwaySync(spec), /renderBiochemPathwayElk/);
+});
+
+test("organs that feed back into one another are joined directly, not round the outside of the page", async () => {
+  const where = (svg: string) => new Map(boxesOf(svg).filter((b) => b.kind === "compartment").map((b) => [b.id, b]));
+  const order = (svg: string) => [...where(svg).values()].sort((a, b) => a.y - b.y || a.x - b.x).map((b) => b.id);
+  const normal = (await renderBiochemPathwayElk(LIPID_TRANSPORT)).svg;
+  for (const lens of [{}, { blind: "all" }, { blind: "deficiencies" }, { showCofactors: false }, { showRegulators: false, showDeficiencies: false }, { focusTerms: ["LPL"] }] as PathwayLens[]) {
+    const { svg, engineUsed } = await renderBiochemPathwayElk(LIPID_TRANSPORT, lens);
+    assert.equal(engineUsed, "elk");
+    check(LIPID_TRANSPORT, svg);
+    const areas = [...where(svg).values()];
+    const [left, right, top, bottom] = [Math.min(...areas.map((b) => b.x)), Math.max(...areas.map((b) => b.right)), Math.min(...areas.map((b) => b.y)), Math.max(...areas.map((b) => b.bottom))];
+    for (const { d, pts } of linesOf(svg)) assert.ok(pts.every(([x, y]) => x >= left && x <= right && y >= top && y <= bottom), `${d} goes round the outside`);
+    assert.deepEqual(order(svg), order(normal), "the organs stay put when the lens changes");
+  }
+});
+
+test("a pathway that only runs forwards keeps its plain layout", () => {
+  const forwards: BiochemPathwaySpec = {
+    title: "Forwards",
+    compartments: [
+      { id: "a", label: "Gut" },
+      { id: "b", label: "Blood" },
+    ],
+    metabolites: [
+      { id: "x", name: "X", compartment: "a" },
+      { id: "y", name: "Y", compartment: "b" },
+    ],
+    reactions: [{ id: "r", from: ["x"], to: ["y"], compartment: "a" }],
+  };
+  assert.deepEqual(arrangements(forwards), [new Set()]);
+  assert.ok(arrangements(LIPID_TRANSPORT).length > 1);
+});
+
+test("long clinical details are kept whole, and anything over the limit ends on a word", async () => {
+  const parsed = parseBiochemPathwaySpec(LIPID_TRANSPORT)!;
+  assert.deepEqual(parsed.reactions.map((r) => r.deficiencies), LIPID_TRANSPORT.reactions.map((r) => r.deficiencies));
+  const { svg } = await renderBiochemPathwayElk(parsed);
+  for (const word of ["premature", "xanthomas"]) assert.match(svg, new RegExp(word));
+
+  const long = parseBiochemPathwaySpec({ ...LIPID_TRANSPORT, reactions: [{ ...LIPID_TRANSPORT.reactions[0], deficiencies: ["finding ".repeat(60)] }] })!;
+  const [cut] = long.reactions[0].deficiencies!;
+  assert.ok(cut.length <= 181 && /finding…$/.test(cut), cut);
+});
+
+test("a colon inside brackets stays with the detail, closing bracket or not", () => {
+  assert.deepEqual(splitDetail("Porphyria (AIP: 5 Ps)"), { head: "Porphyria", detail: "AIP: 5 Ps", colon: false });
+  assert.deepEqual(splitDetail("Porphyria (AIP: 5 Ps…"), { head: "Porphyria", detail: "AIP: 5 Ps…", colon: false });
+  assert.deepEqual(splitDetail("Von Gierke (GSD I): fasting hypoglycemia"), { head: "Von Gierke (GSD I)", detail: "fasting hypoglycemia", colon: true });
+  assert.deepEqual(splitDetail("Lead (Pb²⁺) and iron"), { head: "Lead (Pb²⁺) and iron", detail: "", colon: false });
 });

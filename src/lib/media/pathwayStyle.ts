@@ -113,9 +113,10 @@ export function richText(line: RichLine, x: number, y: number, size: number, anc
 export function splitDetail(text: string): { head: string; detail: string; colon: boolean } {
   const colon = text.indexOf(": ");
   const open = text.indexOf("(");
-  // A colon inside brackets, as in "Porphyria (AIP: 5 Ps)", belongs to the detail.
-  if (colon > 0 && (open < 0 || open > colon || text.indexOf(")") < colon)) return { head: text.slice(0, colon), detail: text.slice(colon + 2), colon: true };
-  const m = /^(.+?)\s+\((.+)\)$/.exec(text);
+  const close = text.indexOf(")", open);
+  // A colon inside brackets, as in "Porphyria (AIP: 5 Ps)", belongs to the detail, even if the closing bracket is missing.
+  if (colon > 0 && (open < 0 || open > colon || (close > 0 && close < colon))) return { head: text.slice(0, colon), detail: text.slice(colon + 2), colon: true };
+  const m = /^(.+?)\s+\((.+)\)$/.exec(text) ?? /^(.+?)\s+\(([^)]+)$/.exec(text);
   return m ? { head: m[1], detail: m[2], colon: false } : { head: text, detail: "", colon: false };
 }
 
@@ -148,7 +149,12 @@ export function normalizeLens(spec: BiochemPathwaySpec, lens?: PathwayLens): Act
 
 function matchesFocus(text: string, terms: string[]): boolean {
   const low = text.toLowerCase();
-  return terms.some((t) => low.includes(t));
+  // A term ending in a number stops there: ApoC-II isn't ApoC-III, and type I isn't type III.
+  const numbered = (t: string) => /(?:[-\s][ivx]+|\d)$/.test(t);
+  return terms.some((t) => {
+    for (let at = low.indexOf(t); at >= 0; at = low.indexOf(t, at + 1)) if (!numbered(t) || !/[ivx\d]/.test(low[at + t.length] ?? "")) return true;
+    return false;
+  });
 }
 
 function reactionMatchesFocus(rx: BiochemReaction, terms: string[]): boolean {
