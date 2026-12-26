@@ -8,6 +8,7 @@
 //   - Automatically folds cloud-generated conflicted copies when syncing a folder.
 
 import { deleteMany, type StoreName } from "../db/qbankDb";
+import { findLargeDeletion, LargeDeletionError, reviveRestoredItems, trustedBaselineDeletions } from "./deletionSafety";
 import {
   BACKUP_APP_ID,
   BACKUP_VERSION,
@@ -346,6 +347,24 @@ export function clearIdBaseline(targetKey: string): void {
   }
 }
 
+/**
+ * Forgets what every linked target held last time. Needed whenever local data is wiped rather than deleted item by
+ * item: with an old baseline left behind, the next round would read the empty device as "delete everything".
+ */
+export function clearAllIdBaselines(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && (k === BASELINE_IDS_KEY || k.startsWith(`${BASELINE_IDS_KEY}:`))) keys.push(k);
+    }
+    for (const k of keys) window.localStorage.removeItem(k);
+  } catch {
+    /* ignore */
+  }
+}
+
 /** Detects items that were present in our previous sync baseline but have since been deleted locally. */
 export function detectLocalDeletions(
   local: StudySnapshot,
@@ -473,6 +492,10 @@ export function computeFileSyncMerge(input: {
   conflicts?: MqbSyncFile[];
   baseline: SyncedIdBaseline | null;
   explicitDeletions?: SyncTombstones;
+  /** Items put back from a backup, and when */
+  restoredItems?: SyncTombstones;
+  /** The learner has agreed to this round's large deletion */
+  allowLargeDeletion?: boolean;
   includeMedia: boolean;
   now?: number;
   deviceId?: string;
@@ -489,7 +512,11 @@ export function computeFileSyncMerge(input: {
 
   // Detect local deletions vs previous sync baseline (never tombstone unpulled media when includeMedia is OFF!)
   // plus explicit user deletions (which DO propagate even without a prior baseline or in lite mode).
-  const baselineTombs = detectLocalDeletions(input.local, input.baseline, now, { includeMedia: input.includeMedia });
+  const baselineTombs = trustedBaselineDeletions(
+    detectLocalDeletions(input.local, input.baseline, now, { includeMedia: input.includeMedia }),
+    input.explicitDeletions ?? {},
+    (store) => (input.local[store] ?? []).length,
+  );
   const localTombs = mergeTombstones([baselineTombs, input.explicitDeletions ?? {}], now);
   const allTombs = mergeTombstones(
     [localTombs, input.remote?.tombstones ?? {}, ...conflicts.map((c) => c.tombstones)],
@@ -524,9 +551,22 @@ export function computeFileSyncMerge(input: {
     mergedForFile = input.includeMedia ? localMergeRes.merged : mergeStudySnapshots(input.local, combinedRemote).merged;
   }
 
+  if (input.restoredItems) {
+    mergedForLocal = reviveRestoredItems(mergedForLocal, allTombs, input.restoredItems);
+    mergedForFile = reviveRestoredItems(mergedForFile, allTombs, input.restoredItems);
+  }
+
   // Apply tombstones cleanly
   const localAfterTombs = applyTombstonesToSnapshot(mergedForLocal, allTombs);
   const fileAfterTombs = applyTombstonesToSnapshot(mergedForFile, allTombs);
+  if (!input.allowLargeDeletion) {
+    const hold = findLargeDeletion({
+      local: input.local,
+      deletedIdsByStore: localAfterTombs.deletedIdsByStore,
+      tombstones: allTombs,
+    });
+    if (hold) throw new LargeDeletionError(hold);
+  }
 
   const localBeforeChecksum = computeSyncChecksum(input.local, {});
   const localAfterChecksum = computeSyncChecksum(localAfterTombs.snapshot, {});

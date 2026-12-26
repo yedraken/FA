@@ -528,6 +528,8 @@ export async function syncStudyCoreWithDrive(
   opts: {
     direction: "merge" | "push" | "pull";
     includeMedia: boolean;
+    /** Go ahead with a deletion that stopped an earlier sync (LargeDeletionError) */
+    allowLargeDeletion?: boolean;
     onStatus?: (msg: string) => void;
   },
 ): Promise<{
@@ -556,6 +558,7 @@ export async function syncStudyCoreWithDrive(
     const res = await importSnapshotFromBlob(remoteBlob, "merge", {
       includeMedia: opts.includeMedia,
       applyTombstones: true,
+      allowLargeDeletion: opts.allowLargeDeletion,
       onStatus: opts.onStatus,
     });
     summary = res.summary;
@@ -582,35 +585,67 @@ export async function syncStudyCoreWithDrive(
         TOMBSTONE_STORES,
       },
       { loadExplicitDeletions },
+      { loadRestoredItems, reviveRestoredItems, reviveRestoredMedia, trustedBaselineDeletions },
       { streamSerializeSyncEnvelope },
-      { forEachBatchByKeys, getAllKeys },
+      { forEachBatchByKeys, getAllKeys, getRecordMetaMap, putManyChunked },
     ] = await Promise.all([
       import("./fileSync"),
       import("./explicitDeletions"),
+      import("./deletionSafety"),
       import("./streamJson"),
       import("../db/qbankDb"),
     ]);
     const now = Date.now();
-    const [localCore, assetKeys, mediaKeys] = await Promise.all([
+    const [storedCore, assetKeys, mediaKeys] = await Promise.all([
       collectCoreSnapshot({ includeMediaFlag: opts.includeMedia }),
       getAllKeys("assets"),
       opts.includeMedia ? getAllKeys("media") : Promise.resolve([] as string[]),
     ]);
+    // Push replaces the Drive copy with this device's data; an empty device has nothing to replace it with
+    if (
+      state.coreFile &&
+      !storedCore.blocks.length &&
+      !storedCore.questions.length &&
+      !storedCore.notes.length &&
+      !storedCore.flashcards.length &&
+      !mediaKeys.length
+    ) {
+      throw new Error("This device has no study data, so pushing would empty your Drive copy. Pull from Drive first.");
+    }
     assetKeys.sort();
     mediaKeys.sort();
     const prevBaseline = loadIdBaseline(targetKey);
     const idSets: Partial<Record<(typeof TOMBSTONE_STORES)[number], Set<string>>> = {};
     for (const store of TOMBSTONE_STORES) {
       if (store === "media") idSets.media = new Set(mediaKeys);
-      else idSets[store] = new Set(((localCore[store] ?? []) as { id: string }[]).map((x) => x.id));
+      else idSets[store] = new Set(((storedCore[store] ?? []) as { id: string }[]).map((x) => x.id));
     }
+    const explicit = loadExplicitDeletions(now);
     const tombs = mergeTombstones(
       [
-        detectLocalDeletionsFromIdSets(idSets, prevBaseline, now, { includeMedia: opts.includeMedia }),
-        loadExplicitDeletions(now),
+        trustedBaselineDeletions(
+          detectLocalDeletionsFromIdSets(idSets, prevBaseline, now, { includeMedia: opts.includeMedia }),
+          explicit,
+          (store) => idSets[store]?.size ?? 0,
+        ),
+        explicit,
       ],
       now,
     );
+    // Restored items go up newer than their old deletion, so other devices keep them
+    const restored = loadRestoredItems(now);
+    const localCore = reviveRestoredItems(storedCore, tombs, restored);
+    if (opts.includeMedia) {
+      await reviveRestoredMedia(
+        {
+          forEachBatch: (keys, visit) => forEachBatchByKeys("media", keys, 6, (batch) => visit(batch)),
+          put: (items) => putManyChunked("media", items as import("../types").MediaItem[], { chunkSize: 5 }),
+        },
+        await getRecordMetaMap("media"),
+        tombs,
+        restored,
+      );
+    }
     const checksum = await computeStreamingSyncChecksum({
       core: localCore,
       tombstones: tombs,
@@ -659,10 +694,11 @@ export async function syncStudyCoreWithDrive(
     saveIdBaseline(targetKey, nextBaseline);
   } else {
     // Smart bidirectional streaming merge WITH tombstones (propagates Media Reservoir & study deletions!)
-    const [{ runChunkedStreamSync }, { loadIdBaseline, saveIdBaseline }, { loadExplicitDeletions }] = await Promise.all([
+    const [{ runChunkedStreamSync }, { loadIdBaseline, saveIdBaseline }, { loadExplicitDeletions }, { loadRestoredItems }] = await Promise.all([
       import("./progressiveSync"),
       import("./fileSync"),
       import("./explicitDeletions"),
+      import("./deletionSafety"),
     ]);
 
     let remoteBlob: Blob | null = null;
@@ -678,6 +714,8 @@ export async function syncStudyCoreWithDrive(
       includeMedia: opts.includeMedia,
       baseline: loadIdBaseline(targetKey),
       explicitDeletions: loadExplicitDeletions(),
+      restoredItems: loadRestoredItems(),
+      allowLargeDeletion: opts.allowLargeDeletion,
       onStatus: opts.onStatus,
       openSink: async () => {
         chunks.length = 0;

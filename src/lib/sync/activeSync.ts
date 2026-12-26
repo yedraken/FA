@@ -2,6 +2,7 @@
  * The sync round that's running right now, kept outside any screen so it survives moving around the app.
  * The Sync screen reads it (progress, Pause) whenever it's open, including when you come back mid-sync.
  */
+import type { DeletionHold } from "./deletionSafety";
 import type { SyncProgress } from "./fileSync";
 
 export interface ActiveSyncResult {
@@ -23,9 +24,11 @@ export interface ActiveSyncState {
   progress: SyncProgress | null;
   pausing: boolean;
   last: ActiveSyncResult | null;
+  /** A round stopped because it would delete a lot here. Background rounds wait until you choose. */
+  held: DeletionHold | null;
 }
 
-const IDLE: ActiveSyncState = { running: false, interactive: false, visible: false, status: null, progress: null, pausing: false, last: null };
+const IDLE: ActiveSyncState = { running: false, interactive: false, visible: false, status: null, progress: null, pausing: false, last: null, held: null };
 let state: ActiveSyncState = IDLE;
 let controller: AbortController | null = null;
 let showTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,11 +67,16 @@ export function reportActiveSync(patch: { status?: string; progress?: SyncProgre
   update(patch);
 }
 
-export function endActiveSync(result: Omit<ActiveSyncResult, "at" | "interactive">): void {
+export function endActiveSync(result: Omit<ActiveSyncResult, "at" | "interactive">, held: DeletionHold | null = null): void {
   if (showTimer) clearTimeout(showTimer);
   showTimer = null;
   controller = null;
-  update({ running: false, visible: false, status: null, progress: null, pausing: false, last: { ...result, interactive: state.interactive, at: Date.now() } });
+  update({ running: false, visible: false, status: null, progress: null, pausing: false, last: { ...result, interactive: state.interactive, at: Date.now() }, held });
+}
+
+/** The question no longer applies (unlinked, or the data was reset or restored). */
+export function clearHeldSync(): void {
+  if (state.held) update({ held: null });
 }
 
 /** Pause the running round after its current batch (Study Core already saved stays saved). */

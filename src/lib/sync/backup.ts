@@ -873,6 +873,14 @@ export async function exportSnapshotToBlob(opts?: {
   };
 }
 
+export interface SnapshotImportResult {
+  summary: MergeSummary;
+  /** The file has Reservoir images, but they were left out because image sync is off */
+  skippedMedia: boolean;
+  /** False when this device had no room to remember the restore, so a later sync could delete the items again */
+  protectedFromSync: boolean;
+}
+
 /**
  * Streams a `.json` or `.mqb.json` backup `Blob` (even 500 MB+) into IndexedDB in staggered chunks
  * without calling `file.text()` or `JSON.parse()` on the whole file.
@@ -880,10 +888,24 @@ export async function exportSnapshotToBlob(opts?: {
 export async function importSnapshotFromBlob(
   file: Blob,
   mode: "merge" | "replace" = "merge",
-  opts?: { includeMedia?: boolean; applyTombstones?: boolean; onStatus?: (msg: string) => void; signal?: AbortSignal },
-): Promise<{ summary: MergeSummary }> {
+  opts?: {
+    includeMedia?: boolean;
+    /** Set when the file is a sync copy whose deletions apply here too; leave out when restoring a backup */
+    applyTombstones?: boolean;
+    /** The learner has agreed to the large deletion the file asks for */
+    allowLargeDeletion?: boolean;
+    onStatus?: (msg: string) => void;
+    signal?: AbortSignal;
+  },
+): Promise<SnapshotImportResult> {
   const { streamParseSyncBlob } = await import("./streamJson");
   const includeMedia = opts?.includeMedia !== false;
+
+  // Read the whole file once before writing anything, so a cut-off backup can't leave half its images behind
+  opts?.onStatus?.(`Checking backup (${formatBytes(file.size)})…`);
+  const checked = await streamParseSyncBlob(file, { signal: opts?.signal, shouldParseStore: () => false });
+  if (!checked.app) throw new Error("This backup file is empty.");
+  const skippedMedia = !includeMedia && checked.includesMedia === true;
   const lowMem = isLowMemoryDevice();
   const yieldMs = lowMem ? 15 : 2;
 
@@ -918,6 +940,7 @@ export async function importSnapshotFromBlob(
 
   let addedAssets = 0;
   let addedMedia = 0;
+  const restoredMediaIds: string[] = [];
 
   opts?.onStatus?.(`Streaming backup (${formatBytes(file.size)})…`);
   const meta = await streamParseSyncBlob(file, {
@@ -953,6 +976,7 @@ export async function importSnapshotFromBlob(
         const toWrite: MediaItem[] = [];
         for (const raw of items as MediaItem[]) {
           if (!raw?.id) continue;
+          restoredMediaIds.push(raw.id);
           const existing = localMediaMeta.get(raw.id);
           if (mode === "replace" || !existing || (raw.createdAt ?? 0) > existing.createdAt) {
             toWrite.push(raw);
@@ -976,9 +1000,25 @@ export async function importSnapshotFromBlob(
   if (meta.exportedAt) remoteCore.exportedAt = meta.exportedAt;
 
   opts?.onStatus?.("Applying Study Core to local database…");
+  const {
+    findLargeDeletion,
+    LargeDeletionError,
+    loadRestoredItems,
+    markItemsRestored,
+    mediaDueForDeletion,
+    restorableIds,
+    reviveRestoredItems,
+    reviveRestoredMedia,
+  } = await import("./deletionSafety");
+  // A restore is a decision to have these items back: without this, the next sync would delete them again
+  const protectedFromSync = opts?.applyTombstones
+    ? true
+    : markItemsRestored({ ...restorableIds(remoteCore), media: restoredMediaIds });
   if (mode === "replace") {
     await writeSnapshotToLocalDb(remoteCore, { skipHeavy: true, onStatus: opts?.onStatus });
     return {
+      skippedMedia,
+      protectedFromSync,
       summary: {
         addedQuestions: remoteCore.questions.length,
         addedBlocks: remoteCore.blocks.length,
@@ -998,16 +1038,36 @@ export async function importSnapshotFromBlob(
     const { applyTombstonesToSnapshot, canonicalTombstones } = await import("./fileSync");
     const { deleteMany } = await import("../db/qbankDb");
     const cleanTombs = canonicalTombstones(meta.tombstones);
-    const coreRes = applyTombstonesToSnapshot(merged, cleanTombs);
+    const restored = loadRestoredItems();
+    const coreRes = applyTombstonesToSnapshot(reviveRestoredItems(merged, cleanTombs, restored), cleanTombs);
+    const mediaMeta = await getRecordMetaMap("media");
+    if (!opts.allowLargeDeletion) {
+      const hold = findLargeDeletion({
+        local: localCore,
+        deletedIdsByStore: coreRes.deletedIdsByStore,
+        localMediaCount: mediaMeta.size,
+        deletedMediaIds: mediaDueForDeletion(mediaMeta, cleanTombs, restored),
+        tombstones: cleanTombs,
+      });
+      if (hold) throw new LargeDeletionError(hold);
+    }
+    await reviveRestoredMedia(
+      {
+        forEachBatch: (keys, visit) => forEachBatchByKeys("media", keys, 6, (batch) => visit(batch)),
+        put: (items) => putManyChunked("media", items as MediaItem[], { chunkSize: 5, yieldMs }),
+      },
+      mediaMeta,
+      cleanTombs,
+      restored,
+    );
     await writeSnapshotToLocalDb(coreRes.snapshot, { skipHeavy: true, onStatus: opts?.onStatus });
     for (const [store, ids] of Object.entries(coreRes.deletedIdsByStore)) {
       if (ids?.length) await deleteMany(store as StoreName, ids);
     }
     const mediaTombMap = cleanTombs.media ?? {};
     if (Object.keys(mediaTombMap).length > 0) {
-      const currentMediaMeta = await getRecordMetaMap("media");
       const mediaToDel: string[] = [];
-      for (const [id, m] of currentMediaMeta) {
+      for (const [id, m] of mediaMeta) {
         const delTs = mediaTombMap[id];
         if (typeof delTs === "number" && delTs > m.createdAt) mediaToDel.push(id);
       }
@@ -1021,6 +1081,8 @@ export async function importSnapshotFromBlob(
       ...summary,
       addedMedia: addedMedia,
     },
+    skippedMedia,
+    protectedFromSync,
   };
 }
 
@@ -1028,6 +1090,8 @@ export async function importStudySnapshot(
   remote: StudySnapshot,
   mode: "merge" | "replace" = "merge",
 ): Promise<{ snapshot: StudySnapshot; summary: MergeSummary }> {
+  const { markItemsRestored, restorableIds } = await import("./deletionSafety");
+  markItemsRestored(restorableIds(remote));
   if (mode === "replace") {
     await writeSnapshotToLocalDb(remote);
     return {
@@ -1071,15 +1135,14 @@ export async function resetLocalAppData(opts: ResetLocalOptions): Promise<ResetL
   const stores: StoreName[] = [];
   if (opts.studyData) stores.push(...STUDY_STORES);
   if (opts.pdfs) stores.push(...PDF_STORES);
+  if (opts.studyData) {
+    // Before the wipe, so a crash half way can't leave an empty device that still remembers a full one
+    const [{ clearAllIdBaselines }, { clearRestoredItems }] = await Promise.all([import("./fileSync"), import("./deletionSafety")]);
+    clearAllIdBaselines();
+    clearRestoredItems();
+  }
   if (stores.length > 0) {
     await clearStores(stores);
-  }
-  if (opts.studyData && typeof window !== "undefined") {
-    try {
-      window.localStorage.removeItem("fa-qbank:file-sync-baseline");
-    } catch {
-      /* ignore */
-    }
   }
   let clearedSettingsKeys = 0;
   if (opts.settings && typeof window !== "undefined") {

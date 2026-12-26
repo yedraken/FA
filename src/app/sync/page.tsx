@@ -40,12 +40,15 @@ import {
   type OAuthEnvironment,
 } from "@/lib/sync/googleDrive";
 import { SimpleFileSyncCard } from "@/components/sync/SimpleFileSyncCard";
+import { LargeDeletionPrompt } from "@/components/sync/LargeDeletionPrompt";
+import { deletionHoldOf, keepHeldItems, type DeletionHold } from "@/lib/sync/deletionSafety";
 import {
   canSyncPdfsToFolder,
   deleteFolderSyncedPdf,
   downloadFolderPdfToDevice,
   listFolderSyncedPdfs,
   uploadSelectedPdfToSyncFolder,
+  withSyncPaused,
   type FolderPdfItem,
 } from "@/lib/sync/fileSyncAdapter";
 import { NOTES_CHANGED_EVENT } from "@/lib/notes";
@@ -91,6 +94,8 @@ export default function SyncPage() {
   const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /** A Drive sync that stopped before deleting a lot here, waiting for a choice */
+  const [driveHold, setDriveHold] = useState<{ hold: DeletionHold; direction: "merge" | "push" | "pull" } | null>(null);
 
   // Reset Local Data modal state (backup strongly encouraged, never forced)
   const [resetOpen, setResetOpen] = useState(false);
@@ -311,8 +316,9 @@ export default function SyncPage() {
       window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
     }catch(e){setErr(String(e))}finally{setBusy(null)}
   }
-  const runDriveSync = async (direction: "merge" | "push" | "pull") => {
+  const runDriveSync = async (direction: "merge" | "push" | "pull", allowLargeDeletion = false) => {
     if (!token) return;
+    setDriveHold(null);
     setErr(null);
     setMsg(null);
     setBusy(direction === "push" ? "Pushing to Drive…" : direction === "pull" ? "Pulling from Drive…" : "Syncing with Google Drive…");
@@ -321,6 +327,7 @@ export default function SyncPage() {
       const { state, summary } = await syncStudyCoreWithDrive(live, {
         direction,
         includeMedia: prefs.includeMediaInCore,
+        allowLargeDeletion,
         onStatus: setBusy,
       });
 
@@ -362,7 +369,9 @@ export default function SyncPage() {
       updatePrefs({ lastSyncAt: Date.now(), lastSyncSummary: summaryLine });
       setMsg(`Google Drive sync complete — ${summaryLine}.`);
     } catch (e) {
-      setErr((e as Error).message);
+      const hold = deletionHoldOf(e);
+      if (hold) setDriveHold({ hold, direction });
+      else setErr((e as Error).message);
     } finally {
       setBusy(null);
     }
@@ -580,17 +589,25 @@ export default function SyncPage() {
     setMsg(null);
     setBusy(`Streaming backup (${formatBytes(file.size)})…`);
     try {
-      const { summary } = await importSnapshotFromBlob(file, restoreMode, {
-        includeMedia: prefs.includeMediaInCore,
-        onStatus: setBusy,
-      });
+      const { summary, skippedMedia, protectedFromSync } = await withSyncPaused(() =>
+        importSnapshotFromBlob(file, restoreMode, {
+          includeMedia: prefs.includeMediaInCore,
+          onStatus: setBusy,
+        }),
+      );
       await refreshLocal();
       window.dispatchEvent(new Event(DECK_CHANGED_EVENT));
       window.dispatchEvent(new Event(NOTES_CHANGED_EVENT));
       window.dispatchEvent(new Event(PDF_HIGHLIGHTS_CHANGED_EVENT));
       setMsg(
-        `${restoreMode === "merge" ? "Merged" : "Restored"} backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s), +${summary.addedNotes} note(s), +${summary.addedFlashcards} flashcard(s), +${summary.addedMedia} Reservoir figure(s).`,
+        `${restoreMode === "merge" ? "Merged" : "Restored"} backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s), +${summary.addedNotes} note(s), +${summary.addedFlashcards} flashcard(s), +${summary.addedMedia} Reservoir figure(s).` +
+          (skippedMedia
+            ? " Reservoir images in this backup were left out because image sync is off. Turn it on and restore again to get them."
+            : ""),
       );
+      if (!protectedFromSync) {
+        setErr("Your data is back, but this device had no room to protect it from sync. Unlink sync before the next one, or older deletions may remove it again.");
+      }
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -636,11 +653,13 @@ export default function SyncPage() {
         for (const d of localPdfs) closePdf(d.id);
         clearPdfPageCache();
       }
-      const res = await resetLocalAppData({
-        studyData: resetStudy,
-        pdfs: resetPdfs,
-        settings: resetSettings,
-      });
+      const res = await withSyncPaused(() =>
+        resetLocalAppData({
+          studyData: resetStudy,
+          pdfs: resetPdfs,
+          settings: resetSettings,
+        }),
+      );
       if (resetSettings) {
         setPrefs({ ...DEFAULT_SYNC_PREFS });
         setDriveSession(null);
@@ -655,7 +674,11 @@ export default function SyncPage() {
       if (resetStudy) parts.push("study data & Media Reservoir");
       if (resetPdfs) parts.push("stored PDFs & indexes");
       if (resetSettings) parts.push(`local settings (${res.clearedSettingsKeys} key(s))`);
-      setMsg(`Reset complete — cleared ${parts.join(", ")}. Your Google Drive backups (if any) were untouched.`);
+      const stillLinked = resetStudy && !!loadSyncPrefs().fileSync?.targetPath;
+      setMsg(
+        `Reset complete — cleared ${parts.join(", ")}. Your synced copies were not touched.` +
+          (stillLinked ? " This device is still linked, so the next sync brings your study data back. Unlink first to start empty." : ""),
+      );
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -970,6 +993,18 @@ export default function SyncPage() {
                 </button>
               )}
             </div>
+
+            {driveHold && (
+              <LargeDeletionPrompt
+                hold={driveHold.hold}
+                busy={!!busy}
+                onKeep={() => {
+                  if (keepHeldItems(driveHold.hold)) void runDriveSync(driveHold.direction);
+                  else setErr("This device has no room to save that choice. Free some space, then try again. Nothing was deleted.");
+                }}
+                onDelete={() => void runDriveSync(driveHold.direction, true)}
+              />
+            )}
 
             <div className="flex flex-wrap items-center gap-4 text-xs text-app-muted">
               {driveState?.coreFile ? (

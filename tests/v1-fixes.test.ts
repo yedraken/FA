@@ -5,7 +5,7 @@ import { repairAll, repairRecord } from "../src/lib/db/repair";
 import { cacheGet, cachePrune, cacheSet, KEEP_PREFIX } from "../src/lib/db/cacheDb";
 import { guidelineSearchLinks } from "../src/lib/guidelines";
 import { DEFAULT_SCHEDULER, FSRS6, newCard, previewIntervals } from "../src/lib/srs/fsrs";
-import { backupIsDue, newestCopyAt } from "../src/lib/storageSafety";
+import { backupIsDue } from "../src/lib/storageSafety";
 import type { Flashcard, Note, Question, Session } from "../src/lib/types";
 
 test("incomplete records are filled in and complete ones are left alone", () => {
@@ -55,7 +55,6 @@ test("backup reminder: only with real history, no recent copy and no snooze", ()
   assert.equal(backupIsDue({ ...base, lastCopyAt: 95 * day }), false);
   assert.equal(backupIsDue({ ...base, lastCopyAt: 80 * day }), true);
   assert.equal(backupIsDue({ ...base, snoozedUntil: 101 * day }), false);
-  assert.equal(newestCopyAt({ googleClientId: "", includeMediaInCore: true, syncedPdfIds: [], lastSyncAt: 5, fileSync: { mode: "file", autoSync: true, pollSeconds: 30, syncOnFocus: true, lastSavedAt: 9 } }, 7), 9);
 });
 
 test("a higher remember target brings cards back sooner", () => {

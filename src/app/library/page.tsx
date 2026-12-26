@@ -18,6 +18,7 @@ import { useExam } from "@/lib/exam";
 import { uid } from "@/lib/util/id";
 import { collectTopTags, collectTopTopics, normalizeQuestionTags, questionMatchesQuery, questionTopicLabel } from "@/lib/util/questionSearch";
 import { collectLocalSnapshot, importStudySnapshot, parseStudySnapshot } from "@/lib/sync/backup";
+import { withSyncPaused } from "@/lib/sync/fileSyncAdapter";
 
 type StatusFilter = "all" | "missed" | "flagged" | "missed_flagged" | "correct" | "unseen";
 type GranFilter = "all" | "niche_pearl" | "big_concept" | PhysicianTask;
@@ -261,7 +262,7 @@ export default function LibraryPage() {
   const importBackup = async (file: File) => {
     try {
       const snap = parseStudySnapshot(JSON.parse(await file.text()));
-      const { summary } = await importStudySnapshot(snap, "merge");
+      const { summary } = await withSyncPaused(() => importStudySnapshot(snap, "merge"));
       setMsg(
         `Merged backup: +${summary.addedQuestions} question(s), +${summary.addedBlocks} block(s), ${summary.mergedSessions} session(s) updated, +${summary.addedMedia} reservoir figure(s).`,
       );

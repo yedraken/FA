@@ -1,7 +1,5 @@
 // Study data lives only on this device, so: ask the browser not to evict it, and remind the learner to keep a copy.
 
-import { loadSyncPrefs, type SyncPrefs } from "./sync/backup";
-
 const LAST_BACKUP_KEY = "fa-qbank:last-backup";
 const SNOOZE_KEY = "fa-qbank:backup-snooze";
 export const BACKUP_CHANGED_EVENT = "fa-qbank:backup-changed";
@@ -33,23 +31,21 @@ function writeTime(key: string, at: number) {
 export const markBackedUp = (at = Date.now()) => writeTime(LAST_BACKUP_KEY, at);
 export const snoozeBackupReminder = (now = Date.now()) => writeTime(SNOOZE_KEY, now + SNOOZE_DAYS * DAY);
 
-/** When a copy last left this device: a backup file, Google Drive, or the linked sync file. 0 = never. */
-export function newestCopyAt(prefs: SyncPrefs, lastBackup: number): number {
-  return Math.max(lastBackup, prefs.lastSyncAt ?? 0, prefs.fileSync?.lastSyncAt ?? 0, prefs.fileSync?.lastSavedAt ?? 0);
-}
-
 export function backupIsDue(o: { records: number; lastCopyAt: number; snoozedUntil: number; now: number }): boolean {
   return o.records >= MIN_RECORDS && o.now >= o.snoozedUntil && o.now - o.lastCopyAt >= BACKUP_EVERY_DAYS * DAY;
 }
 
-/** Days since the last copy, or null when there has never been one. */
-export function daysSinceCopy(now = Date.now()): number | null {
-  const at = newestCopyAt(loadSyncPrefs(), readTime(LAST_BACKUP_KEY));
+/**
+ * Days since the last backup file, or null when there has never been one. Sync doesn't count: it copies
+ * deletions and mistakes too, so it can't bring back what you had.
+ */
+export function daysSinceBackup(now = Date.now()): number | null {
+  const at = readTime(LAST_BACKUP_KEY);
   return at ? Math.max(0, Math.floor((now - at) / DAY)) : null;
 }
 
 export function shouldRemindBackup(records: number, now = Date.now()): boolean {
-  return backupIsDue({ records, lastCopyAt: newestCopyAt(loadSyncPrefs(), readTime(LAST_BACKUP_KEY)), snoozedUntil: readTime(SNOOZE_KEY), now });
+  return backupIsDue({ records, lastCopyAt: readTime(LAST_BACKUP_KEY), snoozedUntil: readTime(SNOOZE_KEY), now });
 }
 
 /** Asks for storage the browser won't clear by itself when space runs low. null = this device can't say. */

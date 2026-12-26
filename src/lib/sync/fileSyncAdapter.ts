@@ -23,6 +23,7 @@ import {
   type SyncProgress,
   type TombstoneStore,
 } from "./fileSync";
+import { deletionHoldOf, loadRestoredItems, trustedBaselineDeletions } from "./deletionSafety";
 import { loadExplicitDeletions } from "./explicitDeletions";
 import { collectCoreSnapshot, loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs } from "./backup";
 import {
@@ -39,7 +40,7 @@ import { indexPdf } from "../pdf/pdfLibrary";
 import { computePdfFingerprint, loadSyncedPdfManifestCache, matchCanonicalPdfIdentity } from "../pdf/pdfIdentity";
 import type { Asset, MediaItem, PdfDoc } from "../types";
 import { isLowMemoryDevice } from "../util/device";
-import { beginActiveSync, endActiveSync, reportActiveSync } from "./activeSync";
+import { beginActiveSync, clearHeldSync, endActiveSync, getActiveSync, pauseActiveSync, reportActiveSync } from "./activeSync";
 
 export type FileSyncPlatform = "electron" | "web_fsa" | "capacitor_saf" | "universal_manual";
 
@@ -483,6 +484,7 @@ export async function unlinkSyncTarget(): Promise<void> {
     clearIdBaseline(prefs.fileSync.targetPath);
   }
   await clearWebHandle();
+  clearHeldSync();
   const next = { ...prefs };
   delete next.fileSync;
   saveSyncPrefs(next);
@@ -614,8 +616,13 @@ async function computeQuickLocalChecksumStreaming(
     if (store === "media") idSets.media = new Set(mediaKeys);
     else idSets[store] = new Set(((core[store] ?? []) as { id: string }[]).map((x) => x.id));
   }
-  const baselineTombs = detectLocalDeletionsFromIdSets(idSets, baseline, Date.now(), { includeMedia });
-  const localTombs = mergeTombstones([baselineTombs, loadExplicitDeletions()], Date.now());
+  const explicit = loadExplicitDeletions();
+  const baselineTombs = trustedBaselineDeletions(
+    detectLocalDeletionsFromIdSets(idSets, baseline, Date.now(), { includeMedia }),
+    explicit,
+    (store) => idSets[store]?.size ?? 0,
+  );
+  const localTombs = mergeTombstones([baselineTombs, explicit], Date.now());
   assetKeys.sort();
   mediaKeys.sort();
   return computeStreamingSyncChecksum({
@@ -681,6 +688,30 @@ function emptySkippedResult(fsPrefs: FileSyncPrefs): { summary: FileSyncRoundSum
 
 let activeSyncPromise: Promise<{ summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string }> | null = null;
 
+let exclusiveWork: Promise<unknown> | null = null;
+
+/**
+ * Runs work that replaces local data (reset, restore) with no sync round overlapping it. A running round is
+ * paused and waited for, and rounds that start meanwhile wait their turn.
+ */
+export async function withSyncPaused<T>(work: () => Promise<T>): Promise<T> {
+  while (exclusiveWork) await exclusiveWork;
+  let release!: () => void;
+  exclusiveWork = new Promise<void>((resolve) => (release = resolve));
+  try {
+    if (activeSyncPromise) {
+      pauseActiveSync();
+      await activeSyncPromise.catch(() => {});
+    }
+    const result = await work();
+    clearHeldSync();
+    return result;
+  } finally {
+    exclusiveWork = null;
+    release();
+  }
+}
+
 /**
  * Runs ONE complete Pull → Merge → Local Apply → Atomic Push round against the linked file or folder.
  * Automatically uses 3-stage progressive streaming on Android SAF and for large (12 MB+ / 500 MB+)
@@ -698,8 +729,17 @@ export async function runFileSyncRound(opts?: {
   onCoreSynced?: () => void;
   /** AbortSignal to cleanly pause Stage 2 media sync without losing Stage 1 or completed batches */
   signal?: AbortSignal;
+  /** Go ahead with a deletion that stopped an earlier round (LargeDeletionError) */
+  allowLargeDeletion?: boolean;
 }): Promise<{ summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string }> {
   if (activeSyncPromise) return activeSyncPromise;
+  // Reset or restore is replacing local data: a round now would see it half done
+  while (exclusiveWork) await exclusiveWork;
+  if (activeSyncPromise) return activeSyncPromise;
+  if (opts?.interactive === false && getActiveSync().held) {
+    // Waiting for the learner to choose; don't re-read the file every 30 seconds to ask again
+    return emptySkippedResult(loadSyncPrefs().fileSync ?? { mode: "file", autoSync: false, pollSeconds: 0, syncOnFocus: false });
+  }
   const report=(message:string)=>window.dispatchEvent(new CustomEvent("fa:background",{detail:message}));
   let ready=false;
   // Tracked outside any screen, so leaving the Sync screen neither stops it nor loses its progress
@@ -715,8 +755,9 @@ export async function runFileSyncRound(opts?: {
     return result;
   }).catch(e=>{
     const aborted=(e as {name?:string})?.name==="AbortError";
-    report(aborted?"Sync paused":"Sync incomplete · open Sync to retry");
-    endActiveSync({message:aborted?"paused":(e as Error)?.message??String(e),paused:aborted,pulledRemote:false,...(aborted?{}:{error:(e as Error)?.message??String(e)})});
+    const held=deletionHoldOf(e);
+    report(aborted?"Sync paused":held?`Sync stopped before deleting ${held.total} items · open Sync to choose`:"Sync incomplete · open Sync to retry");
+    endActiveSync({message:aborted?"paused":(e as Error)?.message??String(e),paused:aborted,pulledRemote:false,...(aborted?{}:{error:(e as Error)?.message??String(e)})},held);
     throw e;
   }).finally(() => {
     activeSyncPromise = null;
@@ -731,6 +772,7 @@ async function executeFileSyncRound(opts?: {
   onProgress?: (p: SyncProgress) => void;
   onCoreSynced?: () => void;
   signal?: AbortSignal;
+  allowLargeDeletion?: boolean;
 }): Promise<{ summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string }> {
   const prefs = loadSyncPrefs();
   const fsPrefs = prefs.fileSync;
@@ -776,6 +818,8 @@ async function executeFileSyncRound(opts?: {
         includeMedia,
         baseline: loadIdBaseline(targetKey),
         explicitDeletions: loadExplicitDeletions(),
+        restoredItems: loadRestoredItems(),
+        allowLargeDeletion: opts?.allowLargeDeletion,
         signal: opts?.signal,
         onStatus: opts?.onStatus,
         onProgress: opts?.onProgress,
@@ -831,6 +875,8 @@ async function executeFileSyncRound(opts?: {
         includeMedia,
         baseline: loadIdBaseline(targetKey),
         explicitDeletions: loadExplicitDeletions(),
+        restoredItems: loadRestoredItems(),
+        allowLargeDeletion: opts?.allowLargeDeletion,
         signal: opts?.signal,
         onStatus: opts?.onStatus,
         onProgress: opts?.onProgress,
@@ -928,6 +974,8 @@ async function executeFileSyncRound(opts?: {
         includeMedia,
         baseline: loadIdBaseline(targetKey),
         explicitDeletions: loadExplicitDeletions(),
+        restoredItems: loadRestoredItems(),
+        allowLargeDeletion: opts?.allowLargeDeletion,
         signal: opts?.signal,
         onStatus: opts?.onStatus,
         onProgress: opts?.onProgress,
@@ -1067,6 +1115,8 @@ async function executeFileSyncRound(opts?: {
     conflicts: parsedConflicts,
     baseline,
     explicitDeletions: loadExplicitDeletions(),
+    restoredItems: loadRestoredItems(),
+    allowLargeDeletion: opts?.allowLargeDeletion,
     includeMedia,
   });
 
@@ -1161,6 +1211,7 @@ export async function mergeUploadedSyncBlob(
     onProgress?: (p: SyncProgress) => void;
     onCoreSynced?: () => void;
     signal?: AbortSignal;
+    allowLargeDeletion?: boolean;
   },
 ): Promise<{ mergedBlob: Blob | null; summary: FileSyncRoundSummary; message: string }> {
   const targetKey = "universal:manual";
@@ -1172,6 +1223,8 @@ export async function mergeUploadedSyncBlob(
     includeMedia,
     baseline: loadIdBaseline(targetKey),
     explicitDeletions: loadExplicitDeletions(),
+    restoredItems: loadRestoredItems(),
+    allowLargeDeletion: opts?.allowLargeDeletion,
     signal: opts?.signal,
     onStatus: opts?.onStatus,
     onProgress: opts?.onProgress,
@@ -1207,7 +1260,14 @@ export async function mergeUploadedSyncFile(
   const local = await collectForFileSync(includeMedia);
   const targetKey = "universal:manual";
   const baseline = loadIdBaseline(targetKey);
-  const res = computeFileSyncMerge({ local, remote, baseline, explicitDeletions: loadExplicitDeletions(), includeMedia });
+  const res = computeFileSyncMerge({
+    local,
+    remote,
+    baseline,
+    explicitDeletions: loadExplicitDeletions(),
+    restoredItems: loadRestoredItems(),
+    includeMedia,
+  });
   if (res.needsLocalWrite) {
     await applyFileSyncResultToLocalDb(res.mergedForLocal, res.deletedIdsByStore);
   }

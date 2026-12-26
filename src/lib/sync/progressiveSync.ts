@@ -50,6 +50,14 @@ import {
   type TombstoneStore,
 } from "./fileSync";
 import {
+  findLargeDeletion,
+  LargeDeletionError,
+  mediaDueForDeletion,
+  reviveRestoredItems,
+  reviveRestoredMedia,
+  trustedBaselineDeletions,
+} from "./deletionSafety";
+import {
   streamParseSyncChunks,
   streamSerializeSyncEnvelope,
   type SnapshotArrayKey,
@@ -228,6 +236,23 @@ function buildBaselineFromCoreAndMedia(
   return base;
 }
 
+function reviveMediaInDb(
+  db: ProgressiveSyncDb,
+  meta: Map<string, { createdAt: number; bytes: number }>,
+  tombstones: SyncTombstones,
+  restored: SyncTombstones,
+): Promise<number> {
+  return reviveRestoredMedia(
+    {
+      forEachBatch: (keys, visit) => db.forEachBatchByKeys<MediaItem>("media", keys, 6, (batch) => visit(batch), 0),
+      put: (items) => db.putManyChunked("media", items as MediaItem[], { chunkSize: 5 }),
+    },
+    meta,
+    tombstones,
+    restored,
+  );
+}
+
 function computeLiteMediaChecksum(
   core: StudySnapshot,
   assetMeta: Map<string, { createdAt: number; bytes: number }>,
@@ -276,6 +301,10 @@ export async function runAndroidProgressiveSync(input: {
   includeMedia: boolean;
   baseline: SyncedIdBaseline | null;
   explicitDeletions?: SyncTombstones;
+  /** Items put back from a backup, and when */
+  restoredItems?: SyncTombstones;
+  /** The learner has agreed to this round's large deletion */
+  allowLargeDeletion?: boolean;
   now?: number;
   deviceId?: string;
   yieldMs?: number;
@@ -350,9 +379,11 @@ export async function runAndroidProgressiveSync(input: {
     ]);
 
     const localIdSets = buildCoreIdSets(localCore, localMediaMeta.keys());
-    const baselineTombs = detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, {
-      includeMedia: input.includeMedia,
-    });
+    const baselineTombs = trustedBaselineDeletions(
+      detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, { includeMedia: input.includeMedia }),
+      input.explicitDeletions ?? {},
+      (store) => localIdSets[store]?.size ?? 0,
+    );
     const localTombs = mergeTombstones([baselineTombs, input.explicitDeletions ?? {}], now);
     const remoteTombs = canonicalTombstones(readInfo.tombstones ?? {});
     const allTombs = mergeTombstones([localTombs, remoteTombs], now);
@@ -375,7 +406,27 @@ export async function runAndroidProgressiveSync(input: {
       mergeSummary = mergedRes.summary;
     }
 
-    const coreAfterTombs = applyTombstonesToSnapshot(mergedCore, allTombs);
+    const remoteMediaAt = new Map<string, number>();
+    for (const e of hasRemote ? (readInfo.mediaIndex ?? []) : []) {
+      if (e?.id) remoteMediaAt.set(e.id, Math.max(e.createdAt, remoteMediaAt.get(e.id) ?? 0));
+    }
+    const restoredItems = input.restoredItems ?? {};
+    const mediaIdsToDeleteLocally = mediaDueForDeletion(localMediaMeta, allTombs, restoredItems, (id) => remoteMediaAt.get(id));
+    const coreAfterTombs = applyTombstonesToSnapshot(
+      reviveRestoredItems(mergedCore, allTombs, restoredItems),
+      allTombs,
+    );
+    if (!input.allowLargeDeletion) {
+      const hold = findLargeDeletion({
+        local: localCore,
+        deletedIdsByStore: coreAfterTombs.deletedIdsByStore,
+        localMediaCount: localMediaMeta.size,
+        deletedMediaIds: mediaIdsToDeleteLocally,
+        tombstones: allTombs,
+      });
+      if (hold) throw new LargeDeletionError(hold);
+    }
+    await reviveMediaInDb(db, localMediaMeta, allTombs, restoredItems);
     const localCoreBeforeChecksum = computeSyncChecksum(localCore, {});
     const localCoreAfterChecksum = computeSyncChecksum(coreAfterTombs.snapshot, {});
     const coreChangedLocally = localCoreAfterChecksum !== localCoreBeforeChecksum || coreAfterTombs.totalDeleted > 0;
@@ -393,13 +444,6 @@ export async function runAndroidProgressiveSync(input: {
 
     // Apply media tombstones to local IndexedDB (only delete items older than tombstone timestamp!)
     const mediaTombMap = allTombs.media ?? {};
-    const mediaIdsToDeleteLocally: string[] = [];
-    for (const [id, meta] of localMediaMeta) {
-      const delTs = mediaTombMap[id];
-      if (typeof delTs === "number" && delTs > meta.createdAt) {
-        mediaIdsToDeleteLocally.push(id);
-      }
-    }
     if (mediaIdsToDeleteLocally.length) {
       await db.deleteMany("media", mediaIdsToDeleteLocally);
       for (const id of mediaIdsToDeleteLocally) localMediaMeta.delete(id);
@@ -840,6 +884,10 @@ export async function runChunkedStreamSync(input: {
   includeMedia: boolean;
   baseline: SyncedIdBaseline | null;
   explicitDeletions?: SyncTombstones;
+  /** Items put back from a backup, and when */
+  restoredItems?: SyncTombstones;
+  /** The learner has agreed to this round's large deletion */
+  allowLargeDeletion?: boolean;
   now?: number;
   deviceId?: string;
   db?: ProgressiveSyncDb;
@@ -870,9 +918,11 @@ export async function runChunkedStreamSync(input: {
   // otherwise incoming remote media mutates localMediaMeta and masks deleted Reservoir images!
   const initialLocalMediaIds = new Set(localMediaMeta.keys());
   const localIdSets = buildCoreIdSets(localCore, initialLocalMediaIds);
-  const baselineTombs = detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, {
-    includeMedia: input.includeMedia,
-  });
+  const baselineTombs = trustedBaselineDeletions(
+    detectLocalDeletionsFromIdSets(localIdSets, input.baseline, now, { includeMedia: input.includeMedia }),
+    input.explicitDeletions ?? {},
+    (store) => localIdSets[store]?.size ?? 0,
+  );
   const localTombs = mergeTombstones([baselineTombs, input.explicitDeletions ?? {}], now);
   const localMediaTombMap = localTombs.media ?? {};
 
@@ -1027,7 +1077,23 @@ export async function runChunkedStreamSync(input: {
     mergeSummary = res.summary;
   }
 
-  const coreAfterTombs = applyTombstonesToSnapshot(mergedCore, allTombs);
+  const coreAfterTombs = applyTombstonesToSnapshot(
+    reviveRestoredItems(mergedCore, allTombs, input.restoredItems ?? {}),
+    allTombs,
+  );
+  if (!input.allowLargeDeletion) {
+    const hold = findLargeDeletion({
+      local: localCore,
+      deletedIdsByStore: coreAfterTombs.deletedIdsByStore,
+      localMediaCount: initialLocalMediaIds.size,
+      deletedMediaIds: mediaDueForDeletion(localMediaMeta, allTombs, input.restoredItems ?? {}).filter((id) =>
+        initialLocalMediaIds.has(id),
+      ),
+      tombstones: allTombs,
+    });
+    if (hold) throw new LargeDeletionError(hold);
+  }
+  await reviveMediaInDb(db, localMediaMeta, allTombs, input.restoredItems ?? {});
   const localCoreBeforeChecksum = computeSyncChecksum(localCore, {});
   const localCoreAfterChecksum = computeSyncChecksum(coreAfterTombs.snapshot, {});
   const coreChangedLocally = localCoreAfterChecksum !== localCoreBeforeChecksum || coreAfterTombs.totalDeleted > 0;

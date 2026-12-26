@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { DECK_CHANGED_EVENT } from "@/components/AppShell";
 import { FILE_SYNC_UPDATED_EVENT } from "@/components/sync/FileSyncWatcher";
+import { LargeDeletionPrompt } from "@/components/sync/LargeDeletionPrompt";
 import { btn, card, inputBase } from "@/components/ui/buttons";
 import { downloadBlob } from "@/lib/export/anki";
 import { NOTES_CHANGED_EVENT } from "@/lib/notes";
 import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
 import { formatBytes, loadSyncPrefs, saveSyncPrefs, type FileSyncPrefs, type SyncPrefs } from "@/lib/sync/backup";
+import { deletionHoldOf, keepHeldItems, type DeletionHold } from "@/lib/sync/deletionSafety";
 import { DEFAULT_SYNC_FILENAME, type SyncProgress } from "@/lib/sync/fileSync";
 import {
   checkWebHandlePermission,
@@ -56,6 +58,8 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
   const busy = localBusy ?? (syncing ? (active.status ?? "Syncing…") : null);
   const progress = localBusy ? localProgress : syncing ? active.progress : null;
   const pausing = localPausing || active.pausing;
+  /** The same question for a file merged by hand, which has no linked round to retry */
+  const [heldFile, setHeldFile] = useState<{ hold: DeletionHold; file: File } | null>(null);
   /** Linked target name to mention when the first round after linking finishes */
   const linkedNameRef = useRef<string | null>(null);
 
@@ -116,7 +120,9 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
     if (!last.interactive) return;
     const linked = linkedNameRef.current;
     linkedNameRef.current = null;
-    if (last.error) onBanner("err", last.error);
+    if (last.error) {
+      if (!getActiveSync().held) onBanner("err", last.error); // the question on screen says it already
+    }
     else if (last.message === "paused") onBanner("msg", "Sync paused cleanly. Study Core changes saved so far are preserved.");
     else if (linked) onBanner("msg", `Linked "${linked}" — ${last.message}.`);
     else
@@ -129,9 +135,10 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
   }, [active.last, onBanner, onDataChanged, onPrefsChanged, platform, refreshPermission]);
 
   /** Starts a round; progress, Pause and the result come through the app-wide sync state above. */
-  const startRound = () => {
+  const startRound = (allowLargeDeletion = false) => {
     void runFileSyncRound({
       interactive: true,
+      allowLargeDeletion,
       onCoreSynced: () => {
         notifyAllStudyStores();
         void onDataChanged();
@@ -162,6 +169,13 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
 
   const handleSyncNow = () => startRound();
 
+  /** Returns false when this device couldn't remember the choice, so nothing should run. */
+  const keepItems = (hold: DeletionHold): boolean => {
+    if (keepHeldItems(hold)) return true;
+    onBanner("err", "This device has no room to save that choice. Free some space, then try again. Nothing was deleted.");
+    return false;
+  };
+
   const handleUnlink = async () => {
     await unlinkSyncTarget();
     onPrefsChanged(loadSyncPrefs());
@@ -169,7 +183,8 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
     onBanner("msg", "Unlinked sync file/folder (your local study data and the sync file on disk were kept intact).");
   };
 
-  const handleUniversalPick = async (file: File) => {
+  const handleUniversalPick = async (file: File, allowLargeDeletion = false) => {
+    setHeldFile(null);
     setBusy(`Streaming ${file.name} (${formatBytes(file.size)})…`);
     setProgress({ stage: "checking", label: `Streaming ${file.name}…`, percent: 5 });
     const ac = new AbortController();
@@ -177,6 +192,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
     try {
       const res = await mergeUploadedSyncBlob(file, prefs.includeMediaInCore, {
         signal: ac.signal,
+        allowLargeDeletion,
         onStatus: setBusy,
         onProgress: setProgress,
         onCoreSynced: () => {
@@ -197,7 +213,10 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
         onBanner("msg", `Merged ${file.name} (${res.message}) — remote file already had all changes.`);
       }
     } catch (e) {
-      if ((e as { name?: string })?.name === "AbortError") {
+      const hold = deletionHoldOf(e);
+      if (hold) {
+        setHeldFile({ hold, file });
+      } else if ((e as { name?: string })?.name === "AbortError") {
         onBanner("msg", "Sync paused cleanly.");
       } else {
         onBanner("err", (e as Error).message);
@@ -261,6 +280,27 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
             </div>
           )}
         </div>
+      )}
+
+      {active.held && (
+        <LargeDeletionPrompt
+          hold={active.held}
+          busy={!!busy}
+          onKeep={() => {
+            if (active.held && keepItems(active.held)) startRound();
+          }}
+          onDelete={() => startRound(true)}
+        />
+      )}
+      {heldFile && (
+        <LargeDeletionPrompt
+          hold={heldFile.hold}
+          busy={!!busy}
+          onKeep={() => {
+            if (keepItems(heldFile.hold)) void handleUniversalPick(heldFile.file);
+          }}
+          onDelete={() => void handleUniversalPick(heldFile.file, true)}
+        />
       )}
 
       {fsPrefs?.targetPath && canPersistentLink ? (
