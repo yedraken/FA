@@ -406,7 +406,7 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
 
           {fsPrefs.mode==="folder"&&<div className="space-y-1 text-sm">
             <label><input disabled={!!busy} type="checkbox" checked={!!fsPrefs.journal} onChange={e=>updateFileSyncPrefs({journal:e.target.checked})}/> Incremental folder sync · preview</label>
-            <p>Enable on each linked computer after a full merge. This writes separate change files and shared image chunks. Single-file clients keep using the last snapshot. Disable to merge a full snapshot again.</p>
+            <p>After a full merge and backup, enable this on each linked computer. The first sync stores images in separate files. Later progress updates reuse unchanged images. Keep all the files in this folder. Single-file clients only see the last full snapshot.</p>
           </div>}
           {platform==="capacitor_saf"&&<label className="block text-sm">
             <input type="checkbox" disabled={!fsPrefs.autoSync||!fsPrefs.syncOnFocus||!!busy} checked={!!fsPrefs.backgroundLarge} onChange={e=>updateFileSyncPrefs({backgroundLarge:e.target.checked})}/> Sync changed large files in the background when I return to the app (uses data and battery)
@@ -432,18 +432,18 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
             </label>
             {platform === "electron" ? (
               <label className="flex min-w-0 max-w-full items-center gap-1.5 text-app-muted">
-                <span className="shrink-0">Watch check:</span>
+                <span className="shrink-0">Auto-sync interval</span>
                 <select
                   className={`${inputBase} min-w-0 max-w-full w-auto py-1 text-xs`}
                   disabled={!fsPrefs.autoSync}
                   value={fsPrefs.pollSeconds}
                   onChange={(e) => updateFileSyncPrefs({ pollSeconds: Number(e.target.value) as 0 | 15 | 30 | 60 })}
-                  aria-label="Desktop watch interval"
+                  aria-label="Desktop auto-sync interval"
                 >
                   <option value={0}>Focus / manual only</option>
-                  <option value={15}>Every 15s (fast stat check)</option>
-                  <option value={30}>Every 30s (recommended)</option>
-                  <option value={60}>Every 60s</option>
+                  <option value={15}>Every 15s</option>
+                  <option value={30}>Every 30s</option>
+                  <option value={60}>Every 60s (recommended)</option>
                 </select>
               </label>
             ) : (
@@ -452,6 +452,14 @@ export function SimpleFileSyncCard({ prefs, onPrefsChanged, onDataChanged, onBan
               </span>
             )}
           </div>
+          {platform === "electron" && fsPrefs.autoSync && (
+            <p className="text-xs text-app-muted">
+              {fsPrefs.pollSeconds
+                ? "Edits wait for the next check. Switching back to the app respects the same interval."
+                : "Edits wait for Sync Now or an enabled focus check."}
+              {!fsPrefs.journal && " A progress update can replace the whole sync file, including images."}
+            </p>
+          )}
         </div>
       ) : (
         <div className="space-y-3 rounded-xl border border-app-border bg-app-bg/40 p-4">

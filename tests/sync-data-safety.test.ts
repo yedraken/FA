@@ -460,3 +460,56 @@ describe("backup files", () => {
     await unlinkSyncTarget();
   });
 });
+
+describe("desktop background writes", () => {
+  it("keeps an auto-sync opt-out made during a write and skips an unchanged file", async t => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "mqb-write-"));
+    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    await pickUp(newDevice("pc"));
+    link(folder);
+    await putOne("notes", note("n") as never);
+    let writes = 0;
+    setGlobal("faNative", {
+      ...desktop,
+      fileSyncWrite: async (req: unknown) => {
+        writes++;
+        const prefs = loadSyncPrefs();
+        saveSyncPrefs({ ...prefs, fileSync: { ...prefs.fileSync!, autoSync: false, pollSeconds: 60 } });
+        return bridge.writeSyncTargetAtomic(req);
+      },
+    });
+    const check = () => runFileSyncRound({ interactive: false, backgroundCheckOnlyIfChanged: true });
+    await check();
+    assert.equal(loadSyncPrefs().fileSync?.autoSync, false);
+    assert.equal(loadSyncPrefs().fileSync?.pollSeconds, 60);
+    assert.equal((await check()).summary.skippedUnchanged, true);
+    assert.equal(writes, 1);
+  });
+
+  it("incremental progress updates reuse existing images and leave the full snapshot intact", async t => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "mqb-progress-"));
+    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    await pickUp(newDevice("pc"));
+    link(folder);
+    await putOne("media", image("m1", 128) as never);
+    await putOne("notes", note("n") as never);
+    await sync();
+    const original = fs.readFileSync(syncFile());
+    setGlobal("faNative", { ...desktop, journalFile: bridge.journalFile });
+    const prefs = loadSyncPrefs();
+    saveSyncPrefs({ ...prefs, fileSync: { ...prefs.fileSync!, journal: true } });
+    await sync();
+    const files = new Set(fs.readdirSync(folder));
+    assert.ok([...files].some(name => name.startsWith("fa-part-") && fs.statSync(path.join(folder, name)).size > 100_000));
+    await putOne("notes", note("n", "edited", T + 100) as never);
+    const check = () => runFileSyncRound({ interactive: false, backgroundCheckOnlyIfChanged: true });
+    assert.equal((await check()).summary.pushedFile, true);
+    const added = fs.readdirSync(folder).filter(name => !files.has(name));
+    const changes = added.map(name => fs.readFileSync(path.join(folder, name), "utf8")).join("");
+    assert.match(changes, /edited/);
+    assert.ok(changes.length < 4096);
+    assert.deepEqual(fs.readFileSync(syncFile()), original);
+    assert.equal((await check()).summary.skippedUnchanged, true);
+    assert.equal(await count("media"), 1);
+  });
+});

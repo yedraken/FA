@@ -414,7 +414,7 @@ export async function linkSyncTarget(kind: "file" | "create_file" | "folder"): P
       targetPath: picked.targetPath,
       targetName: picked.displayName,
       autoSync: true,
-      pollSeconds: 30,
+      pollSeconds: 60,
       syncOnFocus: true,
     };
     const prefs = loadSyncPrefs();
@@ -642,6 +642,24 @@ async function computeQuickLocalChecksumStreaming(
   });
 }
 
+// The user can turn off auto-sync or change the interval while a slow write
+// is in flight. Save the result without restoring stale controls or a former link.
+function saveRoundPrefs(result: FileSyncPrefs): FileSyncPrefs {
+  const prefs = loadSyncPrefs();
+  const current = prefs.fileSync;
+  if (!current || current.targetPath !== result.targetPath || current.mode !== result.mode ||
+      !!current.journal !== !!result.journal) return result;
+  const updated = {
+    ...result,
+    autoSync: current.autoSync,
+    pollSeconds: current.pollSeconds,
+    syncOnFocus: current.syncOnFocus,
+    backgroundLarge: current.backgroundLarge,
+  };
+  saveSyncPrefs({ ...prefs, fileSync: updated });
+  return updated;
+}
+
 function finalizeProgressiveResult(
   fsPrefs: FileSyncPrefs,
   targetKey: string,
@@ -661,8 +679,8 @@ function finalizeProgressiveResult(
     partialMediaSync: outcome.summary.paused ? true : undefined,
     lastSummary: summaryText,
   };
-  saveSyncPrefs({ ...loadSyncPrefs(), fileSync: updatedFsPrefs });
-  return { summary: outcome.summary, prefs: updatedFsPrefs, message: summaryText };
+
+  return { summary: outcome.summary, prefs: saveRoundPrefs(updatedFsPrefs), message: summaryText };
 }
 
 function emptySkippedResult(fsPrefs: FileSyncPrefs): { summary: FileSyncRoundSummary; prefs: FileSyncPrefs; message: string } {
@@ -791,7 +809,7 @@ async function executeFileSyncRound(opts?: {
     result.summary.pushedFile=!!stats.sent;
     result.message=stats.pulled+" received · "+stats.sent+" sent · "+stats.bytes+" bytes uploaded · "+stats.elapsed+" ms";
     result.prefs={...fsPrefs,lastSyncAt:Date.now(),lastSummary:result.message};
-    if(!result.summary.skippedUnchanged)saveSyncPrefs({...loadSyncPrefs(),fileSync:result.prefs});
+    if (!result.summary.skippedUnchanged) result.prefs = saveRoundPrefs(result.prefs);
     return result;
   }
   const streamThreshold = isLowMemoryDevice() ? 2 * 1024 * 1024 : STREAMING_SYNC_THRESHOLD_BYTES;
@@ -1193,9 +1211,8 @@ async function executeFileSyncRound(opts?: {
     partialMediaSync: undefined,
     lastSummary: summaryText,
   };
-  saveSyncPrefs({ ...loadSyncPrefs(), fileSync: updatedFsPrefs });
 
-  return { summary: res.summary, prefs: updatedFsPrefs, message: summaryText };
+  return { summary: res.summary, prefs: saveRoundPrefs(updatedFsPrefs), message: summaryText };
 }
 
 /**

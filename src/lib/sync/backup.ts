@@ -100,7 +100,7 @@ export interface FileSyncPrefs {
   targetName?: string;
   /** Whether background auto-sync is enabled */
   autoSync: boolean;
-  /** Desktop stat-poll interval in seconds (0 = manual / focus only; Android always avoids aggressive polling) */
+  /** Desktop auto-sync interval in seconds (0 = manual / focus only; Android always avoids aggressive polling) */
   pollSeconds: 0 | 15 | 30 | 60;
   /** Auto-sync when app window/tab regains focus */
   syncOnFocus: boolean;
@@ -154,7 +154,7 @@ export function loadSyncPrefs(): SyncPrefs {
             targetPath: typeof rawFs.targetPath === "string" ? rawFs.targetPath : undefined,
             targetName: typeof rawFs.targetName === "string" ? rawFs.targetName : undefined,
             autoSync: rawFs.autoSync === true,
-            pollSeconds: poll === 0 || poll === 15 || poll === 30 || poll === 60 ? poll : 30,
+            pollSeconds: poll === 0 || poll === 15 || poll === 30 ? poll : 60,
             syncOnFocus: rawFs.syncOnFocus !== false,
             lastSyncAt: typeof rawFs.lastSyncAt === "number" ? rawFs.lastSyncAt : undefined,
             lastSavedAt: typeof rawFs.lastSavedAt === "number" ? rawFs.lastSavedAt : undefined,

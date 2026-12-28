@@ -6,6 +6,8 @@ import { NOTES_CHANGED_EVENT } from "@/lib/notes";
 import { PDF_HIGHLIGHTS_CHANGED_EVENT } from "@/lib/pdf/pdfHighlights";
 import { STUDY_PROGRESS_CHANGED_EVENT } from "@/lib/pdf/readingProgress";
 import { formatBytes, loadSyncPrefs } from "@/lib/sync/backup";
+import { getActiveSync } from "@/lib/sync/activeSync";
+import { desktopAutoSync } from "@/lib/sync/desktopAutoSync";
 import { formatFileSyncSummary } from "@/lib/sync/fileSync";
 import {
   detectFileSyncPlatform,
@@ -19,8 +21,8 @@ export const FILE_SYNC_UPDATED_EVENT = "fa-qbank:file-sync-updated";
 
 /**
  * Background watcher for Simple File / Folder Sync:
- * - On Electron Desktop: performs cheap fs.stat polling on the user's chosen interval (default 30s)
- *   plus window-focus sync. Never re-reads unchanged files.
+ * - On Electron Desktop: checks local and remote changes on one interval (default 60s)
+ *   shared by polling and focus. Local edits wait for that check.
  * - On Android / low-memory devices: NEVER silently reads or rewrites a 20 MB+ (e.g. 500 MB) sync file
  *   in the background on every app focus or flashcard review (prevents crashes & battery drain). Instead
  *   uses zero-byte `statSyncFile` on focus to notify when an update is ready for progressive sync.
@@ -33,7 +35,6 @@ export function FileSyncWatcher() {
 
 
     const isMobile = platform === "capacitor_saf" || isLowMemoryDevice();
-    let timer: ReturnType<typeof setInterval> | null = null;
     let localPushTimer: ReturnType<typeof setTimeout> | null = null;
     let toastTimer: ReturnType<typeof setTimeout> | null = null;
     let lastFocusRun = 0;
@@ -113,8 +114,13 @@ export function FileSyncWatcher() {
       }
     };
 
+    const desktop = platform === "electron"
+      ? desktopAutoSync(() => loadSyncPrefs().fileSync, getActiveSync, reason => triggerSync(true, reason))
+      : null;
+
     const onLocalDataChanged = () => {
-      if (suppressingSelfEvents) return;
+      // Desktop polling already compares the local checksum (or journal revision).
+      if (desktop || suppressingSelfEvents) return;
       const fs = loadSyncPrefs().fileSync;
       if (!fs?.targetPath || !fs.autoSync) return;
       // Never auto-rewrite a 20 MB+ sync file on Android after every single card review or note keystroke
@@ -128,23 +134,14 @@ export function FileSyncWatcher() {
       }, isMobile ? 10_000 : 2500);
     };
 
-    const schedule = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-      const fs = loadSyncPrefs().fileSync;
-      if (!fs?.targetPath || !fs.autoSync) return;
-      // Only run interval stat-polling on Electron desktop (cheap fs.stat, zero lag on Android)
-      if (platform === "electron" && fs.pollSeconds > 0) {
-        timer = setInterval(() => {
-          void triggerSync(true, "poll");
-        }, fs.pollSeconds * 1000);
-      }
-    };
+    const schedule = () => desktop?.schedule();
 
     const onFocusOrVisible = () => {
       if (document.visibilityState === "hidden") return;
+      if (desktop) {
+        void desktop.focus();
+        return;
+      }
       const fs = loadSyncPrefs().fileSync;
       if (!fs?.targetPath || !fs.autoSync || !fs.syncOnFocus) return;
       const now = Date.now();
@@ -167,7 +164,7 @@ export function FileSyncWatcher() {
     window.addEventListener(STUDY_PROGRESS_CHANGED_EVENT, onLocalDataChanged);
 
     return () => {
-      if (timer) clearInterval(timer);
+      desktop?.dispose();
       if (localPushTimer) clearTimeout(localPushTimer);
       if (toastTimer) clearTimeout(toastTimer);
       window.removeEventListener("fa:background",progress);
