@@ -8,6 +8,9 @@ import { TASK_SHORT } from "@/lib/data/step2Blueprint";
 import type { CreateSlotStatus } from "@/lib/jobs/jobStore";
 import type { ExtractedFact, Question } from "@/lib/types";
 
+import { approveQuarantinedQuestion } from "@/lib/create/generateBlock";
+import { QualityRecordBadge } from "./QualityRecordBadge";
+
 export function SlotRow({
   s,
   i,
@@ -30,18 +33,19 @@ export function SlotRow({
   onRetry: () => void;
 }) {
   const fact = slotFact(s.plan, facts);
-  const slotQs = (s.questionIds ?? []).map((id) => generatedMap[id]).filter((q): q is Question => !!q);
-  const canExpand = s.state === "done" && slotQs.length > 0;
+  const allIds = [...(s.questionIds ?? []), ...(s.quarantinedIds ?? [])];
+  const slotQs = allIds.map((id) => generatedMap[id]).filter((q): q is Question => !!q);
+  const canExpand = (s.state === "done" || s.state === "quarantined") && slotQs.length > 0;
   const isOpen = openSlots.has(i);
   const toggleSlot = () => {
-      if (!canExpand) return;
-      setOpenSlots((prev) => {
-        const next = new Set(prev);
-        if (next.has(i)) next.delete(i);
-        else next.add(i);
-        return next;
-      });
-    };
+    if (!canExpand) return;
+    setOpenSlots((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+  };
   return (
     <li className="px-3 py-2 text-sm">
       <div className="flex flex-wrap items-center gap-2.5">
@@ -74,19 +78,44 @@ export function SlotRow({
         {s.state === "planning" && <span className="animate-pulse text-xs text-app-muted">Planning…</span>}
         {s.state === "media" && <span className="animate-pulse text-xs text-app-accent">Finding image…</span>}
         {s.state === "queued" && <span className="text-xs text-app-muted">Queued</span>}
+        {s.state === "cancelled" && (
+          <span className="flex items-center gap-2 text-xs text-app-amber">
+            <span>Paused</span>
+            <button type="button" className={btn.ghost} onClick={onRetry} disabled={busy}>
+              Resume
+            </button>
+          </span>
+        )}
         {s.state === "writing" && (
           <span className="animate-pulse text-xs text-app-accent" title={s.statusNote}>
             {s.statusNote ? s.statusNote.slice(0, 42) : "Writing…"}
           </span>
         )}
+        {s.state === "quarantined" && (
+          <span className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSlot}
+              className="inline-flex items-center gap-1 rounded border border-app-bad/30 bg-app-bad-soft px-2 py-0.5 text-xs font-semibold text-app-bad"
+            >
+              Quarantined {canExpand ? (isOpen ? "▾" : "▸ Review") : ""}
+            </button>
+            <button type="button" className={btn.ghost} onClick={onRetry} disabled={busy}>
+              Repair
+            </button>
+          </span>
+        )}
         {s.state === "done" && (
-          <button
-            type="button"
-            onClick={toggleSlot}
-            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-app-good hover:bg-app-good-soft"
-          >
-            ✓ Ready{s.repaired ? " (repaired)" : ""} {canExpand ? (isOpen ? "▾" : "▸ Preview") : ""}
-          </button>
+          <span className="flex items-center gap-1.5">
+            {slotQs[0]?.qualityRecord && <QualityRecordBadge record={slotQs[0].qualityRecord} compact />}
+            <button
+              type="button"
+              onClick={toggleSlot}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-app-good hover:bg-app-good-soft"
+            >
+              ✓ Ready{s.repaired ? " (repaired)" : ""} {canExpand ? (isOpen ? "▾" : "▸ Preview") : ""}
+            </button>
+          </span>
         )}
         {s.state === "error" && (
           <span className="flex items-center gap-2 text-app-bad">
@@ -103,6 +132,19 @@ export function SlotRow({
         <div className="mt-2.5 space-y-3 rounded-lg border border-app-border/70 bg-app-bg p-3.5 text-sm">
           {slotQs.map((q, qi) => (
             <div key={q.id} className={qi > 0 ? "border-t border-app-border pt-3" : ""}>
+              {q.qualityRecord && (
+                <div className="mb-3">
+                  <QualityRecordBadge
+                    record={q.qualityRecord}
+                    onRetry={!busy ? onRetry : undefined}
+                    onApprove={
+                      q.qualityRecord.status === "quarantined" && !q.qualityRecord.approvedByUser
+                        ? () => void approveQuarantinedQuestion(q.id)
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
               {q.stem && <p className="whitespace-pre-line leading-relaxed text-app-text">{q.stem}</p>}
               {q.images && q.images.length > 0 && (
                 <div className="my-2">
@@ -132,13 +174,15 @@ export function SlotRow({
                 </p>
               )}
               <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-                <Link
-                  href={`/exam/?id=${q.blockId}&q=${q.id}`}
-                  prefetch={false}
-                  className="font-medium text-app-accent hover:underline"
-                >
-                  Open in Exam →
-                </Link>
+                {!(s.quarantinedIds ?? []).includes(q.id) && (
+                  <Link
+                    href={`/exam/?id=${q.blockId}&q=${q.id}`}
+                    prefetch={false}
+                    className="font-medium text-app-accent hover:underline"
+                  >
+                    Open in Exam →
+                  </Link>
+                )}
                 <span className="text-app-muted">{q.system}</span>
               </div>
             </div>

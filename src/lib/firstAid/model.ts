@@ -116,7 +116,7 @@ export function progress(
         checks++;
         if (item.explained) explained++;
       }
-      const right = item.selected === q.correctChoiceId;
+      const right = item.selected === (item.keySnapshot || q.correctChoiceId);
       const success = right && item.confidence !== "low" && !item.hinted;
       if (!fa.retest) {
         first++;

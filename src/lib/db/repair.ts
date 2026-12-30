@@ -67,16 +67,32 @@ export function repairRecord<T>(store: string, value: T): T {
   }
   if (store === "notes" && rec.tags !== undefined && !Array.isArray(rec.tags)) rec = { ...rec, tags: undefined };
   if (store === "sessions") {
+    const repairItems = (items: Rec): Rec => {
+      let next = items;
+      for (const id of Object.keys(items)) {
+        const item = fill(isObject(items[id]) ? (items[id] as Rec) : {}, SESSION_ITEM);
+        if (item !== items[id]) {
+          if (next === items) next = { ...items };
+          next[id] = item;
+        }
+      }
+      return next;
+    };
     const items = rec.items as Rec;
-    let next = items;
-    for (const id of Object.keys(items)) {
-      const item = fill(isObject(items[id]) ? (items[id] as Rec) : {}, SESSION_ITEM);
-      if (item !== items[id]) {
-        if (next === items) next = { ...items };
-        next[id] = item;
+    const next = repairItems(items);
+    if (next !== items) rec = { ...rec, items: next };
+    if (Array.isArray(rec.attemptHistory)) {
+      const cleaned = (rec.attemptHistory as unknown[])
+        .filter(isObject)
+        .map((a) => {
+          const rawItems = isObject(a.items) ? (a.items as Rec) : {};
+          const rep = repairItems(rawItems);
+          return rep === a.items ? a : { ...a, items: rep };
+        });
+      if (cleaned.length !== rec.attemptHistory.length || cleaned.some((a, i) => a !== (rec.attemptHistory as unknown[])[i])) {
+        rec = { ...rec, attemptHistory: cleaned };
       }
     }
-    if (next !== items) rec = { ...rec, items: next };
   }
   // Cards saved from the guideline check used to claim more than an AI opinion can support.
   if (store === "flashcards" && (rec.front as string).startsWith("Guideline-verified pearl"))

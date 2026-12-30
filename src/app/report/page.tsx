@@ -8,10 +8,11 @@ import { btn, card, inputBase } from "@/components/ui/buttons";
 import { hasKey } from "@/lib/ai/client";
 import { similar } from "@/lib/ai/service";
 import { TASK_LABEL } from "@/lib/data/step2Blueprint";
-import { getOne, getQuestions, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { getOne, getQuestions, putOne, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { blockSections, sectionRange } from "@/lib/examSections";
 import { estimateMsraScore } from "@/lib/data/msraBlueprint";
-import { EXAM_LABELS, IMPORT_SOURCE_LABELS, isImported, type Block, type Question, type Session } from "@/lib/types";
+import { archiveAndRestartSession, listBlockAttempts } from "@/lib/sessionHistory";
+import { effectiveCorrectKey, EXAM_LABELS, IMPORT_SOURCE_LABELS, isImported, type Block, type ItemState, type Question, type Session } from "@/lib/types";
 import { uid } from "@/lib/util/id";
 
 interface Row {
@@ -21,14 +22,15 @@ interface Row {
   pct: number;
 }
 
-function rows(qs: Question[], s: Session, keyFn: (q: Question) => string | undefined): Row[] {
+function rows(qs: Question[], items: Record<string, ItemState>, keyFn: (q: Question) => string | undefined): Row[] {
   const m = new Map<string, { total: number; correct: number }>();
   for (const q of qs) {
     const k = keyFn(q);
     if (!k) continue;
     const r = m.get(k) ?? { total: 0, correct: 0 };
     r.total++;
-    if (s.items[q.id]?.selected === q.correctChoiceId) r.correct++;
+    const st = items[q.id];
+    if (st?.selected && st.selected === effectiveCorrectKey(q, st)) r.correct++;
     m.set(k, r);
   }
   return [...m.entries()]
@@ -84,6 +86,7 @@ function Report() {
   const [block, setBlock] = useState<Block | null>(null);
   const [qs, setQs] = useState<Question[]>([]);
   const [session, setSession] = useState<Session | null>(null);
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string>("latest");
   const [err, setErr] = useState<string | null>(null);
   const [target, setTarget] = useState(65);
   const [include, setInclude] = useState({ missed: true, flagged: true, omitted: true });
@@ -114,41 +117,65 @@ function Report() {
     })();
   }, [id]);
 
+  const qmap = useMemo(() => new Map(qs.map((q) => [q.id, q])), [qs]);
+  const allAttempts = useMemo(() => (block && session ? listBlockAttempts(block, session, qmap) : []), [block, session, qmap]);
+  const completedAttempts = useMemo(() => allAttempts.filter((a) => a.status === "completed"), [allAttempts]);
+  const activeAttempt = useMemo(() => {
+    if (!completedAttempts.length) return null;
+    if (selectedAttemptId === "latest") return completedAttempts[completedAttempts.length - 1];
+    return completedAttempts.find((a) => a.id === selectedAttemptId) ?? completedAttempts[completedAttempts.length - 1];
+  }, [completedAttempts, selectedAttemptId]);
+
   const data = useMemo(() => {
-    if (!block || !session) return null;
+    if (!block || !activeAttempt) return null;
+    const items = activeAttempt.items;
     const step2 = (block.exam ?? "step1") === "step2ck";
-    const correct = qs.filter((q) => session.items[q.id]?.selected === q.correctChoiceId).length;
-    const omitted = qs.filter((q) => !session.items[q.id]?.selected).length;
-    const time = Math.round(qs.reduce((t, q) => t + (session.items[q.id]?.timeSpentMs ?? 0), 0) / 1000);
+    const answered = qs.filter((q) => !!items[q.id]?.selected).length;
+    const correct = qs.filter((q) => {
+      const st = items[q.id];
+      return !!st?.selected && st.selected === effectiveCorrectKey(q, st);
+    }).length;
+    const omitted = qs.length - answered;
+    const keyChangedCount = qs.filter((q) => {
+      const st = items[q.id];
+      return !!st?.keySnapshot && st.keySnapshot !== q.correctChoiceId;
+    }).length;
+    const time = Math.round(qs.reduce((t, q) => t + (items[q.id]?.timeSpentMs ?? 0), 0) / 1000);
     const sections = blockSections(block);
     const bySection: Row[] = sections.map((sec, k) => {
       const [a, b] = sectionRange(sections, k);
       const part = qs.slice(a, b);
-      const c = part.filter((q) => session.items[q.id]?.selected === q.correctChoiceId).length;
+      const c = part.filter((q) => {
+        const st = items[q.id];
+        return !!st?.selected && st.selected === effectiveCorrectKey(q, st);
+      }).length;
       return { key: sections.length > 1 ? `${sec.title} (${part.length} Q)` : "Block", total: part.length, correct: c, pct: part.length ? Math.round((c / part.length) * 100) : 0 };
     });
     const mixed = new Set(qs.map((q) => (isImported(q) ? "i" : "g"))).size > 1;
     return {
       step2,
+      answered,
       correct,
       omitted,
+      keyChangedCount,
       time,
       pct: qs.length ? Math.round((correct / qs.length) * 100) : 0,
+      attemptedPct: answered ? Math.round((correct / answered) * 100) : null,
       bySection,
-      bySystem: rows(qs, session, (q) => q.system),
-      byTask: step2 ? rows(qs, session, (q) => (q.physicianTask ? TASK_LABEL[q.physicianTask] : undefined)) : [],
-      byDiscipline: step2 ? rows(qs, session, (q) => q.discipline) : [],
-      byDiscipline1: !step2 ? rows(qs, session, (q) => q.yieldTag) : [],
-      byOrigin: mixed ? rows(qs, session, (q) => (isImported(q) ? `Imported · ${IMPORT_SOURCE_LABELS[q.importInfo?.source ?? "other"]}` : "AI-generated")) : [],
+      bySystem: rows(qs, items, (q) => q.system),
+      byTask: step2 ? rows(qs, items, (q) => (q.physicianTask ? TASK_LABEL[q.physicianTask] : undefined)) : [],
+      byDiscipline: step2 ? rows(qs, items, (q) => q.discipline) : [],
+      byDiscipline1: !step2 ? rows(qs, items, (q) => q.yieldTag) : [],
+      byOrigin: mixed ? rows(qs, items, (q) => (isImported(q) ? `Imported · ${IMPORT_SOURCE_LABELS[q.importInfo?.source ?? "other"]}` : "AI-generated")) : [],
       untagged: qs.filter((q) => isImported(q) && q.system === "Multisystem" && !q.sourceFact.fact).length,
       missed: qs.filter((q) => {
-        const st = session.items[q.id];
-        return st?.selected && st.selected !== q.correctChoiceId;
+        const st = items[q.id];
+        return st?.selected && st.selected !== effectiveCorrectKey(q, st);
       }),
-      flagged: qs.filter((q) => session.items[q.id]?.flagged),
-      omittedQs: qs.filter((q) => !session.items[q.id]?.selected),
+      flagged: qs.filter((q) => items[q.id]?.flagged),
+      omittedQs: qs.filter((q) => !items[q.id]?.selected),
     };
-  }, [block, session, qs]);
+  }, [block, activeAttempt, qs]);
 
   const remediationPool = useMemo(() => {
     if (!data) return [];
@@ -161,12 +188,20 @@ function Report() {
     return out.filter((q) => q.format !== "abstract");
   }, [data, include]);
 
+  const retakeBlock = async () => {
+    if (!block) return;
+    const next = archiveAndRestartSession(block, session ?? undefined, qmap);
+    await putOne("sessions", next);
+    router.push(`/exam/?id=${encodeURIComponent(block.id)}`);
+  };
+
   const remediate = async () => {
-    if (!block || !session) return;
+    if (!block || !activeAttempt) return;
     if (!hasKey()) {
       openSettings();
       return;
     }
+    const itemsMap = activeAttempt.items;
     const pool = remediationPool.slice(0, cap);
     setRem({ busy: true, done: 0, total: pool.length });
     if (block.exam === "msra_cps") {
@@ -174,8 +209,8 @@ function Report() {
         const { drillMissedQuestions } = await import("@/lib/ai/drillMistakes");
         const { block: nb } = await drillMissedQuestions(
           pool.map((q) => {
-            const st = session.items[q.id];
-            return { q, missedChoiceId: st?.selected !== q.correctChoiceId ? st?.selected : undefined };
+            const st = itemsMap[q.id];
+            return { q, missedChoiceId: st?.selected !== effectiveCorrectKey(q, st) ? st?.selected : undefined };
           }),
           { count: pool.length, title: `Remediation: ${block.title}` },
         );
@@ -191,8 +226,8 @@ function Report() {
     for (let i = 0; i < pool.length; i++) {
       const q = pool[i];
       try {
-        const st = session.items[q.id];
-        const { items } = await similar(q, { missedChoiceId: st?.selected !== q.correctChoiceId ? st?.selected : undefined, llmReview: true, count: 1 });
+        const st = itemsMap[q.id];
+        const { items } = await similar(q, { missedChoiceId: st?.selected !== effectiveCorrectKey(q, st) ? st?.selected : undefined, llmReview: true, count: 1 });
         made.push(...items.flatMap((w) => w.questions.map((x) => ({ ...x, blockId: newId }))));
         if (!items.length) failed++;
       } catch (e) {
@@ -222,8 +257,8 @@ function Report() {
   };
 
   if (err) return <p className="p-6 text-app-bad">{err}</p>;
-  if (!block || !data) return <p className="p-6 text-app-muted">Loading report…</p>;
-  if (!session || session.status !== "completed")
+  if (!block) return <p className="p-6 text-app-muted">Loading report…</p>;
+  if (!session || !activeAttempt || !data)
     return (
       <div className={`${card} mx-auto mt-8 max-w-xl p-6 text-center`}>
         <p className="font-semibold">This exam isn&apos;t finished yet.</p>
@@ -243,16 +278,20 @@ function Report() {
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-app-muted">
             Score report · {EXAM_LABELS[block.exam ?? "step1"]} · {block.format === "self_assessment" ? "Self-assessment" : "Block"}
+            {completedAttempts.length > 1 ? ` · Attempt #${activeAttempt.attemptNumber}` : ""}
           </p>
           <h1 className="text-2xl font-bold">{block.title}</h1>
           <p className="text-sm text-app-muted">
-            Completed {session.completedAt ? new Date(session.completedAt).toLocaleString() : ""} · {qs.length} questions · time used {fmt(data.time)}
-            {session.breakSecondsUsed ? ` · breaks ${fmt(session.breakSecondsUsed)}` : ""}
+            Completed {activeAttempt.completedAt ? new Date(activeAttempt.completedAt).toLocaleString() : ""} · {qs.length} questions · time used {fmt(data.time)}
+            {activeAttempt.isCurrent && session.breakSecondsUsed ? ` · breaks ${fmt(session.breakSecondsUsed)}` : ""}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button className={btn.secondary} onClick={() => router.push(`/exam/?id=${encodeURIComponent(block.id)}`)}>
             Review questions
+          </button>
+          <button className={btn.secondary} onClick={() => void retakeBlock()}>
+            Retake (keep history)
           </button>
           <Link href="/stats/" prefetch={false} className={btn.secondary}>
             All stats
@@ -260,12 +299,61 @@ function Report() {
         </div>
       </header>
 
+      {completedAttempts.length > 1 && (
+        <section className={`${card} p-4`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Attempt history &amp; comparison ({completedAttempts.length} completed)</h2>
+            <span className="text-xs text-app-muted">All prior attempts are preserved with their original answer keys.</span>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {completedAttempts.map((att) => {
+              const selected = att.id === activeAttempt.id;
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() => setSelectedAttemptId(att.id)}
+                  className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                    selected ? "border-app-accent bg-app-accent-soft text-app-accent" : "border-app-border bg-app-bg text-app-text hover:border-app-accent/50"
+                  }`}
+                >
+                  <div className="font-semibold">
+                    Attempt #{att.attemptNumber} · {att.score.examPct}%
+                    {att.deltaExamPct !== null && (
+                      <span className={`ml-1.5 ${att.deltaExamPct >= 0 ? "text-app-good" : "text-app-bad"}`}>
+                        {att.deltaExamPct >= 0 ? `↑ +${att.deltaExamPct}%` : `↓ ${att.deltaExamPct}%`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] opacity-80">
+                    {att.score.correct}/{att.score.total} exam
+                    {att.score.omitted > 0 && att.score.attemptedPct !== null ? ` · ${att.score.attemptedPct}% attempted` : ""}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <section className={`${card} grid gap-6 p-5 md:grid-cols-[1fr_1.3fr]`}>
         <div className="text-center">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-app-muted">Exam accuracy</div>
           <div className="text-6xl font-bold tabular-nums">{data.pct}%</div>
           <div className="mt-1 text-sm text-app-muted">
             {data.correct}/{qs.length} correct · {data.omitted} omitted (scored as incorrect)
           </div>
+          <div className="mt-3 inline-flex items-center gap-2 rounded-lg border border-app-border bg-app-bg px-3 py-1.5 text-xs">
+            <span className="text-app-muted">Attempted accuracy:</span>
+            <strong className="tabular-nums text-app-text">
+              {data.attemptedPct !== null ? `${data.attemptedPct}%` : "—"} ({data.correct}/{data.answered} answered)
+            </strong>
+          </div>
+          {data.keyChangedCount > 0 && (
+            <p className="mt-2 text-xs text-app-amber">
+              {data.keyChangedCount} question(s) were edited or regenerated after this attempt; historical score uses the original answer key.
+            </p>
+          )}
           {block.exam === "msra_cps" && (() => {
             const msra = estimateMsraScore(data.pct);
             const toneCls =

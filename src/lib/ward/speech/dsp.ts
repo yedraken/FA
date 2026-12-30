@@ -1,4 +1,5 @@
-// Shapes raw speech and recorded sounds: speaker size, shake, slur, air, running out of breath, the telephone.
+// Shapes raw speech and recorded sounds: speaker size, natural vocal variation, shake, slur, air,
+// running out of breath, smooth transitions, telephone bandwidth, and subtle optional ward ambience.
 // Plain arithmetic on samples, so it runs in the voice worker on every platform.
 
 import type { Persona } from "./casting";
@@ -30,15 +31,18 @@ function rms(w: Float32Array): number {
   return n ? Math.sqrt(s / n) : 0;
 }
 
-/** Plays the samples `ratio` times faster (higher and shorter), optionally with a slow shake in the pitch. */
+/** Plays the samples `ratio` times faster (higher and shorter), optionally with a natural vocal shake / drift. */
 export function respeed(w: Float32Array, ratio: number, shake = 0, sr = RATE): Float32Array {
   if (Math.abs(ratio - 1) < 0.002 && !shake) return w;
   const out = new Float32Array(Math.floor((w.length - 2) / ratio));
-  // The shake moves the read position, so it averages out to no change in length.
+  // Subtle organic pitch drift + vocal tremor averages out to zero length change
   const depth = shake * 0.0011 * sr;
+  const microDrift = 0.00018 * sr;
   for (let i = 0; i < out.length; i++) {
     const t = i / sr;
-    const at = Math.max(0, Math.min(w.length - 2, i * ratio + depth * (0.7 * Math.sin(34.5 * t) + 0.3 * Math.sin(56.1 * t + 1))));
+    const tremorOffset = depth * (0.7 * Math.sin(34.5 * t) + 0.3 * Math.sin(56.1 * t + 1));
+    const prosodyOffset = microDrift * Math.sin(9.4 * t + 0.4);
+    const at = Math.max(0, Math.min(w.length - 2, i * ratio + tremorOffset + prosodyOffset));
     const k = Math.floor(at);
     const f = at - k;
     out[i] = w[k] * (1 - f) + w[k + 1] * f;
@@ -127,11 +131,13 @@ export function telephone(w: Float32Array, sr = RATE): void {
   for (let i = 0; i < w.length; i++) w[i] = Math.tanh(w[i] * 2.2) * 0.75;
 }
 
-function edges(w: Float32Array, sr: number): void {
-  const n = Math.min(Math.round(sr * 0.006), w.length >> 1);
+/** Smooth raised-cosine edge ramp (10ms) to eliminate pops/clicks at phrase and breath boundaries. */
+function edges(w: Float32Array, sr: number, ms = 0.01): void {
+  const n = Math.min(Math.round(sr * ms), w.length >> 1);
   for (let i = 0; i < n; i++) {
-    w[i] *= i / n;
-    w[w.length - 1 - i] *= i / n;
+    const ramp = 0.5 - 0.5 * Math.cos((Math.PI * i) / n);
+    w[i] *= ramp;
+    w[w.length - 1 - i] *= ramp;
   }
 }
 
@@ -161,20 +167,69 @@ export function shapeSpeech(raw: Float32Array, item: Say, who: Persona, slow = 1
     const t = i / sr;
     const p = i / w.length;
     const wobble = 1 - item.tremor * 0.22 * (0.5 + 0.5 * Math.sin(36 * t + 0.6));
-    const x = w[i] * g * wobble * (1 - item.fade * Math.max(0, p - 0.35) * 1.2);
+    // Subtle natural envelope taper at the tail of each phrase
+    const naturalTail = p > 0.88 ? 1 - ((p - 0.88) / 0.12) * 0.14 : 1;
+    const x = w[i] * g * wobble * naturalTail * (1 - item.fade * Math.max(0, p - 0.35) * 1.2);
     w[i] = Math.abs(x) < 0.7 ? x : Math.sign(x) * (0.7 + 0.29 * Math.tanh((Math.abs(x) - 0.7) / 0.29));
   }
   if (who.phone) telephone(w, sr);
-  edges(w, sr);
+  edges(w, sr, 0.01);
   return w;
 }
 
-/** A recorded breath, cough or groan, raised to the output rate and moved towards the speaker's pitch. */
-export function shapeSound(pcm: Int16Array, from: number, ratio: number, gain: number, phone = false): Float32Array {
-  const src = new Float32Array(pcm.length + 2);
-  for (let i = 0; i < pcm.length; i++) src[i] = pcm[i] / 32768;
-  const w = respeed(src, (from / RATE) * ratio);
+export interface SoundShapeOptions {
+  lowPassHz?: number;
+  highPassHz?: number;
+  trimRatio?: number;
+}
+
+/** A recorded breath, cough or groan, raised to the output rate, shaped by subtype, and smoothly edged. */
+export function shapeSound(
+  pcm: Int16Array,
+  from: number,
+  ratio: number,
+  gain: number,
+  phone = false,
+  opts: SoundShapeOptions = {},
+): Float32Array {
+  const usableLen = opts.trimRatio && opts.trimRatio < 0.99 ? Math.max(128, Math.floor(pcm.length * opts.trimRatio)) : pcm.length;
+  const src = new Float32Array(usableLen + 2);
+  for (let i = 0; i < usableLen; i++) src[i] = pcm[i] / 32768;
+  const w = Float32Array.from(respeed(src, (from / RATE) * ratio));
+  if (opts.highPassHz) biquad(w, filter("high", opts.highPassHz, RATE));
+  if (opts.lowPassHz) biquad(w, filter("low", opts.lowPassHz, RATE));
   for (let i = 0; i < w.length; i++) w[i] *= gain * 0.42;
   if (phone) telephone(w);
+  edges(w, RATE, 0.014);
   return w;
+}
+
+/** Synthesize a soft, seamless hospital room ambient bed (quiet ventilation air + distant low ward hum). */
+export function synthesizeWardAmbience(seconds = 4, sr = RATE): Float32Array {
+  const len = Math.max(sr, Math.round(seconds * sr));
+  const out = new Float32Array(len);
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let seed = 1337;
+  for (let i = 0; i < len; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const white = (seed / 4294967296) * 2 - 1;
+    // Soft pink-ish room air
+    b0 = 0.997 * b0 + white * 0.029;
+    b1 = 0.985 * b1 + white * 0.032;
+    b2 = 0.95 * b2 + white * 0.048;
+    const t = i / sr;
+    const hvacHum = 0.0012 * Math.sin(2 * Math.PI * 58 * t) + 0.0006 * Math.sin(2 * Math.PI * 116 * t);
+    out[i] = (b0 + b1 + b2) * 0.014 + hvacHum;
+  }
+  biquad(out, filter("high", 55, sr));
+  biquad(out, filter("low", 680, sr));
+  // Crossfade loop ends for click-free looping
+  const fade = Math.min(Math.round(sr * 0.25), len >> 3);
+  for (let i = 0; i < fade; i++) {
+    const a = i / fade;
+    out[i] = out[i] * a + out[len - fade + i] * (1 - a);
+  }
+  return out.slice(0, len - fade);
 }

@@ -26,6 +26,7 @@ import type { Discipline, Exam, Source } from "@/lib/types";
 import { chunkText, mapLimit } from "@/lib/util/async";
 import { uid } from "@/lib/util/id";
 import { enrichExtractedFacts, formatSourceRefLabel, type PdfEnrichContext } from "@/lib/util/sourceRef";
+import { getCachedFactsForPages, putCachedFactsForPages } from "./factCache";
 import { setBlockTitle, setExtractErrors, setExtracting, setFacts, setSettings, setSourceId, setSourceTitle } from "./session";
 
 /** PDF pages sent to the vision model per call. */
@@ -331,17 +332,33 @@ export async function extractFacts(input: ExtractInput): Promise<void> {
   const results = await mapLimit(jobs, Math.max(1, Math.min(4, aiParallelism(helperCfg.provider))), async (job) => {
     if (ctrl.signal.aborted) return null;
     try {
+      // Reuse previously extracted facts for unchanged PDF text pages
+      if (job.pdfMeta && !job.images?.length && job.pdfMeta.pages.length > 0) {
+        const pageEntries = job.pdfMeta.pages.map((p) => ({ page: p, text: job.pdfMeta!.pageTextMap.get(p) ?? "" }));
+        const hit = getCachedFactsForPages(job.pdfMeta.docId, pageEntries, exam);
+        if (hit.missingPages.length === 0 && hit.cachedFacts.length > 0) {
+          xlog.info(`${job.label}: reused ${hit.cachedFacts.length} cached fact(s) from ${hit.cachedPages.length} page(s) (0 tokens)`);
+          return {
+            sourceTitle: job.pdfMeta.docName,
+            facts: hit.cachedFacts,
+          };
+        }
+      }
       const res = await runExtract({ text: job.text, images: job.images, chunkLabel: job.label || undefined }, exam, ctrl.signal);
       xlog.info(`${job.label}: ${res.facts.length} fact(s)`, res.facts.map((f) => `[${f.kind}] ${f.title}`).join("\n"));
       const fallbackLabel = getCreateState().sourceTitle || firstSnippetLabel || res.sourceTitle || job.label || "Imported material";
+      const enriched = enrichExtractedFacts(res.facts, {
+        pdf: job.pdfMeta,
+        sourceId: savedSourceText ? nextSourceId : undefined,
+        label: job.pdfMeta ? formatSourceRefLabel({ docId: job.pdfMeta.docId, docName: job.pdfMeta.docName, pdfPage: job.pdfMeta.pages[0] }) : fallbackLabel,
+        rawText: job.text || undefined,
+      });
+      if (job.pdfMeta && enriched.length > 0) {
+        putCachedFactsForPages(job.pdfMeta.docId, job.pdfMeta.pageTextMap, enriched, exam);
+      }
       return {
         ...res,
-        facts: enrichExtractedFacts(res.facts, {
-          pdf: job.pdfMeta,
-          sourceId: savedSourceText ? nextSourceId : undefined,
-          label: job.pdfMeta ? formatSourceRefLabel({ docId: job.pdfMeta.docId, docName: job.pdfMeta.docName, pdfPage: job.pdfMeta.pages[0] }) : fallbackLabel,
-          rawText: job.text || undefined,
-        }),
+        facts: enriched,
       };
     } catch (e) {
       if (!ctrl.signal.aborted && (e as Error).name !== "AbortError") {

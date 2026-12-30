@@ -284,3 +284,270 @@ export function readDelivery(raw: unknown, now: BedsideState, source: WardTurn["
   const mindVoice = now.mind === "intoxicated" ? "slurred" : now.mind === "drowsy" || now.mind === "postictal" ? "weak" : undefined;
   return { breathless, pain: level(o.pain) ?? now.pain, emotion: emotion ?? (now.pain >= 2 || breathless >= 2 ? "anxious" : "calm"), voice: voice && voice !== "normal" ? voice : (mindVoice ?? "normal"), mind: now.mind };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Continuous patient emotional evolution, clinician empathy reaction & interactive interjections
+
+export type EncounterVoicePhase = "arrival" | "treating" | "reassessment";
+export type VoiceTrajectory = "distressed" | "worsening" | "steady" | "improving" | "settled";
+
+export interface PatientEmotionalState {
+  phase: EncounterVoicePhase;
+  trajectory: VoiceTrajectory;
+  /** 0–100 persistent anxiety */
+  anxiety: number;
+  /** 0–100 persistent clinician trust */
+  trust: number;
+  /** 0–100 persistent fatigue */
+  fatigue: number;
+  /** 0–100 frustration (rises with jargon/interruptions/unaddressed pain) */
+  frustration: number;
+  /** 0..1 overall recovery toward baseline voice */
+  recovery: number;
+  /** Short clinical progression label (e.g. "Distressed", "Improving", "Settled") */
+  statusLabel: string;
+  /** Human-readable cue for LLM prompts so the patient remembers how the encounter feels */
+  promptSummary: string;
+}
+
+export interface ClinicianUtteranceAnalysis {
+  empathetic: boolean;
+  reassuring: boolean;
+  clearExplanation: boolean;
+  confusingOrLong: boolean;
+  medicalJargonCount: number;
+  wordCount: number;
+  trustDelta: number;
+  anxietyDelta: number;
+  frustrationDelta: number;
+  shouldPatientInterrupt: boolean;
+}
+
+const EMPATHY_RE = /\b(i understand|that sounds|must be (?:scary|frightening|hard|painful)|i'?m sorry|take your time|no rush|how are you feeling|i hear you|completely understandable)\b/i;
+const REASSURE_RE = /\b(you'?re safe|we'?re going to (?:help|look after|take care)|help is|give you (?:something|oxygen|pain relief)|you'?re in the right place|we'?ll sort this|going to be okay|here with you)\b/i;
+const EXPLAIN_RE = /\b(this means|what we'?re going to do|the reason|because your|we'?ll check|step by step|does that make sense)\b/i;
+const JARGON_RE = /\b(dyspnoea|dyspnea|orthopnoea|orthopnea|paroxysmal nocturnal|haemoptysis|hemoptysis|diaphoresis|syncope|presyncope|photophobia|meningismus|crepitus|fasciculations|paraesthesia|paresthesia|haematemesis|hematemesis|melaena|melena|tachyarrhythmia|myocardial infarction|hyperkalaemia|hyperkalemia)\b/gi;
+
+/** Inspect a clinician's spoken/typed question for empathy, reassurance, clarity, or confusing jargon. */
+export function analyzeClinicianUtterance(text: string, opts: { interruptedPatient?: boolean } = {}): ClinicianUtteranceAnalysis {
+  const trimmed = text.trim();
+  const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
+  const wordCount = words.length;
+  const empathetic = EMPATHY_RE.test(trimmed);
+  const reassuring = REASSURE_RE.test(trimmed);
+  const clearExplanation = EXPLAIN_RE.test(trimmed);
+  const jargonHits = trimmed.match(JARGON_RE) ?? [];
+  const medicalJargonCount = jargonHits.length;
+  const confusingOrLong = wordCount > 28 || medicalJargonCount >= 2;
+
+  let trustDelta = 0;
+  let anxietyDelta = 0;
+  let frustrationDelta = 0;
+
+  if (empathetic) {
+    trustDelta += 9;
+    anxietyDelta -= 8;
+    frustrationDelta -= 6;
+  }
+  if (reassuring) {
+    trustDelta += 7;
+    anxietyDelta -= 10;
+  }
+  if (clearExplanation) {
+    trustDelta += 5;
+    anxietyDelta -= 4;
+  }
+  if (confusingOrLong) {
+    trustDelta -= 4;
+    anxietyDelta += 5;
+    frustrationDelta += 10;
+  }
+  if (opts.interruptedPatient) {
+    trustDelta -= 6;
+    frustrationDelta += 12;
+    anxietyDelta += 4;
+  }
+
+  return {
+    empathetic,
+    reassuring,
+    clearExplanation,
+    confusingOrLong,
+    medicalJargonCount,
+    wordCount,
+    trustDelta,
+    anxietyDelta,
+    frustrationDelta,
+    shouldPatientInterrupt: wordCount > 36 || medicalJargonCount >= 2,
+  };
+}
+
+/**
+ * Compute continuous evolving emotional & vocal state across the entire encounter
+ * from arrival vitals, live vitals, treatments given, and clinician communication quality.
+ */
+export function evolveEmotionalState(
+  truth: WardTruthSheet,
+  live: WardVitals | undefined,
+  turns: readonly WardTurn[],
+  baseline: { anxiety?: number; trust?: number; fatigue?: number } = {},
+  interruptedCount = 0,
+): PatientEmotionalState {
+  const baseVitals = truth.vitals ?? WELL;
+  const curVitals = live ?? baseVitals;
+  const initialState = bedsideState(truth, baseVitals);
+  const nowState = bedsideState(truth, curVitals);
+
+  const treatTurns = turns.filter((t) => t.kind === "treat").length;
+  const askTurns = turns.filter((t) => t.kind === "ask");
+
+  let anxiety = baseline.anxiety ?? 45;
+  let trust = baseline.trust ?? 50;
+  let fatigue = baseline.fatigue ?? 35;
+  let frustration = 10 + interruptedCount * 10;
+
+  for (const t of askTurns) {
+    const a = analyzeClinicianUtterance(t.input);
+    anxiety += a.anxietyDelta;
+    trust += a.trustDelta;
+    frustration += a.frustrationDelta;
+    fatigue += nowState.breathless >= 2 ? 4 : 2;
+  }
+
+  // Clinical physiological shifts directly move the patient's voice & distress
+  const breathDelta = nowState.breathless - initialState.breathless;
+  const spo2Delta = (curVitals.spo2 ?? 97) - (baseVitals.spo2 ?? 97);
+  const rrDelta = (curVitals.rr ?? 16) - (baseVitals.rr ?? 16);
+  const hrDelta = (curVitals.hr ?? 80) - (baseVitals.hr ?? 80);
+
+  if (breathDelta < 0 || spo2Delta >= 3 || rrDelta <= -4) {
+    anxiety -= 18;
+    trust += 10;
+  } else if (breathDelta > 0 || spo2Delta <= -3 || rrDelta >= 4 || hrDelta >= 15) {
+    anxiety += 18;
+    fatigue += 12;
+  }
+  if (treatTurns > 0) {
+    trust += Math.min(15, treatTurns * 5);
+    anxiety -= Math.min(14, treatTurns * 4);
+  }
+
+  anxiety = Math.max(5, Math.min(100, Math.round(anxiety)));
+  trust = Math.max(5, Math.min(100, Math.round(trust)));
+  fatigue = Math.max(5, Math.min(100, Math.round(fatigue)));
+  frustration = Math.max(0, Math.min(100, Math.round(frustration)));
+
+  const phase: EncounterVoicePhase =
+    treatTurns === 0 ? "arrival" : treatTurns >= 2 && (breathDelta <= 0 || spo2Delta >= 2) ? "reassessment" : "treating";
+
+  let trajectory: VoiceTrajectory = "steady";
+  if (breathDelta > 0 || spo2Delta <= -3 || anxiety >= 78) {
+    trajectory = treatTurns > 0 ? "worsening" : "distressed";
+  } else if (phase === "reassessment" && nowState.breathless <= 1 && anxiety <= 42) {
+    trajectory = "settled";
+  } else if (breathDelta < 0 || spo2Delta >= 3 || (treatTurns > 0 && anxiety < (baseline.anxiety ?? 45))) {
+    trajectory = "improving";
+  } else if (nowState.breathless >= 2 || nowState.pain >= 3) {
+    trajectory = "distressed";
+  }
+
+  const recovery =
+    trajectory === "settled"
+      ? 0.9
+      : trajectory === "improving"
+        ? 0.55
+        : trajectory === "steady" && treatTurns > 0
+          ? 0.3
+          : 0;
+
+  const statusLabel =
+    trajectory === "settled"
+      ? "Settled"
+      : trajectory === "improving"
+        ? "Improving"
+        : trajectory === "worsening"
+          ? "Deteriorating"
+          : trajectory === "distressed"
+            ? "Distressed"
+            : "Steady";
+
+  const promptSummary = [
+    `Encounter stage: ${phase} (${statusLabel}).`,
+    `Trust in clinician: ${trust}/100${trust >= 70 ? " (reassured, more open)" : trust <= 35 ? " (guarded, hesitant)" : ""}.`,
+    `Anxiety: ${anxiety}/100. Fatigue: ${fatigue}/100.`,
+    frustration >= 45 ? "Feels slightly overwhelmed or rushed; may ask the clinician to slow down or explain plainly." : "",
+    trajectory === "improving" ? "Symptoms feel a little easier since treatment started — longer phrases, less vocal tension." : "",
+    trajectory === "settled" ? "Much more comfortable now, conversational pace with mild residual fatigue." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return {
+    phase,
+    trajectory,
+    anxiety,
+    trust,
+    fatigue,
+    frustration,
+    recovery,
+    statusLabel,
+    promptSummary,
+  };
+}
+
+export interface SpontaneousInterjection {
+  speaker: "patient" | "relative" | "nurse";
+  speakerLabel: string;
+  text: string;
+  delivery: WardDelivery;
+}
+
+/**
+ * Generate clinically grounded spontaneous remarks, relative interjections, or nurse updates
+ * when the encounter hits a notable shift (distress, jargon overload, deterioration, or recovery).
+ */
+export function maybeSpontaneousInterjection(opts: {
+  truth: WardTruthSheet;
+  live: WardVitals | undefined;
+  emotional: PatientEmotionalState;
+  lastClinicianInput?: string;
+  turnCount: number;
+}): SpontaneousInterjection | null {
+  const now = bedsideState(opts.truth, opts.live);
+  const informant = informantFor(opts.truth);
+
+  if (opts.lastClinicianInput) {
+    const analysis = analyzeClinicianUtterance(opts.lastClinicianInput);
+    if (analysis.shouldPatientInterrupt && now.mind === "clear") {
+      return {
+        speaker: "patient",
+        speakerLabel: "Patient",
+        text:
+          now.breathless >= 2
+            ? "[breath] Sorry doctor… too much at once… [breath] could you ask one thing?"
+            : "Sorry doctor, I lost you a bit there — could you put that in plain English?",
+        delivery: { breathless: now.breathless, pain: now.pain, emotion: "anxious", voice: "normal", mind: now.mind },
+      };
+    }
+  }
+
+  if (opts.emotional.trajectory === "worsening" && opts.turnCount >= 3) {
+    return {
+      speaker: "nurse",
+      speakerLabel: "Bedside nurse",
+      text: `Doctor, repeat observations are concerning — respiratory rate ${opts.live?.rr ?? opts.truth.vitals.rr} and sats ${opts.live?.spo2 ?? opts.truth.vitals.spo2} percent.`,
+      delivery: { breathless: 0, pain: 0, emotion: "anxious", voice: "normal", mind: "clear" },
+    };
+  }
+
+  if (informant.by === "bedside" && (now.breathless >= 2 || now.pain >= 3 || needsCollateral(now.mind)) && opts.turnCount === 2) {
+    return {
+      speaker: "relative",
+      speakerLabel: informantLabel(informant),
+      text: `Doctor, sorry to jump in — ${opts.truth.sex === "F" ? "she" : "he"} really isn't able to talk properly like this. I can tell you what happened earlier if that helps.`,
+      delivery: { breathless: 0, pain: 0, emotion: "anxious", voice: "normal", mind: "clear" },
+    };
+  }
+
+  return null;
+}

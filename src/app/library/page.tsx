@@ -7,10 +7,11 @@ import { btn, card, input, inputBase } from "@/components/ui/buttons";
 import { Modal } from "@/components/ui/Modal";
 import { SourceAnchorLink } from "@/components/ui/SourceAnchorLink";
 import { QuestionFigures } from "@/components/simulator/QuestionFigures";
-import { deleteBlock, deleteOne, getAll, putMany, putOne, renameBlock, saveBlockWithQuestions } from "@/lib/db/qbankDb";
+import { deleteBlock, getAll, putMany, putOne, renameBlock, saveBlockWithQuestions } from "@/lib/db/qbankDb";
 import { markBackedUp } from "@/lib/storageSafety";
 import { buildAnkiTsv, buildMarkdown, downloadText } from "@/lib/export/anki";
 import { blockScore } from "@/lib/stats";
+import { archiveAndRestartSession, listBlockAttempts } from "@/lib/sessionHistory";
 import { EXAM_PRESETS, makeSections, makeSectionsForPreset } from "@/lib/examSections";
 import { DISCIPLINES, EXAM_LABELS, IMPORT_SOURCE_LABELS, ORGAN_SYSTEMS, STEP2_SYSTEMS, examOf, isImported, type ImportSourceKind, type Block, type Exam, type ExamMode, type PhysicianTask, type Question, type Session } from "@/lib/types";
 import { TASK_SHORT } from "@/lib/data/step2Blueprint";
@@ -273,7 +274,8 @@ export default function LibraryPage() {
   };
 
   const restart = async (b: Block) => {
-    await deleteOne("sessions", b.id);
+    const next = archiveAndRestartSession(b, smap.get(b.id), qmap);
+    await putOne("sessions", next);
     router.push(`/exam/?id=${b.id}`);
   };
 
@@ -328,7 +330,19 @@ export default function LibraryPage() {
             {blocks.filter((b) => examFilter === "all" || examOf(b) === examFilter).map((b) => {
               const s = smap.get(b.id);
               const sc = blockScore(b, s, qmap);
-              const stateLabel = !s ? "Not started" : s.status === "completed" ? `Completed · ${sc.correct}/${b.questionIds.length} (${Math.round((sc.correct / Math.max(1, b.questionIds.length)) * 100)}%)` : `In progress · ${Object.values(s.items).filter((i) => i.selected).length}/${b.questionIds.length} answered`;
+              const attempts = listBlockAttempts(b, s, qmap);
+              const latest = attempts[attempts.length - 1];
+              const deltaText =
+                latest && latest.deltaExamPct !== null
+                  ? ` (${latest.deltaExamPct >= 0 ? "+" : ""}${latest.deltaExamPct}% vs #${latest.attemptNumber - 1})`
+                  : "";
+              const attemptPrefix = attempts.length > 1 ? `Attempt #${latest?.attemptNumber ?? attempts.length} · ` : "";
+              const omittedSuffix = sc.omitted > 0 && sc.attemptedPct !== null ? ` · ${sc.attemptedPct}% attempted` : "";
+              const stateLabel = !s
+                ? "Not started"
+                : s.status === "completed"
+                  ? `${attemptPrefix}Completed · ${sc.correct}/${b.questionIds.length} (${sc.examPct}% exam${omittedSuffix})${deltaText}`
+                  : `${attemptPrefix}In progress · ${Object.values(s.items).filter((i) => i.selected).length}/${b.questionIds.length} answered`;
               const firstPdfRef = b.questionIds
                 .map((id) => qmap.get(id)?.sourceFact?.ref)
                 .find((r) => !!r?.docId);

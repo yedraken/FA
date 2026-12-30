@@ -10,11 +10,14 @@ export interface StudyGoalConfig {
   examDates: Partial<Record<Exam, string>>;
   /** Daily questions target (default 20) */
   dailyTarget: number;
+  /** Available study hours per day for adaptive timetable calculation (default 2) */
+  dailyStudyHours?: number;
 }
 
 export const DEFAULT_STUDY_GOAL: StudyGoalConfig = {
   examDates: {},
   dailyTarget: 20,
+  dailyStudyHours: 2,
 };
 
 export function loadStudyGoal(): StudyGoalConfig {
@@ -26,6 +29,7 @@ export function loadStudyGoal(): StudyGoalConfig {
     return {
       examDates: parsed.examDates && typeof parsed.examDates === "object" ? { ...parsed.examDates } : {},
       dailyTarget: Math.max(5, Math.min(200, Number(parsed.dailyTarget) || 20)),
+      dailyStudyHours: Math.max(0.5, Math.min(12, Number(parsed.dailyStudyHours) || 2)),
     };
   } catch {
     return { ...DEFAULT_STUDY_GOAL, examDates: {} };

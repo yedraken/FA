@@ -244,3 +244,165 @@ export function sortAndRelabel(item: DraftItem, format: ItemFormat): DraftItem {
     },
   };
 }
+
+// ---------- Publishing Quality Record, Duplicate Detection & Source Grounding ----------
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "which", "following",
+  "most", "likely", "patient", "presents", "years", "year", "old", "man", "woman",
+  "history", "shows", "physical", "examination", "normal", "blood", "pressure", "heart",
+  "rate", "temperature", "most", "appropriate", "next", "step", "management", "diagnosis",
+  "cause", "mechanism", "finding", "option", "choice", "correct", "answer", "about", "after",
+  "before", "during", "while", "where", "there", "their", "these", "those", "have", "been",
+]);
+
+function contentTokens(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+  return new Set(words);
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const t of a) if (b.has(t)) inter++;
+  const union = a.size + b.size - inter;
+  return union ? inter / union : 0;
+}
+
+export interface DuplicateCheckResult {
+  isDuplicate: boolean;
+  matchedId?: string;
+  similarity: number;
+}
+
+/** Detect near-duplicate stems/concepts against existing bank or earlier slots in the same block. */
+export function findDuplicateQuestion(
+  candidate: Pick<DraftItem, "stem" | "leadIn" | "choices" | "correctChoiceId" | "explanation">,
+  existing: readonly Pick<import("../types").Question, "id" | "stem" | "leadIn" | "choices" | "correctChoiceId" | "explanation">[],
+  threshold = 0.68,
+): DuplicateCheckResult {
+  const normStem = candidate.stem.trim().toLowerCase().replace(/\s+/g, " ");
+  const candStemTokens = contentTokens(`${candidate.stem} ${candidate.leadIn}`);
+  const candCorrect = candidate.choices.find((c) => c.id === candidate.correctChoiceId)?.text.trim().toLowerCase() ?? "";
+
+  let bestSim = 0;
+  let matchedId: string | undefined;
+
+  for (const ex of existing) {
+    const exNorm = ex.stem.trim().toLowerCase().replace(/\s+/g, " ");
+    if (normStem.length >= 40 && normStem === exNorm) {
+      return { isDuplicate: true, matchedId: ex.id, similarity: 1 };
+    }
+    const stemSim = jaccard(candStemTokens, contentTokens(`${ex.stem} ${ex.leadIn}`));
+    const exCorrect = ex.choices.find((c) => c.id === ex.correctChoiceId)?.text.trim().toLowerCase() ?? "";
+    const sameAnswerBoost = candCorrect && exCorrect && candCorrect === exCorrect ? 0.14 : 0;
+    const sim = Math.min(1, stemSim + sameAnswerBoost);
+    if (sim > bestSim) {
+      bestSim = sim;
+      matchedId = ex.id;
+    }
+  }
+  return {
+    isDuplicate: bestSim >= threshold,
+    matchedId: bestSim >= threshold ? matchedId : undefined,
+    similarity: Number(bestSim.toFixed(2)),
+  };
+}
+
+/** Verify whether the question's tested answer/objective is grounded in the source fact/excerpt. */
+export function verifySourceGrounding(
+  item: Pick<DraftItem, "choices" | "correctChoiceId" | "explanation">,
+  sourceFact?: { title?: string; fact?: string; ref?: import("../types").SourceRef },
+): { sourcePassageLocated: boolean; answerSupportedBySource: boolean } {
+  const ref = sourceFact?.ref;
+  const sourcePassageLocated = Boolean(
+    ref?.docId || ref?.sourceId || (ref?.excerpt && ref.excerpt.trim().length >= 12) || (sourceFact?.fact && sourceFact.fact.trim().length >= 15),
+  );
+  const sourceCorpus = [sourceFact?.title ?? "", sourceFact?.fact ?? "", ref?.excerpt ?? ""].join(" ");
+  const srcTokens = contentTokens(sourceCorpus);
+  if (!srcTokens.size) {
+    return { sourcePassageLocated, answerSupportedBySource: false };
+  }
+  const correctText = item.choices.find((c) => c.id === item.correctChoiceId)?.text ?? "";
+  const claimTokens = contentTokens(
+    `${correctText} ${item.explanation.educationalObjective ?? ""} ${item.explanation.faFactTag ?? ""}`,
+  );
+  if (!claimTokens.size) {
+    return { sourcePassageLocated, answerSupportedBySource: sourcePassageLocated };
+  }
+  let hits = 0;
+  for (const t of claimTokens) {
+    if (srcTokens.has(t)) hits++;
+    else {
+      // Allow prefix stem match (e.g. hyperkalemia / hyperkalemic)
+      const stem = t.slice(0, Math.max(5, t.length - 2));
+      for (const s of srcTokens) {
+        if (s.startsWith(stem) || t.startsWith(s.slice(0, Math.max(5, s.length - 2)))) {
+          hits++;
+          break;
+        }
+      }
+    }
+  }
+  const answerSupportedBySource = hits >= 1 && (hits / Math.min(claimTokens.size, 6) >= 0.25 || hits >= 2);
+  return { sourcePassageLocated, answerSupportedBySource };
+}
+
+export function buildQualityRecord(opts: {
+  item: DraftItem;
+  hardFlags: readonly string[];
+  softFlags: readonly string[];
+  blindAgreed?: boolean;
+  blindNote?: string;
+  sourceFact?: { title?: string; fact?: string; ref?: import("../types").SourceRef };
+  existingQuestions?: readonly Pick<import("../types").Question, "id" | "stem" | "leadIn" | "choices" | "correctChoiceId" | "explanation">[];
+  now?: number;
+}): import("../types").QualityRecord {
+  const { sourcePassageLocated, answerSupportedBySource } = verifySourceGrounding(opts.item, opts.sourceFact);
+  const dup = opts.existingQuestions?.length
+    ? findDuplicateQuestion(opts.item, opts.existingQuestions)
+    : { isDuplicate: false, similarity: 0 };
+  const distractorIssue = opts.hardFlags.some((f) =>
+    /option|choice|identical|longer than|qualifier|arrow/i.test(f),
+  );
+  const distractorsChecked = !distractorIssue && opts.item.choices.length >= 5;
+  const independentSolverAgrees = opts.blindAgreed === undefined ? null : opts.blindAgreed;
+  const noDuplicateDetected = !dup.isDuplicate;
+
+  const hasHardFailure = opts.hardFlags.length > 0 || independentSolverAgrees === false || !noDuplicateDetected;
+  const needsReview = !hasHardFailure && (!answerSupportedBySource || !sourcePassageLocated || opts.softFlags.length > 0);
+  const status: import("../types").QualityRecord["status"] = hasHardFailure
+    ? "quarantined"
+    : needsReview
+      ? "needs_review"
+      : "verified";
+
+  const notes: string[] = [];
+  if (opts.blindNote) notes.push(opts.blindNote);
+  if (dup.isDuplicate) notes.push(`Near-duplicate detected (${Math.round(dup.similarity * 100)}% overlap)`);
+  if (opts.hardFlags.length) notes.push(opts.hardFlags[0].replace(/^⚠\s*/, ""));
+
+  return {
+    status,
+    sourcePassageLocated,
+    answerSupportedBySource,
+    independentSolverAgrees,
+    distractorsChecked,
+    noDuplicateDetected,
+    ...(notes.length ? { disagreementNote: notes.join(" · ") } : {}),
+    checkedAt: opts.now ?? Date.now(),
+  };
+}
+
+/** Returns true when a question must be held out of scored exams until repaired or manually approved. */
+export function isQuarantinedQuestion(q: Pick<import("../types").Question, "qualityFlags" | "qualityRecord">): boolean {
+  if (q.qualityRecord?.approvedByUser) return false;
+  if (q.qualityRecord?.status === "quarantined") return true;
+  if (q.qualityRecord?.independentSolverAgrees === false) return true;
+  if (q.qualityRecord?.noDuplicateDetected === false) return true;
+  return q.qualityFlags.some((f) => f.startsWith("⚠"));
+}

@@ -11,8 +11,10 @@ import {Dashboard} from "@/components/Plan";
 import {setExam as switchExam, useExam } from "@/lib/exam";
 import { EXAM_LABELS, type Exam } from "@/lib/types";
 import { BlindSpotPanel } from "@/components/ward/BlindSpotPanel";
+import { IntelligencePanels } from "@/components/learning/IntelligencePanels";
 import { summarizeWardStats } from "@/lib/ward/scoring";
 import { MODIFIER_LABEL } from "@/lib/ward/types";
+import { examOf, type Block } from "@/lib/types";
 
 function pctColor(p: number) {
   if (p >= 75) return "bg-app-good";
@@ -89,7 +91,7 @@ export default function StatsPage() {
   const router = useRouter();
   const globalExam = useExam();
   const [exam, setExam] = useState<Exam | "all">(globalExam);
-  const [raw,setRaw]=useState<Study>()
+  const [raw, setRaw] = useState<Awaited<ReturnType<typeof loadStudy>>>();
   const [failed,setFailed]=useState(false)
   const data=useMemo(()=>raw?planStudy(raw,exam):null,[raw,exam])
   const srs=useMemo(()=>data?summarizeSrs(data.cards,data.logs):null,[data])
@@ -99,10 +101,14 @@ export default function StatsPage() {
 
   useEffect(()=>{void loadStudy().then(setRaw).catch(()=>setFailed(true))},[])
   const scopedAttempts=useMemo(()=>data?.attempts??[],[data])
+  const scopedBlocks: Block[] = useMemo(
+    () => (raw?.blocks ?? []).filter((b) => exam === "all" || examOf(b) === exam),
+    [raw, exam],
+  );
   const stats: StatsSummary | null = useMemo(() => {
     if (!data) return null;
-    return summarize(scopedAttempts, data.sessions);
-  }, [data, scopedAttempts]);
+    return summarize(scopedAttempts, data.sessions, 30, scopedBlocks);
+  }, [data, scopedAttempts, scopedBlocks]);
 
   const missedAttempts = useMemo(
     () => [...scopedAttempts].filter((a) => !a.correct).sort((a, b) => b.at - a.at),
@@ -168,9 +174,9 @@ export default function StatsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Statistics</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Progress &amp; Analytics</h1>
           <p className="mt-1 text-sm text-app-muted">
-            Choose a topic to practise from your saved questions, cases and cards.
+            Concept mastery map, misconception detection, adaptive exam timetable, and performance analytics.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -187,19 +193,22 @@ export default function StatsPage() {
       </div>
 
       <Dashboard key={exam} plan={data}/>
+      {raw && <IntelligencePanels plan={data} exam={exam} allQuestions={raw.questions} />}
       {drillErr && <p className="rounded-xl border border-app-bad/30 bg-red-500/10 px-4 py-2.5 text-sm text-app-bad">{drillErr}</p>}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         {[
-          ["Answered", stats.totalAnswered],
-          ["Correct", `${stats.pct}%`],
-          ["Avg time / item", `${stats.avgTimeSec}s`],
-          ["Blocks completed", stats.blocksCompleted],
-          ["Review cards due", srs.dueNow],
-        ].map(([k, v]) => (
+          ["Attempted accuracy", `${stats.attemptedPct}%`, `${stats.totalCorrect}/${stats.totalAnswered} answered`],
+          ["Exam accuracy", `${stats.examPct}%`, stats.totalOmitted > 0 ? `${stats.totalOmitted} omitted counted wrong` : "No omissions"],
+          ["Answered", String(stats.totalAnswered), `${stats.blocksCompleted} completed attempts`],
+          ["Avg time / item", `${stats.avgTimeSec}s`, "Per answered question"],
+          ["Retention (30d)", srs.trueRetention != null ? `${srs.trueRetention}%` : "—", "Mature FSRS reviews"],
+          ["Review cards due", String(srs.dueNow), `${srs.dueToday} due today`],
+        ].map(([k, v, sub]) => (
           <div key={String(k)} className={`${card} px-4 py-3`}>
             <div className="text-xs text-app-muted">{k}</div>
             <div className="text-2xl font-semibold tabular-nums">{v}</div>
+            <div className="mt-0.5 text-[11px] text-app-muted">{sub}</div>
           </div>
         ))}
       </div>

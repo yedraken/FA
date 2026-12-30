@@ -37,9 +37,11 @@ export interface BackgroundJob {
 
 export interface CreateSlotStatus {
   plan: BlueprintPlan;
-  state: "planning" | "media" | "queued" | "writing" | "done" | "error";
+  state: "planning" | "media" | "queued" | "writing" | "done" | "error" | "cancelled" | "quarantined";
   error?: string;
   questionIds?: string[];
+  /** Questions held in quarantine until repaired or approved by the learner */
+  quarantinedIds?: string[];
   repaired?: boolean;
   mediaTitle?: string;
   statusNote?: string;
@@ -274,6 +276,85 @@ export function updateCreateState(
   createListeners.forEach((l) => l());
 }
 
+const CREATE_CHECKPOINT_KEY = "fa-qbank:create-checkpoint:v1";
+
+export interface CreateCheckpoint {
+  block: Block;
+  blockTitle: string;
+  settings: BlockSettings;
+  facts: ExtractedFact[];
+  slots: CreateSlotStatus[];
+  savedAt: number;
+}
+
+export function saveCreateCheckpoint(state: Pick<CreateSessionState, "block" | "blockTitle" | "settings" | "facts" | "slots"> = createState): void {
+  if (typeof window === "undefined" || !state.block || !state.slots.length) return;
+  const hasUnfinished = state.slots.some((s) => s.state !== "done");
+  if (!hasUnfinished) {
+    clearCreateCheckpoint();
+    return;
+  }
+  try {
+    const payload: CreateCheckpoint = {
+      block: state.block,
+      blockTitle: state.blockTitle,
+      settings: state.settings,
+      facts: state.facts,
+      slots: state.slots.map((s) =>
+        s.state === "writing" || s.state === "media" || s.state === "planning"
+          ? { ...s, state: "cancelled", statusNote: "Paused — ready to resume" }
+          : s,
+      ),
+      savedAt: Date.now(),
+    };
+    window.localStorage.setItem(CREATE_CHECKPOINT_KEY, JSON.stringify(payload));
+  } catch {
+    /* ignore storage quota */
+  }
+}
+
+export function loadCreateCheckpoint(): CreateCheckpoint | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CREATE_CHECKPOINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CreateCheckpoint;
+    if (!parsed?.block?.id || !Array.isArray(parsed.slots) || !parsed.slots.length) return null;
+    // Expire stale checkpoints older than 7 days
+    if (Date.now() - (parsed.savedAt ?? 0) > 7 * 86_400_000) {
+      clearCreateCheckpoint();
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearCreateCheckpoint(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(CREATE_CHECKPOINT_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function restoreCreateCheckpoint(cp: CreateCheckpoint, questions: Question[] = []): void {
+  const generatedMap: Record<string, Question> = {};
+  for (const q of questions) generatedMap[q.id] = q;
+  updateCreateState({
+    block: cp.block,
+    blockTitle: cp.blockTitle,
+    settings: cp.settings,
+    facts: cp.facts,
+    slots: cp.slots,
+    generatedMap,
+    phase: "done",
+    genStatus: "Restored paused generation — click Resume remaining slots to continue.",
+  });
+}
+
 export function resetCreateSession(): void {
   createRuntime.abortCtrl?.abort();
   createRuntime.extractAbortCtrl?.abort();
@@ -282,6 +363,7 @@ export function resetCreateSession(): void {
   createRuntime.slotMedia.clear();
   createRuntime.figureContext = null;
   createRuntime.avoidBlock = undefined;
+  clearCreateCheckpoint();
   createState = initialCreateState();
   createListeners.forEach((l) => l());
 }

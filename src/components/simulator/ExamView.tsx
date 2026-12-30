@@ -206,7 +206,15 @@ export function ExamView() {
     const items = { ...s.items };
     for (const qq of questions) {
       const st = items[qq.id];
-      if (st?.selected && !st.answeredAt) items[qq.id] = { ...st, submitted: true, answeredAt: now };
+      if (st?.selected && !st.answeredAt) {
+        items[qq.id] = {
+          ...st,
+          submitted: true,
+          answeredAt: now,
+          keySnapshot: st.keySnapshot || qq.correctChoiceId,
+          questionVersion: st.questionVersion ?? qq.updatedAt ?? qq.createdAt,
+        };
+      }
     }
     const done: Session = { ...s, items, status: "completed", completedAt: now, currentIndex: 0 };
     setSession(done);
@@ -229,7 +237,15 @@ export function ExamView() {
     const items = { ...s.items };
     for (const qq of questions.slice(a, b)) {
       const st = items[qq.id];
-      if (st?.selected && !st.answeredAt) items[qq.id] = { ...st, submitted: true, answeredAt: now };
+      if (st?.selected && !st.answeredAt) {
+        items[qq.id] = {
+          ...st,
+          submitted: true,
+          answeredAt: now,
+          keySnapshot: st.keySnapshot || qq.correctChoiceId,
+          questionVersion: st.questionVersion ?? qq.updatedAt ?? qq.createdAt,
+        };
+      }
     }
     const next: Session = {
       ...s,
@@ -303,7 +319,13 @@ export function ExamView() {
 
   const submitTutor = async () => {
     if (!q || !item.selected || item.submitted || session?.mode !== "tutor") return;
-    patchItem(q.id, (s) => ({ ...s, submitted: true, answeredAt: Date.now() }));
+    patchItem(q.id, (s) => ({
+      ...s,
+      submitted: true,
+      answeredAt: Date.now(),
+      keySnapshot: s.keySnapshot || q.correctChoiceId,
+      questionVersion: s.questionVersion ?? q.updatedAt ?? q.createdAt,
+    }));
     if (item.selected !== q.correctChoiceId) {
       await addCard(q.id, "incorrect", item.selected);
       setDeckIds((d) => new Set(d).add(q.id));
@@ -533,13 +555,23 @@ export function ExamView() {
           };
         }
       }
-      const finalStamped: Question = { ...finalQ, updatedAt: Date.now() };
+      const finalStamped: Question = {
+        ...finalQ,
+        updatedAt: Date.now(),
+        version: (prev.version ?? 1) + 1,
+      };
       setUndoByQid((u) => ({ ...u, [q.id]: prev }));
       await putOne("questions", finalStamped);
       setQuestions((qs) => qs.map((x) => (x.id === q.id ? finalStamped : x)));
-      // In tutor mode (not completed), reset the item attempt so the student can re-try the fixed question cleanly
+      // Preserve historical answer key on any completed session item; in active tutor mode reset so user can retry the fixed item
       if (session && session.mode === "tutor" && session.status !== "completed") {
         patchItem(q.id, () => emptyItemState());
+      } else if (session?.items[q.id]?.selected && !session.items[q.id]?.keySnapshot) {
+        patchItem(q.id, (st) => ({
+          ...st,
+          keySnapshot: prev.correctChoiceId,
+          questionVersion: st.questionVersion ?? prev.updatedAt ?? prev.createdAt,
+        }));
       }
       setRegenState({ busy: false });
     } catch (e) {
@@ -549,8 +581,21 @@ export function ExamView() {
 
   const quickEditCurrentQuestion = async (updated: Question) => {
     if (!q) return;
-    const stamped: Question = { ...updated, updatedAt: Date.now() };
-    setUndoByQid((u) => ({ ...u, [q.id]: q }));
+    const prev = q;
+    const stamped: Question = {
+      ...updated,
+      updatedAt: Date.now(),
+      version: (prev.version ?? 1) + 1,
+    };
+    setUndoByQid((u) => ({ ...u, [q.id]: prev }));
+    // Freeze original answer key on any already-recorded attempt before saving the edited key
+    if (session?.items[q.id]?.selected && !session.items[q.id]?.keySnapshot) {
+      patchItem(q.id, (st) => ({
+        ...st,
+        keySnapshot: prev.correctChoiceId,
+        questionVersion: st.questionVersion ?? prev.updatedAt ?? prev.createdAt,
+      }));
+    }
     await putOne("questions", stamped);
     setQuestions((qs) => qs.map((x) => (x.id === q.id ? stamped : x)));
   };

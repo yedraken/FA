@@ -1,27 +1,35 @@
 "use client";
 import { useEffect, useState } from "react";
 import { usage, economy, clearCache } from "@/lib/ai/economy";
+import { formatUsd, summarizeUsageByProvider } from "@/lib/ai/pricing";
+import { cachedFactStats, clearFactCache } from "@/lib/create/factCache";
 import { btn } from "./ui/buttons";
 export function Usage() {
   const [rows, set] = useState<ReturnType<typeof usage>>([]);
   const [on, toggle] = useState(false);
   const [rates, price] = useState<Record<string, string[]>>({});
+  const [factStats, setFactStats] = useState({ pages: 0, facts: 0 });
   useEffect(() => {
     set(usage());
     toggle(economy());
+    setFactStats(cachedFactStats());
     try {
       price(JSON.parse(localStorage.getItem("fa:rates") || "{}"));
     } catch {}
   }, []);
+  const byProvider = summarizeUsageByProvider(rows);
   return (
     <details
       className="space-y-3 rounded-lg border border-app-border p-4 text-sm"
-      onToggle={() => set(usage())}
+      onToggle={() => {
+        set(usage());
+        setFactStats(cachedFactStats());
+      }}
     >
       <summary className="cursor-pointer font-semibold">
-        AI usage & token saver
+        AI usage, estimated costs &amp; token saver
       </summary>
-      <label>
+      <label className="block">
         <input
           type="checkbox"
           checked={on}
@@ -38,9 +46,34 @@ export function Usage() {
         items and waits for a miss or request before writing queued
         explanations.
       </p>
-      <button className={btn.secondary} onClick={clearCache}>
-        Clear generation cache
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={btn.secondary} onClick={clearCache}>
+          Clear generation cache
+        </button>
+        <button
+          className={btn.secondary}
+          onClick={() => {
+            clearFactCache();
+            setFactStats({ pages: 0, facts: 0 });
+          }}
+        >
+          Clear reusable fact cache ({factStats.pages} pp · {factStats.facts} facts)
+        </button>
+      </div>
+      {byProvider.length > 0 && (
+        <div className="space-y-1.5 rounded-lg border border-app-border bg-app-bg p-3">
+          <div className="text-xs font-semibold uppercase tracking-wide text-app-muted">Token usage &amp; estimated cost by provider</div>
+          {byProvider.map((p) => (
+            <div key={p.provider} className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+              <span className="font-semibold capitalize">{p.provider}</span>
+              <span className="tabular-nums text-app-muted">
+                {p.inputTokens.toLocaleString()} in · {p.outputTokens.toLocaleString()} out ({p.calls} calls) ·{" "}
+                <strong className="text-app-text">{formatUsd(p.estimatedUsd)}</strong>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       {Array.from(new Set(rows.map((r) => r.model))).map((model) => {
         const values = rates[model] || ["", ""];
         return (

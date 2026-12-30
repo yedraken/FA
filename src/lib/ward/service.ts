@@ -33,7 +33,7 @@ import type { Exam, OrganSystem, Question } from "../types";
 import { uid } from "../util/id";
 import { curatedLinksFor, matchTopicToDdx, parseDdxJson, slug, type DdxMatch } from "./ddxCatalog";
 import { ORDER_NAMES } from "./orderCatalog";
-import { bedsideState, cannotSpeak, mannerFor, readDelivery, readInformant, readPresentation } from "./presentation";
+import { analyzeClinicianUtterance, bedsideState, cannotSpeak, evolveEmotionalState, mannerFor, readDelivery, readInformant, readPresentation } from "./presentation";
 import { normalizePanel } from "./scoring";
 import { getBridge, loadCatalog, putBridge } from "./store";
 import type {
@@ -470,8 +470,24 @@ export async function resolveWardTurn(
   const ask = action.kind === "ask";
   const collateral = ask && action.source === "collateral";
   const now = bedsideState(truth, opts?.currentVitals ?? truth.vitals);
-  // The personality and the noisy-patient option belong to the patient, not to the relative.
-  const manner = collateral ? "" : ` Maintain a ${mannerFor(opts?.personality, now.mind)} manner. Respond to repetition, reassurance and deterioration consistently.`;
+  const emotional = evolveEmotionalState(truth, opts?.currentVitals ?? truth.vitals, turns);
+  const clinicianSignal = ask && !collateral ? analyzeClinicianUtterance(action.input) : null;
+  const communicationHint = clinicianSignal
+    ? [
+        clinicianSignal.empathetic || clinicianSignal.reassuring
+          ? "The clinician was reassuring or empathetic — respond with slightly more trust and openness."
+          : "",
+        clinicianSignal.shouldPatientInterrupt
+          ? "The clinician's question was long or heavy with medical jargon — briefly ask them to put it more simply."
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+  // The personality, evolving emotional state, and noisy-patient option belong to the patient, not to the relative.
+  const manner = collateral
+    ? ""
+    : ` Maintain a ${mannerFor(opts?.personality, now.mind)} manner. ${emotional.promptSummary}${communicationHint ? ` ${communicationHint}` : ""} Respond to repetition, reassurance and deterioration consistently.`;
   const r = await callJson<Record<string, unknown>>(tutorAiConfig(), {
     system: TURN_RESOLVER_SYSTEM + (ask ? historyRules(action.source) : ""),
     prompt: turnPrompt(truth, turns, action, clockMin, getLabUnits(), collateral ? { ...opts, noisyPatient: false } : opts) + (ask ? manner : ""),

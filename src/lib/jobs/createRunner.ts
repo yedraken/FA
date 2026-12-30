@@ -4,6 +4,7 @@
 // session store, so the whole pipeline runs in unit tests with a fake provider (tests/create-runner.test.ts).
 
 import type { BlueprintPlan } from "../ai/schemas";
+import { isQuarantinedQuestion } from "../ai/quality";
 import type { Block, BlockSettings, ExtractedFact, GraphSpec, MediaItem, Question, QuestionImage } from "../types";
 import { uid } from "../util/id";
 import { explanationFigure, type FigureProgress } from "../media/figurePicker";
@@ -161,7 +162,7 @@ export async function writeCreateSlot(
   index: number,
   signal: AbortSignal,
   opts: { pickFigure?: FigurePick; avoidBlock?: string } = {},
-): Promise<{ questions: Question[]; figure?: Promise<void> } | undefined> {
+): Promise<{ questions: Question[]; quarantined: Question[]; figure?: Promise<void> } | undefined> {
   const { deps, events, log, settings } = run;
   const now = run.now ?? Date.now;
   const fact = run.getFact(plan);
@@ -217,7 +218,7 @@ export async function writeCreateSlot(
         ].join("\n"),
       );
       const warnings = q.qualityFlags.filter((f) => f.startsWith("⚠"));
-      if (warnings.length) log?.warn(`Slot ${index + 1}: still has problems after the critic — ${warnings.join(" ")}`);
+      if (warnings.length) log?.warn(`Slot ${index + 1}: quarantined after quality checks — ${warnings.join(" ")}`);
     }
 
     // AI-made parametric graphs go into the Reservoir (deduplicated by the page) for reuse.
@@ -236,28 +237,54 @@ export async function writeCreateSlot(
       }
     }
 
+    const approvedQs = qs.filter((q) => !isQuarantinedQuestion(q));
+    const quarantinedQs = qs.filter((q) => isQuarantinedQuestion(q));
+
     const nextBlock = await blockWriter(run)(async () => {
       if (signal.aborted) return;
       const block = run.getBlock();
-      const next = { ...block, questionIds: [...block.questionIds, ...qs.map((q) => q.id)] };
+      const nextQuarantined = [
+        ...(block.quarantinedQuestionIds ?? []),
+        ...quarantinedQs.map((q) => q.id),
+      ];
+      const next: Block = {
+        ...block,
+        questionIds: [...block.questionIds, ...approvedQs.map((q) => q.id)],
+        ...(nextQuarantined.length ? { quarantinedQuestionIds: nextQuarantined } : {}),
+      };
       await deps.saveBlock(next, qs);
       if (run.getBlock()?.id !== block.id) return;
       run.setBlock(next);
       return next;
     });
     if (!nextBlock) return;
-    const pending = qs.filter((q) => q.explanationStatus === "pending").map((q) => q.id);
+    const pending = approvedQs.filter((q) => q.explanationStatus === "pending").map((q) => q.id);
     if (pending.length) deps.enqueueExplanations?.(pending);
     let figure: Promise<void> | undefined;
-    if (opts.pickFigure && figurePlan && !attachedMedia && qs.length === 1 && !qs[0].images?.length && (deps.figuresAvailable?.() ?? true) && !signal.aborted)
-      figure = startFigureLookup(run, figurePlan, index, qs[0], opts.pickFigure, signal);
+    if (opts.pickFigure && figurePlan && !attachedMedia && approvedQs.length === 1 && !approvedQs[0].images?.length && (deps.figuresAvailable?.() ?? true) && !signal.aborted)
+      figure = startFigureLookup(run, figurePlan, index, approvedQs[0], opts.pickFigure, signal);
     events.questions(qs);
-    events.slot(index, { plan, state: "done", questionIds: qs.map((q) => q.id), repaired, statusNote: undefined });
+    const slotState = approvedQs.length === 0 && quarantinedQs.length > 0 ? "quarantined" : "done";
+    events.slot(index, {
+      plan,
+      state: slotState,
+      questionIds: approvedQs.map((q) => q.id),
+      ...(quarantinedQs.length ? { quarantinedIds: quarantinedQs.map((q) => q.id) } : {}),
+      repaired,
+      statusNote: quarantinedQs.length ? "Held in quarantine (excluded from scored exam)" : undefined,
+    });
     events.saved?.(nextBlock, qs);
-    events.activity(`Slot ${index + 1}: ready (${fact.title.slice(0, 48)})`);
-    return { questions: qs, figure };
+    events.activity(
+      quarantinedQs.length && !approvedQs.length
+        ? `Slot ${index + 1}: quarantined for review (${fact.title.slice(0, 44)})`
+        : `Slot ${index + 1}: ready (${fact.title.slice(0, 48)})`,
+    );
+    return { questions: approvedQs, quarantined: quarantinedQs, figure };
   } catch (e) {
-    if (isAbort(e, signal)) return;
+    if (isAbort(e, signal)) {
+      events.slot(index, { plan, state: "cancelled", statusNote: "Paused — ready to resume" });
+      return;
+    }
     const msg = (e as Error).message;
     events.activity(`Slot ${index + 1} failed: ${msg}`);
     log?.error(`Slot ${index + 1} failed: ${msg}`);
@@ -267,8 +294,10 @@ export async function writeCreateSlot(
 }
 
 export interface CreateRunResult {
-  /** Questions saved by this run (linked sets count each question) */
+  /** Questions saved into the scored block by this run (linked sets count each question) */
   ready: number;
+  /** Questions held in quarantine pending repair or manual approval */
+  quarantined: number;
   /** Slots that failed */
   failed: number;
   aborted: boolean;
@@ -303,17 +332,22 @@ export async function runCreateSlots(
           })
       : undefined;
   let ready = 0;
+  let quarantined = 0;
   let failed = 0;
   const figures: Promise<void>[] = [];
   try {
     await Promise.all(
       plans.map((plan, i) =>
         writers(async () => {
-          if (opts.signal.aborted) return;
           const idx = opts.slotIndices?.[i] ?? i;
+          if (opts.signal.aborted) {
+            events.slot(idx, { plan, state: "cancelled", statusNote: "Paused — ready to resume" });
+            return;
+          }
           const r = await writeCreateSlot(run, plan, idx, opts.signal, { pickFigure: pickerFor(idx), avoidBlock: opts.avoidBlock });
           if (r) {
             ready += r.questions.length;
+            quarantined += r.quarantined.length;
             if (r.figure) figures.push(r.figure);
           } else if (!opts.signal.aborted) failed++;
         }),
@@ -322,5 +356,5 @@ export async function runCreateSlots(
   } finally {
     offBusy?.();
   }
-  return { ready, failed, aborted: opts.signal.aborted, figures };
+  return { ready, quarantined, failed, aborted: opts.signal.aborted, figures };
 }

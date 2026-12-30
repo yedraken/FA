@@ -92,7 +92,10 @@ export function useEncounterWorkspace({ encounter, onChange }: { encounter: Ward
   const logRef = useRef<HTMLDivElement>(null);
   const actionBarRef = useRef<HTMLDivElement>(null);
   const truth = enc.truth!;
-  const patient = useBedsideVoice(enc);
+  const voiceAskRef = useRef<((q: string) => void) | null>(null);
+  const patient = useBedsideVoice(enc, {
+    onVoiceQuestion: (q) => voiceAskRef.current?.(q),
+  });
   const informant = useMemo(() => informantFor(truth), [truth]);
   // Who the history questions go to. A patient who can't speak at all starts with the relative.
   const [speaker, setSpeaker] = useState<"patient" | "collateral">(() => {
@@ -194,6 +197,12 @@ export function useEncounterWorkspace({ encounter, onChange }: { encounter: Ward
       onChange(saved);
     }
   };
+
+  useEffect(() => {
+    voiceAskRef.current = (spokenQuestion: string) => {
+      void aiTurn("ask", spokenQuestion);
+    };
+  });
 
   const requestHuddle = async () => {
     if (busy || done) return;

@@ -13,13 +13,14 @@ import { activeAiConfig, helperAiConfig, imageAiConfig } from "@/lib/ai/client";
 import { assignDifficultyTiers } from "@/lib/ai/difficulty";
 import { detachExplanationLog, enqueueExplanations, explanationQueueStats, explanationsDrained, EXPLANATION_READY_EVENT, setExplanationCap } from "@/lib/ai/explanationQueue";
 import { writeCoreItem } from "@/lib/ai/pipeline";
+import { isQuarantinedQuestion } from "@/lib/ai/quality";
 import { addBusyObserver, aiParallelism, getParallelOverride } from "@/lib/ai/providers";
 import { slotFact, type BlueprintPlan } from "@/lib/ai/schemas";
 import { directBlueprint, write as writeOne } from "@/lib/ai/service";
 import { getQuestions, saveBlockWithQuestions, updateOne } from "@/lib/db/qbankDb";
 import { startImportLog, type RunLogger } from "@/lib/import/importLog";
 import { runCreateSlots, type CreateRun } from "@/lib/jobs/createRunner";
-import { getCreateRuntime, getCreateState, updateCreateState, upsertBackgroundJob } from "@/lib/jobs/jobStore";
+import { clearCreateCheckpoint, getCreateRuntime, getCreateState, saveCreateCheckpoint, updateCreateState, upsertBackgroundJob } from "@/lib/jobs/jobStore";
 import { allowed, preferred } from "@/lib/media/clinicalImages";
 import { embeddingConfig, embeddingRerank, getEmbeddingRerank } from "@/lib/media/embeddings";
 import { bumpFigureProgress, figureProgressText, pickVerifiedFigure, withFigure, type FigureProgress, type FigureTarget } from "@/lib/media/figurePicker";
@@ -347,6 +348,7 @@ export const generateBlock = async ({ exam, plannedFacts, bigIdeasBrief, reviewF
     });
     if (rt.abortCtrl !== ctrl) return;
     const finalReady = getCreateState().slots.reduce((n, s) => n + (s.questionIds?.length ?? 0), 0);
+    const quarantinedN = getCreateState().slots.reduce((n, s) => n + (s.quarantinedIds?.length ?? 0), 0);
     const failedN = getCreateState().slots.filter((s) => s.state === "error").length;
     if (!ctrl.signal.aborted) {
       const econ = economy();
@@ -355,12 +357,14 @@ export const generateBlock = async ({ exam, plannedFacts, bigIdeasBrief, reviewF
           ? "All questions written — start the block. Economy mode will generate each explanation when you submit."
           : "All questions written — you can start the block. Explanations are still being written in the background.",
       );
-      log.step(`Questions ready: ${finalReady}${failedN ? `, ${failedN} slot(s) failed` : ""} in ${((Date.now() - now) / 1000).toFixed(1)}s${econ ? " (explanations on demand)" : " — explanations continue in the background"}`);
+      log.step(
+        `Questions ready: ${finalReady}${quarantinedN ? `, ${quarantinedN} quarantined` : ""}${failedN ? `, ${failedN} slot(s) failed` : ""} in ${((Date.now() - now) / 1000).toFixed(1)}s${econ ? " (explanations on demand)" : " — explanations continue in the background"}`,
+      );
       upsertBackgroundJob({
         id: "create",
         kind: "create",
         title: `Ready: ${block.title}`,
-        detail: econ ? `${finalReady} question(s) ready — explanations on demand` : `${finalReady} question(s) ready — explanations being written`,
+        detail: `${finalReady} ready${quarantinedN ? ` · ${quarantinedN} held for review` : ""}${econ ? " — explanations on demand" : ""}`,
         status: "done",
         href: "/create/",
         done: finalReady,
@@ -368,6 +372,7 @@ export const generateBlock = async ({ exam, plannedFacts, bigIdeasBrief, reviewF
       });
     }
     setPhase("done");
+    saveCreateCheckpoint();
     setExplanationCap(null);
     if (!ctrl.signal.aborted) {
       await explanationsDrained();
@@ -388,15 +393,20 @@ export const generateBlock = async ({ exam, plannedFacts, bigIdeasBrief, reviewF
       upsertBackgroundJob({ id: "create", kind: "create", title: "Generation error", detail: msg, status: "error", href: "/create/" });
     }
     setPhase(getCreateState().block ? "done" : "idle");
+    saveCreateCheckpoint();
   }
 };
 
-/** Re-runs failed slots (all of them, or the given indices) of the finished block. */
+/** Re-runs failed, cancelled, or paused slots (all of them, or the given indices) of the block. */
 export const retryFailedSlots = async (pool: MediaPool, indices?: number[]) => {
   const { block, phase, slots } = getCreateState();
   if (!block || phase !== "done") return;
-  const failedIdx = (indices ?? slots.map((_, i) => i)).filter((i) => slots[i]?.state === "error");
-  if (!failedIdx.length) return;
+  const resumable = new Set<string>(["error", "cancelled", "queued"]);
+  const targetIdx = (indices ?? slots.map((_, i) => i)).filter((i) => {
+    const st = slots[i]?.state;
+    return st && (indices ? st !== "writing" : resumable.has(st));
+  });
+  if (!targetIdx.length) return;
   const ctrl = new AbortController();
   const rt = getCreateRuntime();
   rt.abortCtrl = ctrl;
@@ -404,28 +414,100 @@ export const retryFailedSlots = async (pool: MediaPool, indices?: number[]) => {
   setGenStartedAt(Date.now());
   setPhase("writing");
   try {
-    const result = await runCreateSlots(makeRun(runSettings, pool, rt.figureContext), failedIdx.map((i) => slots[i].plan), {
-      slotIndices: failedIdx,
+    const result = await runCreateSlots(makeRun(runSettings, pool, rt.figureContext), targetIdx.map((i) => slots[i].plan), {
+      slotIndices: targetIdx,
       signal: ctrl.signal,
-      maxWriters: failedIdx.length === 1 ? 1 : Math.max(1, Math.min(3, aiParallelism(activeAiConfig().provider))),
+      maxWriters: targetIdx.length === 1 ? 1 : Math.max(1, Math.min(3, aiParallelism(activeAiConfig().provider))),
       figures: runSettings.useReservoirImages !== false || !!runSettings.autoSearchOnlineImages,
       avoidBlock: rt.avoidBlock,
     });
     if (rt.abortCtrl === ctrl && !result.aborted) {
-      upsertBackgroundJob({ id: "create", kind: "create", title: `Retry: ${block.title}`, detail: `${result.ready} question(s) saved${result.failed ? ` · ${result.failed} slot(s) still failed` : ""}`, status: result.failed ? "error" : "done", href: "/create/" });
+      upsertBackgroundJob({
+        id: "create",
+        kind: "create",
+        title: `Resumed: ${block.title}`,
+        detail: `${result.ready} question(s) saved${result.quarantined ? ` · ${result.quarantined} quarantined` : ""}${result.failed ? ` · ${result.failed} slot(s) still failed` : ""}`,
+        status: result.failed ? "error" : "done",
+        href: "/create/",
+      });
     }
   } finally {
-    if (rt.abortCtrl === ctrl) setPhase("done");
+    if (rt.abortCtrl === ctrl) {
+      setPhase("done");
+      saveCreateCheckpoint();
+    }
   }
 };
 
-/** Saves the block with its questions in slot order and returns its id (to open it in the exam). */
+/** Manually approve a quarantined question into the scored block after human review. */
+export const approveQuarantinedQuestion = async (questionId: string): Promise<boolean> => {
+  const st = getCreateState();
+  const block = st.block;
+  const existing = st.generatedMap[questionId] ?? (await getQuestions([questionId]))[0];
+  if (!block || !existing) return false;
+
+  const updatedQ: Question = {
+    ...existing,
+    updatedAt: Date.now(),
+    qualityRecord: {
+      status: "verified",
+      sourcePassageLocated: existing.qualityRecord?.sourcePassageLocated ?? !!existing.sourceFact.ref?.docId,
+      answerSupportedBySource: existing.qualityRecord?.answerSupportedBySource ?? true,
+      independentSolverAgrees: existing.qualityRecord?.independentSolverAgrees ?? null,
+      distractorsChecked: existing.qualityRecord?.distractorsChecked ?? true,
+      noDuplicateDetected: existing.qualityRecord?.noDuplicateDetected ?? true,
+      ...(existing.qualityRecord?.disagreementNote ? { disagreementNote: existing.qualityRecord.disagreementNote } : {}),
+      checkedAt: existing.qualityRecord?.checkedAt ?? Date.now(),
+      approvedByUser: true,
+    },
+  };
+
+  const nextQuestionIds = block.questionIds.includes(questionId) ? block.questionIds : [...block.questionIds, questionId];
+  const nextQuarantined = (block.quarantinedQuestionIds ?? []).filter((id) => id !== questionId);
+  const nextBlock: Block = {
+    ...block,
+    updatedAt: Date.now(),
+    questionIds: nextQuestionIds,
+    ...(nextQuarantined.length ? { quarantinedQuestionIds: nextQuarantined } : { quarantinedQuestionIds: undefined }),
+  };
+
+  await saveBlockWithQuestions(nextBlock, [updatedQ]);
+  updateCreateState((prev) => ({
+    ...prev,
+    block: nextBlock,
+    generatedMap: { ...prev.generatedMap, [questionId]: updatedQ },
+    slots: prev.slots.map((s) => {
+      if (!s.quarantinedIds?.includes(questionId)) return s;
+      const remainingQ = s.quarantinedIds.filter((id) => id !== questionId);
+      const qIds = [...(s.questionIds ?? []), questionId];
+      return {
+        ...s,
+        state: remainingQ.length ? "quarantined" : "done",
+        questionIds: qIds,
+        quarantinedIds: remainingQ.length ? remainingQ : undefined,
+        statusNote: remainingQ.length ? s.statusNote : undefined,
+      };
+    }),
+  }));
+  saveCreateCheckpoint();
+  return true;
+};
+
+/** Saves the block with its approved (non-quarantined) questions in slot order and returns its id. */
 export const startBlock = async (): Promise<string | null> => {
   const block = getCreateState().block;
   if (!block) return null;
-  // Re-read questions so the saved block order matches slot order.
   const done = getCreateState().slots.flatMap((s) => s.questionIds ?? []);
-  const qs = await getQuestions(done);
-  await saveBlockWithQuestions({ ...block, questionIds: qs.map((q) => q.id) }, []);
+  const quarantined = getCreateState().slots.flatMap((s) => s.quarantinedIds ?? []);
+  const qs = (await getQuestions(done)).filter((q) => !isQuarantinedQuestion(q));
+  await saveBlockWithQuestions(
+    {
+      ...block,
+      questionIds: qs.map((q) => q.id),
+      ...(quarantined.length ? { quarantinedQuestionIds: quarantined } : {}),
+    },
+    [],
+  );
+  clearCreateCheckpoint();
   return block.id;
 };

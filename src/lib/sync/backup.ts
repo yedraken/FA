@@ -319,6 +319,48 @@ function mergeItemState(a: ItemState, b: ItemState): ItemState {
 }
 
 function mergeSession(local: Session, remote: Session): Session {
+  const historyMap = new Map<string, NonNullable<Session["attemptHistory"]>[number]>();
+  for (const h of local.attemptHistory ?? []) historyMap.set(h.id, h);
+  let historyChanged = false;
+  for (const h of remote.attemptHistory ?? []) {
+    if (!historyMap.has(h.id)) {
+      historyMap.set(h.id, h);
+      historyChanged = true;
+    }
+  }
+  const localAttempt = local.attemptNumber ?? 1;
+  const remoteAttempt = remote.attemptNumber ?? 1;
+
+  if (localAttempt !== remoteAttempt) {
+    const newer = remoteAttempt > localAttempt ? remote : local;
+    const older = remoteAttempt > localAttempt ? local : remote;
+    const olderHasActivity =
+      older.status === "completed" || Object.values(older.items).some((st) => !!st.selected || !!st.answeredAt);
+    if (olderHasActivity) {
+      const synthId = `att_sync_${older.blockId}_${olderAttemptNum(older)}_${older.startedAt}`;
+      const alreadyArchived = [...historyMap.values()].some(
+        (h) => h.attemptNumber === olderAttemptNum(older) && h.startedAt === older.startedAt,
+      );
+      if (!alreadyArchived && !historyMap.has(synthId)) {
+        historyMap.set(synthId, {
+          id: synthId,
+          attemptNumber: olderAttemptNum(older),
+          mode: older.mode,
+          status: older.status,
+          startedAt: older.startedAt,
+          completedAt: older.completedAt,
+          items: older.items,
+        });
+        historyChanged = true;
+      }
+    }
+    const mergedHistory = [...historyMap.values()].sort((a, b) => a.startedAt - b.startedAt);
+    return {
+      ...newer,
+      ...(mergedHistory.length ? { attemptHistory: mergedHistory } : {}),
+    };
+  }
+
   const items: Record<string, ItemState> = { ...local.items };
   let itemChanged = false;
   for (const [qid, rState] of Object.entries(remote.items)) {
@@ -340,15 +382,21 @@ function mergeSession(local: Session, remote: Session): Session {
       ? Math.max(local.completedAt, remote.completedAt)
       : local.completedAt ?? remote.completedAt;
   const remoteNewer = (remote.completedAt ?? remote.startedAt) > (local.completedAt ?? local.startedAt);
-  if (!itemChanged && !remoteNewer && local.status === (completed ? "completed" : "in_progress")) {
+  if (!itemChanged && !historyChanged && !remoteNewer && local.status === (completed ? "completed" : "in_progress")) {
     return local;
   }
+  const mergedHistory = [...historyMap.values()].sort((a, b) => a.startedAt - b.startedAt);
   return {
     ...(remoteNewer ? remote : local),
     status: completed ? "completed" : "in_progress",
     ...(completedAt ? { completedAt } : {}),
+    ...(mergedHistory.length ? { attemptHistory: mergedHistory } : {}),
     items,
   };
+}
+
+function olderAttemptNum(s: Session): number {
+  return s.attemptNumber ?? 1;
 }
 
 function mergeCard(local: SrsCard, remote: SrsCard): SrsCard {

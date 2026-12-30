@@ -29,12 +29,16 @@ export function GenerationStep({
   const { slots, facts, generatedMap, openSlots: openSlotsArr, revealGenAnswers, phase } = useCreateSession();
   const openSlots = new Set(openSlotsArr);
   const step2 = exam === "step2ck";
+  const quarantinedCount = slots.reduce((n, s) => n + (s.quarantinedIds?.length ?? 0), 0);
+  const resumableCount = slots.filter((s) => s.state === "error" || s.state === "cancelled" || s.state === "queued").length;
   return (
     <section className={`${card} p-5`}>
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <h2 className="text-base font-semibold">4 · Generation</h2>
         <span className="text-sm text-app-muted">
-          {doneCount}/{slots.length} ready{failed ? ` · ${failed} failed` : ""}
+          {doneCount}/{slots.length} ready
+          {quarantinedCount ? ` · ${quarantinedCount} quarantined` : ""}
+          {failed ? ` · ${failed} failed` : ""}
           {busy ? ` · ${Math.floor(genElapsedSec / 60)}:${String(genElapsedSec % 60).padStart(2, "0")}` : ""}
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-2">
@@ -44,13 +48,13 @@ export function GenerationStep({
                 type="button"
                 className={btn.secondary}
                 onClick={() => {
-                  const readyIdx = slots.map((s, i) => (s.state === "done" && (s.questionIds?.length ?? 0) > 0 ? i : -1)).filter((i) => i >= 0);
+                  const readyIdx = slots.map((s, i) => ((s.state === "done" || s.state === "quarantined") && ((s.questionIds?.length ?? 0) + (s.quarantinedIds?.length ?? 0)) > 0 ? i : -1)).filter((i) => i >= 0);
                   const allOpen = readyIdx.length > 0 && readyIdx.every((i) => openSlots.has(i));
                   setOpenSlots(allOpen ? new Set() : new Set(readyIdx));
                 }}
               >
-                {slots.some((s, i) => s.state === "done" && (s.questionIds?.length ?? 0) > 0 && !openSlots.has(i))
-                  ? `View all generated (${doneCount})`
+                {slots.some((s, i) => (s.state === "done" || s.state === "quarantined") && ((s.questionIds?.length ?? 0) + (s.quarantinedIds?.length ?? 0)) > 0 && !openSlots.has(i))
+                  ? `View all generated (${doneCount + quarantinedCount})`
                   : "Collapse all"}
               </button>
               {openSlots.size > 0 && (
@@ -65,9 +69,9 @@ export function GenerationStep({
               )}
             </>
           )}
-          {failed > 0 && !busy && (
+          {resumableCount > 0 && !busy && (
             <button type="button" className={btn.secondary} onClick={onRetryFailed}>
-              Retry failed ({failed})
+              {failed === resumableCount ? `Retry failed (${failed})` : `Resume remaining (${resumableCount})`}
             </button>
           )}
           {doneCount > 0 && (

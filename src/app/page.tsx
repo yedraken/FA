@@ -1,352 +1,476 @@
 "use client";
-import {StudyHome} from "@/components/FirstAid";
 
-import {mediaCount as countFigures} from "@/lib/db/qbankDb"
-import {prefetchRecall} from '@/lib/recallPack'
-import {loadStudy,planStudy} from "@/lib/planner";
-import {focusHref,actions,type Topic} from "@/lib/planner";
-import { BackupReminder } from "@/components/BackupReminder";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { StudyHome } from "@/components/FirstAid";
+import { BackupReminder } from "@/components/BackupReminder";
 import { openSettings } from "@/components/AppShell";
 import { btn, card, inputBase } from "@/components/ui/buttons";
 import { hasKey, useAiSettings } from "@/lib/ai/client";
 import { DEMO_BLOCK_ID } from "@/lib/data/demoBlock";
 import { MSRA_DEMO_BLOCK_ID, STEP2_DEMO_BLOCK_ID } from "@/lib/data/demoBlocks";
-import { listPdfDocs, renameBlock } from "@/lib/db/qbankDb";
+import {
+  loadDashboardSnapshot,
+  readDashboardPreview,
+  type CachedDashboardPreview,
+  type DashboardSnapshot,
+} from "@/lib/dashboardCache";
+import { renameBlock } from "@/lib/db/qbankDb";
 import { useExam } from "@/lib/exam";
-import { blockScore, buildAttempts, summarize, type Attempt, type StatsSummary } from "@/lib/stats";
-import { dueAtomicFlashcards } from "@/lib/srs/deck";
-import { computeDailyProgress, DEFAULT_STUDY_GOAL, loadStudyGoal, saveStudyGoal, type StudyGoalConfig } from "@/lib/studyPlan";
-import { EXAM_LABELS, examOf, type Block, type Question, type ReviewLog, type Session } from "@/lib/types";
-import type { WardEncounter } from "@/lib/ward/types";
+import { detectMisconceptions } from "@/lib/learning/misconceptions";
+import { buildAdaptiveTimetable } from "@/lib/learning/timetable";
+import { actions, focusHref } from "@/lib/planner";
+import { prefetchRecall } from "@/lib/recallPack";
+import { blockScore } from "@/lib/stats";
+import { DEFAULT_STUDY_GOAL, loadStudyGoal, saveStudyGoal, type StudyGoalConfig } from "@/lib/studyPlan";
+import { EXAM_LABELS, type Exam } from "@/lib/types";
+
+const FULL_EXAM_TITLE: Record<Exam, string> = {
+  step1: "USMLE Step 1",
+  step2ck: "USMLE Step 2 CK",
+  msra_cps: "NHS MSRA CPS",
+};
+
+function barTone(pct: number): string {
+  if (pct >= 80) return "bg-app-good";
+  if (pct >= 65) return "bg-app-accent";
+  if (pct >= 50) return "bg-app-amber";
+  return "bg-app-bad";
+}
 
 export default function Dashboard() {
   const ai = useAiSettings();
-  const [blocks, setBlocks] = useState<Block[]>([]);
-  const [sessions, setSessions] = useState<Map<string, Session>>(new Map());
-  const [qmap, setQmap] = useState<Map<string, Question>>(new Map());
   const exam = useExam();
-  const [attempts, setAttempts] = useState<Attempt[] | null>(null);
-  const [allSessions, setAllSessions] = useState<Session[]>([]);
-  const [reviewLogs, setReviewLogs] = useState<ReviewLog[]>([]);
-  const [wardCases, setWardCases] = useState<WardEncounter[]>([]);
-  const examAttempts = attempts ? attempts.filter((a) => examOf(a.q) === exam) : [];
-  const stats: StatsSummary | null = attempts ? summarize(examAttempts, allSessions) : null;
   const demoId = exam === "msra_cps" ? MSRA_DEMO_BLOCK_ID : exam === "step2ck" ? STEP2_DEMO_BLOCK_ID : DEMO_BLOCK_ID;
-  const [syncVersion,bump]=useState(0);
-  useEffect(()=>{const reload=()=>bump(v=>v+1);window.addEventListener("fa:refresh",reload);return ()=>window.removeEventListener("fa:refresh",reload)},[]);
-  const [priority,setPriority]=useState<Topic>();
-  const [recall,setRecall]=useState([0,0]);
-  const [due, setDue] = useState(0);
-  const [pdfCount, setPdfCount] = useState(0);
-  const [mediaCount, setMediaCount] = useState(0);
+
+  const [syncVersion, bump] = useState(0);
   const [goal, setGoal] = useState<StudyGoalConfig>(() => ({ ...DEFAULT_STUDY_GOAL, examDates: {} }));
   const [editingGoal, setEditingGoal] = useState(false);
+  const [preview, setPreview] = useState<CachedDashboardPreview | null>(null);
+  const [snap, setSnap] = useState<DashboardSnapshot | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
-  const saveBlockRename = async (id: string) => {
-    const updated = await renameBlock(id, renameDraft);
-    if (updated) {
-      setBlocks((prev) => prev.map((b) => (b.id === id ? updated : b)));
-    }
-    setRenamingId(null);
-  };
+  useEffect(() => {
+    const reload = () => bump((v) => v + 1);
+    window.addEventListener("fa:refresh", reload);
+    return () => window.removeEventListener("fa:refresh", reload);
+  }, []);
 
   useEffect(() => {
-    setGoal(loadStudyGoal());
-    if(location.hash==="#goals")setEditingGoal(true);
-    void (async () => {
-      const [study,pdfs,media] = await Promise.all([
-        loadStudy(),
-        listPdfDocs(),
-        countFigures(),
-      ]);
-      const {blocks:b,sessions:s,questions:q}=study;
-      const scoped=planStudy(study,exam);
-      const qm = new Map(q.map((x) => [x.id, x]));
-      setBlocks(b.sort((x, y) => y.createdAt - x.createdAt));
-      setSessions(new Map(s.map((x) => [x.blockId, x])));
-      setQmap(qm);
-      setAttempts(buildAttempts(s, qm));
-      setAllSessions(scoped.sessions);
-      setReviewLogs(study.logs);
-      setWardCases(study.ward);
-      setPriority(scoped.rows.find(t=>t.tries.length||t.cases.length||t.due.length));
-      const ids=new Set(b.filter(x=>x.fa).flatMap(x=>x.questionIds));
-      const reviews=study.logs.filter(l=>ids.has(l.questionId));
-      setRecall([reviews.filter(l=>l.rating>=3).length,reviews.length]);
-      setDue(dueAtomicFlashcards(scoped.cards).length);
-      setPdfCount(pdfs.length);
-      setMediaCount(media);
-      prefetchRecall(scoped,exam);
-    })();
-  }, [exam,syncVersion]);
+    const loadedGoal = loadStudyGoal();
+    setGoal(loadedGoal);
+    setPreview(readDashboardPreview(exam));
+    if (typeof location !== "undefined" && location.hash === "#goals") setEditingGoal(true);
+    let active = true;
+    void loadDashboardSnapshot(exam, loadedGoal).then((next) => {
+      if (!active) return;
+      setSnap(next);
+      prefetchRecall(next.scopedPlan, exam);
+    });
+    return () => {
+      active = false;
+    };
+  }, [exam, syncVersion]);
 
   const updateGoal = (next: StudyGoalConfig) => {
     setGoal(next);
     saveStudyGoal(next);
+    void loadDashboardSnapshot(exam, next).then(setSnap);
+  };
+
+  const saveBlockRename = async (id: string) => {
+    const updated = await renameBlock(id, renameDraft);
+    if (updated) bump((v) => v + 1);
+    setRenamingId(null);
   };
 
   const keyed = hasKey(ai);
-  const examBlocks = blocks.filter((b) => examOf(b) === exam);
+  const examBlocks = snap?.examBlocks ?? [];
+  const sessions: Map<string, import("@/lib/types").Session> = snap?.sessions ?? new Map();
+  const qmap: Map<string, import("@/lib/types").Question> = snap?.questions ?? new Map();
   const inProgress = examBlocks.filter((b) => sessions.get(b.id)?.status === "in_progress");
-  const daily = computeDailyProgress(examAttempts, goal.dailyTarget, goal.examDates[exam], undefined, {
-    reviewLogs,
-    wardEncounters: wardCases,
-    faBlocks: examBlocks.filter((b) => !!b.fa),
-  });
-  const weakSystems = (stats?.bySystem ?? []).filter((b) => b.total >= 2 && b.pct<80).slice(0, 3);
 
-  // Context-aware primary next action for today's study session
-  const smartAction = inProgress.length > 0
-    ? {
+  const priority = snap?.scopedPlan.rows.find((t) => t.tries.length || t.cases.length || t.due.length);
+  const misconceptions = useMemo(() => (snap ? detectMisconceptions(snap.examAttempts, 2) : []), [snap]);
+  const topMisconception = misconceptions[0];
+
+  const overdueCards = useMemo(() => {
+    if (!snap) return 0;
+    const cutoff = snap.computedAt - 86_400_000;
+    return snap.scopedPlan.cards.filter((c) => !c.suspended && c.due < cutoff).length;
+  }, [snap]);
+
+  const timetable = useMemo(() => {
+    if (!snap) return null;
+    return buildAdaptiveTimetable({
+      examDateIso: goal.examDates[exam],
+      dailyStudyHours: goal.dailyStudyHours ?? 2,
+      dailyQuestionGoal: goal.dailyTarget,
+      totalQuestions: snap.scopedPlan.questions.length,
+      answeredUniqueQuestions: snap.scopedPlan.firstCount,
+      dueCardsCount: snap.dueFlashcards,
+      overdueCardsCount: overdueCards,
+      weakTopics: snap.scopedPlan.rows,
+      recentAttempts: snap.examAttempts,
+      now: snap.computedAt,
+    });
+  }, [snap, goal, exam, overdueCards]);
+
+  // Derived KPI values (instant fallback to localStorage preview while IDB resolves)
+  const firstAttemptPct = snap ? snap.scopedPlan.first : (preview?.firstAttemptPct ?? null);
+  const weeklyDeltaPct = snap
+    ? snap.scopedPlan.thisWeek != null && snap.scopedPlan.lastWeek != null
+      ? snap.scopedPlan.thisWeek - snap.scopedPlan.lastWeek
+      : null
+    : (preview?.weeklyDeltaPct ?? null);
+  const retentionPct = snap ? snap.srs.trueRetention : (preview?.retentionPct ?? null);
+  const dueToday = snap ? snap.dueFlashcards : (preview?.dueToday ?? 0);
+  const streakDays = snap ? snap.daily.streakDays : (preview?.streakDays ?? 0);
+  const daysUntilExam = snap ? snap.daily.daysUntilExam : (preview?.daysUntilExam ?? null);
+  const todayCount = snap ? snap.daily.todayCount : (preview?.todayCount ?? 0);
+  const dailyTarget = snap ? snap.daily.dailyTarget : (preview?.dailyTarget ?? goal.dailyTarget);
+  const pctOfGoal = snap ? snap.daily.pctOfGoal : (preview?.pctOfGoal ?? 0);
+
+  // Resume textbook / First Aid page
+  const primaryPdf = useMemo(() => {
+    if (!snap?.pdfDocs.length) return null;
+    return snap.pdfDocs.find((d) => d.isDefault) ?? snap.pdfDocs[0];
+  }, [snap]);
+
+  const systemMastery = useMemo(() => {
+    const raw = snap ? snap.stats.bySystem : (preview?.systemMastery ?? []);
+    return [...raw].sort((a, b) => b.pct - a.pct).slice(0, 6);
+  }, [snap, preview]);
+
+  // Primary "What should I study today?" plan card
+  const todayPlan = useMemo(() => {
+    const todaySlot = timetable?.schedule[0];
+    const qTarget = todaySlot?.questionsTarget ?? Math.min(20, goal.dailyTarget);
+    const revTarget = todaySlot?.reviewsTarget ?? dueToday;
+    const estMin = todaySlot?.estimatedMinutes ?? Math.max(15, Math.round(qTarget * 2 + revTarget * 0.4));
+
+    if (inProgress.length > 0) {
+      return {
+        heading: inProgress[0].title,
+        reason: `You have an unfinished ${sessions.get(inProgress[0].id)?.mode ?? "study"} block ready to pick up right where you left off.`,
+        meta: `${Object.values(sessions.get(inProgress[0].id)?.items ?? {}).filter((i: { selected?: string }) => i.selected).length}/${inProgress[0].questionIds.length} answered · ${revTarget} reviews · ~${estMin} min`,
         href: `/exam/?id=${encodeURIComponent(inProgress[0].id)}`,
-        label: `Resume "${inProgress[0].title.slice(0, 28)}${inProgress[0].title.length > 28 ? "…" : ""}"`,
-        hint: "Pick up right where you left off",
-      }
-    : priority && priority.exam===exam && priority.action!=="maintain" ? {href:focusHref(priority),label:"Start Today's Plan →",hint:actions[priority.action]+" · "+priority.title} : due >= 5
-      ? {
-          href: "/review/",
-          label: `Review ${due} Due FSRS Cards`,
-          hint: "Lock in missed concepts before adding new blocks",
-        }
-      : examBlocks.length > 0
-        ? {
-            href: "/blocks/",
-            label: `Start Today's ${goal.dailyTarget}Q Mixed Block`,
-            hint: "Random Timed or Tutor drill from your QBank",
-          }
-        : {
-            href: "/create/",
-            label: `Create Your First ${EXAM_LABELS[exam]} Block`,
-            hint: "Synthesize from your PDFs, notes, or blueprint",
-          };
-
-  const setupSteps = [
-    {
-      done: keyed,
-      label: "Add an AI key (Gemini, OpenAI, Claude, DeepSeek, OpenRouter…)",
-      action: keyed ? null : (
-        <button type="button" className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" onClick={openSettings}>
-          Add key
-        </button>
-      ),
-    },
-    {
-      done: pdfCount > 0 || mediaCount > 0,
-      label: "Add a PDF or build your Media Reservoir",
-      action: (
-        <span className="flex gap-2">
-          <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/pdf/" prefetch={false}>
-            PDFs
-          </Link>
-          <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/media/" prefetch={false}>
-            Media
-          </Link>
-        </span>
-      ),
-    },
-    {
-      done: blocks.some((b) => b.kind === "generated"),
-      label: "Generate your first practice block",
-      action: (
-        <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/create/" prefetch={false}>
-          Create
-        </Link>
-      ),
-    },
-    {
-      done: due === 0 && (stats?.totalAnswered ?? 0) > 0,
-      label: "Review missed questions with FSRS",
-      action: (
-        <Link className="inline-flex min-h-6 items-center font-medium text-app-accent hover:underline" href="/review/" prefetch={false}>
-          Review
-        </Link>
-      ),
-    },
-  ];
-  const setupDoneCount = setupSteps.filter((s) => s.done).length;
+        cta: "Resume today's session →",
+      };
+    }
+    if (priority && priority.action !== "maintain") {
+      const missedN = priority.failed.length;
+      const highConfN = priority.confident;
+      const detailReason =
+        topMisconception && topMisconception.system === priority.system
+          ? topMisconception.patternSummary
+          : missedN > 0
+            ? `You missed ${missedN} question${missedN === 1 ? "" : "s"} on ${priority.title}${highConfN > 0 ? `, including ${highConfN} high-confidence error${highConfN === 1 ? "" : "s"}` : ""}.`
+            : `${actions[priority.action]} on ${priority.title} to strengthen ${priority.system}.`;
+      return {
+        heading: priority.system !== priority.title ? `${priority.system} · ${priority.title}` : priority.title,
+        reason: detailReason,
+        meta: `${qTarget} questions · ${revTarget} reviews · ${estMin} min`,
+        href: focusHref(priority),
+        cta: "Start today's session →",
+      };
+    }
+    if (dueToday >= 5) {
+      return {
+        heading: "Spaced repetition review",
+        reason: `You have ${dueToday} flashcards due today. Clearing due reviews first protects long-term retention.`,
+        meta: `${dueToday} reviews · ~${Math.max(10, Math.round(dueToday * 0.45))} min`,
+        href: "/review/",
+        cta: "Start today's session →",
+      };
+    }
+    if (examBlocks.length > 0) {
+      return {
+        heading: `${EXAM_LABELS[exam]} mixed practice`,
+        reason: "Build a timed or tutor block from your question bank to keep momentum steady.",
+        meta: `${qTarget} questions · ${revTarget} reviews · ${estMin} min`,
+        href: "/blocks/",
+        cta: "Start today's session →",
+      };
+    }
+    return {
+      heading: `Start your ${EXAM_LABELS[exam]} study plan`,
+      reason: "Generate your first targeted block from First Aid or notes, or jump straight into the interactive demo block.",
+      meta: `Demo block ready · ~10 min`,
+      href: `/exam/?id=${demoId}`,
+      cta: "Start today's session →",
+    };
+  }, [timetable, goal.dailyTarget, dueToday, inProgress, sessions, priority, topMisconception, examBlocks.length, exam, demoId]);
 
   return (
     <div className="space-y-6">
-      <section className="study-hero overflow-hidden rounded-2xl">
-        <div className="grid grid-cols-1 gap-5 p-4 sm:p-5 md:grid-cols-[1.4fr_1fr] md:p-6">
-          <div className="min-w-0 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-app-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-app-accent">
-                {EXAM_LABELS[exam]}
-              </span>
-              {daily.daysUntilExam !== null && (
-                <span className="rounded-full border border-app-border bg-app-bg px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-app-text">
-                  {daily.daysUntilExam > 0
-                    ? `${daily.daysUntilExam}d until exam`
-                    : daily.daysUntilExam === 0
-                      ? "Exam day!"
-                      : `${Math.abs(daily.daysUntilExam)}d past target`}
-                </span>
-              )}
-              {daily.streakDays > 0 && (
-                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-100">
-                  {daily.streakDays}-day streak
-                </span>
-              )}
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{daily.pctOfGoal>=100?"Daily target reached":inProgress.length?"Pick up where you left off":priority?"Today’s practice":"Start your first session"}</h1>
-            <p className="break-words text-sm text-teal-50">{smartAction.hint}</p>
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Link className="inline-flex min-h-11 max-w-full items-center rounded-xl bg-teal-200 px-4 text-sm font-bold text-slate-950" href={smartAction.href}><span className="truncate">{smartAction.label}</span></Link>
-              <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/recall/">Quick Recall · Start now</Link>
-              <Link className="inline-flex min-h-11 items-center rounded-xl border border-white/40 px-4 text-sm font-semibold" href="/ward/">3-min Ward</Link>
-            </div>
-            <div className="flex flex-wrap gap-4 text-sm font-medium text-teal-50">
-             <Link href="/create/">Create block</Link><Link href="/blocks/">Blocks</Link><Link href="/quick/">Timed session</Link><Link href="/stats/">Stats ↗</Link>
-             {!examBlocks.length&&<Link href={`/exam/?id=${demoId}`}>Try demo</Link>}
-            </div>
+      {/* Header strip: FA Study dashboard · Exam · Days remaining · Streak */}
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight text-app-text">Study dashboard</h1>
+            <span className="rounded-full bg-app-accent-soft px-2.5 py-0.5 text-xs font-semibold text-app-accent">
+              {FULL_EXAM_TITLE[exam]}
+              {daysUntilExam !== null
+                ? daysUntilExam > 0
+                  ? ` · ${daysUntilExam} days remaining`
+                  : daysUntilExam === 0
+                    ? " · Exam day!"
+                    : ` · ${Math.abs(daysUntilExam)}d past target`
+                : ""}
+            </span>
           </div>
-          {/* Today's Pace & Target Box */}
-          <div className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-app-border bg-app-surface p-4 text-app-text">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span id="goals" className="scroll-mt-24 text-xs font-semibold uppercase tracking-wider text-app-muted">Today&apos;s Study Goal</span>
-                <button
-                  type="button"
-                  onClick={() => setEditingGoal((v) => !v)}
-                  className="inline-flex min-h-6 items-center text-xs font-medium text-app-accent hover:underline"
-                >
-                  {editingGoal ? "Done" : "Set date / goal"}
-                </button>
-              </div>
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-2xl font-bold tabular-nums">
-                  {daily.todayCount} <span className="text-sm font-normal text-app-muted">/ {daily.dailyTarget} units</span>
-                </span>
-                <span className={`text-xs font-semibold tabular-nums ${daily.pctOfGoal >= 100 ? "text-app-good" : "text-app-muted"}`}>
-                  {daily.pctOfGoal}%
-                </span>
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-app-border">
-                <div
-                  className={`h-full transition-all ${daily.pctOfGoal >= 100 ? "bg-app-good" : "bg-app-accent"}`}
-                  style={{ width: `${Math.max(daily.todayCount ? 4 : 0, daily.pctOfGoal)}%` }}
-                />
-              </div>
-              <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-app-muted">
-                <span>{daily.todayQuestions} Qs</span>
-                <span>· {daily.todayReviews} cards</span>
-                <span>· {daily.todayWardCases} ward</span>
-                {daily.todayFaPages > 0 && <span>· {daily.todayFaPages} FA pp</span>}
-              </div>
+          <p className="mt-0.5 text-xs text-app-muted">
+            Today&apos;s pace: <strong className="text-app-text tabular-nums">{todayCount}/{dailyTarget} units ({pctOfGoal}%)</strong>
+            {snap ? ` · ${snap.daily.todayQuestions} Qs · ${snap.daily.todayReviews} reviews · ${snap.daily.todayWardCases} ward` : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-3 py-1 text-xs font-semibold tabular-nums text-app-amber">
+            {streakDays}-day streak
+          </span>
+          <button
+            type="button"
+            onClick={() => setEditingGoal((v) => !v)}
+            className="inline-flex min-h-8 items-center rounded-lg border border-app-border bg-app-surface px-3 text-xs font-medium text-app-text hover:border-app-accent"
+          >
+            {editingGoal ? "Done" : "Exam date & goal"}
+          </button>
+        </div>
+      </header>
 
-              {editingGoal && (
-                <div className="grid grid-cols-2 gap-2 rounded-lg border border-app-border bg-app-surface p-2.5 text-xs">
-                  <label className="space-y-1">
-                    <span className="block font-medium text-app-muted">{EXAM_LABELS[exam]} date</span>
-                    <input
-                      type="date"
-                      value={goal.examDates[exam] ?? ""}
-                      onChange={(e) =>
-                        updateGoal({
-                          ...goal,
-                          examDates: { ...goal.examDates, [exam]: e.target.value || undefined },
-                        })
-                      }
-                      className="w-full rounded border border-app-border bg-app-bg px-2 py-1 text-xs"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block font-medium text-app-muted">Daily target (units)</span>
-                    <input
-                      type="number"
-                      min={5}
-                      max={200}
-                      value={goal.dailyTarget}
-                      onChange={(e) =>
-                        updateGoal({
-                          ...goal,
-                          dailyTarget: Math.max(5, Math.min(200, Number(e.target.value) || 20)),
-                        })
-                      }
-                      className="w-full rounded border border-app-border bg-app-bg px-2 py-1 text-xs"
-                    />
-                  </label>
-                </div>
-              )}
+      {/* Collapsible Exam Date / Daily Goal / Study Hours settings */}
+      {editingGoal && (
+        <section id="goals" className={`${card} grid gap-3 p-4 sm:grid-cols-3 text-xs`}>
+          <label className="space-y-1">
+            <span className="block font-medium text-app-muted">{EXAM_LABELS[exam]} exam date</span>
+            <input
+              type="date"
+              value={goal.examDates[exam] ?? ""}
+              onChange={(e) =>
+                updateGoal({
+                  ...goal,
+                  examDates: { ...goal.examDates, [exam]: e.target.value || undefined },
+                })
+              }
+              className={`${inputBase} w-full`}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block font-medium text-app-muted">Daily target (study units)</span>
+            <input
+              type="number"
+              min={5}
+              max={200}
+              value={goal.dailyTarget}
+              onChange={(e) =>
+                updateGoal({
+                  ...goal,
+                  dailyTarget: Math.max(5, Math.min(200, Number(e.target.value) || 20)),
+                })
+              }
+              className={`${inputBase} w-full`}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block font-medium text-app-muted">Available hours / day</span>
+            <input
+              type="number"
+              min={0.5}
+              max={12}
+              step={0.5}
+              value={goal.dailyStudyHours ?? 2}
+              onChange={(e) =>
+                updateGoal({
+                  ...goal,
+                  dailyStudyHours: Math.max(0.5, Math.min(12, Number(e.target.value) || 2)),
+                })
+              }
+              className={`${inputBase} w-full`}
+            />
+          </label>
+        </section>
+      )}
+
+      {/* Hero: TODAY'S PERSONALISED PLAN */}
+      <section className="study-hero overflow-hidden rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div className="min-w-0 max-w-2xl space-y-2.5">
+            <div className="text-[11px] font-bold uppercase tracking-widest text-teal-100">
+              Today&apos;s personalised plan
             </div>
-
-            {weakSystems.length > 0 ? (
-              <div className="space-y-1.5 border-t border-app-border/70 pt-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-app-muted">Focus areas</span>
-                  <Link href="/stats/" prefetch={false} className="text-app-accent hover:underline">
-                    Drill weaknesses →
-                  </Link>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {weakSystems.map((w) => (
-                    <span
-                      key={w.key}
-                      className="rounded-full border border-app-bad/30 bg-app-bad-soft px-2 py-0.5 text-[11px] font-medium text-app-bad"
-                    >
-                      {w.key} · {w.pct}%
-                    </span>
-                  ))}
-                </div>
+            <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">{todayPlan.heading}</h2>
+            <p className="text-sm leading-relaxed text-teal-50">{todayPlan.reason}</p>
+            <div className="text-xs font-medium text-teal-100/90 tabular-nums">{todayPlan.meta}</div>
+            {timetable?.rescheduledNotice && (
+              <div className="rounded-lg bg-black/20 px-3 py-1.5 text-xs text-teal-50">
+                {timetable.rescheduledNotice}
               </div>
-            ) : (
-              setupDoneCount < setupSteps.length && (
-                <div className="border-t border-app-border/70 pt-2.5">
-                  <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-app-muted">
-                    <span>Quick Start</span>
-                    <span className="tabular-nums">{setupDoneCount}/{setupSteps.length}</span>
-                  </div>
-                  <ol className="space-y-1.5 text-xs">
-                    {setupSteps.map((s, i) => (
-                      <li key={i} className="flex items-center gap-2">
-                        <span
-                          className={`grid h-4 w-4 shrink-0 place-items-center rounded-full text-[10px] font-bold ${
-                            s.done ? "bg-app-good text-white" : "border border-app-border bg-app-surface text-app-muted"
-                          }`}
-                        >
-                          {s.done ? "✓" : i + 1}
-                        </span>
-                        <span className={`min-w-0 flex-1 truncate ${s.done ? "text-app-muted line-through" : "text-app-text"}`}>{s.label}</span>
-                        <span className="shrink-0">{s.action}</span>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              )
             )}
           </div>
+          <div className="flex shrink-0 flex-wrap gap-2 md:flex-col md:items-end">
+            <Link
+              href={todayPlan.href}
+              prefetch={false}
+              className="inline-flex min-h-11 items-center rounded-xl bg-teal-200 px-5 text-sm font-bold text-slate-950 shadow-xs transition hover:bg-white"
+            >
+              {todayPlan.cta}
+            </Link>
+            <div className="flex flex-wrap gap-2 text-xs font-medium text-teal-50">
+              <Link href="/recall/" prefetch={false} className="inline-flex min-h-8 items-center rounded-lg border border-white/30 px-3 hover:bg-white/10">
+                Quick Recall
+              </Link>
+              <Link href="/create/" prefetch={false} className="inline-flex min-h-8 items-center rounded-lg border border-white/30 px-3 hover:bg-white/10">
+                Create block
+              </Link>
+              {!examBlocks.length && (
+                <Link href={`/exam/?id=${demoId}`} prefetch={false} className="inline-flex min-h-8 items-center rounded-lg border border-white/30 px-3 hover:bg-white/10">
+                  Try demo
+                </Link>
+              )}
+            </div>
+          </div>
+        </div>
+        {/* Subtle goal progress bar */}
+        <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-white/20">
+          <div
+            className="h-full rounded-full bg-teal-200 transition-all"
+            style={{ width: `${Math.max(todayCount ? 4 : 0, pctOfGoal)}%` }}
+          />
         </div>
       </section>
 
-      <BackupReminder records={(attempts?.length ?? 0) + reviewLogs.length} />
+      {!keyed && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-app-amber/40 bg-app-amber-soft px-4 py-3 text-xs">
+          <span>Add an AI API key (Gemini, OpenAI, Anthropic, DeepSeek…) to unlock question generation, Socratic tutoring, and Ward encounters.</span>
+          <button type="button" onClick={openSettings} className={`${btn.primary} py-1.5 text-xs`}>
+            Add AI key
+          </button>
+        </div>
+      )}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Link href="/stats/" prefetch={false} className={`${card} px-4 py-3.5 transition hover:border-app-accent`}>
-          <div className="text-xs font-medium text-app-muted">Questions answered</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{stats?.totalAnswered ?? 0}</div>
+      <BackupReminder records={(snap?.allAttemptsCount ?? 0) + (snap?.allReviewLogsCount ?? 0)} />
+
+      {/* 3 Headline KPI Cards: First attempt | Retention | Due today */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <Link href="/stats/" prefetch={false} className={`${card} p-4 transition hover:border-app-accent`}>
+          <div className="text-xs font-medium text-app-muted">First attempt</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-3xl font-bold tabular-nums">{firstAttemptPct !== null ? `${firstAttemptPct}%` : "—"}</span>
+            {weeklyDeltaPct !== null && (
+              <span className={`text-xs font-semibold tabular-nums ${weeklyDeltaPct >= 0 ? "text-app-good" : "text-app-bad"}`}>
+                {weeklyDeltaPct >= 0 ? `↑ ${weeklyDeltaPct}%` : `↓ ${Math.abs(weeklyDeltaPct)}%`} this week
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 text-xs text-app-muted">
+            {snap?.stats.totalOmitted
+              ? `${snap.stats.examPct}% exam accuracy (${snap.stats.totalOmitted} omitted)`
+              : "Unique first-pass accuracy"}
+          </div>
         </Link>
-        <Link href="/stats/" prefetch={false} className={`${card} px-4 py-3.5 transition hover:border-app-accent`}>
-          <div className="text-xs font-medium text-app-muted">Overall correct</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{stats?.totalAnswered ? `${stats.pct}%` : "—"}</div>
+
+        <Link href="/stats/" prefetch={false} className={`${card} p-4 transition hover:border-app-accent`}>
+          <div className="text-xs font-medium text-app-muted">Retention</div>
+          <div className="mt-1 text-3xl font-bold tabular-nums">{retentionPct !== null ? `${retentionPct}%` : "—"}</div>
+          <div className="mt-0.5 text-xs text-app-muted">Delayed recall (30-day mature FSRS)</div>
         </Link>
-        <Link href="/review/" prefetch={false} className={`${card} px-4 py-3.5 transition hover:border-app-accent`}>
-          <div className="text-xs font-medium text-app-muted">Review cards due</div>
-          <div className={`mt-1 text-2xl font-bold tabular-nums ${due ? "text-app-bad" : ""}`}>{due}</div>
-        </Link>
-        <Link href="/pdf/" prefetch={false} className={`${card} px-4 py-3.5 transition hover:border-app-accent`}>
-          <div className="text-xs font-medium text-app-muted">Library &amp; Media</div>
-          <div className="mt-1 truncate text-lg font-semibold tabular-nums">
-            {pdfCount} PDF{pdfCount === 1 ? "" : "s"} · {mediaCount} fig{mediaCount === 1 ? "" : "s"}
+
+        <Link href="/review/" prefetch={false} className={`${card} p-4 transition hover:border-app-accent`}>
+          <div className="text-xs font-medium text-app-muted">Due today</div>
+          <div className={`mt-1 text-3xl font-bold tabular-nums ${dueToday > 0 ? "text-app-accent" : ""}`}>{dueToday}</div>
+          <div className="mt-0.5 text-xs text-app-muted">
+            Flashcards{overdueCards > 0 ? ` · ${overdueCards} overdue` : ""}
           </div>
         </Link>
       </div>
 
-      {exam === "step1" && <StudyHome recall={recall} blocks={examBlocks} sessions={sessions} questions={qmap} />}
+      {/* Middle Grid: System mastery + Continue learning */}
+      <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
+        {/* System mastery */}
+        <section className={`${card} p-5`}>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">System mastery</h2>
+            <Link href="/stats/" prefetch={false} className="text-xs font-semibold text-app-accent hover:underline">
+              Full concept map →
+            </Link>
+          </div>
+          {systemMastery.length === 0 ? (
+            <p className="mt-4 text-sm text-app-muted">
+              Complete a few questions to see your organ-system mastery breakdown here.
+            </p>
+          ) : (
+            <ul className="mt-4 space-y-3">
+              {systemMastery.map((s) => (
+                <li key={s.key} className="text-sm">
+                  <div className="mb-1 flex items-baseline justify-between gap-2">
+                    <span className="truncate font-medium text-app-text">{s.key}</span>
+                    <span className="shrink-0 text-xs font-semibold tabular-nums text-app-text">
+                      {s.pct}% <span className="font-normal text-app-muted">({s.total} Q)</span>
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-app-bg">
+                    <div className={`h-full rounded-full ${barTone(s.pct)}`} style={{ width: `${Math.max(4, s.pct)}%` }} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* Continue learning */}
+        <section className="space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-wider text-app-muted">Continue learning</div>
+          <Link
+            href={
+              primaryPdf
+                ? `/pdf/?doc=${encodeURIComponent(primaryPdf.id)}&page=${primaryPdf.lastPage ?? 1}`
+                : "/pdf/"
+            }
+            prefetch={false}
+            className={`${card} block p-4 transition hover:border-app-accent`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <strong className="truncate text-sm text-app-text">
+                {primaryPdf
+                  ? `${primaryPdf.name.replace(/\.pdf$/i, "")} · Page ${primaryPdf.lastPage ?? 1}`
+                  : "First Aid & Textbook Reader"}
+              </strong>
+              <span className="shrink-0 text-xs font-semibold text-app-accent">Open →</span>
+            </div>
+            <p className="mt-1 text-xs text-app-muted">
+              {primaryPdf
+                ? "Resume reading and testing right from your last page"
+                : "Upload First Aid or study PDFs to read, highlight, and test pages"}
+            </p>
+          </Link>
+
+          <Link href="/ward/" prefetch={false} className={`${card} block p-4 transition hover:border-app-accent`}>
+            <div className="flex items-center justify-between gap-2">
+              <strong className="text-sm text-app-text">Ward simulation</strong>
+              <span className="shrink-0 text-xs font-semibold text-app-accent">Enter ward →</span>
+            </div>
+            <p className="mt-1 text-xs text-app-muted">
+              Practise your weakest clinical decisions with live voice patients
+            </p>
+          </Link>
+
+          {topMisconception && (
+            <Link href="/stats/" prefetch={false} className={`${card} block border-app-amber/40 bg-app-amber-soft/30 p-4 transition hover:border-app-amber`}>
+              <div className="flex items-center justify-between gap-2">
+                <strong className="truncate text-sm text-app-text">Misconception watch · {topMisconception.title}</strong>
+                <span className="shrink-0 text-xs font-semibold text-app-amber">Fix →</span>
+              </div>
+              <p className="mt-1 text-xs text-app-muted">{topMisconception.patternSummary}</p>
+            </Link>
+          )}
+        </section>
+      </div>
+
+      {exam === "step1" && snap && (
+        <StudyHome recall={snap.faRecall} blocks={examBlocks} sessions={sessions} questions={qmap} />
+      )}
 
       {inProgress.length > 0 && (
         <section className={card}>
@@ -428,7 +552,13 @@ export default function Dashboard() {
           </Link>
         </div>
         {examBlocks.length === 0 ? (
-          <p className="px-5 py-8 text-center text-sm text-app-muted">No blocks yet — generate one or try the demo block above.</p>
+          <p className="px-5 py-8 text-center text-sm text-app-muted">
+            No blocks yet — generate one or{" "}
+            <Link href={`/exam/?id=${demoId}`} prefetch={false} className="font-medium text-app-accent underline">
+              Try demo
+            </Link>
+            .
+          </p>
         ) : (
           <ul className="divide-y divide-app-border">
             {examBlocks.slice(0, 6).map((b) => {
@@ -465,8 +595,12 @@ export default function Dashboard() {
                   ) : (
                     <>
                       <span className="min-w-0 flex-1 truncate font-medium">{b.title}</span>
-                      <span className="text-xs text-app-muted">
-                        {s?.status === "completed" ? `${Math.round((sc.correct / Math.max(1, b.questionIds.length)) * 100)}%` : s ? "in progress" : "new"}
+                      <span className="text-xs text-app-muted tabular-nums">
+                        {s?.status === "completed"
+                          ? `${sc.examPct}%${sc.omitted > 0 && sc.attemptedPct !== null ? ` (${sc.attemptedPct}% att.)` : ""}`
+                          : s
+                            ? "in progress"
+                            : "new"}
                       </span>
                       <button
                         type="button"

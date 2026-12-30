@@ -14,7 +14,7 @@ import { blueprintPrompt, blueprintSystem, formatSpec, styleSpec } from "./promp
 import { coreWriterPrompt, coreWriterSystem, explanationWriterPrompt, explanationWriterSystem } from "./prompts/coreWriter";
 import { criticPrompt, criticSystem } from "./prompts/critic";
 import { STEP2_EXTRACTOR_SYSTEM, setWriterSystem, taskLine, topicPlannerPrompt, topicPlannerSystem } from "./prompts/step2Prompts";
-import { checkItem, explanationProblems, forbiddenTerms, sortAndRelabel, type DraftItem } from "./quality";
+import { buildQualityRecord, checkItem, explanationProblems, forbiddenTerms, sortAndRelabel, type DraftItem } from "./quality";
 import {
   coerceSystem,
   mergeFacts,
@@ -408,9 +408,10 @@ export interface GateResult {
   criticRan: boolean;
   criticProblems: string[];
   blindAgreed?: boolean;
+  blindNote?: string;
 }
 
-/** Automated checks → blind independent solve → (escalated critic repair when needed). The critic's fix is kept only if not worse. */
+/** Automated checks → blind independent solve → (escalated critic repair when needed → re-verify). The critic's fix is kept only if not worse. */
 async function gate(
   cfg: AiConfig,
   draft: DraftItem,
@@ -431,7 +432,12 @@ async function gate(
     blind = await blindSolveDraft(opts.blindCfg ?? cfg, draft, signal);
   }
 
-  const blindFailed = !!blind?.disagreed;
+  let blindFailed = !!blind?.disagreed;
+  let blindNote: string | undefined =
+    blindFailed && blind
+      ? `Independent solver ${blind.ambiguous ? "marked ambiguous" : `chose ${blind.answer || "none"} instead of ${draft.correctChoiceId}`}${blind.reason ? ` — ${blind.reason}` : ""}`
+      : undefined;
+
   const needsFullCritic =
     report.hard.length > 0 ||
     blindFailed ||
@@ -440,11 +446,7 @@ async function gate(
   if (needsFullCritic) {
     criticRan = true;
     const hardForCritic = [...report.hard];
-    if (blindFailed && blind) {
-      hardForCritic.push(
-        `Independent blind solver ${blind.ambiguous ? "marked ambiguous" : `chose ${blind.answer || "none"} instead of ${draft.correctChoiceId}`}${blind.reason ? ` (${blind.reason})` : ""}`,
-      );
-    }
+    if (blindNote) hardForCritic.push(blindNote);
     const { item, verdict, problems } = await critique(cfg, draft, plan, hardForCritic, signal, {
       proof: opts.proof,
       sourceExcerpt: opts.sourceExcerpt,
@@ -460,10 +462,25 @@ async function gate(
         repaired = verdict !== "pass";
         draft = item;
         report = candidateReport;
+        // Re-verify repaired item with the independent blind solver so unresolved key disagreements are quarantined
+        if (repaired && !opts.hasStemImage && !signal?.aborted) {
+          const recheck = await blindSolveDraft(opts.blindCfg ?? cfg, draft, signal);
+          if (recheck) {
+            blind = recheck;
+            blindFailed = recheck.disagreed;
+            blindNote = recheck.disagreed
+              ? `Independent solver still ${recheck.ambiguous ? "marked ambiguous" : `chose ${recheck.answer || "none"} instead of ${draft.correctChoiceId}`} after repair${recheck.reason ? ` — ${recheck.reason}` : ""}`
+              : undefined;
+            if (recheck.disagreed) {
+              report.hard.push(blindNote!);
+            }
+          }
+        }
       }
     } else if (blindFailed && blind) {
-      report.soft.push(
-        `Blind solver ${blind.ambiguous ? "flagged ambiguity" : `preferred ${blind.answer || "?"}`}${blind.reason ? ` — ${blind.reason}` : ""}`,
+      report.hard.push(
+        blindNote ??
+          `Independent solver ${blind.ambiguous ? "flagged ambiguity" : `preferred ${blind.answer || "?"}`}${blind.reason ? ` — ${blind.reason}` : ""}`,
       );
     }
   }
@@ -473,7 +490,8 @@ async function gate(
     repaired,
     criticRan,
     criticProblems,
-    ...(blind ? { blindAgreed: !blind.disagreed } : {}),
+    ...(blind ? { blindAgreed: !blindFailed } : {}),
+    ...(blindNote ? { blindNote } : {}),
   };
 }
 
@@ -561,12 +579,23 @@ export async function writeCoreItem(
     hasStemImage: !!opts.attachedMedia,
   });
   const q = finalize(g.draft, fullPlan, fact, g.flags, opts.attachedMedia, allowGraphs);
+  const hardFlags = g.flags.filter((f) => f.startsWith("⚠"));
+  const softFlags = g.flags.filter((f) => !f.startsWith("⚠"));
+  const qualityRecord = buildQualityRecord({
+    item: g.draft,
+    hardFlags,
+    softFlags,
+    blindAgreed: g.blindAgreed,
+    blindNote: g.blindNote,
+    sourceFact: q.sourceFact,
+  });
   const step2 = fullPlan.exam === "step2ck";
   return {
     plan: fullPlan,
     gate: g,
     question: {
       ...q,
+      qualityRecord,
       explanation: { walkthrough: "", comparisonTable: "", choiceBreakdown: [], educationalObjective: "", faFactTag: fullPlan.testedConcept || fact.title },
       explanationStatus: "pending",
       explanationBrief: {
@@ -635,13 +664,35 @@ export async function writeItem(
   const ex = await writeExplanationFor(opts.explanationCfg ?? cfg, core.question, opts.signal);
   const { explanationBrief: _b, ...rest } = core.question;
   void _b;
+  const allFlags = [
+    ...(rest.qualityFlags ?? []),
+    ...ex.problems.map((p) => `⚠ ${p}`),
+    ...(ex.keyConcern ? [`⚠ Explanation writer questions the key: ${ex.keyConcern}`] : []),
+  ];
+  const qualityRecord = buildQualityRecord({
+    item: {
+      stem: rest.stem,
+      ehrTabs: rest.ehrTabs,
+      arrowHeaders: rest.arrowHeaders,
+      leadIn: rest.leadIn,
+      choices: rest.choices,
+      correctChoiceId: rest.correctChoiceId,
+      explanation: ex.explanation,
+    },
+    hardFlags: allFlags.filter((f) => f.startsWith("⚠")),
+    softFlags: allFlags.filter((f) => !f.startsWith("⚠")),
+    blindAgreed: core.gate.blindAgreed,
+    blindNote: ex.keyConcern ?? core.gate.blindNote,
+    sourceFact: rest.sourceFact,
+  });
   return {
     questions: [
       {
         ...rest,
         explanation: ex.explanation,
         explanationStatus: "generated",
-        qualityFlags: [...(rest.qualityFlags ?? []), ...ex.problems.map((p) => `⚠ ${p}`), ...(ex.keyConcern ? [`⚠ Explanation writer questions the key: ${ex.keyConcern}`] : [])],
+        qualityFlags: allFlags,
+        qualityRecord,
       },
     ],
     repaired: core.gate.repaired,
@@ -679,7 +730,16 @@ async function writeSet(
   for (let i = 0; i < set.items.length; i++) {
     const g = await gate(cfg, set.items[i], plan, opts.llmReview, opts.signal);
     repaired ||= g.repaired;
-    questions.push({ ...finalize(g.draft, plan, fact, g.flags), stimulus: set.stimulus, setId, setIndex: i + 1, setSize: set.items.length });
+    const finalized = finalize(g.draft, plan, fact, g.flags);
+    const qualityRecord = buildQualityRecord({
+      item: g.draft,
+      hardFlags: g.flags.filter((f) => f.startsWith("⚠")),
+      softFlags: g.flags.filter((f) => !f.startsWith("⚠")),
+      blindAgreed: g.blindAgreed,
+      blindNote: g.blindNote,
+      sourceFact: finalized.sourceFact,
+    });
+    questions.push({ ...finalized, qualityRecord, stimulus: set.stimulus, setId, setIndex: i + 1, setSize: set.items.length });
   }
   return { questions, repaired };
 }

@@ -22,6 +22,9 @@ import { WardLaunchBar } from "@/components/ward/WardLaunchBar";
 import type { WardTab } from "@/components/ward/WardDrawer";
 import type { WardPersona } from "@/lib/ward/types";
 import { QuickEditQuestionModal } from "@/components/simulator/QuickEditQuestionModal";
+import { QualityRecordBadge } from "@/components/create/QualityRecordBadge";
+import { buildClinicalReasoningComparison } from "@/lib/learning/reasoningCompare";
+import { analyzeExplanationGrounding } from "@/lib/learning/grounding";
 
 const REGEN_ISSUE_CHIPS = [
   "Confusing or vague stem",
@@ -226,6 +229,31 @@ export function ExplanationPanel({
           </details>
         </div>
       )}
+      {!correct && selected && (() => {
+        const cmp = buildClinicalReasoningComparison(q, selected);
+        if (!cmp) return null;
+        return (
+          <div className="mt-3 rounded-lg border border-amber-500/35 bg-amber-500/5 p-3.5 text-xs space-y-2">
+            <div className="font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+              Clinical reasoning comparison
+            </div>
+            <div className="grid gap-2 md:grid-cols-3">
+              <div className="rounded-md border border-ex-border bg-ex-bg p-2.5">
+                <div className="font-semibold text-ex-text">Where reasoning diverged</div>
+                <p className="mt-1 leading-relaxed text-ex-muted">{cmp.whereDiverged}</p>
+              </div>
+              <div className="rounded-md border border-ex-border bg-ex-bg p-2.5">
+                <div className="font-semibold text-ex-text">Deciding clue overlooked</div>
+                <p className="mt-1 leading-relaxed text-ex-muted">“{cmp.overlookedClue}”</p>
+              </div>
+              <div className="rounded-md border border-ex-border bg-ex-bg p-2.5">
+                <div className="font-semibold text-ex-text">What would make {cmp.selectedChoiceId} right</div>
+                <p className="mt-1 leading-relaxed text-ex-muted">{cmp.whatWouldMakeSelectedCorrect}</p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {!correct && selected && onSetMissReason && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-md border border-red-500/25 bg-red-500/5 px-3 py-2 text-xs">
           <span className="font-semibold text-ex-muted">Why did you miss this?</span>
@@ -364,6 +392,41 @@ export function ExplanationPanel({
             </div>
           )}
         </div>
+        {hasAiExplanation && (() => {
+          const grounded = analyzeExplanationGrounding(q);
+          if (!grounded.claims.length) return null;
+          return (
+            <details className="rounded-md border border-ex-border bg-ex-panel/50 px-4 py-2.5 text-xs">
+              <summary className="cursor-pointer font-semibold text-ex-text">
+                Source-grounded claims · {grounded.groundedCount} source-supported · {grounded.unverifiedCount} AI-synthesised
+              </summary>
+              <ul className="mt-2.5 space-y-2">
+                {grounded.claims.map((c) => (
+                  <li key={c.id} className="rounded border border-ex-border bg-ex-bg p-2.5 leading-relaxed">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          c.grounded
+                            ? "bg-green-500/15 text-green-700 dark:text-green-300"
+                            : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                        }`}
+                      >
+                        {c.grounded ? "Source-supported" : "AI-synthesised · not directly verified in source"}
+                      </span>
+                      {c.pdfHref && (
+                        <Link href={c.pdfHref} prefetch={false} className="font-semibold text-app-accent hover:underline">
+                          Jump to {c.citationLabel || "passage"} →
+                        </Link>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-ex-text">{c.text}</p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          );
+        })()}
+        {q.qualityRecord && <QualityRecordBadge record={q.qualityRecord} />}
         {q.qualityFlags.length > 0 && (
           <details className="text-xs text-ex-muted">
             <summary className="cursor-pointer">Item-writing notes ({q.qualityFlags.length})</summary>

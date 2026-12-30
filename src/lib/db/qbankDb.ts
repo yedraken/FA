@@ -11,7 +11,14 @@ import { repairAll, repairRecord } from "./repair";
 import { yieldToEventLoop } from "../util/yield";
 
 const DB_NAME = "fa-step1-qbank";
-const DB_VERSION = 9;
+const DB_VERSION = 10;
+let dbMutationEpoch = 1;
+export function getDbMutationEpoch(): number {
+  return dbMutationEpoch;
+}
+export function bumpDbMutationEpoch(): void {
+  dbMutationEpoch++;
+}
 function catalogue(m:MediaItem):MediaItem{
  return {...m,dataUrl:""}
 }
@@ -77,6 +84,11 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
+      const upgradeTx = req.transaction!;
+      const ensureIndex = (storeName: string, indexName: string, keyPath: string) => {
+        const os = upgradeTx.objectStore(storeName);
+        if (!os.indexNames.contains(indexName)) os.createIndex(indexName, keyPath, { unique: false });
+      };
       if (!db.objectStoreNames.contains("changes")) {
         const changes = db.createObjectStore("changes",{keyPath:"revision",autoIncrement:true});
         changes.createIndex("record",["store","key"]);
@@ -130,9 +142,15 @@ function openDb(): Promise<IDBDatabase> {
       }
       if(!db.objectStoreNames.contains("mediaMeta")){
         const index=db.createObjectStore("mediaMeta",{keyPath:"id"})
-        const cursor=req.transaction!.objectStore("media").openCursor()
+        const cursor=upgradeTx.objectStore("media").openCursor()
         cursor.onsuccess=()=>{const c=cursor.result;if(c){index.put(catalogue(c.value));c.continue()}}
       }
+      // v10 indexes for faster exam-scoped and status-scoped queries on larger libraries
+      ensureIndex("questions", "exam", "exam");
+      ensureIndex("blocks", "exam", "exam");
+      ensureIndex("wardEncounters", "exam", "exam");
+      ensureIndex("cards", "due", "due");
+      ensureIndex("reviewLogs", "reviewedAt", "reviewedAt");
     };
     req.onblocked = () => {
       dbPromise = null;
@@ -643,6 +661,7 @@ function record(os:IDBObjectStore,value:unknown){
  mark(os,(value as Record<string,string>)[os.keyPath as string]);
 }
 function mark(os:IDBObjectStore,key:string|null,deleted=false,at=Date.now(),imported=false){
+ dbMutationEpoch++;
  if(os.name==="pdfPages")return;
  const changes=os.transaction.objectStore("changes");
  // Only the latest mutation per primary key is needed, even by a device
@@ -652,6 +671,18 @@ function mark(os:IDBObjectStore,key:string|null,deleted=false,at=Date.now(),impo
   previous.onsuccess=()=>{if(previous.result!==undefined)changes.delete(previous.result)};
  }
  changes.add(imported?{store:os.name,key,deleted,at,imported:true}:{store:os.name,key,deleted,at});
+}
+
+/** Query a store by an IDBKeyRange on a secondary index (e.g., due cards <= now or recent reviewLogs). */
+export async function getByIndexRange<S extends StoreName>(
+ store: S,
+ indexName: string,
+ range: IDBKeyRange | IDBValidKey | null,
+): Promise<StoreMap[S][]> {
+ return tx(store, "readonly", async (os) => {
+  if (!os.indexNames.contains(indexName)) return repairAll(store, await promisify(os.getAll()));
+  return repairAll(store, await promisify(os.index(indexName).getAll(range ?? undefined)));
+ });
 }
 export async function revision(){
  const db=await openDb();

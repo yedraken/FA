@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import {Capacitor,registerPlugin,type Plugin} from '@capacitor/core'
-import { useRouter,usePathname } from "next/navigation";
+import { Capacitor, registerPlugin, type Plugin } from "@capacitor/core";
+import { useRouter, usePathname } from "next/navigation";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { ApiKeyModal } from "@/components/settings/ApiKeyModal";
 import { FileSyncWatcher } from "@/components/sync/FileSyncWatcher";
@@ -14,32 +14,62 @@ import { dismissBackgroundJob, useBackgroundJobs } from "@/lib/jobs/jobStore";
 import { protectStorage } from "@/lib/storageSafety";
 import { EXAM_LABELS, type Exam } from "@/lib/types";
 
-type NavIconId = "home" | "create" | "import" | "media" | "pdf" | "sync" | "blocks" | "library" | "review" | "notes" | "stats" | "ward" | "more";
+type NavSectionId = "Home" | "Learn" | "Practise" | "Review" | "Progress";
+type NavIconId =
+  | "home"
+  | "learn"
+  | "practise"
+  | "review"
+  | "progress"
+  | "create"
+  | "import"
+  | "media"
+  | "pdf"
+  | "sync"
+  | "blocks"
+  | "library"
+  | "notes"
+  | "ward"
+  | "recall"
+  | "quick";
 
 interface NavItem {
   href: string;
   label: string;
   shortLabel?: string;
   icon: NavIconId;
-  group: "Study" | "Resources" | "Practice";
+  section: NavSectionId;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { href: "/", label: "Dashboard", shortLabel: "Home", icon: "home", group: "Study" },
-  { href: "/create/", label: "Create", icon: "create", group: "Study" },
-  { href: "/import/", label: "Import", icon: "import", group: "Study" },
-  { href: "/media/", label: "Media & Graphs", shortLabel: "Media", icon: "media", group: "Resources" },
-  { href: "/pdf/", label: "PDFs", icon: "pdf", group: "Resources" },
-  { href: "/settings/", label: "Settings", shortLabel: "Settings", icon: "sync", group: "Resources" },
-  { href: "/blocks/", label: "Block & Mock", shortLabel: "Blocks", icon: "blocks", group: "Practice" },
-  { href: "/library/", label: "Library", icon: "library", group: "Practice" },
-  { href: "/review/", label: "Review", icon: "review", group: "Practice" },
-  { href: "/ward/", label: "Ward", icon: "ward", group: "Practice" },
-  { href: "/notes/", label: "Notes", icon: "notes", group: "Practice" },
-  { href: "/stats/", label: "Stats", icon: "stats", group: "Practice" },
+const SECTION_META: { id: NavSectionId; primaryHref: string; icon: NavIconId; subtitle: string }[] = [
+  { id: "Home", primaryHref: "/", icon: "home", subtitle: "Daily plan, progress, resume" },
+  { id: "Learn", primaryHref: "/pdf/", icon: "learn", subtitle: "First Aid, PDFs, diagrams, notes" },
+  { id: "Practise", primaryHref: "/blocks/", icon: "practise", subtitle: "Create, imports, blocks, library, ward" },
+  { id: "Review", primaryHref: "/review/", icon: "review", subtitle: "FSRS, mistakes, quick recall" },
+  { id: "Progress", primaryHref: "/stats/", icon: "progress", subtitle: "Analytics, mastery map, timetable" },
 ];
 
-const MOBILE_PRIMARY = ["/", "/blocks/", "/review/", "/stats/"];
+const NAV_ITEMS: NavItem[] = [
+  // Home
+  { href: "/", label: "Today's Dashboard", shortLabel: "Home", icon: "home", section: "Home" },
+  // Learn
+  { href: "/pdf/", label: "First Aid & PDFs", shortLabel: "PDFs", icon: "pdf", section: "Learn" },
+  { href: "/media/", label: "Diagrams & Media", shortLabel: "Media", icon: "media", section: "Learn" },
+  { href: "/notes/", label: "Notes", shortLabel: "Notes", icon: "notes", section: "Learn" },
+  // Practise
+  { href: "/blocks/", label: "Blocks & Mock", shortLabel: "Blocks", icon: "blocks", section: "Practise" },
+  { href: "/create/", label: "Create Questions", shortLabel: "Create", icon: "create", section: "Practise" },
+  { href: "/import/", label: "Import Bank", shortLabel: "Import", icon: "import", section: "Practise" },
+  { href: "/library/", label: "Library", shortLabel: "Library", icon: "library", section: "Practise" },
+  { href: "/ward/", label: "Ward Simulation", shortLabel: "Ward", icon: "ward", section: "Practise" },
+  // Review
+  { href: "/review/", label: "FSRS & Mistakes", shortLabel: "FSRS", icon: "review", section: "Review" },
+  { href: "/recall/", label: "Quick Recall", shortLabel: "Recall", icon: "recall", section: "Review" },
+  { href: "/quick/", label: "Timed Retest", shortLabel: "Timed", icon: "quick", section: "Review" },
+  // Progress
+  { href: "/stats/", label: "Mastery & Analytics", shortLabel: "Progress", icon: "progress", section: "Progress" },
+];
+
 const STUDIO_THEME_KEY = "fa-qbank:studio-theme";
 
 export const OPEN_SETTINGS_EVENT = "fa-qbank:open-settings";
@@ -68,6 +98,24 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
           <path d="M5 9.5V20h14V9.5" />
         </svg>
       );
+    case "learn":
+    case "pdf":
+      return (
+        <svg {...common}>
+          <path d="M4 19V5a2 2 0 012-2h5v16H6a2 2 0 00-2 2z" />
+          <path d="M20 19V5a2 2 0 00-2-2h-5v16h5a2 2 0 012 2z" />
+        </svg>
+      );
+    case "practise":
+    case "blocks":
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="8" height="7" rx="1.5" />
+          <rect x="13" y="4" width="8" height="7" rx="1.5" />
+          <rect x="3" y="13" width="8" height="7" rx="1.5" />
+          <path d="M15 16.5l2 2 4-4" />
+        </svg>
+      );
     case "create":
       return (
         <svg {...common}>
@@ -90,41 +138,35 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
           <circle cx="8.5" cy="8.5" r="1.2" />
         </svg>
       );
-    case "pdf":
+    case "sync":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="3" />
+          <circle cx="12" cy="12" r="8" />
+          <path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2" />
+        </svg>
+      );
+    case "library":
       return (
         <svg {...common}>
           <path d="M6 3h9l4 4v14H6z" />
           <path d="M15 3v4h4M9 12h6M9 16h4" />
         </svg>
       );
-    case "sync":
-      return (
-        <svg {...common}>
-          <circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>
-        </svg>
-      );
-    case "blocks":
-      return (
-        <svg {...common}>
-          <rect x="3" y="4" width="8" height="7" rx="1.5" />
-          <rect x="13" y="4" width="8" height="7" rx="1.5" />
-          <rect x="3" y="13" width="8" height="7" rx="1.5" />
-          <path d="M15 16.5l2 2 4-4" />
-        </svg>
-      );
-    case "library":
-      return (
-        <svg {...common}>
-          <path d="M4 19V5a2 2 0 012-2h5v16H6a2 2 0 00-2 2z" />
-          <path d="M20 19V5a2 2 0 00-2-2h-5v16h5a2 2 0 012 2z" />
-        </svg>
-      );
     case "review":
+    case "recall":
       return (
         <svg {...common}>
           <rect x="4" y="5" width="14" height="14" rx="2" />
           <path d="M9 12l2 2 4-4" />
           <path d="M18 8h1a2 2 0 012 2v9a2 2 0 01-2 2H9a2 2 0 01-2-2v-1" />
+        </svg>
+      );
+    case "quick":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="13" r="8" />
+          <path d="M12 9v4l2.5 2.5M9 2h6" />
         </svg>
       );
     case "notes":
@@ -134,7 +176,7 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
           <path d="M14 3v5h5M9 13h6M9 17h6" />
         </svg>
       );
-    case "stats":
+    case "progress":
       return (
         <svg {...common}>
           <path d="M4 20h16" />
@@ -149,37 +191,47 @@ function NavIcon({ id, className = "h-[18px] w-[18px]" }: { id: NavIconId; class
           <path d="M9 20v-3h6v3" />
         </svg>
       );
-    case "more":
-      return (
-        <svg {...common}>
-          <circle cx="5" cy="12" r="1.5" fill="currentColor" />
-          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
-          <circle cx="19" cy="12" r="1.5" fill="currentColor" />
-        </svg>
-      );
   }
 }
 
 function isRouteActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/" || pathname === "";
   const base = href.replace(/\/$/, "");
-  if (href === "/review/" && pathname.startsWith("/quick")) return true; // timed sessions live under Review
   return pathname === base || pathname.startsWith(`${base}/`);
 }
 
-const launches=registerPlugin<Plugin>('RecallLaunch')
+function activeSectionOf(pathname: string): NavSectionId {
+  if (pathname === "/" || pathname === "") return "Home";
+  if (pathname.startsWith("/pdf") || pathname.startsWith("/media") || pathname.startsWith("/notes")) return "Learn";
+  if (
+    pathname.startsWith("/blocks") ||
+    pathname.startsWith("/create") ||
+    pathname.startsWith("/import") ||
+    pathname.startsWith("/library") ||
+    pathname.startsWith("/ward") ||
+    pathname.startsWith("/report")
+  )
+    return "Practise";
+  if (pathname.startsWith("/review") || pathname.startsWith("/recall") || pathname.startsWith("/quick")) return "Review";
+  if (pathname.startsWith("/stats") || pathname.startsWith("/focus")) return "Progress";
+  return "Home";
+}
+
+const launches = registerPlugin<Plugin>("RecallLaunch");
+
 export function AppShell({ children }: { children: ReactNode }) {
-  const router=useRouter()
-  useEffect(()=>{
-    if(Capacitor.getPlatform()!=='android')return
-    const listener=launches.addListener('openRecall',()=>router.push('/recall/')).catch(()=>undefined)
-    return ()=>{void listener.then(handle=>handle?.remove())}
-  },[router])
+  const router = useRouter();
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== "android") return;
+    const listener = launches.addListener("openRecall", () => router.push("/recall/")).catch(() => undefined);
+    return () => {
+      void listener.then((handle) => handle?.remove());
+    };
+  }, [router]);
   const pathname = usePathname() ?? "/";
   const settings = useAiSettings();
   const exam = useExam();
   const [open, setOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [due, setDue] = useState(0);
   const bgJobs = useBackgroundJobs();
@@ -218,24 +270,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    setMoreOpen(false);
-  }, [pathname]);
-
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMoreOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [moreOpen]);
-
-  useEffect(() => {
     let alive = true;
     const refresh = () =>
       getAll("cards")
         .then((cs) => {
-          // Once there is something to lose, ask the browser not to clear it when space runs low.
           if (cs.length) void protectStorage();
           return cs;
         })
@@ -262,21 +300,22 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   const keyed = hasKey(settings);
-  const moreItems = NAV_ITEMS.filter((n) => !MOBILE_PRIMARY.includes(n.href));
-  const moreActive = moreItems.some((n) => isRouteActive(pathname, n.href));
+  const currentSection = activeSectionOf(pathname);
+  const sectionSubItems = NAV_ITEMS.filter((n) => n.section === currentSection);
+  const settingsActive = isRouteActive(pathname, "/settings/") || isRouteActive(pathname, "/sync/");
 
   return (
     <div className="min-h-screen bg-app-bg text-app-text">
-      {/* Desktop Left Sidebar */}
+      {/* Desktop Left Sidebar — consolidated into 5 main sections + Settings */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-app-border bg-app-sidebar lg:flex">
         <div className="flex items-center gap-2.5 border-b border-app-border px-4 py-3.5">
           <Link href="/" prefetch={false} className="flex items-center gap-2.5 font-semibold tracking-tight">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-app-accent text-[11px] font-bold text-white shadow-xs">
-              MQB
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-app-accent text-xs font-bold text-white shadow-xs">
+              FA
             </span>
             <span className="leading-tight">
-              <span className="block text-sm font-bold text-app-text">Medical Question Bank</span>
-              <span className="block text-[11px] font-medium text-app-muted">MQB · {EXAM_LABELS[exam]}</span>
+              <span className="block text-sm font-bold text-app-text">FA Study Studio</span>
+              <span className="block text-[11px] font-medium text-app-muted">{EXAM_LABELS[exam]}</span>
             </span>
           </Link>
         </div>
@@ -300,35 +339,38 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </div>
 
-        <nav className="thin-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Primary navigation">
-          {(["Study", "Resources", "Practice"] as const).map((group) => (
-            <div key={group}>
-              <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-app-muted">{group}</div>
-              <div className="space-y-0.5">
-                {NAV_ITEMS.filter((n) => n.group === group).map((n) => {
-                  const active = isRouteActive(pathname, n.href);
-                  return (
-                    <Link
-                      key={n.href}
-                      href={n.href}
-                      prefetch={false}
-                      className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors ${
-                        active
-                          ? "bg-app-accent-soft font-semibold text-app-accent"
-                          : "font-medium text-app-muted hover:bg-app-surface/70 hover:text-app-text"
-                      }`}
-                    >
-                      <NavIcon id={n.icon} className="h-[17px] w-[17px] shrink-0" />
-                      <span className="flex-1 truncate">{n.label}</span>
-                      {n.href === "/review/" && due > 0 && (
-                        <span className="rounded-full bg-app-bad px-1.5 py-0.5 text-[10px] font-bold text-white">{due}</span>
-                      )}
-                    </Link>
-                  );
-                })}
+        <nav className="thin-scroll flex-1 space-y-4 overflow-y-auto px-3 py-4" aria-label="Primary navigation">
+          {SECTION_META.map((sec) => {
+            const items = NAV_ITEMS.filter((n) => n.section === sec.id);
+            return (
+              <div key={sec.id}>
+                <div className="mb-1 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-app-muted">{sec.id}</div>
+                <div className="space-y-0.5">
+                  {items.map((n) => {
+                    const active = isRouteActive(pathname, n.href);
+                    return (
+                      <Link
+                        key={n.href}
+                        href={n.href}
+                        prefetch={false}
+                        className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors ${
+                          active
+                            ? "bg-app-accent-soft font-semibold text-app-accent"
+                            : "font-medium text-app-muted hover:bg-app-surface/70 hover:text-app-text"
+                        }`}
+                      >
+                        <NavIcon id={n.icon} className="h-[17px] w-[17px] shrink-0" />
+                        <span className="flex-1 truncate">{n.label}</span>
+                        {n.href === "/review/" && due > 0 && (
+                          <span className="rounded-full bg-app-bad px-1.5 py-0.5 text-[10px] font-bold text-white">{due}</span>
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </nav>
 
         <div className="space-y-2 border-t border-app-border p-3">
@@ -372,6 +414,18 @@ export function AppShell({ children }: { children: ReactNode }) {
               ))}
             </div>
           )}
+          <Link
+            href="/settings/"
+            prefetch={false}
+            className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+              settingsActive
+                ? "bg-app-accent-soft font-semibold text-app-accent"
+                : "text-app-muted hover:bg-app-surface hover:text-app-text"
+            }`}
+          >
+            <NavIcon id="sync" className="h-4 w-4 shrink-0" />
+            <span className="flex-1 truncate">Settings, Sync &amp; Backups</span>
+          </Link>
           <button
             type="button"
             onClick={() => setOpen(true)}
@@ -401,10 +455,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       <header className="pt-safe sticky top-0 z-30 border-b border-app-border bg-app-surface/95 backdrop-blur lg:hidden">
         <div className="mx-auto flex h-13 max-w-5xl items-center gap-2 px-3">
           <Link href="/" prefetch={false} className="flex shrink-0 items-center gap-2 font-semibold">
-            <span className="grid h-7 px-1.5 place-items-center rounded-md bg-app-accent text-[11px] font-bold text-white">
-              MQB
+            <span className="grid h-7 px-2 place-items-center rounded-md bg-app-accent text-[11px] font-bold text-white">
+              FA
             </span>
-            <span className="hidden text-sm font-bold sm:inline">Medical Question Bank</span>
+            <span className="hidden text-sm font-bold sm:inline">FA Study Studio</span>
           </Link>
 
           <div className="flex shrink-0 rounded-lg bg-app-bg p-0.5 text-[11px] font-semibold" role="radiogroup" aria-label="Exam">
@@ -415,7 +469,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 role="radio"
                 aria-checked={exam === e}
                 onClick={() => setExam(e)}
-                className={`whitespace-nowrap rounded-md px-1.5 py-1 ${
+                className={`min-h-7 whitespace-nowrap rounded-md px-1.5 py-1 ${
                   exam === e ? "bg-app-surface text-app-accent shadow-xs" : "text-app-muted"
                 }`}
               >
@@ -426,19 +480,21 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           <div className="flex-1" />
 
-          <button
-            type="button"
-            onClick={toggleDark}
-            className="rounded-lg border border-app-border bg-app-surface px-2 py-1 text-xs font-medium text-app-muted"
-            aria-label="Toggle dark appearance"
+          <Link
+            href="/settings/"
+            prefetch={false}
+            aria-label="Settings"
+            className={`inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg border px-2 text-xs font-medium ${
+              settingsActive ? "border-app-accent bg-app-accent-soft text-app-accent" : "border-app-border bg-app-surface text-app-muted"
+            }`}
           >
-            {dark ? "Light" : "Dark"}
-          </button>
+            <NavIcon id="sync" className="h-4 w-4" />
+          </Link>
 
           <button
             type="button"
             onClick={() => setOpen(true)}
-            className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${
+            className={`flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${
               keyed ? "border-app-border text-app-text" : "border-app-amber/50 bg-app-amber-soft text-app-amber"
             }`}
           >
@@ -446,6 +502,26 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>{keyed ? "AI" : "Key"}</span>
           </button>
         </div>
+        {/* Section sub-navigation strip on mobile/tablet when section has multiple tools */}
+        {sectionSubItems.length > 1 && (
+          <div className="thin-scroll flex gap-1.5 overflow-x-auto border-t border-app-border/70 bg-app-bg/70 px-3 py-1.5">
+            {sectionSubItems.map((n) => {
+              const active = isRouteActive(pathname, n.href);
+              return (
+                <Link
+                  key={n.href}
+                  href={n.href}
+                  prefetch={false}
+                  className={`inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition ${
+                    active ? "bg-app-accent text-white" : "bg-app-surface text-app-muted hover:text-app-text"
+                  }`}
+                >
+                  <span>{n.shortLabel ?? n.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        )}
         {bgJobs.length > 0 && (
           <div className="border-t border-app-border bg-app-bg/90 px-3 py-1.5">
             {bgJobs.slice(0, 1).map((job) => (
@@ -464,7 +540,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </span>
                 )}
                 {job.status !== "running" && (
-                  <button type="button" className="-my-1.5 inline-flex min-h-8 min-w-8 items-center justify-center rounded text-app-muted" onClick={() => dismissBackgroundJob(job.id)} aria-label="Dismiss">
+                  <button
+                    type="button"
+                    className="-my-1.5 inline-flex min-h-8 min-w-8 items-center justify-center rounded text-app-muted"
+                    onClick={() => dismissBackgroundJob(job.id)}
+                    aria-label="Dismiss"
+                  >
                     ×
                   </button>
                 )}
@@ -479,27 +560,26 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main className="mx-auto max-w-6xl px-3 py-4 pb-24 sm:px-5 sm:py-6 lg:px-8 lg:pb-10">{children}</main>
       </div>
 
-      {/* Mobile / Tablet Bottom Tab Bar */}
+      {/* Mobile / Tablet 5-Area Bottom Tab Bar: Home, Learn, Practise, Review, Progress */}
       <nav
         className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-app-border bg-app-surface/95 backdrop-blur lg:hidden"
         aria-label="Mobile navigation"
       >
         <div className="mx-auto grid h-15 max-w-lg grid-cols-5">
-          {MOBILE_PRIMARY.map((href) => {
-            const item = NAV_ITEMS.find((n) => n.href === href)!;
-            const active = isRouteActive(pathname, item.href);
+          {SECTION_META.map((sec) => {
+            const active = currentSection === sec.id && !settingsActive;
             return (
               <Link
-                key={item.href}
-                href={item.href}
+                key={sec.id}
+                href={sec.primaryHref}
                 prefetch={false}
-                className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${href==="/review/"?"study-quick":""} ${
-                  active ? "text-app-accent font-semibold" : "text-app-muted"
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${sec.id === "Review" ? "study-quick" : ""} ${
+                  active ? "font-semibold text-app-accent" : "text-app-muted"
                 }`}
               >
-                <NavIcon id={item.icon} className="h-5 w-5" />
-                <span>{item.shortLabel ?? item.label}</span>
-                {href === "/review/" && due > 0 && (
+                <NavIcon id={sec.icon} className="h-5 w-5" />
+                <span>{sec.id}</span>
+                {sec.id === "Review" && due > 0 && (
                   <span className="absolute right-2 top-1 rounded-full bg-app-bad px-1.5 text-[10px] font-bold text-white" aria-label={`${due} due`}>
                     {due > 99 ? "99+" : due}
                   </span>
@@ -507,57 +587,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               </Link>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setMoreOpen((v) => !v)}
-            className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              moreActive || moreOpen ? "text-app-accent font-semibold" : "text-app-muted"
-            }`}
-            aria-expanded={moreOpen}
-          >
-            <NavIcon id="more" className="h-5 w-5" />
-            <span>More</span>
-          </button>
         </div>
       </nav>
-
-      {/* Mobile "More" Drawer Sheet */}
-      {moreOpen && (
-        <div className="fixed inset-0 z-40 flex items-end bg-black/40 lg:hidden" onClick={() => setMoreOpen(false)}>
-          <div
-            className="pb-safe max-h-[80dvh] w-full overflow-y-auto rounded-t-2xl border-t border-app-border bg-app-surface p-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-label="More pages"
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-sm font-semibold">Resources &amp; Practice</span>
-              <button type="button" className="rounded-md px-2 py-1 text-xs text-app-muted" onClick={() => setMoreOpen(false)}>
-                Close
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {moreItems.map((n) => {
-                const active = isRouteActive(pathname, n.href);
-                return (
-                  <Link
-                    key={n.href}
-                    href={n.href}
-                    prefetch={false}
-                    onClick={() => setMoreOpen(false)}
-                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-3 text-sm font-medium ${
-                      active ? "border-app-accent bg-app-accent-soft text-app-accent" : "border-app-border bg-app-bg/50 text-app-text"
-                    }`}
-                  >
-                    <NavIcon id={n.icon} className="h-5 w-5 shrink-0" />
-                    <span className="flex-1">{n.label}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
 
       <ApiKeyModal open={open} onClose={() => setOpen(false)} />
       <FileSyncWatcher />

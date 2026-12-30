@@ -91,15 +91,21 @@ export function mastery(
     return map.get(id)!;
   }
   const byId = new Map(qs.map((q) => [q.id, q]));
-  for (const s of sessions)
-    for (const [id, item] of Object.entries(s.items)) {
+  const tallyItems = (items: Session["items"], forceSubmitted: boolean) => {
+    for (const [id, item] of Object.entries(items)) {
       const q = byId.get(id);
-      if (q && item.selected && (item.submitted || s.status === "completed")) {
+      if (q && item.selected && (item.submitted || forceSubmitted)) {
         const m = get(conceptId(q));
         m.answered++;
-        if (item.selected !== q.correctChoiceId) m.misses++;
+        const key = item.keySnapshot || q.correctChoiceId;
+        if (item.selected !== key) m.misses++;
       }
     }
+  };
+  for (const s of sessions) {
+    for (const hist of s.attemptHistory ?? []) tallyItems(hist.items, hist.status === "completed");
+    tallyItems(s.items, s.status === "completed");
+  }
   for (const e of ward)
     if (e.evaluation) {
       const m = get(resolve(e));

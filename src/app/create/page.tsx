@@ -31,7 +31,8 @@ import { extractFacts, planTopicFacts } from "@/lib/create/extractFacts";
 import { generateBlock, retryFailedSlots, startBlock } from "@/lib/create/generateBlock";
 import { setFacts, setPinnedMedia, setSettings, setSnippets } from "@/lib/create/session";
 import { useExam } from "@/lib/exam";
-import { getCreateState, resetCreateSession, useCreateSession } from "@/lib/jobs/jobStore";
+import { getQuestions } from "@/lib/db/qbankDb";
+import { clearCreateCheckpoint, getCreateState, loadCreateCheckpoint, resetCreateSession, restoreCreateCheckpoint, useCreateSession, type CreateCheckpoint } from "@/lib/jobs/jobStore";
 import type { MultiPdfSelectionItem } from "@/lib/pdf/pdfLibrary";
 import { depthMix } from "@/lib/readiness";
 import { EXAM_LABELS, examOfKind, type BigIdeasBriefData } from "@/lib/types";
@@ -50,6 +51,15 @@ export default function CreatePage() {
   const [multiPdfSelection, setMultiPdfSelection] = useState<MultiPdfSelectionItem[]>([]);
   const [autoVisionTables, setAutoVisionTables] = useState(true);
   const [pdfTopicQuery, setPdfTopicQuery] = useState("");
+  const [savedCheckpoint, setSavedCheckpoint] = useState<CreateCheckpoint | null>(null);
+
+  useEffect(() => {
+    if (slots.length > 0 || phase !== "idle") {
+      setSavedCheckpoint(null);
+      return;
+    }
+    setSavedCheckpoint(loadCreateCheckpoint());
+  }, [slots.length, phase]);
 
   // Switching exam swaps the extraction schema, categories and formats.
   useEffect(() => {
@@ -167,6 +177,42 @@ export default function CreatePage() {
           )}
         </div>
       </div>
+
+      {savedCheckpoint && slots.length === 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-app-amber/40 bg-app-amber-soft px-4 py-3 text-sm">
+          <div className="min-w-0">
+            <strong className="block text-app-text">Paused generation found: {savedCheckpoint.block.title}</strong>
+            <span className="text-xs text-app-muted">
+              {savedCheckpoint.slots.filter((s) => s.state === "done").length}/{savedCheckpoint.slots.length} slots finished · saved{" "}
+              {new Date(savedCheckpoint.savedAt).toLocaleString()}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={btn.primary}
+              onClick={async () => {
+                const allIds = savedCheckpoint.slots.flatMap((s) => [...(s.questionIds ?? []), ...(s.quarantinedIds ?? [])]);
+                const loadedQs = allIds.length ? await getQuestions(allIds) : [];
+                restoreCreateCheckpoint(savedCheckpoint, loadedQs);
+                setSavedCheckpoint(null);
+              }}
+            >
+              Restore &amp; resume
+            </button>
+            <button
+              type="button"
+              className={btn.ghost}
+              onClick={() => {
+                clearCreateCheckpoint();
+                setSavedCheckpoint(null);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Step 1 */}
       <SourceStep

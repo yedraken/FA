@@ -216,6 +216,18 @@ export interface Explanation {
   faFactTag: string;
 }
 
+export interface QualityRecord {
+  status: "verified" | "needs_review" | "quarantined";
+  sourcePassageLocated: boolean;
+  answerSupportedBySource: boolean;
+  independentSolverAgrees: boolean | null;
+  distractorsChecked: boolean;
+  noDuplicateDetected: boolean;
+  disagreementNote?: string;
+  checkedAt: number;
+  approvedByUser?: boolean;
+}
+
 export interface Question {
   faTier?: string;
   originalId?: string;
@@ -225,6 +237,8 @@ export interface Question {
   createdAt: number;
   /** Set when edited or regenerated in-place so newer revisions win during cross-device sync */
   updatedAt?: number;
+  /** Monotonic revision number incremented on regeneration or manual key/content edits */
+  version?: number;
   style: ItemStyle;
   format: ItemFormat;
   granularity: FactKind;
@@ -240,6 +254,8 @@ export interface Question {
   explanation: Explanation;
   sourceFact: { factId?:string; title: string; fact: string; ref?: SourceRef };
   qualityFlags: string[];
+  /** Structured publishing & verification quality record */
+  qualityRecord?: QualityRecord;
   /** Missing on items created before Step 2 CK / MSRA support → treat as Step 1 */
   exam?: Exam;
   physicianTask?: PhysicianTask;
@@ -473,6 +489,8 @@ export interface Block {
   /** Set on rename or question list edits so newer edits win during sync */
   updatedAt?: number;
   questionIds: string[];
+  /** Questions held out of scored exams due to failed quality checks or blind-solver disagreement until repaired/approved */
+  quarantinedQuestionIds?: string[];
   settings: BlockSettings;
   sourceId?: string;
   kind: "generated" | "demo" | "review" | "drill" | "imported" | "assessment" | "remediation";
@@ -535,6 +553,32 @@ export interface ItemState {
   answeredAt?: number;
   /** Student self-tag explaining why they missed this item */
   missReason?: MissReason;
+  /** Original correctChoiceId at the moment the learner answered so later regenerations never rewrite history */
+  keySnapshot?: string;
+  /** Question version timestamp (updatedAt ?? createdAt) at the moment the learner answered */
+  questionVersion?: number;
+}
+
+export interface SessionAttemptScore {
+  total: number;
+  answered: number;
+  correct: number;
+  omitted: number;
+  /** Exam accuracy: correct / total (omitted counts as incorrect) */
+  examPct: number;
+  /** Attempted accuracy: correct / answered (null if 0 answered) */
+  attemptedPct: number | null;
+}
+
+export interface SessionAttempt {
+  id: string;
+  attemptNumber: number;
+  mode: ExamMode;
+  status: "in_progress" | "completed";
+  startedAt: number;
+  completedAt?: number;
+  items: Record<string, ItemState>;
+  scoreSummary?: SessionAttemptScore;
 }
 
 export interface Session {
@@ -546,6 +590,10 @@ export interface Session {
   currentIndex: number;
   startedAt: number;
   completedAt?: number;
+  /** 1-based attempt number for this block (increments when retaking without deleting history) */
+  attemptNumber?: number;
+  /** Archived prior attempts on this block for score comparisons and full historical accuracy */
+  attemptHistory?: SessionAttempt[];
   /** Timed mode: remaining block time in seconds (single-section blocks created before sections existed) */
   remainingSeconds?: number;
   items: Record<string, ItemState>;
@@ -880,6 +928,10 @@ export function emptyItemState(): ItemState {
   return { struck: [], flagged: false, highlights: {}, submitted: false, timeSpentMs: 0 };
 }
 
-export function isCorrect(q: Question, s: ItemState | undefined): boolean {
-  return !!s?.selected && s.selected === q.correctChoiceId;
+export function effectiveCorrectKey(q: Pick<Question, "correctChoiceId">, s?: Pick<ItemState, "keySnapshot">): string {
+  return s?.keySnapshot || q.correctChoiceId;
+}
+
+export function isCorrect(q: Pick<Question, "correctChoiceId">, s: Partial<ItemState> | undefined): boolean {
+  return !!s?.selected && s.selected === effectiveCorrectKey(q, s);
 }
