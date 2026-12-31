@@ -2,7 +2,8 @@
 // icon-font junk from printed web pages (toolbar buttons read as "r n", "<", "L J"), watermark URLs,
 // OCR-mangled "Question Id" lines, and words glued together because the PDF had no space characters.
 
-const OPTION_LINE = /^\s*(?:(?:[0Oo©®@]\.?|\(\)|\[\])\s+)?\(?[A-J]\s*[.):]/;
+const OPTION_LINE = /^\s*(?:[✓✔✗✘✕×]\s*)?(?:(?:[0Oo©®@]\.?|\(\)|\[\])\s+)?\(?[A-J]\s*[.):]/;
+const CLINICAL_SHORT = /^(?:[A-Za-z]{1,4}\d?[+-]|[<>≤≥±]\s*\d+(?:\.\d+)?%?|[↑↓↔↗↘]+|[+-]\d+(?:\.\d+)?|p[HO]\d?|CO2|O2|PaO2|PaCO2|HCO3-?|FiO2|SpO2|SaO2)$/i;
 const UI_GLUED = /\b(end\s*block|suspend|lab\s*values|full\s*screen|text\s*zoom|reverse\s*colou?r|previous|next|mark|tutor|timed|calculator|notes|feedback|settings|tutorial)\b/gi;
 
 /** Removes markdown/HTML formatting that extractors add (keeps the words). */
@@ -28,6 +29,7 @@ export function isJunkLine(line: string): boolean {
   if (/^```/.test(l)) return false; // fenced code / flowchart markers
   if (MD_TABLE_SEP.test(l) || (/^\|/.test(l) && /\|$/.test(l) && l.split("|").length >= 3)) return false; // real Markdown table rows
   if (OPTION_LINE.test(l)) return false;
+  if (CLINICAL_SHORT.test(l)) return false; // ions (Ca2+, HCO3-), directional arrows (↑, ↓), lab inequalities (<7.35, >45)
   if (/^\d{1,3}\s*[.):\-–=]?\s*\(?[A-J]\)?$/.test(l)) return false; // answer-key row "12. C"
   if (/^[A-Z][a-z]{2}\s+\d{1,2},\s*\d{4}\s+\d{1,2}:\d{2}/.test(l)) return true; // print timestamp "Apr 01, 2021 11:58 PM EDT"
   if (/^copyright\b|©\s*(uworld|amboss|nbme)|all rights reserved/i.test(l)) return true;
@@ -42,7 +44,7 @@ export function isJunkLine(line: string): boolean {
   const alnum = (l.match(/[A-Za-z0-9]/g) ?? []).length;
   // a row of single characters / symbols ("L J © i =*") — icons read as letters; key rows "1 C 2 D" have digits
   const toks = l.split(/\s+/);
-  if (toks.length >= 3 && toks.every((t) => t.length <= 2) && !/\d/.test(l)) return true;
+  if (toks.length >= 3 && toks.every((t) => t.length <= 2) && !/\d/.test(l) && !toks.every((t) => /^[↑↓↔+-]+$/.test(t))) return true;
   if (alnum <= 2) {
     // "r n", "<", "L J", "© i", "=*", a stray "O" — but keep "pH", "IV", "K+" and a bare option letter "A".
     if (/[^\w\s%+.\/-]/.test(l) || /\s/.test(l) || l.length === 0) return true;
@@ -50,7 +52,7 @@ export function isJunkLine(line: string): boolean {
     if (alnum === 1 && !/^[A-J]$/.test(l)) return true;
     return /^[^A-Za-z0-9]/.test(l);
   }
-  if (l.length <= 6 && /[^\w\s%.,/-]/.test(l) && !/^\d/.test(l)) return true; // "CEA)", "i§!"
+  if (l.length <= 6 && /[^\w\s%.,/+-]/.test(l) && !/^\d/.test(l)) return true; // "CEA)", "i§!" (keep Ca2+, Mg2+, Fe3+)
   // a row made only of app buttons ("Suspend EndBlock", "P' Mark")
   const rest = l.replace(UI_GLUED, "").replace(/[^A-Za-z0-9]/g, "");
   if (rest.length <= 2 && rest.length < alnum) return true;

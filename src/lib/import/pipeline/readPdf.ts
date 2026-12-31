@@ -38,6 +38,9 @@ import { memoryBudget } from "@/lib/util/device";
 import { formatSourceRefLabel } from "@/lib/util/sourceRef";
 import { finishParse } from "./finishParse";
 import { compactPages, setImportNote, setPdfPageOffset, setPdfSourceRef, type ImportRun, type SourceImage } from "./shared";
+import { getImportV2Config, isImportV2Active } from "../v2/featureFlag";
+import { buildImportManifest, diffImportManifests, formatManifestDiffSummary } from "../v2/manifest";
+import { reconstructQuestionsV2 } from "../v2/reconstruct";
 
 export async function readPdfPages(run: ImportRun): Promise<void> {
   const { snap, log, setStatus, respace } = run;
@@ -252,30 +255,51 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
       throw new Error("No AI model here can read images. In Settings pick a vision model or set an Image reader (e.g. Gemini Flash-Lite or deepseek-flash), or turn off “Vision mode”.");
     }
     const queue: number[] = [];
-    const keptTexts: string[] = [];
-    const skippedPages: number[] = [];
-    const keptThumbs: NonNullable<Awaited<ReturnType<typeof grayThumb>>>[] = [];
+    const keptTexts: { page: number; text: string; id?: string; hasKeyCue: boolean }[] = [];
+    const skippedAliases: { page: number; aliasOf: number; reason: string }[] = [];
+    const keptThumbs: { page: number; thumb: NonNullable<Awaited<ReturnType<typeof grayThumb>>> }[] = [];
+    const extractId = (s: string) => s.match(/\b(?:question\s*(?:id|1d|ld|w)|qid)\s*[:#.]?\s*(\d{3,8})\b/i)?.[1];
+    const hasAnswerCue = (s: string) => /\b(?:correct\s+answer|answered\s+correctly|explanation|educational\s+objective|attending\s+tip)\b|[✓✔]|\(\s*\d{1,3}\s*%\s*\)/i.test(s);
     for (let qi = 0; qi < pagesToRead.length; qi++) {
       const p = pagesToRead[qi];
       const t = staleSet.has(p) ? "" : cleanExtractedText(byPage.get(p) ?? "");
-      if (t.length >= 200 && keptTexts.some((k) => pageSimilarity(k, t) >= 0.85)) {
-        skippedPages.push(p);
-        continue;
-      }
-      // the same screen captured twice in a row (identical pixels) — read once
-      if (shotImage) {
-        if (qi % 25 === 0) setStatus(`${prefix} — checking for repeated screenshots ${qi + 1}/${pagesToRead.length}…`);
-        const th = await grayThumb(await shotImage.get(p)!());
-        if (th && keptThumbs.slice(-3).some((k) => thumbsNearlyIdentical(k, th))) {
-          skippedPages.push(p);
+      const pid = extractId(t);
+      const pCue = hasAnswerCue(t);
+      // Never skip on text similarity if the page is a screenshot (visual checkmark/red X/strikeout isn't in text!),
+      // has a different Question Id, or introduces new answer/explanation cues.
+      if (!shotImage && t.length >= 200) {
+        const textDup = keptTexts.find(
+          (k) =>
+            pageSimilarity(k.text, t) >= 0.96 &&
+            (!pid || !k.id || pid === k.id) &&
+            (!pCue || k.hasKeyCue) &&
+            Math.abs(k.text.length - t.length) <= Math.max(20, t.length * 0.03),
+        );
+        if (textDup) {
+          skippedAliases.push({ page: p, aliasOf: textDup.page, reason: "identical text" });
           continue;
         }
-        if (th) keptThumbs.push(th);
+      }
+      // Genuine pixel-identical duplicate capture (chroma + local peak diff checked, so a checkmark or radio pick is NEVER skipped)
+      if (shotImage) {
+        if (qi % 25 === 0) setStatus(`${prefix} — checking for identical duplicate captures ${qi + 1}/${pagesToRead.length}…`);
+        const th = await grayThumb(await shotImage.get(p)!());
+        const imgDup = th ? keptThumbs.slice(-3).find((k) => thumbsNearlyIdentical(k.thumb, th)) : undefined;
+        if (imgDup) {
+          skippedAliases.push({ page: p, aliasOf: imgDup.page, reason: "identical pixels" });
+          continue;
+        }
+        if (th) keptThumbs.push({ page: p, thumb: th });
       }
       queue.push(p);
-      if (t.length >= 200) keptTexts.push(t);
+      if (t.length >= 200) keptTexts.push({ page: p, text: t, id: pid, hasKeyCue: pCue });
     }
-    if (skippedPages.length) log.decision(`Skipping repeated page(s) ${compactPages(skippedPages)} (the same screen or ≥85% the same text as a page already queued)`);
+    const skippedPages = skippedAliases.map((s) => s.page);
+    if (skippedAliases.length) {
+      log.decision(
+        `Aliased ${skippedAliases.length} identical duplicate capture(s): ${skippedAliases.map((s) => `p.${s.page}→p.${s.aliasOf} (${s.reason})`).join(", ")}`,
+      );
+    }
     const r = await runTwoPassVision(
       queue.map((p) => ({
         page: p,
@@ -298,6 +322,32 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
     return (await collectPdfImages(allWantedPages)).filter((im) => !(vp.has(im.page) && covered.has(im.page)));
   };
 
+  const applyV2IfEnabled = (
+    legacyQs: ParsedQuestion[],
+    sharedPages: { page: number; text: string }[],
+    extraExpText?: string,
+  ) => {
+    const v2Cfg = getImportV2Config();
+    const useV2 = isImportV2Active("pdf");
+    if (!useV2 && !v2Cfg.compareMode) return { questions: legacyQs, unassignedFigures: undefined, comparisonDiff: null };
+    // Runs strictly over the ALREADY extracted/OCR'd page texts — zero duplicate AI calls!
+    const v2 = reconstructQuestionsV2(
+      sharedPages.map((p) => ({ page: p.page, text: p.text })),
+      { extraKey: snap.keyText, extraExplanations: extraExpText, sourceKind: "pdf" },
+    );
+    let comparisonDiff = null;
+    if (v2Cfg.compareMode) {
+      const legacyManifest = buildImportManifest(legacyQs, { engine: "legacy", totalPages: sharedPages.length });
+      comparisonDiff = diffImportManifests(legacyManifest, v2.manifest);
+      log.decision("Side-by-side comparison (Legacy vs Import Bank V2 — shared OCR)", formatManifestDiffSummary(comparisonDiff));
+    }
+    if (useV2) {
+      log.decision(`Import Bank V2 (pdf): ${v2.questions.length} question(s), ${v2.regions.length} region(s) accounted for`);
+      return { questions: v2.questions, unassignedFigures: v2.unassignedFigures, comparisonDiff };
+    }
+    return { questions: legacyQs, unassignedFigures: undefined, comparisonDiff };
+  };
+
   // Screenshot PDF whose text layer is stamped, missing or poor on most pages → straight to the pictures.
   const poorText = allWantedPages.filter((p) => staleSet.has(p) || assessPageText(byPage.get(p) ?? "").quality === "poor").length;
   const fastShots = !snap.pick.vision && !!shotImage && poorText >= allWantedPages.length * 0.5 && hasKey() && canReadImages;
@@ -309,8 +359,19 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
     );
     const r = await twoPass(allWantedPages, fastShots ? "Screenshot PDF — reading" : xb ? "Reading (Xberg + Vision)" : "Reading");
     if (run.signal.aborted) return;
-    const extras = await extrasFor(r.questions, allWantedPages);
-    await finishParse(run, await respace(r.questions), r.images, extras.length ? { docName: doc.name, images: extras } : undefined);
+    const sharedOcrPages = allWantedPages.filter((p) => r.ocr.has(p)).map((p) => ({ page: p, text: r.ocr.get(p)! }));
+    const v2Out = applyV2IfEnabled(r.questions, sharedOcrPages);
+    const extras = await extrasFor(v2Out.questions, allWantedPages);
+    await finishParse(
+      run,
+      await respace(v2Out.questions),
+      r.images,
+      extras.length ? { docName: doc.name, images: extras } : undefined,
+      {
+        unassignedFigures: [...(r.unassignedFigures ?? []), ...(v2Out.unassignedFigures ?? [])],
+        comparisonDiff: v2Out.comparisonDiff,
+      },
+    );
   } else {
     // Ensure every wanted page has text (using Xberg → IndexedDB → pdf.js)
     const pageRows: { page: number; text: string }[] = [];
@@ -356,8 +417,19 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
       );
       const r = await twoPass(allWantedPages, "Scanned PDF — reading");
       if (run.signal.aborted) return;
-      const extras = await extrasFor(r.questions, allWantedPages);
-      await finishParse(run, await respace(r.questions), r.images, extras.length ? { docName: doc.name, images: extras } : undefined);
+      const sharedOcrPages = allWantedPages.filter((p) => r.ocr.has(p)).map((p) => ({ page: p, text: r.ocr.get(p)! }));
+      const v2Out = applyV2IfEnabled(r.questions, sharedOcrPages);
+      const extras = await extrasFor(v2Out.questions, allWantedPages);
+      await finishParse(
+        run,
+        await respace(v2Out.questions),
+        r.images,
+        extras.length ? { docName: doc.name, images: extras } : undefined,
+        {
+          unassignedFigures: [...(r.unassignedFigures ?? []), ...(v2Out.unassignedFigures ?? [])],
+          comparisonDiff: v2Out.comparisonDiff,
+        },
+      );
     } else if (sparseText) {
       log.decision("Scanned PDF and nothing can read images → trying Xberg OCR");
       setStatus("Sparse text detected — trying local Xberg OCR…");
@@ -367,11 +439,13 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
       log.info(xbOcr ? `Xberg OCR: ${ocrMap.size} page(s), ${ocrLen} characters, ${xbOcr.images.length} image(s)` : "Xberg OCR not available here");
       if (xbOcr && ocrLen >= 50 * allWantedPages.length * 0.2) {
         const ocrImgs = filterExtractedPdfImages(xbOcr.images.filter((im) => wantedSet.has(im.page)), allWantedPages.length);
+        const ocrPageInputs = snap.pick.pages.map((p) => ({ page: p, text: ocrMap.get(p) ?? "" }));
+        const ocrExpRaw = [expPages.map((p) => `[PDF page ${p}]\n${ocrMap.get(p) ?? ""}`).join("\n"), snap.expText].filter(Boolean).join("\n\n");
         const r = await parseWithPointerRepair(
-          snap.pick.pages.map((p) => ({ page: p, text: ocrMap.get(p) ?? "" })),
+          ocrPageInputs,
           {
             keyText: snap.keyText,
-            expText: [expPages.map((p) => `[PDF page ${p}]\n${ocrMap.get(p) ?? ""}`).join("\n"), snap.expText].filter(Boolean).join("\n\n"),
+            expText: ocrExpRaw,
             images: ocrImgs,
             useAi: hasKey(),
             log,
@@ -379,8 +453,9 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
             signal: run.signal,
           },
         );
-        if (r.questions.length) {
-          await finishParse(run, await respace(r.questions), [], { docName: doc.name, images: ocrImgs });
+        const v2Out = applyV2IfEnabled(r.questions, ocrPageInputs, ocrExpRaw);
+        if (v2Out.questions.length) {
+          await finishParse(run, await respace(v2Out.questions), [], { docName: doc.name, images: ocrImgs }, { unassignedFigures: v2Out.unassignedFigures, comparisonDiff: v2Out.comparisonDiff });
           return;
         }
       }
@@ -420,6 +495,7 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
       let qs = r.questions as (ParsedQuestion & { partial?: boolean })[];
       if (expRaw.trim() && r.pointerPages.length) qs = applyExplanations(qs, parseExplanationsText(expRaw)) as typeof qs;
       let visionImgs: SourceImage[] = [];
+      let extraUnassigned: import("../v2/types").UnassignedMediaItem[] = [];
       const staleQ = snap.pick.pages.filter((p) => staleSet.has(p));
       if (staleQ.length && hasKey() && canReadImages) r.unfixedPages = [...new Set([...r.unfixedPages, ...staleQ])].sort((a, b) => a - b);
       if (r.unfixedPages.length && (fixWithAi || staleQ.length) && canReadImages) {
@@ -430,6 +506,7 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
         const keep = qs.filter((q) => !r.unfixedPages.some((p) => inRange(q, p)));
         qs = [...keep, ...v.questions].sort((a, b) => (a.sourcePage ?? 0) - (b.sourcePage ?? 0) || (a.number ?? 0) - (b.number ?? 0));
         visionImgs = v.images;
+        extraUnassigned = v.unassignedFigures ?? [];
       } else if (r.unfixedPages.length) {
         log.warn(`Page(s) ${compactPages(r.unfixedPages)} are left as the local parser read them${!fixWithAi ? " (auto-fix is off or no API key)" : " (no model can read images)"}`);
       }
@@ -446,9 +523,19 @@ export async function readPdfPages(run: ImportRun): Promise<void> {
         const v = await twoPass(allWantedPages, "Auto-switching to Vision mode for");
         if (run.signal.aborted) return;
         const ex = await extrasFor(v.questions, allWantedPages);
-        await finishParse(run, await respace(v.questions), v.images, ex.length ? { docName: doc.name, images: ex } : undefined);
+        await finishParse(run, await respace(v.questions), v.images, ex.length ? { docName: doc.name, images: ex } : undefined, { unassignedFigures: v.unassignedFigures });
       } else {
-        await finishParse(run, await respace(qs), visionImgs, extras.length ? { docName: doc.name, images: extras } : undefined);
+        const v2Out = applyV2IfEnabled(qs, qPageTexts, expRaw);
+        await finishParse(
+          run,
+          await respace(v2Out.questions),
+          visionImgs,
+          extras.length ? { docName: doc.name, images: extras } : undefined,
+          {
+            unassignedFigures: [...extraUnassigned, ...(v2Out.unassignedFigures ?? [])],
+            comparisonDiff: v2Out.comparisonDiff,
+          },
+        );
       }
     }
   }

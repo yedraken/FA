@@ -13,10 +13,11 @@ import { uid } from "@/lib/util/id";
 import type { AssembledQuestion } from "../aiImport";
 import { toDraft, type DraftFigure, type DraftQuestion } from "../build";
 import { placeFigure, type PlacementContext } from "../figurePlacement";
-import { cropDataUrl, dedupeSimilarFigures } from "../figures";
+import { cropDataUrl, dedupeSimilarFiguresDetailed } from "../figures";
 import { applyAnswerKey, parseAnswerKey, type ParsedQuestion } from "../parseText";
 import { mergeSameQuestions } from "../sameQuestion";
 import { auditQuestion } from "../validate";
+import type { ImportManifestDiff, UnassignedMediaItem } from "../v2/types";
 import { getImportRuntime, getImportState, updateImportState } from "@/lib/jobs/jobStore";
 import {
   compactPages,
@@ -36,6 +37,7 @@ export async function finishParse(
   parsed: (ParsedQuestion & { partial?: boolean; matchedImageIndices?: number[]; imageCaptions?: Record<string, string> })[],
   imgs: SourceImage[],
   extractedPdfImages?: { docName: string; images: ExtractedPdfImage[] },
+  extras?: { unassignedFigures?: UnassignedMediaItem[]; comparisonDiff?: ImportManifestDiff | null },
 ): Promise<void> {
   const placementPdf = run.placementPdf;
   const curKeyText = getImportState().keyText;
@@ -44,6 +46,8 @@ export async function finishParse(
   parsed = await mergeSameQuestions(parsed, { log: run.log, useAi: true, signal: getImportRuntime().abortCtrl?.signal ?? undefined });
   const keyed = curKeyText.trim() ? applyAnswerKey(parsed, parseAnswerKey(curKeyText)) : parsed;
   const ds = keyed.map((p) => toDraft(p as ParsedQuestion & { partial?: boolean }));
+  const unassigned: UnassignedMediaItem[] = [...(extras?.unassignedFigures ?? [])];
+
   // Auto-crop AI-detected figures (from rendered page screenshots)
   for (const d of ds) {
     for (const f of d.figures) {
@@ -55,16 +59,41 @@ export async function finishParse(
         /* leave uncropped; flagged in review */
       }
     }
-    // The same picture captured several times (viewer screenshot, saved file, thumbnail) → keep the largest copy.
+    // Deduplicate ONLY confirmed perceptual-hash copies of the same picture, retaining all page references!
     if (d.figures.filter((f) => f.dataUrl).length > 1) {
-      const keep = new Set(await dedupeSimilarFigures(d.figures));
+      const { keptIndices, mergedFrom } = await dedupeSimilarFiguresDetailed(d.figures);
+      const keep = new Set(keptIndices);
       const dropped = d.figures.length - keep.size;
       if (dropped) {
+        for (const keptIdx of keptIndices) {
+          const dupIdxs = mergedFrom[keptIdx] ?? [];
+          if (!dupIdxs.length) continue;
+          const keptFig = d.figures[keptIdx];
+          const allPages = new Set<number>(keptFig.sourcePages ?? (keptFig.pdfPage != null ? [keptFig.pdfPage] : []));
+          for (const di of dupIdxs) {
+            const df = d.figures[di];
+            if (df.pdfPage != null) allPages.add(df.pdfPage);
+            for (const p of df.sourcePages ?? []) allPages.add(p);
+          }
+          if (allPages.size) keptFig.sourcePages = [...allPages].sort((a, b) => a - b);
+        }
         d.figures = d.figures.filter((_, i) => keep.has(i));
-        run.log.info(`Q${d.number ?? "?"}: ${dropped} duplicate copy/copies of the same figure dropped (kept the largest)`);
+        run.log.info(`Q${d.number ?? "?"}: ${dropped} confirmed duplicate copy/copies of the same figure merged (kept largest & retained page refs)`);
       }
     }
   }
+
+  // Crop any unassigned figures that have a source screenshot & bbox so they preview cleanly in the tray
+  for (const u of unassigned) {
+    if (!u.dataUrl && u.imageIndex != null && u.bbox && imgs[u.imageIndex]?.dataUrl) {
+      try {
+        Object.assign(u, await cropDataUrl(imgs[u.imageIndex].dataUrl, u.bbox));
+      } catch {
+        /* leave preview empty if crop fails */
+      }
+    }
+  }
+
   // Map extracted PDF images (from Xberg native Rust or pdf.js) onto matching questions (both stem AND explanation pages!)
   let attachedCount = 0;
   // Where does each question's option list end on its page? Figures below it belong to the explanation.
@@ -126,30 +155,27 @@ export async function finishParse(
           width: img.width,
           height: img.height,
           pdfPage: img.page,
+          sourcePages: [img.page],
           caption: captions[String(idx)] || defaultBlindedCaption("other"),
           sourceRef: `${extractedPdfImages.docName} · PDF p. ${img.page}`,
         });
         attachedCount++;
       }
     });
-    // 2. Match remaining extracted PDF images by question page range OR later explanation page range
+    // 2. Match remaining extracted PDF images ONLY by verified page ownership (sourcePages, exhibitPages, question range, or explanation range).
+    //    Never blindly force-attach an unowned page's image to the previous question or ds[0] — hold in unassigned media tray instead!
     extractedPdfImages.images.forEach((img, idx) => {
       if (usedImgIdx.has(idx)) return;
-      let target = ds.find(
+      const target = ds.find(
         (d) =>
+          !!d.sourcePages?.includes(img.page) ||
+          !!d.exhibitPages?.includes(img.page) ||
           (d.sourcePage != null && img.page >= d.sourcePage && img.page <= (d.endPage ?? d.sourcePage)) ||
           (d.explanationPage != null && img.page >= d.explanationPage && img.page <= (d.explanationEndPage ?? d.explanationPage)),
       );
-      if (!target) {
-        const before = ds.filter(
-          (d) =>
-            (d.sourcePage != null && d.sourcePage <= img.page) ||
-            (d.explanationPage != null && d.explanationPage <= img.page),
-        );
-        target = before[before.length - 1] ?? (ds.length === 1 ? ds[0] : undefined);
-      }
       if (target) {
-        pendingPlacement.push({ draft: target, img, figIndex: target.figures.length });
+        const forcedExp = target.exhibitPages?.includes(img.page) ? ("explanation" as const) : undefined;
+        pendingPlacement.push({ draft: target, img, forced: forcedExp, figIndex: target.figures.length });
         target.figures.push({
           id: uid("f_"),
           sourceIndex: -1,
@@ -157,10 +183,26 @@ export async function finishParse(
           width: img.width,
           height: img.height,
           pdfPage: img.page,
+          sourcePages: [img.page],
           caption: defaultBlindedCaption("other"),
           sourceRef: `${extractedPdfImages.docName} · PDF p. ${img.page}`,
         });
         attachedCount++;
+      } else {
+        unassigned.push({
+          id: uid("um_"),
+          page: img.page,
+          dataUrl: img.dataUrl,
+          width: img.width,
+          height: img.height,
+          caption: `${extractedPdfImages.docName} · PDF p. ${img.page}`,
+          placement: "explanation",
+          reason: `PDF page ${img.page} did not match any question's owned pages or explanation span`,
+          candidateOwners: ds
+            .filter((d) => d.sourcePage != null && Math.abs(d.sourcePage - img.page) <= 5)
+            .slice(0, 3)
+            .map((d) => ({ recordId: d.key, externalId: d.externalId, number: d.number, score: 1, reason: `nearby p.${d.sourcePage}` })),
+        });
       }
     });
     // Decide question vs explanation for every attached image (page + vertical position on the page).
@@ -178,12 +220,12 @@ export async function finishParse(
   const log = run.log;
   if (log) {
     const allFigs = ds.flatMap((d) => d.figures.map((f) => ({ d, f })));
-    if (allFigs.length) {
+    if (allFigs.length || unassigned.length) {
       log.info(
-        `Figures: ${allFigs.length} attached (${allFigs.filter((x) => x.f.placement === "explanation").length} in explanations, ${allFigs.filter((x) => x.f.placementSure === false).length} placement guessed)`,
+        `Figures: ${allFigs.length} attached (${allFigs.filter((x) => x.f.placement === "explanation").length} in explanations, ${allFigs.filter((x) => x.f.placementSure === false).length} placement guessed)${unassigned.length ? ` · ${unassigned.length} unassigned in review tray` : ""}`,
         allFigs
           .map(({ d, f }) => `Q${d.number ?? "?"}: ${f.bbox ? "cropped from page image" : f.dataUrl ? `PDF image p.${f.pdfPage ?? "?"}` : "?"} → ${f.placement ?? "stem"}${f.placementSure === false ? " (guessed)" : ""}${f.caption ? ` — ${f.caption}` : ""}`)
-          .join("\n"),
+          .join("\n") || undefined,
       );
     }
     log.info(
@@ -191,7 +233,7 @@ export async function finishParse(
       ds
         .map((d, i) => {
           const a = auditQuestion(d as unknown as ParsedQuestion);
-          return `Q${d.number ?? i + 1}${d.externalId ? ` (id ${d.externalId})` : ""} p.${d.sourcePage ?? "?"}${d.endPage && d.endPage !== d.sourcePage ? `–${d.endPage}` : ""} · ${d.choices.length} options · key ${d.correct ?? "—"}${d.keySource ? " (inferred)" : ""} · expl ${d.explanation ? `${d.explanation.length} chars` : "—"} · ${d.figures.length} fig${a.ok ? "" : ` · ⚠ ${a.problems.join(" ")}`}`;
+          return `Q${d.number ?? i + 1}${d.externalId ? ` (id ${d.externalId})` : ""} p.${d.sourcePage ?? "?"}${d.endPage && d.endPage !== d.sourcePage ? `–${d.endPage}` : ""} · ${d.choices.length} options · key ${d.correct ?? "—"}${d.keySource ? ` (${d.keySource})` : ""} · expl ${d.explanation ? `${d.explanation.length} chars` : "—"} · ${d.figures.length} fig${a.ok ? "" : ` · ⚠ ${a.problems.join(" ")}`}`;
         })
         .join("\n"),
     );
@@ -199,7 +241,11 @@ export async function finishParse(
   setExtractedFigCount(attachedCount);
   setStitchedExpCount(expCount);
   setSources(imgs);
-  updateImportState({ drafts: ds });
+  updateImportState({
+    drafts: ds,
+    unassignedFigures: unassigned,
+    comparisonDiff: extras?.comparisonDiff ?? null,
+  });
   // Gaps in the item numbering ("Item 7 of 40" never found) → say exactly which ones are missing.
   const gaps = missingItemNumbers(ds.map((d) => d.number));
   if (gaps.length) {
@@ -217,7 +263,7 @@ export async function finishParse(
     reportImportJob(noMsg, "error");
   } else {
     reportImportJob(
-      `${ds.length} Q(s)${expCount ? ` · ${expCount} with explanations` : ""}${attachedCount ? ` · ${attachedCount} figure(s)` : ""}`,
+      `${ds.length} Q(s)${expCount ? ` · ${expCount} with explanations` : ""}${attachedCount ? ` · ${attachedCount} figure(s)` : ""}${unassigned.length ? ` · ${unassigned.length} unassigned figure(s)` : ""}`,
       "done",
     );
   }

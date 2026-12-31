@@ -223,15 +223,117 @@ export function slicePointerResponse(
   return { questions, explanations, rejected };
 }
 
-/** Keeps one copy of a question found in two overlapping chunks (the more complete one). */
+/**
+ * Reconciles complementary spans of a question found across overlapping chunks or split retries.
+ * Never discards an earlier chunk's options or a later chunk's explanation/key; different verified
+ * externalIds can never merge.
+ */
 export function dedupeQuestions(qs: PointerQuestion[]): PointerQuestion[] {
   const out: PointerQuestion[] = [];
-  const keyOf = (q: PointerQuestion) => (q.externalId ? `id:${q.externalId}` : q.number != null ? `n:${q.number}` : `l:${q.firstLine}`);
-  const score = (q: PointerQuestion) => q.choices.length * 1000 + q.stem.length + (q.explanation?.length ?? 0) / 10 + (q.correct ? 500 : 0);
+
+  const isSame = (a: PointerQuestion, b: PointerQuestion): boolean => {
+    if (a.externalId && b.externalId) return a.externalId === b.externalId;
+    if (a.firstLine != null && b.firstLine != null && a.firstLine === b.firstLine) return true;
+    if (a.number != null && b.number != null && a.number === b.number) {
+      // Guard against restarted blocks sharing Item 1: require overlapping pages or compatible stem/options
+      const aStart = a.sourcePage ?? 0;
+      const aEnd = a.endPage ?? aStart;
+      const bStart = b.sourcePage ?? 0;
+      const bEnd = b.endPage ?? bStart;
+      const pagesNear = Math.abs(aStart - bStart) <= 3 || (aStart <= bEnd + 1 && bStart <= aEnd + 1);
+      if (pagesNear) return true;
+    }
+    return false;
+  };
+
+  const reconcile = (a: PointerQuestion, b: PointerQuestion): PointerQuestion => {
+    // Reconcile options by union, keeping canonical A–J order and cleaner non-empty text
+    const choiceMap = new Map<string, string>();
+    const [primary, secondary] = a.choices.length >= b.choices.length ? [a, b] : [b, a];
+    for (const c of primary.choices) choiceMap.set(c.id, c.text);
+    for (const c of secondary.choices) {
+      const prev = choiceMap.get(c.id);
+      if (!prev || (!prev.trim() && c.text.trim())) choiceMap.set(c.id, c.text);
+    }
+    const choices = [...choiceMap.entries()]
+      .sort((x, y) => LETTERS.indexOf(x[0]) - LETTERS.indexOf(y[0]))
+      .map(([id, text]) => ({ id, text }));
+
+    // Reconcile keys: verified key beats inferred; conflicting verified keys are surfaced!
+    const aVer = !!a.correct && a.keySource !== "inferred-from-explanation" && choices.some((c) => c.id === a.correct);
+    const bVer = !!b.correct && b.keySource !== "inferred-from-explanation" && choices.some((c) => c.id === b.correct);
+    let correct: string | undefined;
+    let keySource = primary.keySource;
+    let keyConflicts = [...new Set([...(a.keyConflicts ?? []), ...(b.keyConflicts ?? [])])].sort();
+    const warnings = [...new Set([...a.warnings, ...b.warnings])];
+    if (aVer && bVer && a.correct !== b.correct) {
+      keyConflicts = [...new Set([...keyConflicts, a.correct!, b.correct!])].sort();
+      correct = undefined;
+      keySource = undefined;
+      warnings.push(`Conflicting answer keys (${keyConflicts.join(" vs ")}) across overlapping chunks — confirm in review.`);
+    } else if (aVer) {
+      correct = a.correct;
+      keySource = a.keySource;
+    } else if (bVer) {
+      correct = b.correct;
+      keySource = b.keySource;
+    } else if (a.correct && choices.some((c) => c.id === a.correct)) {
+      correct = a.correct;
+      keySource = a.keySource;
+    } else if (b.correct && choices.some((c) => c.id === b.correct)) {
+      correct = b.correct;
+      keySource = b.keySource;
+    }
+
+    const [earlier, later] = (a.firstLine ?? a.sourcePage ?? 0) <= (b.firstLine ?? b.sourcePage ?? 0) ? [a, b] : [b, a];
+    const stem = a.stem.length >= b.stem.length ? a.stem : b.stem;
+    const leadIn = a.leadIn.length >= b.leadIn.length ? a.leadIn : b.leadIn;
+    let explanation: string | undefined;
+    if (earlier.explanation && later.explanation) {
+      if (earlier.explanation.includes(later.explanation)) explanation = earlier.explanation;
+      else if (later.explanation.includes(earlier.explanation)) explanation = later.explanation;
+      else explanation = `${earlier.explanation}\n\n${later.explanation}`;
+    } else {
+      explanation = earlier.explanation ?? later.explanation;
+    }
+
+    const minDef = (...xs: (number | undefined)[]) => {
+      const v = xs.filter((x): x is number => x != null);
+      return v.length ? Math.min(...v) : undefined;
+    };
+    const maxDef = (...xs: (number | undefined)[]) => {
+      const v = xs.filter((x): x is number => x != null);
+      return v.length ? Math.max(...v) : undefined;
+    };
+    return {
+      ...primary,
+      number: primary.number ?? secondary.number,
+      externalId: primary.externalId ?? secondary.externalId,
+      stem,
+      leadIn,
+      choices,
+      correct,
+      keySource,
+      ...(keyConflicts.length > 1 ? { keyConflicts } : { keyConflicts: undefined }),
+      explanation,
+      educationalObjective: primary.educationalObjective ?? secondary.educationalObjective,
+      sourcePage: minDef(a.sourcePage, b.sourcePage),
+      endPage: maxDef(a.endPage, b.endPage, a.sourcePage, b.sourcePage),
+      explanationPage: minDef(a.explanationPage, b.explanationPage),
+      explanationEndPage: maxDef(a.explanationEndPage, b.explanationEndPage),
+      optionsPage: primary.optionsPage ?? secondary.optionsPage,
+      lastOptionText: choices[choices.length - 1]?.text,
+      matchedImageIndices: [...new Set([...(a.matchedImageIndices ?? []), ...(b.matchedImageIndices ?? [])])],
+      explanationImageIndices: [...new Set([...(a.explanationImageIndices ?? []), ...(b.explanationImageIndices ?? [])])],
+      firstLine: minDef(a.firstLine, b.firstLine),
+      warnings,
+    };
+  };
+
   for (const q of qs) {
-    const i = out.findIndex((x) => keyOf(x) === keyOf(q) || (x.firstLine != null && x.firstLine === q.firstLine));
+    const i = out.findIndex((x) => isSame(x, q));
     if (i < 0) out.push(q);
-    else if (score(q) > score(out[i])) out[i] = q;
+    else out[i] = reconcile(out[i], q);
   }
   return out.sort((a, b) => (a.firstLine ?? 0) - (b.firstLine ?? 0));
 }
@@ -243,14 +345,32 @@ export interface PointerResult {
   failedPages: number[];
 }
 
+export interface NeighborQuestionContext {
+  externalId?: string;
+  number?: number;
+  sourcePage?: number;
+  endPage?: number;
+  optionLabels: string[];
+  hasExplanation: boolean;
+  tailSnippet?: string;
+}
+
 /**
  * Line-pointer extraction over page texts. Chunks are page-aligned with a one-page overlap so a question that runs
- * across a chunk boundary is seen whole at least once; duplicates are merged afterwards.
+ * across a chunk boundary is seen whole at least once; complementary spans are reconciled afterwards.
  */
 export async function assembleWithLinePointers(
   pages: { page: number; text: string }[],
   images: { page: number; width: number; height: number }[],
-  opts: { onStatus?: (m: string) => void; signal?: AbortSignal; log?: RunLogger; label?: string; callOpts?: Partial<CallOptions> } = {},
+  opts: {
+    onStatus?: (m: string) => void;
+    signal?: AbortSignal;
+    log?: RunLogger;
+    label?: string;
+    callOpts?: Partial<CallOptions>;
+    /** Read-only neighbor question summaries carried across retry boundaries so the AI can link continuations/explanations cleanly. */
+    neighborContext?: NeighborQuestionContext[];
+  } = {},
 ): Promise<PointerResult> {
   const cfg = activeAiConfig();
   const lines = numberLines(pages);
@@ -283,16 +403,37 @@ export async function assembleWithLinePointers(
   const allE: (ParsedExplanation & { images?: number[] })[] = [];
   let done = 0;
 
+  const formatNeighborContext = (chunkPages: number[]): string => {
+    if (!opts.neighborContext?.length) return "";
+    const minP = Math.min(...chunkPages);
+    const maxP = Math.max(...chunkPages);
+    const relevant = opts.neighborContext.filter(
+      (n) => n.sourcePage == null || (n.sourcePage <= maxP + 2 && (n.endPage ?? n.sourcePage) >= minP - 2),
+    );
+    if (!relevant.length) return "";
+    return (
+      "Read-only context of already-parsed neighboring questions (do NOT re-emit locked questions unless returning a standalone explanation entry in `explanations`):\n" +
+      relevant
+        .map(
+          (n) =>
+            `- ${n.externalId ? `ID ${n.externalId}` : `Item ${n.number ?? "?"}`} (p.${n.sourcePage ?? "?"}–${n.endPage ?? n.sourcePage ?? "?"}) · options: ${n.optionLabels.join("") || "none"} · explanation: ${n.hasExplanation ? "present" : "open"}${n.tailSnippet ? ` · tail: "${n.tailSnippet.slice(0, 90)}"` : ""}`,
+        )
+        .join("\n") +
+      "\n\n"
+    );
+  };
+
   const runChunk = async (chunkPages: number[]): Promise<void> => {
     if (opts.signal?.aborted) return;
     const set = new Set(chunkPages);
     const chunkLines = chunkPages.flatMap((p) => pageLines.get(p) ?? []);
     const imgList = images.map((im, idx) => ({ idx, ...im })).filter((im) => set.has(im.page));
     const label = `${opts.label ?? "import:pointers"} p.${chunkPages[0]}${chunkPages.length > 1 ? `–${chunkPages[chunkPages.length - 1]}` : ""}`;
+    const ctxHeader = formatNeighborContext(chunkPages);
     try {
       const raw = await callJson<{ questions?: unknown[]; explanations?: unknown[] }>(cfg, {
         system: LINE_POINTER_SYSTEM,
-        prompt: linePointerPrompt(renderNumbered(chunkLines), imgList),
+        prompt: ctxHeader + linePointerPrompt(renderNumbered(chunkLines), imgList),
         maxTokens: 8000,
         literal: true,
         thinkingBudget: 0,
@@ -311,10 +452,13 @@ export async function assembleWithLinePointers(
       if (isBusyError(e)) throw e; // let the pool cool down and retry this chunk
       const splittable = e instanceof ProviderError && (e.code === "output_limit" || e.code === "timeout" || e.code === "parse");
       if (splittable && chunkPages.length > 1) {
-        log?.warn(`${label}: ${(e as Error).message} — splitting the chunk`);
+        log?.warn(`${label}: ${(e as Error).message} — splitting the chunk with boundary overlap`);
         const mid = Math.ceil(chunkPages.length / 2);
-        await runChunk(chunkPages.slice(0, mid));
-        await runChunk(chunkPages.slice(mid));
+        const left = chunkPages.slice(0, mid);
+        // Carry 1-page boundary overlap when chunkPages.length >= 3 so a split question stays whole on at least one side
+        const right = chunkPages.length >= 3 ? chunkPages.slice(mid - 1) : chunkPages.slice(mid);
+        await runChunk(left);
+        await runChunk(right);
         return;
       }
       if (e instanceof ProviderError && e.code !== "http") {
@@ -344,9 +488,18 @@ export async function assembleWithLinePointers(
   const questions = dedupeQuestions(allQ);
   // explanations that arrived separately (later "Answers & Explanations" pages)
   let stitched = applyExplanations(questions, allE) as PointerQuestion[];
+  const numCounts = new Map<number, number>();
+  stitched.forEach((x, i) => {
+    const n = x.number ?? i + 1;
+    numCounts.set(n, (numCounts.get(n) ?? 0) + 1);
+  });
   for (const e of allE) {
     if (!e.images?.length) continue;
-    const q = stitched.find((x, i) => (e.externalId && x.externalId === e.externalId) || (e.number != null && (x.number ?? i + 1) === e.number));
+    const q =
+      (e.externalId ? stitched.find((x) => x.externalId === e.externalId) : undefined) ??
+      (e.number != null && (numCounts.get(e.number) ?? 0) === 1
+        ? stitched.find((x, i) => (x.number ?? i + 1) === e.number && !(e.externalId && x.externalId && e.externalId !== x.externalId))
+        : undefined);
     if (!q) continue;
     q.matchedImageIndices = [...new Set([...(q.matchedImageIndices ?? []), ...e.images])];
     q.explanationImageIndices = [...new Set([...(q.explanationImageIndices ?? []), ...e.images])];

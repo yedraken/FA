@@ -98,15 +98,40 @@ export async function findQuestions({ onMissingKey }: { onMissingKey: () => void
   }
 }
 
-/** Pasted text needs no AI: the local parser reads questions, keys and explanations. */
+import { getImportV2Config, isImportV2Active } from "../v2/featureFlag";
+import { buildImportManifest, diffImportManifests, formatManifestDiffSummary } from "../v2/manifest";
+import { parseDocumentV2 } from "../v2/reconstruct";
+
+/** Pasted text needs no AI: the local parser (or Import Bank V2 when flagged on) reads questions, keys and explanations. */
 async function readPastedText(run: ImportRun): Promise<void> {
   const { snap, log } = run;
   setPdfSourceRef(undefined);
   run.placementPdf = null;
   setPdfPageOffset(0);
-  const { questions, keyCount, explanationCount } = parseDocument(snap.text, snap.keyText, snap.expText);
-  log.info(`Local parser: ${questions.length} question(s), ${keyCount} key(s), ${explanationCount} explanation(s) from ${snap.text.length} characters`);
+  const v2Cfg = getImportV2Config();
+  const useV2 = isImportV2Active("text");
+  const legacy = parseDocument(snap.text, snap.keyText, snap.expText);
+  let questions = legacy.questions;
+  let unassignedFigures;
+  let comparisonDiff = null;
+
+  if (useV2 || v2Cfg.compareMode) {
+    const v2 = parseDocumentV2(snap.text, snap.keyText, snap.expText);
+    if (v2Cfg.compareMode) {
+      const legacyManifest = buildImportManifest(legacy.questions, { engine: "legacy" });
+      comparisonDiff = diffImportManifests(legacyManifest, v2.manifest);
+      log.decision("Side-by-side comparison (Legacy vs Import Bank V2)", formatManifestDiffSummary(comparisonDiff));
+    }
+    if (useV2) {
+      questions = v2.questions;
+      unassignedFigures = v2.unassignedFigures;
+      log.decision(`Import Bank V2 (text): ${v2.questions.length} question(s), ${v2.regions.length} source region(s) accounted for`);
+    }
+  }
+
+  const explanationCount = questions.filter((q) => !!(q.explanation && q.explanation.trim().length > 20)).length;
+  log.info(`${useV2 ? "V2 parser" : "Local parser"}: ${questions.length} question(s), ${legacy.keyCount} key(s), ${explanationCount} explanation(s) from ${snap.text.length} characters`);
   const bad = questions.map((q, i) => ({ q, i, a: auditQuestion(q) })).filter((x) => !x.a.ok);
   if (bad.length) log.warn(`${bad.length} question(s) look odd — fix them in review`, bad.map((x) => `Q${x.q.number ?? x.i + 1}: ${x.a.problems.join(" ")}`).join("\n"));
-  await finishParse(run, questions, []);
+  await finishParse(run, questions, [], undefined, { unassignedFigures, comparisonDiff });
 }

@@ -12,7 +12,7 @@ import { setPdfCategory } from "@/lib/pdf/pdfLibrary";
 import { IMPORT_SOURCE_LABELS, type Exam, type Question } from "@/lib/types";
 import { uid } from "@/lib/util/id";
 import { explainImported, tagQuestions } from "../aiImport";
-import { buildImported, importedBlock } from "../build";
+import { buildImported, evaluateDraft, importedBlock } from "../build";
 import { setBusy, setImportNote, setSaved } from "../session";
 import { reportImportJob } from "./shared";
 
@@ -20,9 +20,22 @@ export async function saveImport(exam: Exam, copyConfirmed = false): Promise<voi
   const current = getImportState();
   if (current.busy || Boolean(current.saved) !== copyConfirmed) return;
   updateImportState({ saveError: null });
-  const list = current.drafts.filter((d) => d.include && d.choices.length >= 2 && d.correct);
+  const included = current.drafts.filter((d) => d.include);
+  const blocked = included.filter((d) => !evaluateDraft(d).eligibleForSave);
+  const list = included.filter((d) => evaluateDraft(d).eligibleForSave);
   if (!list.length) {
-    updateImportState({ saveError: "Nothing to save. Each question needs options and an answer key." });
+    const firstReason = blocked[0] ? evaluateDraft(blocked[0]).blockingIssues[0]?.message : undefined;
+    updateImportState({
+      saveError: firstReason
+        ? `Nothing eligible to save yet — resolve blocking issues first (e.g. ${firstReason})`
+        : "Nothing to save. Each question needs verified options and a confirmed answer key.",
+    });
+    return;
+  }
+  if (blocked.length) {
+    updateImportState({
+      saveError: `${blocked.length} included question(s) have unresolved blocking issues (unverified/conflicting key, missing options, or unconfirmed figure placement). Fix or uncheck them before saving.`,
+    });
     return;
   }
   const { source, form, title, pdfSourceRef, pdfPageOffset, saveFigsToReservoir, perSection, minutes, combine, tab, pick, doTag, doExplain } = current;

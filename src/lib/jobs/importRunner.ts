@@ -86,7 +86,7 @@ export async function saveImportedDrafts(drafts: DraftQuestion[], opts: ImportSa
       built.questions.map((q) => q.id),
       opts.perSection,
       opts.minutes,
-      g.multi ? 16 : 1,
+      g.multi ? Math.max(16, Math.ceil(built.questions.length / Math.max(1, opts.perSection))) : 1,
     );
     const b = deps.block(opts.meta, g.title, built.questions, sections, blockId, g.multi ? (opts.breakMinutes ?? 45) : undefined);
     b.settings = { ...b.settings, mode: importModeFor(g, opts.meta.source) };

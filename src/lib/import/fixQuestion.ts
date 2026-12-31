@@ -16,6 +16,8 @@ export interface FixableQuestion {
   explanation?: string;
   /** True when the draft already has a cropped/attached visual diagram or exhibit figure. */
   hasVisualExhibit?: boolean;
+  /** Fields manually edited/confirmed by the user that must be preserved across AI fix / retry. */
+  userLockedFields?: string[];
 }
 
 export interface FixResult {
@@ -116,20 +118,37 @@ export interface RawFix {
   notes?: string;
 }
 
-/** Checks the model's answer and falls back to the current values for anything unusable. */
+/** Checks the model's answer, preserves user-locked manual edits, and falls back to the current values for anything unusable. */
 export function sanitizeFix(q: FixableQuestion, raw: RawFix, usedImages: number): FixResult {
+  const locked = new Set(q.userLockedFields ?? []);
   const choices = Array.isArray(raw.choices)
     ? raw.choices
         .map((c, i) => ({ id: /^[A-J]$/.test(String(c?.id ?? "").trim().toUpperCase()) ? String(c?.id).trim().toUpperCase() : "ABCDEFGHIJ"[i], text: String(c?.text ?? "").trim() }))
         .filter((c) => c.text)
     : [];
-  const okChoices = choices.length >= 2 ? choices : q.choices;
-  const stem = typeof raw.stem === "string" && (raw.stem.trim() || !q.stem.trim()) ? raw.stem.trim() : q.stem;
-  const leadIn = typeof raw.leadIn === "string" && raw.leadIn.trim() ? raw.leadIn.trim() : q.leadIn;
+  const okChoices = locked.has("choices") ? q.choices : choices.length >= 2 ? choices : q.choices;
+  const stem = locked.has("stem") ? q.stem : typeof raw.stem === "string" && (raw.stem.trim() || !q.stem.trim()) ? raw.stem.trim() : q.stem;
+  const leadIn = locked.has("leadIn") ? q.leadIn : typeof raw.leadIn === "string" && raw.leadIn.trim() ? raw.leadIn.trim() : q.leadIn;
   const key = typeof raw.correct === "string" ? raw.correct.trim().toUpperCase() : undefined;
-  const correct = key && okChoices.some((c) => c.id === key) ? key : q.correct && okChoices.some((c) => c.id === q.correct) ? q.correct : undefined;
-  const keyFrom = (["mark", "explanation", "unchanged", "unknown"] as const).includes(raw.keyFrom as FixResult["keyFrom"]) ? (raw.keyFrom as FixResult["keyFrom"]) : correct ? "unchanged" : "unknown";
-  const explanation = typeof raw.explanation === "string" && raw.explanation.trim().length > 40 ? raw.explanation.trim() : undefined;
+  const correct = locked.has("correct")
+    ? q.correct
+    : key && okChoices.some((c) => c.id === key)
+      ? key
+      : q.correct && okChoices.some((c) => c.id === q.correct)
+        ? q.correct
+        : undefined;
+  const keyFrom = locked.has("correct")
+    ? "unchanged"
+    : (["mark", "explanation", "unchanged", "unknown"] as const).includes(raw.keyFrom as FixResult["keyFrom"])
+      ? (raw.keyFrom as FixResult["keyFrom"])
+      : correct
+        ? "unchanged"
+        : "unknown";
+  const explanation = locked.has("explanation")
+    ? undefined
+    : typeof raw.explanation === "string" && raw.explanation.trim().length > 40
+      ? raw.explanation.trim()
+      : undefined;
   return { stem, leadIn, choices: okChoices, correct, keyFrom: correct === q.correct && keyFrom !== "mark" ? "unchanged" : keyFrom, explanation, notes: String(raw.notes ?? "").slice(0, 300), usedImages };
 }
 

@@ -10,6 +10,7 @@ import { PdfRangePicker } from "@/components/ingestion/PdfRangePicker";
 import { btn, card, input } from "@/components/ui/buttons";
 import { EXAM_PRESETS } from "@/lib/examSections";
 import { localOcrEnabled, localOcrStatus, setLocalOcrEnabled } from "@/lib/import/localOcr";
+import { getImportV2Config, setImportV2Config, type ImportV2Config } from "@/lib/import/v2/featureFlag";
 import { reportImportJob } from "@/lib/import/pipeline/shared";
 import {
   setBusy,
@@ -35,9 +36,10 @@ import { IMPORT_SOURCE_LABELS, type ImportSourceKind } from "@/lib/types";
 const SOURCE_ORDER: ImportSourceKind[] = ["nbme_sa", "free120", "nbme_cms", "uworld", "amboss", "other"];
 
 export function ImportSourceForm({ onFind }: { onFind: () => void }) {
-  const { source, form, tab, pick, expPagesText, extractPdfFigs, autoFixPages, useAiAssemble, shots, shotsInPieces, text, expText, keyText, busy, saving, err, importNote } =
+  const { source, form, tab, pick, expPagesText, extractPdfFigs, autoFixPages, useAiAssemble, shots, shotsInPieces, text, expText, keyText, busy, saving, err, importNote, comparisonDiff } =
     useImportSession();
   const piecesMode = shotsInPieces ?? (source === "amboss" || source === "uworld");
+  const [v2Cfg, setV2Cfg] = useState<ImportV2Config>(() => getImportV2Config());
   // On-device OCR (Windows app only): null = not available here
   const [localOcr, setLocalOcr] = useState<{ on: boolean; note: string } | null>(null);
   useEffect(() => {
@@ -245,6 +247,45 @@ export function ImportSourceForm({ onFind }: { onFind: () => void }) {
         <p className="mt-1 text-xs text-app-muted">An “Answer Key” / “Answers &amp; Explanations” section at the end of a PDF (or UWorld/AMBOSS ✓ markers) is detected automatically. Keys here override it.</p>
       </details>
 
+      <details className="text-sm" open={v2Cfg.enabled || v2Cfg.compareMode}>
+        <summary className="cursor-pointer font-medium">
+          Import Bank V2 reconstruction{" "}
+          <span className="text-xs font-normal text-app-muted">
+            {v2Cfg.enabled ? "(V2 active)" : v2Cfg.compareMode ? "(Compare mode)" : "(beta flag)"}
+          </span>
+        </summary>
+        <div className="mt-2 space-y-2 rounded-lg border border-app-border bg-app-bg/40 p-3">
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={v2Cfg.enabled}
+              onChange={(e) => setV2Cfg(setImportV2Config({ enabled: e.target.checked }))}
+            />
+            <span>
+              <span className="font-medium">Use Import Bank V2 multi-page evidence reconstructor</span>
+              <span className="mt-0.5 block text-xs text-app-muted">
+                Keeps one open record per question across split pages, exhibits, and answered captures while accounting for every source region.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={v2Cfg.compareMode}
+              onChange={(e) => setV2Cfg(setImportV2Config({ compareMode: e.target.checked }))}
+            />
+            <span>
+              <span className="font-medium">Side-by-side comparison against legacy parser (shared OCR, zero extra AI calls)</span>
+              <span className="mt-0.5 block text-xs text-app-muted">
+                Computes exact per-question manifest diffs by ID without writing a second bank.
+              </span>
+            </span>
+          </label>
+        </div>
+      </details>
+
       <div className="flex flex-wrap items-center gap-3">
         <button className={btn.primary} onClick={onFind} disabled={!!busy}>
           {busy ?? "Find questions"}
@@ -264,6 +305,16 @@ export function ImportSourceForm({ onFind }: { onFind: () => void }) {
         )}
         {err && <span className="text-sm text-app-bad">{err}</span>}
         {importNote && <span className="w-full rounded-lg bg-app-amber-soft px-3 py-2 text-sm text-app-amber">{importNote}</span>}
+        {comparisonDiff && (
+          <div className="w-full rounded-lg border border-app-border bg-app-bg/50 px-3 py-2 text-xs text-app-text">
+            <div className="font-semibold">
+              Side-by-side comparison (Legacy vs V2): {comparisonDiff.legacyCount} → {comparisonDiff.v2Count} Qs · {comparisonDiff.legacyChoiceCount} → {comparisonDiff.v2ChoiceCount} options · {comparisonDiff.legacyVerifiedKeys} → {comparisonDiff.v2VerifiedKeys} verified keys
+            </div>
+            <div className="mt-0.5 text-app-muted">
+              Matched: {comparisonDiff.unchanged} · Changed: {comparisonDiff.changed} · V2-only: {comparisonDiff.onlyInV2} · Legacy-only: {comparisonDiff.onlyInLegacy}
+            </div>
+          </div>
+        )}
         <ImportLogPanel running={!!busy} />
       </div>
     </section>

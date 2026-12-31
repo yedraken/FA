@@ -7,6 +7,7 @@ import type { PdfPick } from "@/components/ingestion/PdfRangePicker";
 import { updateImportState, type ImportSourceImage } from "@/lib/jobs/jobStore";
 import type { ImportSourceKind, SourceRef } from "@/lib/types";
 import type { DraftQuestion } from "./build";
+import type { ImportManifestDiff, UnassignedMediaItem } from "./v2/types";
 
 export type ImportTab = "text" | "pdf" | "images";
 
@@ -24,6 +25,9 @@ export const setKeyText = (v: string) => updateImportState({ keyText: v });
 export const setSources = (v: ImportSourceImage[]) => updateImportState({ sources: v });
 export const setDrafts = (v: DraftQuestion[] | ((p: DraftQuestion[]) => DraftQuestion[])) =>
   updateImportState((p) => ({ ...p, drafts: typeof v === "function" ? v(p.drafts) : v }));
+export const setUnassignedFigures = (v: UnassignedMediaItem[] | ((p: UnassignedMediaItem[]) => UnassignedMediaItem[])) =>
+  updateImportState((p) => ({ ...p, unassignedFigures: typeof v === "function" ? v(p.unassignedFigures) : v }));
+export const setComparisonDiff = (v: ImportManifestDiff | null) => updateImportState({ comparisonDiff: v });
 export const setBusy = (v: string | null) => updateImportState({ busy: v });
 export const setErr = (v: string | null) => updateImportState({ err: v });
 export const setImportNote = (v: string | null) => updateImportState({ importNote: v });

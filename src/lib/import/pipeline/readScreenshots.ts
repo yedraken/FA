@@ -5,7 +5,7 @@
  * - whole pages (NBME / Free 120 style): two-pass Vision, copying each screenshot as text and then parsing it.
  */
 import { transcribeScreenshotFragments, visionAvailable } from "../aiImport";
-import { mergeFragments, type ScreenshotFragment } from "../fragments";
+import { mergeFragmentsDetailed, type ScreenshotFragment } from "../fragments";
 import { localOcrEnabled } from "../localOcr";
 import type { ParsedQuestion } from "../parseText";
 import { sortScreenshots } from "../screenshotOrder";
@@ -42,9 +42,12 @@ export async function readScreenshots(run: ImportRun): Promise<void> {
     }
     if (run.signal.aborted) return;
     setStatus("Piecing screenshots together into questions…");
-    const pieced = mergeFragments(frags);
-    log.info(`${frags.length} fragment(s) from ${imgs.length} screenshot(s) → ${pieced.length} question(s)`, frags.map((f, i) => `#${i + 1}: Q${f.number ?? "?"}${f.externalId ? ` id ${f.externalId}` : ""} · stem ${(f.stem ?? "").length} chars · options ${(f.choices ?? []).map((c) => c.id).join("")}`).join("\n"));
-    await finishParse(run, pieced as (ParsedQuestion & { partial?: boolean })[], imgs);
+    const { questions: pieced, unassignedFigures } = mergeFragmentsDetailed(frags);
+    log.info(
+      `${frags.length} fragment(s) from ${imgs.length} screenshot(s) → ${pieced.length} question(s)${unassignedFigures.length ? `, ${unassignedFigures.length} unlinked figure(s) held in review tray` : ""}`,
+      frags.map((f, i) => `#${i + 1}: Q${f.number ?? "?"}${f.externalId ? ` id ${f.externalId}` : ""} · stem ${(f.stem ?? "").length} chars · options ${(f.choices ?? []).map((c) => c.id).join("")}`).join("\n"),
+    );
+    await finishParse(run, pieced as (ParsedQuestion & { partial?: boolean })[], imgs, undefined, { unassignedFigures });
     return;
   }
   log.decision(`${imgs.length} whole-page screenshot(s) → two-pass Vision (copy each as text, then parse)`);
@@ -54,5 +57,5 @@ export async function readScreenshots(run: ImportRun): Promise<void> {
   );
   if (run.signal.aborted) return;
   if (r.failedPages.length) setImportNote(`Screenshot(s) ${compactPages(r.failedPages)} couldn't be read — everything else was imported. (Details in the import log.)`);
-  await finishParse(run, await respace(r.questions), imgs);
+  await finishParse(run, await respace(r.questions), imgs, undefined, { unassignedFigures: r.unassignedFigures });
 }

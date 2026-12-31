@@ -22,12 +22,12 @@ import { MediaPickerModal } from "@/components/media/MediaPickerModal";
 import { Modal } from "@/components/ui/Modal";
 import { btn } from "@/components/ui/buttons";
 import { useExam } from "@/lib/exam";
-import { validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
+import { evaluateDraft, validateDraft, type DraftFigure, type DraftQuestion } from "@/lib/import/build";
 import { figureMediaItem, mergeIntoPrevious } from "@/lib/import/draftEdits";
 import { cropDataUrl, type BBox } from "@/lib/import/figures";
 import { findQuestions } from "@/lib/import/pipeline/runImport";
 import { saveImport } from "@/lib/import/pipeline/saveImport";
-import { patchDraft, setDrafts, setPick, setSources, setTab } from "@/lib/import/session";
+import { patchDraft, setDrafts, setPick, setSources, setTab, setUnassignedFigures } from "@/lib/import/session";
 import { getImportState, resetImportSession, useImportSession } from "@/lib/jobs/jobStore";
 import { saveMedia } from "@/lib/media/reservoir";
 import { getPdfDoc, takeSelection } from "@/lib/pdf/pdfLibrary";
@@ -37,7 +37,7 @@ import { uid } from "@/lib/util/id";
 
 export default function ImportPage() {
   const exam = useExam();
-  const { importNote, tab, text, pick, shots, sources, drafts, busy, err, saved, pdfSourceRef, pdfPageOffset, source, form, stitchedExpCount, extractedFigCount } =
+  const { importNote, tab, text, pick, shots, sources, drafts, unassignedFigures, busy, err, saved, pdfSourceRef, pdfPageOffset, source, form, stitchedExpCount, extractedFigCount } =
     useImportSession();
 
   // A "send these pages to Import" selection from the PDF library.
@@ -59,9 +59,10 @@ export default function ImportPage() {
   const [sideBySide, setSideBySide] = useState(false);
   const [origOpen, setOrigOpen] = useState<Record<string, boolean>>({});
   const [previewOpen, setPreviewOpen] = useState<Record<string, boolean>>({});
+  const [trayTarget, setTrayTarget] = useState<Record<string, string>>({});
 
   const included = drafts.filter((d) => d.include);
-  const withIssues = included.filter((d) => validateDraft(d).length > 0).length;
+  const withIssues = included.filter((d) => evaluateDraft(d).issues.length > 0).length;
   const missingKey = included.filter((d) => !d.correct).length;
   const totalDraftFigures = included.reduce((sum, d) => sum + d.figures.length, 0);
   const shown = useMemo(() => (onlyIssues ? drafts.filter((d) => validateDraft(d).length) : drafts), [drafts, onlyIssues]);
@@ -157,6 +158,91 @@ export default function ImportPage() {
       {/* Step 1: source & input */}
       <ImportSourceForm onFind={() => void findQuestions({ onMissingKey: openSettings })} />
 
+      {/* Unassigned media tray (held out of question stems until explicitly assigned) */}
+      {unassignedFigures.length > 0 && drafts.length > 0 && (
+        <section className="rounded-xl border border-app-amber/50 bg-app-amber-soft/30 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Unlinked figures &amp; exhibits ({unassignedFigures.length})</h2>
+              <p className="text-xs text-app-muted">
+                These figures had no verified ID, thumbnail, or caption match and were kept out of question stems. Attach each to its owner or dismiss.
+              </p>
+            </div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {unassignedFigures.map((u) => {
+              const targetKey = trayTarget[u.id] ?? drafts[0]?.key ?? "";
+              return (
+                <div key={u.id} className="flex flex-col gap-2 rounded-lg border border-app-border bg-app-surface p-3 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    {u.dataUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={u.dataUrl} alt={u.caption || "Unassigned figure"} className="h-20 w-24 shrink-0 rounded object-contain bg-app-bg" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium truncate">{u.caption || `Unlinked figure${u.page != null ? ` (p. ${u.page})` : ""}`}</div>
+                      <div className="mt-0.5 text-[11px] text-app-muted">{u.reason}</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      className="rounded border border-app-border bg-app-bg px-2 py-1 text-xs"
+                      value={targetKey}
+                      onChange={(e) => setTrayTarget((t) => ({ ...t, [u.id]: e.target.value }))}
+                      aria-label="Choose question for unlinked figure"
+                    >
+                      {drafts.map((d, di) => (
+                        <option key={d.key} value={d.key}>
+                          {d.number ? `#${d.number}` : `Item ${di + 1}`}{d.externalId ? ` (ID ${d.externalId})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    {(["explanation", "stem"] as const).map((pl) => (
+                      <button
+                        key={pl}
+                        type="button"
+                        className={btn.ghost}
+                        onClick={() => {
+                          if (!targetKey) return;
+                          patchDraft(targetKey, (x) => ({
+                            ...x,
+                            figures: [
+                              ...x.figures,
+                              {
+                                id: uid("f_"),
+                                sourceIndex: u.imageIndex ?? -1,
+                                bbox: u.bbox,
+                                dataUrl: u.dataUrl,
+                                width: u.width,
+                                height: u.height,
+                                pdfPage: u.page,
+                                caption: u.caption,
+                                placement: pl,
+                                placementSure: true,
+                              },
+                            ],
+                          }));
+                          setUnassignedFigures((prev) => prev.filter((item) => item.id !== u.id));
+                        }}
+                      >
+                        Attach ({pl === "stem" ? "Question" : "Explanation"})
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={btn.ghost}
+                      onClick={() => setUnassignedFigures((prev) => prev.filter((item) => item.id !== u.id))}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Step 2: review */}
       {drafts.length > 0 && (
         <section className="space-y-3">
@@ -194,6 +280,7 @@ export default function ImportPage() {
                 canUndoFix={!!undoFix[d.key]}
                 originals={() => originalsFor(d)}
                 onToggleOriginal={() => setOrigOpen((o) => ({ ...o, [d.key]: !showOrig }))}
+                onOpenEvidence={() => setOrigOpen((o) => ({ ...o, [d.key]: true }))}
                 onTogglePreview={() => setPreviewOpen((p) => ({ ...p, [d.key]: !showPreview }))}
                 onFix={(focus) => void fixWithAi(d, focus)}
                 onUndoFix={() => undoAiFix(d.key)}

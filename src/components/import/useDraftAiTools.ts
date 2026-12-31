@@ -62,14 +62,24 @@ export function useDraftAiTools({
       const latest = getImportState().drafts.find((x) => x.key === d.key);
       if (!latest) return;
       setUndoFix((u) => ({ ...u, [d.key]: latest }));
+      const locked = new Set(latest.userLockedFields ?? []);
       patchDraft(d.key, (x) => ({
         ...x,
-        stem: r.stem,
-        leadIn: r.leadIn,
-        choices: r.choices,
-        correct: r.correct,
-        keySource: r.keyFrom === "explanation" ? "inferred-from-explanation" : r.keyFrom === "unchanged" ? x.keySource : undefined,
-        ...(r.explanation ? { explanation: r.explanation } : {}),
+        stem: locked.has("stem") ? x.stem : r.stem,
+        leadIn: locked.has("leadIn") ? x.leadIn : r.leadIn,
+        choices: locked.has("choices") ? x.choices : r.choices,
+        correct: locked.has("correct") ? x.correct : r.correct,
+        keyConflicts: locked.has("correct") ? x.keyConflicts : undefined,
+        keySource: locked.has("correct")
+          ? x.keySource
+          : r.keyFrom === "explanation"
+            ? "inferred-from-explanation"
+            : r.keyFrom === "unchanged"
+              ? x.keySource
+              : r.keyFrom === "mark"
+                ? "visual-check"
+                : undefined,
+        ...(!locked.has("explanation") && r.explanation ? { explanation: r.explanation } : {}),
         partial: false,
       }));
       if (focus === "tables_flowcharts" || hasRichMarkdown(r.stem) || hasRichMarkdown(r.explanation ?? "")) {

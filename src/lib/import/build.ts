@@ -26,9 +26,11 @@ export interface DraftFigure {
   sourceRef?: string;
   /** PDF page this figure was extracted from */
   pdfPage?: number;
+  /** All PDF pages where copies of this figure appeared (preserved after confirmed dedup) */
+  sourcePages?: number[];
   /** Shown with the question (default) or only in the explanation after answering */
   placement?: "stem" | "explanation";
-  /** false when placement was guessed — flagged in review */
+  /** false when placement was guessed — flagged in review and blocks save until confirmed */
   placementSure?: boolean;
 }
 
@@ -37,6 +39,38 @@ export interface DraftQuestion extends Omit<ParsedQuestion, "figures"> {
   figures: DraftFigure[];
   include: boolean;
   partial?: boolean;
+}
+
+export type DraftIssueCode =
+  | "empty_question"
+  | "missing_lead_in"
+  | "too_few_options"
+  | "empty_option"
+  | "missing_interior_options"
+  | "ocr_option_artifact"
+  | "ocr_stem_typo"
+  | "missing_key"
+  | "unverified_inferred_key"
+  | "key_conflict"
+  | "invalid_key_letter"
+  | "partial_capture"
+  | "uncropped_figure"
+  | "uncertain_figure_placement";
+
+export interface DraftIssue {
+  code: DraftIssueCode;
+  message: string;
+  /** Blocking issues prevent saving into a graded bank until resolved or explicitly confirmed. */
+  severity: "blocking" | "warning";
+  field: "stem" | "leadIn" | "choices" | "key" | "figures" | "general";
+}
+
+export interface DraftEvaluation {
+  issues: DraftIssue[];
+  blockingIssues: DraftIssue[];
+  warnings: DraftIssue[];
+  /** True only when the draft has zero blocking issues and is safe to publish into a graded bank. */
+  eligibleForSave: boolean;
 }
 
 const OCR_RADIO_CHOICE_RE = /^(?:(?:[0Oo○◯◉●•▪▫☐☑☒]|\(\s*\)|\[\s*\])\s*)+([A-J])\s*[.):\-]\s+/;
@@ -48,40 +82,81 @@ export function cleanOcrOptionText(text: string): string {
 }
 
 export function toDraft(p: ParsedQuestion & { partial?: boolean }): DraftQuestion {
+  const hasBlockingPartial = !!p.partial || p.optionsComplete === false || (p.missingOptionLabels?.length ?? 0) > 0;
   return {
     ...p,
     choices: (p.choices ?? []).map((c) => ({ ...c, text: cleanOcrOptionText(c.text) })),
     key: uid("d_"),
-    include: !p.partial,
-    figures: (p.figures ?? []).map((f) => ({
-      id: uid("f_"),
-      sourceIndex: f.imageIndex,
-      bbox: f.bbox,
-      caption: f.caption,
-      placement: f.placement ?? "stem",
-      placementSure: f.placement != null,
-    })),
+    include: !hasBlockingPartial,
+    partial: hasBlockingPartial || undefined,
+    figures: (p.figures ?? []).map((f) => {
+      // Keep uncertain figures out of the stem so teaching images never leak before the student answers!
+      const knownPlacement = f.placement != null;
+      const safePlacement: "stem" | "explanation" = knownPlacement ? f.placement! : "explanation";
+      const placementSure = f.placementSure ?? knownPlacement;
+      return {
+        id: uid("f_"),
+        sourceIndex: f.imageIndex,
+        bbox: f.bbox,
+        caption: f.caption,
+        ...(f.page != null ? { pdfPage: f.page } : {}),
+        ...(f.sourcePages?.length ? { sourcePages: f.sourcePages } : {}),
+        placement: safePlacement,
+        placementSure,
+      };
+    }),
   };
 }
 
-/** Re-checks a draft after edits in the review screen. */
-export function validateDraft(d: DraftQuestion): string[] {
-  const w: string[] = [];
-  if (!d.stem.trim() && !d.leadIn.trim()) w.push("Empty question.");
-  if (!d.leadIn.trim()) w.push("No lead-in question.");
-  if (d.choices.length < 2) w.push("Fewer than 2 options.");
-  if (d.choices.some((c) => !c.text.trim())) w.push("An option is empty.");
-  if (d.choices.some((c) => OCR_RADIO_CHOICE_RE.test(c.text.trim()))) w.push("Options have OCR radio/letter artifacts (e.g. '0 A.' / 'O B.').");
-  if (/\b0-\s*(?:glucose|galactose|fructose|mannose|ribose|amino|dimer|lactate)\b/i.test(`${d.stem} ${d.leadIn}`)) {
-    w.push("Possible OCR typo in stem (e.g. '0-glucose' instead of 'D-glucose').");
+/**
+ * Single shared source of truth for draft issues and graded-bank save eligibility,
+ * used identically by build, review UI, manifest, and saveImport.
+ */
+export function evaluateDraft(d: DraftQuestion): DraftEvaluation {
+  const issues: DraftIssue[] = [];
+  const push = (code: DraftIssueCode, severity: "blocking" | "warning", field: DraftIssue["field"], message: string) =>
+    issues.push({ code, severity, field, message });
+
+  if (!d.stem.trim() && !d.leadIn.trim()) push("empty_question", "blocking", "stem", "Empty question.");
+  if (!d.leadIn.trim()) push("missing_lead_in", "warning", "leadIn", "No lead-in question.");
+  if (d.choices.length < 2) push("too_few_options", "blocking", "choices", "Fewer than 2 options.");
+  if (d.choices.some((c) => !c.text.trim())) push("empty_option", "blocking", "choices", "An option is empty.");
+  if (d.missingOptionLabels?.length) {
+    push("missing_interior_options", "blocking", "choices", `Missing option(s): ${d.missingOptionLabels.join(", ")}.`);
   }
-  if (!d.correct) w.push("No answer key.");
-  else if (d.keySource === "inferred-from-explanation") w.push(`Key ${d.correct} inferred from the explanation — click it to confirm.`);
-  else if (!d.choices.some((c) => c.id === d.correct)) w.push("Answer key letter isn't an option.");
-  if (d.partial) w.push("Cut off at a page/screenshot edge — check or merge.");
-  if (d.figures.some((f) => !f.dataUrl && !f.graphSpec && !f.mediaId)) w.push("Figure not cropped yet.");
-  if (d.figures.some((f) => f.placementSure === false)) w.push("Check where each figure belongs (question or explanation).");
-  return w;
+  if (d.choices.some((c) => OCR_RADIO_CHOICE_RE.test(c.text.trim()))) {
+    push("ocr_option_artifact", "warning", "choices", "Options have OCR radio/letter artifacts (e.g. '0 A.' / 'O B.').");
+  }
+  if (/\b0-\s*(?:glucose|galactose|fructose|mannose|ribose|amino|dimer|lactate)\b/i.test(`${d.stem} ${d.leadIn}`)) {
+    push("ocr_stem_typo", "warning", "stem", "Possible OCR typo in stem (e.g. '0-glucose' instead of 'D-glucose').");
+  }
+  if (d.keyConflicts && d.keyConflicts.length > 1) {
+    push("key_conflict", "blocking", "key", `Conflicting answer keys (${d.keyConflicts.join(" vs ")}) — pick the verified key.`);
+  } else if (!d.correct) {
+    push("missing_key", "blocking", "key", "No answer key.");
+  } else if (!d.choices.some((c) => c.id === d.correct)) {
+    push("invalid_key_letter", "blocking", "key", "Answer key letter isn't an option.");
+  } else if (d.keySource === "inferred-from-explanation") {
+    push("unverified_inferred_key", "blocking", "key", `Key ${d.correct} inferred from the explanation — click it to confirm.`);
+  }
+  if (d.partial || d.optionsComplete === false) {
+    push("partial_capture", "blocking", "choices", "Cut off or incomplete capture — check or merge missing options.");
+  }
+  if (d.figures.some((f) => !f.dataUrl && !f.graphSpec && !f.mediaId)) {
+    push("uncropped_figure", "blocking", "figures", "Figure not cropped yet.");
+  }
+  if (d.figures.some((f) => f.placementSure === false)) {
+    push("uncertain_figure_placement", "blocking", "figures", "Check where each figure belongs (question or explanation).");
+  }
+
+  const blockingIssues = issues.filter((i) => i.severity === "blocking");
+  const warnings = issues.filter((i) => i.severity === "warning");
+  return { issues, blockingIssues, warnings, eligibleForSave: blockingIssues.length === 0 };
+}
+
+/** Re-checks a draft after edits in the review screen (string summary wrapper over evaluateDraft). */
+export function validateDraft(d: DraftQuestion): string[] {
+  return evaluateDraft(d).issues.map((i) => i.message);
 }
 
 export interface ImportMeta {

@@ -78,32 +78,70 @@ async function hashOf(dataUrl: string): Promise<bigint | null> {
   }
 }
 
+export interface FigureDedupeResult {
+  keptIndices: number[];
+  /** Maps each kept index to the list of duplicate indices folded into it (for retaining page provenance). */
+  mergedFrom: Record<number, number[]>;
+}
+
 /**
- * Drops figures that are the same picture as a bigger one (a figure screenshotted in the app's viewer, saved as a
- * file, and shown as a thumbnail). Keeps the largest copy. Returns the indices to keep.
+ * Deduplicates ONLY confirmed copies of the same picture (perceptual hash match within `maxDistance`),
+ * keeping the largest copy and returning which duplicates merged into each kept index so all page references
+ * can be retained. Never drops an unrelated small figure solely because a larger figure exists.
  */
-export async function dedupeSimilarFigures(figs: { dataUrl?: string; width?: number; height?: number }[], maxDistance = 10): Promise<number[]> {
+export async function dedupeSimilarFiguresDetailed(
+  figs: { dataUrl?: string; width?: number; height?: number; hash?: bigint | null }[],
+  maxDistance = 10,
+): Promise<FigureDedupeResult> {
   const items = await Promise.all(
-    figs.map(async (f, i) => ({ i, area: (f.width ?? 0) * (f.height ?? 0), hash: f.dataUrl ? await hashOf(f.dataUrl) : null })),
+    figs.map(async (f, i) => ({
+      i,
+      area: (f.width ?? 0) * (f.height ?? 0),
+      hash: f.hash !== undefined ? f.hash : f.dataUrl ? await hashOf(f.dataUrl) : null,
+    })),
   );
   const order = [...items].sort((a, b) => b.area - a.area);
   const kept: typeof items = [];
+  const mergedFrom: Record<number, number[]> = {};
   for (const it of order) {
-    if (it.hash != null && kept.some((k) => k.hash != null && hammingDistance(k.hash, it.hash!) <= maxDistance)) continue;
+    const match = it.hash != null ? kept.find((k) => k.hash != null && hammingDistance(k.hash, it.hash!) <= maxDistance) : undefined;
+    if (match) {
+      mergedFrom[match.i] = [...(mergedFrom[match.i] ?? []), it.i];
+      continue;
+    }
     kept.push(it);
   }
-  // A tiny thumbnail (an explanation's preview of a figure) is dropped when the question already has a figure many
-  // times bigger — that's the full-size version. A thumbnail that is the only copy stays.
-  const isThumb = (i: number) => Math.max(figs[i].width ?? 0, figs[i].height ?? 0) > 0 && Math.max(figs[i].width ?? 0, figs[i].height ?? 0) < 220;
-  const biggest = Math.max(0, ...kept.map((k) => k.area));
-  return kept
-    .filter((k) => !(isThumb(k.i) && biggest >= k.area * 6))
-    .map((k) => k.i)
-    .sort((a, b) => a - b);
+  return {
+    keptIndices: kept.map((k) => k.i).sort((a, b) => a - b),
+    mergedFrom,
+  };
 }
 
-/** Small greyscale copy of an image (for spotting the same screenshot captured twice). */
-export async function grayThumb(dataUrl: string, width = 160): Promise<{ srcW: number; srcH: number; w: number; h: number; data: Uint8Array } | null> {
+/**
+ * Drops figures that are confirmed perceptual-hash copies of a bigger one, keeping the largest copy.
+ * Returns the indices to keep.
+ */
+export async function dedupeSimilarFigures(
+  figs: { dataUrl?: string; width?: number; height?: number; hash?: bigint | null }[],
+  maxDistance = 10,
+): Promise<number[]> {
+  return (await dedupeSimilarFiguresDetailed(figs, maxDistance)).keptIndices;
+}
+
+export interface FrameThumb {
+  srcW: number;
+  srcH: number;
+  w: number;
+  h: number;
+  data: Uint8Array;
+  /** Optional RGB chroma channels (sampled at the same w×h) so small green checkmarks / red X marks are never missed */
+  chroma?: Uint8Array;
+  /** Count of vividly green/red indicator pixels at source-preview resolution */
+  indicatorPixels?: { green: number; red: number };
+}
+
+/** Small thumbnail of an image (greyscale + chroma + indicator-pixel counts) for spotting genuine duplicate captures. */
+export async function grayThumb(dataUrl: string, width = 160): Promise<FrameThumb | null> {
   try {
     const img = await loadImage(dataUrl);
     const w = Math.min(width, img.naturalWidth);
@@ -116,19 +154,54 @@ export async function grayThumb(dataUrl: string, width = 160): Promise<{ srcW: n
     ctx.drawImage(img, 0, 0, w, h);
     const d = ctx.getImageData(0, 0, w, h).data;
     const data = new Uint8Array(w * h);
-    for (let i = 0; i < data.length; i++) data[i] = Math.round(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
-    return { srcW: img.naturalWidth, srcH: img.naturalHeight, w, h, data };
+    const chroma = new Uint8Array(w * h * 2);
+    let green = 0;
+    let red = 0;
+    for (let i = 0; i < data.length; i++) {
+      const r = d[i * 4];
+      const g = d[i * 4 + 1];
+      const b = d[i * 4 + 2];
+      data[i] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+      chroma[i * 2] = Math.max(0, Math.min(255, g - r + 128));
+      chroma[i * 2 + 1] = Math.max(0, Math.min(255, r - b + 128));
+      if (g >= 85 && g - r >= 24 && g - b >= 18) green++;
+      if (r >= 130 && r - g >= 35 && r - b >= 35) red++;
+    }
+    return { srcW: img.naturalWidth, srcH: img.naturalHeight, w, h, data, chroma, indicatorPixels: { green, red } };
   } catch {
     return null;
   }
 }
 
-/** Same size and (almost) the same pixels — the same screen captured twice, not just a similar layout. */
-export function thumbsNearlyIdentical(a: { srcW: number; srcH: number; data: Uint8Array }, b: { srcW: number; srcH: number; data: Uint8Array }): boolean {
+/**
+ * Pure pixel-level duplicate frame test: requires matching dimensions, near-zero mean diff,
+ * near-zero peak local difference (so a small checkmark, radio fill, or single changed row is NEVER treated as identical!),
+ * and matching chroma/indicator counts.
+ */
+export function thumbsNearlyIdentical(a: FrameThumb, b: FrameThumb): boolean {
   if (a.srcW !== b.srcW || a.srcH !== b.srcH || a.data.length !== b.data.length) return false;
+  if (a.indicatorPixels && b.indicatorPixels) {
+    if (Math.abs(a.indicatorPixels.green - b.indicatorPixels.green) >= 2) return false;
+    if (Math.abs(a.indicatorPixels.red - b.indicatorPixels.red) >= 2) return false;
+  }
   let sum = 0;
-  for (let i = 0; i < a.data.length; i++) sum += Math.abs(a.data[i] - b.data[i]);
-  return sum / a.data.length < 1.0;
+  let strongDiffPixels = 0;
+  for (let i = 0; i < a.data.length; i++) {
+    const diff = Math.abs(a.data[i] - b.data[i]);
+    sum += diff;
+    if (diff >= 18) strongDiffPixels++;
+  }
+  if (sum / a.data.length >= 0.6) return false;
+  // Even 3 changed pixels (e.g. a small checkmark or filled radio dot at 160px width) means the screen changed!
+  if (strongDiffPixels >= 3) return false;
+  if (a.chroma && b.chroma && a.chroma.length === b.chroma.length) {
+    let chromaChanges = 0;
+    for (let i = 0; i < a.chroma.length; i++) {
+      if (Math.abs(a.chroma[i] - b.chroma[i]) >= 16) chromaChanges++;
+    }
+    if (chromaChanges >= 2) return false;
+  }
+  return true;
 }
 
 /**

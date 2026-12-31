@@ -7,8 +7,10 @@
 
 import { activeAiConfig, hasKey } from "../ai/client";
 import { callJson } from "../ai/providers";
+import { LETTERS } from "../util/id";
 import type { RunLogger } from "./importLog";
 import type { ParsedQuestion } from "./parseText";
+import { joinOverlappingText } from "./v2/reconstruct";
 
 type Q = ParsedQuestion & { partial?: boolean; matchedImageIndices?: number[]; explanationImageIndices?: number[]; imageCaptions?: Record<string, string> };
 
@@ -58,9 +60,108 @@ export function judgeByRules(a: ParsedQuestion, b: ParsedQuestion): { verdict: V
 
 const score = (q: ParsedQuestion) => q.choices.length * 1000 + (q.correct ? 500 : 0) + q.stem.length + (q.explanation?.length ?? 0) / 5;
 
-/** Merges two pieces of one question: the more complete one leads, the other fills gaps. */
+const sameOptText = (a: string, b: string) => {
+  const x = letters(a);
+  const y = letters(b);
+  return !!x && !!y && (x === y || (Math.min(x.length, y.length) >= 4 && (x.startsWith(y) || y.startsWith(x) || x.endsWith(y) || y.endsWith(x))));
+};
+
+const optNoise = (t: string) => (t.match(/[^\w\s.,:;()\-+/%<>≤≥±↑↓'’]/g)?.length ?? 0) + (/^(?:SY|0|O)\s+[A-J][.):\-]/i.test(t) ? 5 : 0);
+
+/** Merges two pieces of one question by reconciling every field instead of overwriting partial data. */
 export function mergePair(a: Q, b: Q): Q {
-  const [p, o] = score(a) >= score(b) ? [a, b] : [b, a];
+  const [earlier, later] = (a.sourcePage ?? 0) <= (b.sourcePage ?? 0) ? [a, b] : [b, a];
+
+  // Detect shuffled option permutation between earlier & later captures before picking canonical choice order.
+  // When shuffled and earlier has at least as many choices, keep earlier's canonical option order and align later's key by text.
+  const earlierById = new Map(earlier.choices.map((c) => [c.id, c.text]));
+  const sharedSameLetterInit = later.choices.filter((c) => earlierById.has(c.id) && sameOptText(earlierById.get(c.id)!, c.text)).length;
+  const sharedAnyLetterInit = later.choices.filter((c) => earlier.choices.some((ec) => sameOptText(ec.text, c.text))).length;
+  const isShuffled =
+    earlier.choices.length >= 2 &&
+    later.choices.length >= 2 &&
+    sharedAnyLetterInit >= Math.ceil(Math.min(earlier.choices.length, later.choices.length) * 0.6) &&
+    sharedSameLetterInit < Math.ceil(Math.min(earlier.choices.length, later.choices.length) * 0.5);
+
+  const [p, o] = isShuffled
+    ? earlier.choices.length >= later.choices.length
+      ? [earlier, later]
+      : [later, earlier]
+    : score(a) >= score(b)
+      ? [a, b]
+      : [b, a];
+
+  // Reconcile choices: union split labels (A–B + C–E) when aligned, and prefer clean unobscured text
+  const pById = new Map(p.choices.map((c) => [c.id, c.text]));
+  const mergedChoiceMap = new Map(pById);
+  if (!isShuffled) {
+    for (const c of o.choices) {
+      const prev = mergedChoiceMap.get(c.id);
+      if (prev == null || !prev.trim()) {
+        mergedChoiceMap.set(c.id, c.text);
+      } else if (c.text.trim() && optNoise(c.text) < optNoise(prev)) {
+        mergedChoiceMap.set(c.id, c.text);
+      }
+    }
+  }
+  const mergedChoices = [...mergedChoiceMap.entries()]
+    .sort((x, y) => LETTERS.indexOf(x[0]) - LETTERS.indexOf(y[0]))
+    .map(([id, text]) => ({ id, text }));
+
+  // Map o.correct onto p's option letters (aligning by option text if shuffled!)
+  const mapCorrect = (src: Q): string | undefined => {
+    if (!src.correct) return undefined;
+    const srcChoice = src.choices.find((c) => c.id === src.correct);
+    if (srcChoice) {
+      const atSame = mergedChoiceMap.get(src.correct);
+      if (atSame && sameOptText(atSame, srcChoice.text)) return src.correct;
+      const byText = mergedChoices.filter((c) => sameOptText(c.text, srcChoice.text));
+      if (byText.length === 1) return byText[0].id;
+    }
+    return mergedChoiceMap.has(src.correct) ? src.correct : undefined;
+  };
+
+  const pKey = mapCorrect(p);
+  const oKey = mapCorrect(o);
+  const pVerified = !!pKey && p.keySource !== "inferred-from-explanation";
+  const oVerified = !!oKey && o.keySource !== "inferred-from-explanation";
+  let correct: string | undefined;
+  let keySource = p.keySource;
+  let keyConflicts = [...new Set([...(p.keyConflicts ?? []), ...(o.keyConflicts ?? [])])].sort();
+  const extraWarnings: string[] = [];
+
+  if (pKey && oKey && pKey !== oKey && pVerified && oVerified) {
+    // Contradictory verified keys: preserve both and block auto-grading!
+    keyConflicts = [...new Set([...keyConflicts, pKey, oKey])].sort();
+    correct = undefined;
+    keySource = undefined;
+    extraWarnings.push(`Conflicting answer keys (${keyConflicts.join(" vs ")}) across merged captures — confirm in review.`);
+  } else if (pVerified) {
+    correct = pKey;
+    keySource = p.keySource;
+  } else if (oVerified) {
+    correct = oKey;
+    keySource = o.keySource;
+  } else if (pKey) {
+    correct = pKey;
+    keySource = p.keySource;
+  } else if (oKey) {
+    correct = oKey;
+    keySource = o.keySource;
+  }
+
+  // Reconcile stem and explanation in page order without dropping complementary continuations
+  const stem =
+    p.stem && o.stem && textContainment(p.stem, o.stem) < 0.85
+      ? joinOverlappingText(earlier.stem, later.stem)
+      : p.stem.length >= o.stem.length
+        ? p.stem
+        : o.stem;
+  const explanation =
+    earlier.explanation && later.explanation
+      ? joinOverlappingText(earlier.explanation, later.explanation)
+      : earlier.explanation ?? later.explanation;
+
   const figs = [...(p.figures ?? []), ...(o.figures ?? [])].filter(
     (f, i, all) => all.findIndex((g) => g.imageIndex === f.imageIndex && JSON.stringify(g.bbox) === JSON.stringify(f.bbox)) === i,
   );
@@ -72,31 +173,41 @@ export function mergePair(a: Q, b: Q): Q {
     const v = xs.filter((x): x is number => x != null);
     return v.length ? Math.max(...v) : undefined;
   };
-  const correct = p.correct ?? (o.correct && p.choices.some((c) => c.id === o.correct) ? o.correct : undefined);
-  const explanation = [p.explanation, o.explanation].filter(Boolean).sort((x, y) => y!.length - x!.length)[0];
+  const sourcePages = [...new Set([...(p.sourcePages ?? []), ...(o.sourcePages ?? [])])].sort((x, y) => x - y);
+  const exhibitPages = [...new Set([...(p.exhibitPages ?? []), ...(o.exhibitPages ?? [])])].sort((x, y) => x - y);
+  const keyEvidence = [...(p.keyEvidence ?? []), ...(o.keyEvidence ?? [])];
+
   const merged: Q = {
     ...p,
     number: p.number ?? o.number,
     externalId: p.externalId ?? o.externalId,
-    stem: p.stem.length >= o.stem.length * 0.6 ? p.stem : o.stem,
+    stem,
     leadIn: p.leadIn || o.leadIn,
+    choices: mergedChoices,
     correct,
-    keySource: p.correct ? p.keySource : o.keySource,
+    keySource,
+    ...(keyConflicts.length > 1 ? { keyConflicts } : { keyConflicts: undefined }),
+    ...(keyEvidence.length ? { keyEvidence } : {}),
+    attendingTip: p.attendingTip ?? o.attendingTip,
     explanation,
     educationalObjective: p.educationalObjective ?? o.educationalObjective,
     systemHint: p.systemHint ?? o.systemHint,
     topicHint: p.topicHint ?? o.topicHint,
     sourcePage: minDef(p.sourcePage, o.sourcePage),
     endPage: maxDef(p.endPage, o.endPage, p.sourcePage, o.sourcePage),
+    ...(sourcePages.length ? { sourcePages } : {}),
+    ...(exhibitPages.length ? { exhibitPages } : {}),
     explanationPage: minDef(p.explanationPage, o.explanationPage),
     explanationEndPage: maxDef(p.explanationEndPage, o.explanationEndPage),
-    ...(p.sourceImages || o.sourceImages ? { sourceImages: [...new Set([...(p.sourceImages ?? []), ...(o.sourceImages ?? [])])].sort((a, b) => a - b) } : {}),
+    ...(p.sourceImages || o.sourceImages ? { sourceImages: [...new Set([...(p.sourceImages ?? []), ...(o.sourceImages ?? [])])].sort((x, y) => x - y) } : {}),
     ...(figs.length ? { figures: figs } : {}),
     matchedImageIndices: [...new Set([...(p.matchedImageIndices ?? []), ...(o.matchedImageIndices ?? [])])],
     explanationImageIndices: [...new Set([...(p.explanationImageIndices ?? []), ...(o.explanationImageIndices ?? [])])],
     imageCaptions: { ...(o.imageCaptions ?? {}), ...(p.imageCaptions ?? {}) },
-    partial: !!(p.partial && o.partial),
-    warnings: [...new Set([...p.warnings, ...o.warnings])].filter((w) => !(correct && w.startsWith("No answer")) && !(explanation && /explanation/i.test(w) && /no |missing/i.test(w))),
+    partial: !!(p.partial && o.partial) && mergedChoices.length < 4,
+    warnings: [...new Set([...p.warnings, ...o.warnings, ...extraWarnings])].filter(
+      (w) => !(correct && w.startsWith("No answer")) && !(explanation && /explanation/i.test(w) && /no |missing/i.test(w)),
+    ),
   };
   return merged;
 }

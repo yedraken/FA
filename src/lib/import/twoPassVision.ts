@@ -13,11 +13,14 @@ import { FIGURE_BOX_SYSTEM, figureBoxPrompt, PAGE_OCR_SYSTEM, pageOcrPrompt } fr
 import { buildVocabulary, cleanExtractedText, deglueText } from "./cleanText";
 import { clampBox, cropDataUrl, type BBox } from "./figures";
 import type { RunLogger } from "./importLog";
-import { assembleWithLinePointers, type PointerQuestion } from "./linePointers";
-import { parseDocument, type ParsedFigure, type ParsedQuestion } from "./parseText";
+import { assembleWithLinePointers, type NeighborQuestionContext, type PointerQuestion } from "./linePointers";
+import { applyExplanations, inferKeyFromExplanation, parseDocument, type ParsedFigure, type ParsedQuestion } from "./parseText";
+import { mergePair } from "./sameQuestion";
 import { auditQuestion, looksLikeQuestionPage } from "./validate";
 import { memoryBudget } from "../util/device";
 import { chromeMaskFor, findFigureRegions, hasAnswerChoices, localOcrStatus, ocrPageText, placementAtEnd, placementFor, recognizePages, regionFingerprint, type LocalOcrPage } from "./localOcr";
+import { uid } from "../util/id";
+import type { UnassignedMediaItem } from "./v2/types";
 
 // ---------------------------------------------------------------------------------------------
 // Pass 1: plain-text OCR
@@ -173,7 +176,9 @@ export interface PointerRepairResult {
 
 /**
  * Free local parse first; only pages whose questions don't make sense go to the line-pointer AI (main model, text
- * only). Good questions from untouched pages are kept as they are.
+ * only). Good questions are NEVER discarded even when they share a boundary page with a broken question,
+ * standalone explanations returned by the AI are stitched onto existing questions, and earlier confirmed fields
+ * survive timeouts, partial repairs, or invalid references.
  */
 export async function parseWithPointerRepair(
   pageTexts: { page: number; text: string }[],
@@ -207,19 +212,73 @@ export async function parseWithPointerRepair(
   }
   log?.decision(`Sending page(s) ${bad.join(", ")} to the line-pointer AI (exact text, the AI only picks line numbers)`);
   const badSet = new Set(bad);
+  const goodLocal = questions.filter((q) => auditQuestion(q).ok);
+  const badLocal = questions.filter((q) => !auditQuestion(q).ok);
+
+  const neighborContext: NeighborQuestionContext[] = goodLocal.map((q) => ({
+    externalId: q.externalId,
+    number: q.number,
+    sourcePage: q.sourcePage,
+    endPage: q.endPage,
+    optionLabels: q.choices.map((c) => c.id),
+    hasExplanation: !!(q.explanation && q.explanation.trim().length > 20),
+    tailSnippet: (q.explanation || q.leadIn || q.stem).slice(-90),
+  }));
+
   const r = await assembleWithLinePointers(
     cleanPages(pageTexts.filter((p) => badSet.has(p.page))),
     opts.images ?? [],
-    { onStatus: opts.onStatus, signal: opts.signal, log, label: opts.label },
+    { onStatus: opts.onStatus, signal: opts.signal, log, label: opts.label, neighborContext },
   );
+
+  const sameIdentity = (a: ParsedQuestion, b: ParsedQuestion): boolean => {
+    if (a.externalId && b.externalId) return a.externalId === b.externalId;
+    if (a.externalId || b.externalId) return false;
+    if (a.number != null && b.number != null && a.number === b.number) {
+      const a0 = a.sourcePage ?? 0;
+      const a1 = a.endPage ?? a0;
+      const b0 = b.sourcePage ?? 0;
+      const b1 = b.endPage ?? b0;
+      if (a0 <= b1 + 1 && b0 <= a1 + 1) return true;
+    }
+    return false;
+  };
+
+  // Never drop good local questions even if they share a boundary page with a bad question!
+  const keptGood = goodLocal.map((g) => {
+    const dup = r.questions.find((fq) => sameIdentity(g, fq));
+    return dup ? (mergePair(g, dup) as PipelineQuestion) : g;
+  });
+
+  // For each repaired question that wasn't already merged into a good local question, reconcile against any matching
+  // bad local draft so earlier confirmed fields (choices, key, stem, figures) are never erased by a partial repair!
+  const matchedBadIdx = new Set<number>();
+  const repairedOrNew: PipelineQuestion[] = [];
+  for (const fq of r.questions) {
+    if (goodLocal.some((g) => sameIdentity(g, fq))) continue;
+    const bi = badLocal.findIndex((bl, idx) => !matchedBadIdx.has(idx) && (sameIdentity(bl, fq) || (bl.sourcePage != null && fq.sourcePage === bl.sourcePage && !(bl.externalId && fq.externalId && bl.externalId !== fq.externalId))));
+    if (bi >= 0) {
+      matchedBadIdx.add(bi);
+      repairedOrNew.push(mergePair(badLocal[bi], fq) as PipelineQuestion);
+    } else {
+      repairedOrNew.push(fq);
+    }
+  }
+  // Preserve any un-repaired local drafts (e.g. if the AI timed out or returned invalid references) instead of losing them!
+  const survivingLocalBad = badLocal.filter((_, idx) => !matchedBadIdx.has(idx));
+
+  let combined: PipelineQuestion[] = [...keptGood, ...repairedOrNew, ...survivingLocalBad];
+  // Consume standalone explanations returned by line pointers (never discard r.explanations!)
+  if (r.explanations.length) {
+    combined = applyExplanations(combined, r.explanations).map((q) => inferKeyFromExplanation(q) as PipelineQuestion);
+  }
+  combined = combined.sort((a, b) => (a.sourcePage ?? 0) - (b.sourcePage ?? 0) || (a.number ?? 0) - (b.number ?? 0));
+
   const inRange = (q: ParsedQuestion, p: number) => q.sourcePage != null && p >= q.sourcePage && p <= (q.endPage ?? q.sourcePage);
-  const keep = questions.filter((q) => auditQuestion(q).ok && !bad.some((p) => inRange(q, p)));
-  const fixed = r.questions;
-  const stillBad = fixed.filter((q) => !auditQuestion(q).ok);
+  const stillBad = repairedOrNew.filter((q) => !auditQuestion(q).ok);
   if (stillBad.length) log?.warn(`${stillBad.length} pointer-mapped question(s) still look odd`, stillBad.map((q) => `Q${q.number ?? "?"}: ${auditQuestion(q).problems.join(" ")}`).join("\n"));
-  const combined = [...keep, ...fixed].sort((a, b) => (a.sourcePage ?? 0) - (b.sourcePage ?? 0) || (a.number ?? 0) - (b.number ?? 0));
-  const unfixed = bad.filter((p) => !fixed.some((q) => inRange(q, p) && auditQuestion(q).ok));
-  log?.info(`Kept ${keep.length} local question(s), ${fixed.length} from line pointers${unfixed.length ? `; page(s) ${unfixed.join(", ")} still unresolved` : ""}`);
+  const unfixed = bad.filter((p) => !combined.some((q) => inRange(q, p) && auditQuestion(q).ok));
+  log?.info(`Kept ${keptGood.length} local question(s), ${repairedOrNew.length} from line pointers${r.explanations.length ? `, ${r.explanations.length} standalone explanation(s) stitched` : ""}${unfixed.length ? `; page(s) ${unfixed.join(", ")} still unresolved` : ""}`);
   return { questions: combined, pointerPages: bad, unfixedPages: [...new Set([...unfixed, ...r.failedPages])].sort((a, b) => a - b) };
 }
 
@@ -242,6 +301,8 @@ export interface TwoPassResult {
   images: { dataUrl: string; label: string }[];
   ocr: Map<number, string>;
   failedPages: number[];
+  /** Figures found on pages with no defensible question match (held for review, never force-attached) */
+  unassignedFigures?: UnassignedMediaItem[];
 }
 
 export async function runTwoPassVision(
@@ -470,28 +531,61 @@ export async function runTwoPassVision(
     r = await parseWithPointerRepair(texts2, { keyText: opts.keyText, useAi: true, log, onStatus: opts.onStatus, signal: opts.signal, label: "import:pointers(ocr)" });
   }
 
-  // Attach the boxed figures to the question on that page (explanation figures to the question whose explanation is there).
+  // Attach the boxed figures ONLY to a verified owner (same externalId from page OCR, question page range, or explanation page range).
+  // Never blindly attach an unowned page's figure to the previous question — hold unmatched figures in unassignedFigures for review!
   const questions = r.questions;
+  const unassignedFigures: UnassignedMediaItem[] = [];
   let attached = 0;
   figs.forEach((list, i) => {
     const page = pages[i].page;
+    const pageOcr = ocr.get(page) ?? "";
+    const pageExtId = pageOcr.match(/\b(?:question\s*(?:id|1d|ld|w)|qid)\s*[:#.]?\s*(\d{3,8})\b/i)?.[1];
     for (const f of list) {
+      const byExtId = (q: ParsedQuestion) => !!(pageExtId && q.externalId === pageExtId);
+      const inPages = (q: ParsedQuestion) => !!(q.sourcePages?.includes(page) || q.exhibitPages?.includes(page));
       const inQ = (q: ParsedQuestion) => q.sourcePage != null && page >= q.sourcePage && page <= (q.endPage ?? q.sourcePage);
       const inExp = (q: ParsedQuestion) => q.explanationPage != null && page >= q.explanationPage && page <= (q.explanationEndPage ?? q.explanationPage);
       const target =
+        questions.find(byExtId) ??
         (f.placement === "explanation" ? questions.find(inExp) : undefined) ??
+        questions.find(inPages) ??
         questions.find(inQ) ??
-        questions.find(inExp) ??
-        [...questions].reverse().find((q) => (q.sourcePage ?? 0) <= page);
-      if (!target) continue;
-      const fig: ParsedFigure = { imageIndex: i, bbox: f.bbox, caption: f.label, ...(f.placement ? { placement: f.placement } : {}) };
+        questions.find(inExp);
+      if (!target) {
+        unassignedFigures.push({
+          id: uid("um_"),
+          imageIndex: i,
+          page,
+          bbox: f.bbox,
+          caption: f.label,
+          placement: "explanation",
+          reason: `page ${page} did not match any parsed question's ID or page span`,
+          candidateOwners: questions
+            .filter((q) => q.sourcePage != null && Math.abs(q.sourcePage - page) <= 5)
+            .slice(0, 3)
+            .map((q) => ({ recordId: q.externalId ?? `q_${q.number ?? "?"}`, externalId: q.externalId, number: q.number, score: 1, reason: `nearby p.${q.sourcePage}` })),
+        });
+        continue;
+      }
+      // Keep uncertain figures out of the stem when they sit on an explanation/exhibit page
+      const isAfterOptions = target.optionsPage != null && page > target.optionsPage;
+      const resolvedPlacement: "stem" | "explanation" = f.placement ?? (isAfterOptions || inExp(target) ? "explanation" : "stem");
+      const fig: ParsedFigure = {
+        imageIndex: i,
+        bbox: f.bbox,
+        caption: f.label,
+        page,
+        sourcePages: [page],
+        placement: resolvedPlacement,
+        placementSure: f.placement != null || isAfterOptions || inExp(target),
+      };
       target.figures = [...(target.figures ?? []), fig];
       attached++;
     }
   });
-  if (figs.size) log?.info(`Attached ${attached} figure crop(s) to questions`);
+  if (figs.size) log?.info(`Attached ${attached} figure crop(s) to questions${unassignedFigures.length ? `; ${unassignedFigures.length} held in unassigned media tray` : ""}`);
   await restoreImages();
-  return { questions, images, ocr, failedPages };
+  return { questions, images, ocr, failedPages, ...(unassignedFigures.length ? { unassignedFigures } : {}) };
 }
 
 export { runAdaptivePool };

@@ -341,23 +341,69 @@ export function ocrPageText(page: LocalOcrPage, figureBoxes: BBox[] = []): strin
   return out.join("\n");
 }
 
-const OPTION_LINE = /^\W{0,3}[A-H]\s?[.)]\s*\S/;
-/** Answer choices on this page? (Then the vision model reads it — the ✓ key mark and strike-outs are only in the picture.) */
+const OPTION_LINE = /^\s*(?:[✓✔✗✘✕×•○●□■]\s*)?(?:(?:[0Oo©®@]\.?|\(\)|\[\])\s+)?\(?([A-J])\s*[.)](?:\s*\S|\s*$)/;
+const OPTION_MARKED_SINGLE = /^\s*(?:[✓✔✗✘✕×•○●□■]\s+|(?:[0Oo©®@]\.?|\(\)|\[\])\s+)\(?([A-J])\s*[.)]/;
+const QUESTION_START_HEADING = /^\s*(?:(?:exam\s+section\s*\d+\s*:\s*)?(?:item|question)\s+#?\d{1,3}\s+of\s+\d{1,3}|question\s*(?:id|1d|ld|w)\s*[:#]?\s*\d{3,8})\b/i;
+
+/**
+ * Answer choices on this page? Detects:
+ * - 2+ distinct option letters in A–J (including OCR radio prefixes like "0 A."/"O B.", circled badges, and letter-only diagram options), OR
+ * - even 1 visible option row when it carries an explicit check/radio mark or peer-percentage badge.
+ * Prose like "(Choice A) ... / A. single mention" stays false.
+ */
 export function hasAnswerChoices(page: LocalOcrPage): boolean {
-  const letters = new Set(page.lines.map((l) => OPTION_LINE.exec(l.t.trim())?.[0].replace(/[^A-H]/g, "")).filter(Boolean));
-  return letters.size >= 3;
+  const matched: { letter: string; line: OcrLine; explicitMark: boolean }[] = [];
+  for (const l of page.lines) {
+    const t = l.t.trim();
+    if (!t || /^\(\s*choices?\s+[A-J]/i.test(t)) continue;
+    const norm = t.replace(/[\u24B6-\u24BF]/g, (ch) => `${String.fromCharCode(65 + (ch.charCodeAt(0) - 0x24b6))}. `);
+    const m = OPTION_LINE.exec(norm);
+    if (!m) continue;
+    const explicitMark =
+      OPTION_MARKED_SINGLE.test(norm) ||
+      /\(\s*\d{1,3}\s*%\s*\)\s*$/.test(norm) ||
+      /[\u24B6-\u24BF]/.test(t);
+    matched.push({ letter: m[1], line: l, explicitMark });
+  }
+  const letters = new Set(matched.map((x) => x.letter));
+  if (letters.size >= 3) return true;
+  if (letters.size === 2) {
+    // 2 visible rows (e.g. split page A–B or D–E): require monotonic order top-to-bottom and rough column alignment
+    const ordered = [...matched].sort((a, b) => a.line.y - b.line.y);
+    const first = ordered[0];
+    const second = ordered.find((x) => x.letter !== first.letter);
+    if (second && second.letter.charCodeAt(0) > first.letter.charCodeAt(0)) {
+      const xDiff = Math.abs(second.line.x - first.line.x);
+      if (xDiff <= Math.max(page.width * 0.12, 80)) return true;
+    }
+  }
+  if (letters.size === 1 && matched[0].explicitMark) return true;
+  return false;
 }
 
-const EXPLANATION_HEADING = /^\W{0,3}(explanation|educational objective|answer\s*(?:&|and)?\s*explanation)\b/i;
+const EXPLANATION_HEADING =
+  /^\W{0,3}(explanation|educational\s+objective|learning\s+objective|answer\s*(?:&|and)?\s*explanation|correct\s+answer|answered\s+correctly|attending\s+tip|\(\s*choices?\s+[A-J])/i;
 
-/** Where each picture region sits: question stem or explanation (from the "Explanation" heading and answer choices). */
+/** Where each picture region sits: question stem or explanation (resets on new question headers and flips on explanation/answer cues). */
 export function placementFor(page: LocalOcrPage, yTop: number, carried: "stem" | "explanation" | undefined): "stem" | "explanation" | undefined {
-  let mode = hasAnswerChoices(page) ? "stem" : carried;
+  let mode: "stem" | "explanation" | undefined = hasAnswerChoices(page) ? "stem" : carried;
   for (const l of page.lines) {
     if (l.y > yTop) break;
-    if (EXPLANATION_HEADING.test(l.t.trim())) mode = "explanation";
+    const t = l.t.trim();
+    if (QUESTION_START_HEADING.test(t) && mode !== "stem") {
+      // A new question header resets carried explanation mode unless an explanation cue appears below it
+      if (carried === "explanation" && !hasAnswerChoices(page)) {
+        // Keep carried only if this page also looks like a continuation of an explanation; otherwise reset on stem text
+        if (/\b(?:year-old|comes to|presents with|brought to|which of the following)\b/i.test(page.lines.map((x) => x.t).join(" "))) {
+          mode = "stem";
+        }
+      } else {
+        mode = "stem";
+      }
+    }
+    if (EXPLANATION_HEADING.test(t)) mode = "explanation";
   }
-  return mode as "stem" | "explanation" | undefined;
+  return mode;
 }
 
 /** Mode at the bottom of the page, carried onto the next page. */
@@ -653,4 +699,35 @@ export async function regionFingerprint(dataUrl: string, box: BBox): Promise<str
   let s = `${Math.round((x1 - x0) * 20)}x${Math.round((y1 - y0) * 20)}:`;
   for (let i = 0; i < d.length; i += 4) s += Math.round((d[i] + d[i + 1] + d[i + 2]) / 3 / 64).toString();
   return s;
+}
+
+/** Browser helper: runs scale-aware visual option-row and check/radio/strikeout detection on a page image. */
+export async function detectVisualMarks(
+  dataUrl: string,
+  page: LocalOcrPage,
+  opts: { pageNumber?: number; imageIndex?: number } = {},
+) {
+  const { analyzeVisualMarksFromPixels } = await import("./visualMarks");
+  if (typeof document === "undefined") return null;
+  const img = await new Promise<HTMLImageElement>((res, rej) => {
+    const i = new Image();
+    i.onload = () => res(i);
+    i.onerror = () => rej(new Error("image didn't load"));
+    i.src = dataUrl;
+  });
+  const s = Math.min(1, 1400 / Math.max(1, img.naturalWidth));
+  const W = Math.max(1, Math.round(img.naturalWidth * s));
+  const H = Math.max(1, Math.round(img.naturalHeight * s));
+  const c = document.createElement("canvas");
+  try {
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, W, H);
+    return analyzeVisualMarksFromPixels(ctx.getImageData(0, 0, W, H).data, W, H, page, opts);
+  } finally {
+    c.width = 0;
+    c.height = 0;
+  }
 }

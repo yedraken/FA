@@ -3,6 +3,7 @@
 
 import { LETTERS } from "../util/id";
 import { buildVocabulary, cleanExtractedText, deglueText } from "./cleanText";
+import type { KeyEvidence, KeyEvidenceSource } from "./v2/types";
 
 export interface ParsedFigure {
   /** Index of the source image (screenshot / rasterised page) the figure is cropped from */
@@ -12,6 +13,11 @@ export interface ParsedFigure {
   caption?: string;
   /** Where the figure appears: with the question, or in the answer explanation */
   placement?: "stem" | "explanation";
+  /** Optional source PDF page(s) for provenance */
+  page?: number;
+  sourcePages?: number[];
+  /** True when placement is backed by strong layout/section evidence, false when uncertain */
+  placementSure?: boolean;
 }
 
 export interface ParsedQuestion {
@@ -26,6 +32,10 @@ export interface ParsedQuestion {
   /** PDF page where the question begins/ends when parsed from page-annotated PDF text */
   sourcePage?: number;
   endPage?: number;
+  /** Explicit list of all pages contributing to this question (including non-contiguous & exhibit pages) */
+  sourcePages?: number[];
+  /** Pages that showed enlarged exhibits / teaching visuals for this question */
+  exhibitPages?: number[];
   /** PDF page range where a later-page explanation for this question appears (for attaching explanation images) */
   explanationPage?: number;
   explanationEndPage?: number;
@@ -35,8 +45,20 @@ export interface ParsedQuestion {
   optionsPage?: number;
   /** Last answer option's text, used to find where the options end on the page */
   lastOptionText?: string;
-  /** How the key was found when it wasn't printed as text */
-  keySource?: "inferred-from-explanation";
+  /** How the key was found / verified */
+  keySource?: KeyEvidenceSource;
+  /** Structured key evidence collected across pages/captures */
+  keyEvidence?: KeyEvidence[];
+  /** Conflicting answer letters observed across different captures of the same question */
+  keyConflicts?: string[];
+  /** AMBOSS Attending tip stored separately from the question stem */
+  attendingTip?: string;
+  /** Whether the option list is confirmed complete (false when truncated/clipped without end-of-list) */
+  optionsComplete?: boolean;
+  /** Missing interior or known missing option labels (e.g. ["B"] or ["E"]) */
+  missingOptionLabels?: string[];
+  /** Fields manually edited/confirmed by the user that must survive retry / AI repair */
+  userLockedFields?: string[];
   /** Optional metadata extracted locally from UWorld/AMBOSS headers (0 AI tokens) */
   systemHint?: string;
   topicHint?: string;
@@ -84,13 +106,17 @@ const UI_WORDS = /\b(previous|next|mark|lab values|labs|calculator|notes|feedbac
 
 // Leading decorations some extractors/OCR emit before an option letter: radio buttons/check boxes (incl. Wingdings
 // private-use glyphs, or Tesseract reading UWorld radio circles as "0 A." / "O B." / "() C."), markdown bullets and bold.
-const OPTION_LEAD = /^(\s*)(?:[-+*]\s+|[\u25A0-\u25FF\u2610-\u2612\u26AA\u26AB\u2022\u25E6\uF000-\uF8FF]\s*|(?:[0Oo©®@]\.?|\(\)|\[\])\s+)+(?=\(?\**[A-J]\**\s*[.):])/;
+// Preserves any leading ✓ / ✔ checkmark so verified marks are never stripped!
+const OPTION_LEAD = /^(\s*(?:[✓✔]\s*)?)(?:[-+*]\s+|[\u25A0-\u25FF\u2610-\u2612\u26AA\u26AB\u2022\u25E6\uF000-\uF8FF]\s*|(?:[0Oo©®@]\.?|\(\)|\[\])\s+)+(?=\(?\**[A-J]\**\s*[.):])/;
+
+const CONTINUATION_BANNER_RE =
+  /^\s*(?:continued(?:\s+from\s+(?:the\s+)?previous\s+page)?|(?:question|item)\s+#?\d{1,3}\s*(?:\(?\s*cont(?:inued|\.)?\s*\)?)|\(?\s*cont(?:inued|\.)?\s*\)?)\s*$/i;
 
 function normalizeOptionLine(l: string): string {
   return l
     .replace(OPTION_LEAD, "$1")
-    .replace(/^(\s*)\*\*\(?([A-J])\s*([.):])\*\*\s*/, "$1$2$3 ") // **A.** text
-    .replace(/^(\s*)\*\*([A-J])\*\*\s*([.):])\s*/, "$1$2$3 ");
+    .replace(/^(\s*(?:[✓✔]\s*)?)\*\*\(?([A-J])\s*([.):])\*\*\s*/, "$1$2$3 ") // **A.** text
+    .replace(/^(\s*(?:[✓✔]\s*)?)\*\*([A-J])\*\*\s*([.):])\s*/, "$1$2$3 ");
 }
 
 const TERMINATOR = /^\s*(the\s+)?(correct answer|answer|explanation|educational objective|bottom line|incorrect answers?|references?|subject|system|topic|copyright|choice [a-j] is|summary|learning objective)\b/i;
@@ -257,15 +283,173 @@ export function stripChoiceDecorations(text: string): { clean: string; markedCor
   return { clean: s, markedCorrect };
 }
 
-/** Finds the last run of option lines A, B, C… in sequence (standard A./A)/(A) or AMBOSS bare-badge format). */
+interface OptionRun {
+  startLine: number;
+  endLine: number;
+  choices: { id: string; text: string }[];
+  markedCorrect?: string;
+  markedCorrectText?: string;
+  keyConflicts?: string[];
+  dupStart?: number;
+  prefix?: string;
+  warnings?: string[];
+}
+
+const normChoice = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+function sameChoiceText(a: string, b: string): boolean {
+  const x = normChoice(a);
+  const y = normChoice(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (Math.min(x.length, y.length) >= 4 && (x.startsWith(y) || y.startsWith(x))) return true;
+  return false;
+}
+
+/** True when two option runs belong to the same question (either same letter-order or shuffled permutation of the same texts). */
+function areOptionRunsCompatible(a: { id: string; text: string }[], b: { id: string; text: string }[]): boolean {
+  if (!a.length || !b.length) return false;
+  // Direct label-to-label match
+  const bById = new Map(b.map((c) => [c.id, c.text]));
+  let sharedIds = 0;
+  let idMatches = 0;
+  for (const c of a) {
+    const bt = bById.get(c.id);
+    if (bt != null) {
+      sharedIds++;
+      if (sameChoiceText(c.text, bt)) idMatches++;
+    }
+  }
+  if (sharedIds >= 2 && idMatches >= Math.ceil(sharedIds * 0.6)) return true;
+  if (sharedIds === 1 && idMatches === 1 && Math.min(a.length, b.length) === 1) return true;
+
+  // Shuffled permutation match (same option texts assigned to different letters)
+  const aTexts = a.map((c) => normChoice(c.text)).filter((t) => t.length >= 3);
+  const bTexts = b.map((c) => normChoice(c.text)).filter((t) => t.length >= 3);
+  if (aTexts.length >= 2 && bTexts.length >= 2) {
+    let textHits = 0;
+    for (const at of aTexts) {
+      if (bTexts.some((bt) => at === bt || (Math.min(at.length, bt.length) >= 5 && (at.startsWith(bt) || bt.startsWith(at))))) textHits++;
+    }
+    if (textHits >= Math.ceil(Math.min(aTexts.length, bTexts.length) * 0.7)) return true;
+  }
+  return false;
+}
+
+/** Picks the cleaner, unobscured wording between two readings of the same option. */
+function preferCleanOptionText(a: string, b: string): { text: string; conflict?: string } {
+  const ta = a.trim();
+  const tb = b.trim();
+  if (!ta) return { text: tb };
+  if (!tb) return { text: ta };
+  if (ta === tb) return { text: ta };
+  const noiseScore = (s: string) => (s.match(/[^\w\s.,:;()\-+/%<>≤≥±↑↓'’]/g)?.length ?? 0) + (/^[0Oo©®@]\s+[A-J][.)]/i.test(s) ? 5 : 0);
+  const na = noiseScore(ta);
+  const nb = noiseScore(tb);
+  // Check for substantive numeric or negation conflict (never silently hide a numerical difference)
+  const nums = (s: string) => (s.match(/[+-]?\d+(?:\.\d+)?/g) ?? []).join(",");
+  const hasNeg = (s: string) => /\b(?:not|no|never|without|except|neither|nor|absent|negative|decreased|increased)\b/i.test(s);
+  const numConflict = nums(ta) !== nums(tb) && nums(ta).length > 0 && nums(tb).length > 0 && !sameChoiceText(ta, tb);
+  const negConflict = hasNeg(ta) !== hasNeg(tb) && !sameChoiceText(ta, tb);
+  const conflict = numConflict || negConflict ? `Conflicting readings: "${ta}" vs "${tb}"` : undefined;
+
+  if (na !== nb) return { text: na < nb ? ta : tb, conflict };
+  // Prefer the longer clean text if one is a prefix truncation of the other (unless the longer one swallowed prose)
+  const xa = normChoice(ta);
+  const xb = normChoice(tb);
+  if (xa.startsWith(xb) && ta.length <= 180) return { text: ta, conflict };
+  if (xb.startsWith(xa) && tb.length <= 180) return { text: tb, conflict };
+  return { text: ta.length >= tb.length ? ta : tb, conflict };
+}
+
+/**
+ * Reconciles all compatible option runs within a question chunk so an answered page with a missing/obscured
+ * checked option (like ENT p28 A–E followed by p29 A–D) never erases clean options from an earlier run,
+ * while preserving verified checkmarks (aligned by text if options were shuffled) and flagging conflicts.
+ */
+function reconcileCompatibleRuns(runs: OptionRun[]): OptionRun {
+  // Primary run for canonical option order: longest run, breaking ties in favour of the earlier clean run
+  const primary = [...runs].sort((a, b) => b.choices.length - a.choices.length || a.startLine - b.startLine)[0];
+  const mergedById = new Map<string, string>();
+  const warnings: string[] = [];
+
+  for (const c of primary.choices) mergedById.set(c.id, c.text);
+
+  // Align each compatible run against primary (detecting shuffled permutations!)
+  const resolvedMarks = new Set<string>();
+  const collectMark = (run: OptionRun) => {
+    if (!run.markedCorrect) return;
+    const markedChoice = run.choices.find((c) => c.id === run.markedCorrect);
+    if (!markedChoice) return;
+    // If the run has the same text at the same letter, keep the letter; otherwise align by text (shuffled options!)
+    const primaryAtSame = mergedById.get(run.markedCorrect);
+    if (primaryAtSame && sameChoiceText(primaryAtSame, markedChoice.text)) {
+      resolvedMarks.add(run.markedCorrect);
+      return;
+    }
+    const textMatches = [...mergedById.entries()].filter(([, t]) => sameChoiceText(t, markedChoice.text));
+    if (textMatches.length === 1) {
+      resolvedMarks.add(textMatches[0][0]);
+      return;
+    }
+    if (mergedById.has(run.markedCorrect)) resolvedMarks.add(run.markedCorrect);
+  };
+
+  for (const run of runs) {
+    // Check if run is shuffled relative to primary
+    const sameOrderHits = run.choices.filter((c) => {
+      const pt = mergedById.get(c.id);
+      return pt != null && sameChoiceText(pt, c.text);
+    }).length;
+    const isShuffled = run !== primary && run.choices.length >= 2 && sameOrderHits < Math.ceil(run.choices.length * 0.5);
+
+    if (!isShuffled) {
+      for (const c of run.choices) {
+        const prev = mergedById.get(c.id);
+        if (prev == null) {
+          mergedById.set(c.id, c.text);
+        } else {
+          const picked = preferCleanOptionText(prev, c.text);
+          mergedById.set(c.id, picked.text);
+          if (picked.conflict && !warnings.includes(picked.conflict)) warnings.push(picked.conflict);
+        }
+      }
+    }
+    collectMark(run);
+  }
+
+  const orderedChoices = [...mergedById.entries()]
+    .sort((a, b) => LETTERS.indexOf(a[0]) - LETTERS.indexOf(b[0]))
+    .map(([id, text]) => ({ id, text }));
+
+  const firstRun = runs[0];
+  const lastRun = runs[runs.length - 1];
+  const marks = [...resolvedMarks].sort();
+  const keyConflicts = marks.length > 1 ? marks : undefined;
+  const markedCorrect = marks.length === 1 ? marks[0] : undefined;
+  if (keyConflicts) {
+    warnings.push(`Conflicting answer marks across captures (${keyConflicts.join(" vs ")}) — confirm in review.`);
+  }
+
+  return {
+    startLine: lastRun.startLine,
+    endLine: lastRun.endLine,
+    choices: orderedChoices,
+    markedCorrect,
+    keyConflicts,
+    dupStart: runs.length > 1 ? firstRun.startLine : undefined,
+    warnings: warnings.length ? warnings : undefined,
+  };
+}
+
+/** Finds and reconciles all compatible option runs (A, B, C…) in a chunk, including split-page continuations and diagram letter-only rows. */
 function findOptionsWithRe(
   lines: string[],
   re: RegExp,
   minChoices: number,
   linePages?: (number | undefined)[],
-): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
-  let best: { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null = null;
-  const runs: { startLine: number; choices: { id: string; text: string }[] }[] = [];
+): OptionRun | null {
+  const runs: OptionRun[] = [];
   let inFence = false;
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*```/.test(lines[i])) {
@@ -276,72 +460,120 @@ function findOptionsWithRe(
     const m = lines[i].match(re);
     if (!m || m[2] !== "A") continue;
     const first = stripChoiceDecorations(m[3] ?? "");
-    let markedCorrect: string | undefined = /[✓✔]/.test(m[1] ?? "") || first.markedCorrect ? "A" : undefined;
+    const markedSet = new Set<string>();
+    if (/[✓✔]/.test(m[1] ?? "") || first.markedCorrect) markedSet.add("A");
     const choices: { id: string; text: string }[] = [{ id: "A", text: first.clean }];
+    let lastHadPercent = /\(\s*\d{1,3}\s*%\s*\)\s*$/.test(lines[i]);
     let j = i + 1;
     for (; j < lines.length; j++) {
       if (/^\s*```/.test(lines[j]) || /^\s*\|/.test(lines[j])) break;
+      const trimmed = lines[j].trim();
+      if (CONTINUATION_BANNER_RE.test(trimmed)) {
+        // Skip recognized continuation banners ("Continued from previous page", "Question 1 (continued)") between split options
+        continue;
+      }
       const n = lines[j].match(re);
       const expected = LETTERS[choices.length];
       if (n && n[2] === expected) {
         const parsed = stripChoiceDecorations(n[3] ?? "");
-        if (!markedCorrect && (/[✓✔]/.test(n[1] ?? "") || parsed.markedCorrect)) markedCorrect = n[2];
+        if (/[✓✔]/.test(n[1] ?? "") || parsed.markedCorrect) markedSet.add(n[2]);
         choices.push({ id: n[2], text: parsed.clean });
+        lastHadPercent = /\(\s*\d{1,3}\s*%\s*\)\s*$/.test(lines[j]);
         continue;
       }
-      if (!lines[j].trim()) {
-        // blank line: options may continue after it
-        const next = lines.slice(j + 1).find((x) => x.trim());
+      if (!trimmed) {
+        // blank line: options may continue after it (skipping any continuation banner)
+        const next = lines.slice(j + 1).find((x) => x.trim() && !CONTINUATION_BANNER_RE.test(x.trim()));
         const nm = next?.match(re);
-        if (nm && nm[2] === LETTERS[choices.length]) continue;
+        if (nm && nm[2] === expected) continue;
+        // Also allow a blank line inside a page-split wrapped option if the expected next letter appears right after
+        const pageJump = linePages && linePages[j + 1] != null && linePages[j - 1] != null && linePages[j + 1] !== linePages[j - 1];
+        if (pageJump && expected) {
+          const upcoming = lines.slice(j + 1, j + 6).filter((x) => x.trim() && !CONTINUATION_BANNER_RE.test(x.trim()));
+          if (upcoming.some((u) => { const um = u.match(re); return um && um[2] === expected; })) continue;
+        }
         break;
       }
       if (TERMINATOR.test(lines[j]) || lines[j].startsWith("@@")) break;
-      if (n) break; // out-of-order letter
-      // An option never runs onto the next page: what follows there is the repeated stem or the explanation.
-      if (linePages && linePages[j] != null && linePages[j - 1] != null && linePages[j] !== linePages[j - 1]) break;
+      if (n) break; // out-of-order letter (e.g. a new "A." starting a second run)
+      // An answered option row ending with a peer percentage like "(9%)" never wraps onto an OCR-corrupted next row
+      if (lastHadPercent) break;
+      // Leading OCR mark noise (e.g. "%* Vestibular neuritis" where a checkmark obscured "E.") is not a wrap of D
+      if (/^(?:[@%#*~^|\\✓✔✗✘]|[^A-Za-z0-9(\["'’\-])/.test(trimmed)) break;
+      // Across a page break: only continue if this line is a genuine wrapped continuation of the previous option
+      // followed shortly by the next expected option letter (e.g. B cut mid-sentence at bottom of p1, C on p2).
+      const pageChanged = linePages && linePages[j] != null && linePages[j - 1] != null && linePages[j] !== linePages[j - 1];
+      if (pageChanged) {
+        if (!expected) break;
+        const lookahead = lines.slice(j + 1, j + 6).filter((x) => x.trim() && !CONTINUATION_BANNER_RE.test(x.trim()));
+        const nextExpectedSoon = lookahead.some((u) => {
+          const um = u.match(re);
+          return um && um[2] === expected;
+        });
+        const prevText = choices[choices.length - 1].text;
+        const looksLikeWrap = !/[.?!]\s*$/.test(prevText) || /^[a-z(,;)\-]/.test(trimmed);
+        if (!nextExpectedSoon || !looksLikeWrap) break;
+      }
       // A long sentence after an option that already has text is explanation, not a wrapped option.
       const lastText = choices[choices.length - 1].text;
-      if (lines[j].trim().length > 120 && lastText.split(/\s+/).length >= 2 && /[.?!]\s+[A-Z(]/.test(lines[j])) break;
+      if (trimmed.length > 120 && lastText.split(/\s+/).length >= 2 && /[.?!]\s+[A-Z(]/.test(lines[j])) break;
       // continuation of the previous option (wrapped line or AMBOSS split-line badge where text sits below the letter)
-      const cont = stripChoiceDecorations(lines[j].trim());
-      if (!markedCorrect && cont.markedCorrect) markedCorrect = choices[choices.length - 1].id;
+      const cont = stripChoiceDecorations(trimmed);
+      if (cont.markedCorrect) markedSet.add(choices[choices.length - 1].id);
       if (cont.clean) choices[choices.length - 1].text = `${choices[choices.length - 1].text} ${cont.clean}`.trim();
+      lastHadPercent = /\(\s*\d{1,3}\s*%\s*\)\s*$/.test(lines[j]);
     }
+
+    // Letter-only diagram choices ("A." / "B." / ... / "F."): accept letter as option text without inventing names.
+    const allLetterOnly = choices.length >= 3 && choices.every((c) => c.text === "" || c.text === c.id);
+    if (allLetterOnly) {
+      for (const c of choices) if (!c.text) c.text = c.id;
+    }
+
     if (choices.length >= minChoices && choices.every((c) => c.text.length > 0)) {
-      runs.push({ startLine: i, choices });
-      if (!best || i > best.startLine) best = { startLine: i, endLine: j, choices, markedCorrect };
+      const marks = [...markedSet].sort();
+      runs.push({
+        startLine: i,
+        endLine: j,
+        choices,
+        markedCorrect: marks.length === 1 ? marks[0] : undefined,
+        keyConflicts: marks.length > 1 ? marks : undefined,
+      });
     }
     i = j - 1;
   }
-  // Exam-screen prints repeat the item on several pages (unanswered → answered with % → explanation). When the
-  // same option list appears more than once, the question starts before the FIRST copy; everything between the
-  // copies is the repeated stem and is dropped.
-  if (best) {
-    const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "");
-    // the last option of the earlier copy may have swallowed the start of the next page ("1/160,000 husband is…")
-    const same = (a: string, b: string) => {
-      const x = norm(a);
-      const y = norm(b);
-      return x === y || (x.length > 0 && y.length > 0 && (x.startsWith(y) || y.startsWith(x)));
-    };
-    const first = runs.find(
-      (r) => r.startLine < best!.startLine && r.choices.length === best!.choices.length && r.choices.every((c, i) => same(c.text, best!.choices[i].text)),
-    );
-    if (first) best.dupStart = first.startLine;
+
+  if (!runs.length) return null;
+  if (runs.length === 1) return runs[0];
+
+  // Partition runs into compatible groups; reconcile the compatible group matching the first/primary run
+  // (keeps earlier clean options when a later answered screenshot drops an option due to checkmark OCR noise).
+  const firstGroup: OptionRun[] = [runs[0]];
+  for (let r = 1; r < runs.length; r++) {
+    if (firstGroup.some((g) => areOptionRunsCompatible(g.choices, runs[r].choices))) {
+      firstGroup.push(runs[r]);
+    }
   }
-  return best;
+  if (firstGroup.length === runs.length) {
+    return reconcileCompatibleRuns(firstGroup);
+  }
+  // If incompatible runs exist in the same chunk (unusual fallback), pick the compatible group with the most choices
+  const groups: OptionRun[][] = [];
+  for (const run of runs) {
+    const g = groups.find((grp) => grp.some((x) => areOptionRunsCompatible(x.choices, run.choices)));
+    if (g) g.push(run);
+    else groups.push([run]);
+  }
+  const bestGroup = groups.sort((a, b) => Math.max(...b.map((r) => r.choices.length)) - Math.max(...a.map((r) => r.choices.length)))[0];
+  return reconcileCompatibleRuns(bestGroup);
 }
 
-function findOptions(
-  lines: string[],
-  linePages?: (number | undefined)[],
-): { startLine: number; endLine: number; choices: { id: string; text: string }[]; markedCorrect?: string; dupStart?: number } | null {
+function findOptions(lines: string[], linePages?: (number | undefined)[]): OptionRun | null {
   return findOptionsWithRe(lines, OPTION_RE, 2, linePages) ?? findOptionsWithRe(lines, AMBOSS_OPTION_RE, 3, linePages);
 }
 
 /** Splits "A) foo B) bar C) baz" written on one line into options. */
-function findInlineOptions(lines: string[]): { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string; markedCorrect?: string } | null {
+function findInlineOptions(lines: string[]): OptionRun | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
     if (!/(?:^|\s)\(?A\s*[.)]\s*[A-Z0-9(]/.test(l) || !/\sB\s*[.)]\s*[A-Z0-9(]/.test(l)) continue;
@@ -349,8 +581,13 @@ function findInlineOptions(lines: string[]): { startLine: number; endLine: numbe
     const prefix = all[0].trim();
     const parts = all.slice(1);
     const choices: { id: string; text: string }[] = [];
-    for (let k = 0; k < parts.length - 1; k += 2) choices.push({ id: parts[k], text: stripChoiceDecorations(parts[k + 1]).clean });
-    if (choices.length >= 3 && choices.every((c, idx) => c.id === LETTERS[idx])) return { startLine: i, endLine: i + 1, choices, prefix };
+    let markedCorrect: string | undefined;
+    for (let k = 0; k < parts.length - 1; k += 2) {
+      const dec = stripChoiceDecorations(parts[k + 1]);
+      if (dec.markedCorrect) markedCorrect = parts[k];
+      choices.push({ id: parts[k], text: dec.clean });
+    }
+    if (choices.length >= 3 && choices.every((c, idx) => c.id === LETTERS[idx])) return { startLine: i, endLine: i + 1, choices, prefix, markedCorrect };
   }
   return null;
 }
@@ -358,10 +595,63 @@ function findInlineOptions(lines: string[]): { startLine: number; endLine: numbe
 const ANSWER_RES: RegExp[] = [
   /(?:the\s+)?correct\s+answer\s*(?:is|:|-)?\s*\(?\s*([A-J])\b/i,
   /^\s*answer\s*[:.\-]?\s*\(?\s*([A-J])\b/im,
-  /^\s*correct\s*answer\s*\n+\s*([A-J])\s*$/im,
+  /^\s*correct\s*answer\s*\n+\s*\(?([A-J])\)?(?:\s*$|\s*[.):\-–—]\s+)/im,
   /\(\s*choice\s+([A-J])\s*\)\s+is\s+correct/i,
   /\bchoice\s+([A-J])\s+is\s+(?:the\s+)?correct\b/i,
 ];
+
+/**
+ * Deduplicates overlapping scrolled lines across page transitions within a single question's stem or explanation
+ * (e.g. ENT p26–27 overlapping vignette, or p3 prose linked to p5 across a p4 exhibit) while keeping tables and fences intact.
+ */
+export function dedupeOverlappingLines(lines: string[], linePages?: (number | undefined)[]): string[] {
+  if (!lines.length || !linePages || linePages.length !== lines.length) return lines;
+  // Split into per-page segments preserving order
+  const segs: { page: number | undefined; lines: string[] }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const p = linePages[i];
+    if (!segs.length || segs[segs.length - 1].page !== p) segs.push({ page: p, lines: [lines[i]] });
+    else segs[segs.length - 1].lines.push(lines[i]);
+  }
+  if (segs.length <= 1) return lines;
+
+  const normLine = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  const out: string[] = [...segs[0].lines];
+  const recentNonEmpty = () => {
+    const res: string[] = [];
+    for (let i = out.length - 1; i >= 0 && res.length < 10; i--) {
+      const n = normLine(out[i]);
+      if (n && !/^```/.test(n)) res.unshift(n);
+    }
+    return res;
+  };
+
+  for (let s = 1; s < segs.length; s++) {
+    const cur = segs[s].lines;
+    // Extract indices of leading non-empty lines of this page
+    const nonEmptyIdx: number[] = [];
+    for (let i = 0; i < cur.length && nonEmptyIdx.length < 10; i++) {
+      if (cur[i].trim()) nonEmptyIdx.push(i);
+    }
+    const prevTail = recentNonEmpty();
+    let dropUpTo = -1;
+    // Check for overlap of length k (largest k first) between suffix of previous output and prefix of this page
+    const maxK = Math.min(prevTail.length, nonEmptyIdx.length);
+    for (let k = maxK; k >= 1; k--) {
+      const tailSlice = prevTail.slice(-k);
+      const headSlice = nonEmptyIdx.slice(0, k).map((idx) => normLine(cur[idx]));
+      // Single-line overlap must be distinctive (>= 28 chars) so short headings/lab units aren't dropped
+      if (k === 1 && headSlice[0].length < 28) continue;
+      if (tailSlice.every((t, idx) => t === headSlice[idx])) {
+        dropUpTo = nonEmptyIdx[k - 1];
+        break;
+      }
+    }
+    const slice = dropUpTo >= 0 ? cur.slice(dropUpTo + 1) : cur;
+    out.push(...slice);
+  }
+  return out;
+}
 
 export function splitLeadIn(text: string): { stem: string; leadIn: string } {
   const t = text.trim();
@@ -444,7 +734,7 @@ function parseExplanationChunk(c: Chunk): ParsedExplanation | null {
   if (!joined.trim()) return null;
   let correct: string | undefined;
   // Leading "B. ..." or "(B) ..." or "Correct Answer: B"
-  const leading = joined.match(/^\s*(?:correct\s+answer\s*(?:is|:|-)?\s*)?\(?([A-J])\)?(?:\s*[.):\-–]\s+|\s+is\s+(?:the\s+)?correct\b)/i);
+  const leading = joined.match(/^\s*(?:correct\s+answer\s*(?:is|:|-)?\s*)?\(?([A-J])\)?(?:\s*[.):\-–—]\s+|\s+is\s+(?:the\s+)?correct\b)/i);
   if (leading) correct = leading[1].toUpperCase();
   if (!correct) {
     for (const r of ANSWER_RES) {
@@ -506,14 +796,14 @@ export function parseExplanationsText(raw: string): ParsedExplanation[] {
       continue;
     }
     // Match "1. Correct Answer: B...", "Q1. B — ...", "#1: ...", "Question 1 Explanation: ...", "Item 1. B..."
-    const m = l.match(/^\s*(?:(?:question|item|q)\s*#?\s*|#)?(\d{1,3})\s*(?:[.):\-–]|(?:\s+explanation\s*:?))\s*(.*)$/i);
+    const m = l.match(/^\s*(?:(?:question|item|q)\s*#?\s*|#)?(\d{1,3})\s*(?:[.):\-–—]|(?:\s+explanation\s*:?))\s*(.*)$/i);
     if (m) {
       const n = Number(m[1]);
       const rest = (m[2] ?? "").trim();
       // Guard against numbered prose lists inside an explanation (require either answer/explanation cue, fresh start, or sequential number)
       const prevNum = cur?.number ?? 0;
       const looksLikeExpHeader =
-        /^(?:(?:the\s+)?correct\s+answer|answer|explanation|choice\s+[a-j]|\(?[A-J]\)\s|(?=[A-J][.):\-–]\s))/i.test(rest) ||
+        /^(?:(?:the\s+)?correct\s+answer|answer|explanation|choice\s+[a-j]|\(?[A-J]\)\s|(?=[A-J][.):\-–—]\s))/i.test(rest) ||
         !rest ||
         n === prevNum + 1 ||
         (prevNum === 0 && n <= 200);
@@ -539,20 +829,49 @@ export function parseExplanationsText(raw: string): ParsedExplanation[] {
   return out;
 }
 
-/** Stitches parsed later-page explanations (answer key, full rationale, objective, figures, page range) onto matching questions. */
+/** Stitches parsed later-page explanations onto matching questions with strict externalId and ambiguous-number guards. */
 export function applyExplanations(qs: ParsedQuestion[], exps: ParsedExplanation[]): ParsedQuestion[] {
   if (!exps.length) return qs;
   const byExtId = new Map<string, ParsedExplanation>();
-  const byNum = new Map<number, ParsedExplanation>();
+  const byNum = new Map<number, ParsedExplanation[]>();
   for (const e of exps) {
     if (e.externalId) byExtId.set(e.externalId, e);
-    if (e.number != null && !byNum.has(e.number)) byNum.set(e.number, e);
+    if (e.number != null) byNum.set(e.number, [...(byNum.get(e.number) ?? []), e]);
   }
+  // Count how many questions share each printed number (detects restarted blocks like two "Item 1 of 1" blocks)
+  const qNumCounts = new Map<number, number>();
+  qs.forEach((q, i) => {
+    const n = q.number ?? i + 1;
+    qNumCounts.set(n, (qNumCounts.get(n) ?? 0) + 1);
+  });
+
   return qs.map((q, i) => {
-    const match = (q.externalId ? byExtId.get(q.externalId) : undefined) ?? byNum.get(q.number ?? i + 1);
+    const n = q.number ?? i + 1;
+    let match: ParsedExplanation | undefined;
+    if (q.externalId && byExtId.has(q.externalId)) {
+      match = byExtId.get(q.externalId);
+    } else {
+      const candidates = (byNum.get(n) ?? []).filter((e) => !(q.externalId && e.externalId && q.externalId !== e.externalId));
+      // Only bind by bare number when both the target question and explanation are unambiguous!
+      if (candidates.length === 1 && (qNumCounts.get(n) ?? 0) === 1) {
+        match = candidates[0];
+      }
+    }
     if (!match) return q;
+
     const validLetter = match.correct && q.choices.some((c) => c.id === match.correct) ? match.correct : undefined;
-    const nextCorrect = q.correct ?? validLetter;
+    let nextCorrect = q.correct ?? validLetter;
+    let keyConflicts = q.keyConflicts ? [...q.keyConflicts] : undefined;
+    let warnings = [...q.warnings];
+    if (q.correct && validLetter && q.correct !== validLetter && q.keySource !== "inferred-from-explanation") {
+      // Conflicting confirmed keys: do not silently overwrite!
+      keyConflicts = [...new Set([...(keyConflicts ?? []), q.correct, validLetter])].sort();
+      nextCorrect = undefined;
+      warnings = [...warnings.filter((w) => !w.startsWith("No answer")), `Conflicting answer keys (${keyConflicts.join(" vs ")}) between question and explanation — confirm in review.`];
+    } else if (nextCorrect) {
+      warnings = warnings.filter((w) => !w.startsWith("No answer"));
+    }
+
     const mergedExp =
       match.explanation && (!q.explanation || match.explanation.length > q.explanation.length)
         ? match.explanation
@@ -561,6 +880,7 @@ export function applyExplanations(qs: ParsedQuestion[], exps: ParsedExplanation[
     return {
       ...q,
       correct: nextCorrect,
+      ...(keyConflicts ? { keyConflicts } : {}),
       explanation: mergedExp,
       educationalObjective: q.educationalObjective ?? match.educationalObjective,
       systemHint: q.systemHint ?? match.systemHint,
@@ -568,7 +888,7 @@ export function applyExplanations(qs: ParsedQuestion[], exps: ParsedExplanation[
       explanationPage: q.explanationPage ?? match.sourcePage,
       explanationEndPage: q.explanationEndPage ?? match.endPage ?? match.sourcePage,
       ...(mergedFigures.length ? { figures: mergedFigures } : {}),
-      warnings: nextCorrect ? q.warnings.filter((w) => !w.startsWith("No answer")) : q.warnings,
+      warnings,
     };
   });
 }
@@ -581,14 +901,56 @@ export function paragraphise(text: string): string {
     .replace(/\n{3,}/g, "\n\n");
 }
 
+/**
+ * Splits a chunk if a second unrelated question started on the same page without an Item/Id marker
+ * (e.g. Q1 explanation ends mid-page and Q2 starts with "2. A 60-year-old man..." or a new stem + A..E).
+ */
+function splitEmbeddedQuestionsInChunk(c: Chunk): Chunk[] {
+  // Check for numbered question start after an existing option run inside the same chunk
+  const firstOpts = findOptions(c.lines, c.linePages);
+  if (!firstOpts) return [c];
+  for (let i = firstOpts.endLine; i < c.lines.length; i++) {
+    const l = c.lines[i];
+    const m = l.match(/^\s*(\d{1,3})\s*[.)]\s+(\S.*)$/);
+    if (!m) continue;
+    const rest = c.lines.slice(i);
+    const restPages = c.linePages?.slice(i);
+    const restOpts = findOptions(rest, restPages);
+    if (restOpts && !areOptionRunsCompatible(firstOpts.choices, restOpts.choices)) {
+      const n = Number(m[1]);
+      const headLines = c.lines.slice(0, i);
+      const headPages = c.linePages?.slice(0, i);
+      const tailLines = [m[2], ...c.lines.slice(i + 1)];
+      const tailPages = c.linePages?.slice(i);
+      const headDefinedPages = (headPages ?? []).filter((p): p is number => p != null);
+      const tailDefinedPages = (tailPages ?? []).filter((p): p is number => p != null);
+      const headChunk: Chunk = {
+        ...c,
+        lines: headLines,
+        linePages: headPages,
+        endPage: headDefinedPages[headDefinedPages.length - 1] ?? c.endPage,
+      };
+      const tailChunk: Chunk = {
+        number: n,
+        lines: tailLines,
+        linePages: tailPages,
+        sourcePage: tailDefinedPages[0] ?? c.endPage,
+        endPage: tailDefinedPages[tailDefinedPages.length - 1] ?? c.endPage,
+      };
+      return [headChunk, ...splitEmbeddedQuestionsInChunk(tailChunk)];
+    }
+  }
+  return [c];
+}
+
 export function parseQuestionsText(raw: string): ParsedQuestion[] {
-  const chunks = splitQuestions(cleanLines(raw));
+  const rawChunks = splitQuestions(cleanLines(raw));
+  const chunks = rawChunks.flatMap(splitEmbeddedQuestionsInChunk);
   const out: ParsedQuestion[] = [];
   const trailingExplanations: ParsedExplanation[] = [];
   for (const c of chunks) {
-    const opts: { startLine: number; endLine: number; choices: { id: string; text: string }[]; prefix?: string; markedCorrect?: string; dupStart?: number } | null =
-      findOptions(c.lines, c.linePages) ?? findInlineOptions(c.lines);
-    const warnings: string[] = [];
+    const opts = findOptions(c.lines, c.linePages) ?? findInlineOptions(c.lines);
+    const warnings: string[] = [...(opts?.warnings ?? [])];
     if (!opts) {
       // Option-less numbered chunk after questions have already started: likely a later-page explanation!
       const alreadyHasMatch =
@@ -621,21 +983,47 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
       }
       continue;
     }
-    const pre = tidy([...c.lines.slice(0, opts.dupStart ?? opts.startLine), opts.prefix ?? ""].join("\n"));
-    const post = c.lines.slice(opts.endLine).join("\n");
+
+    const preEnd = opts.dupStart ?? opts.startLine;
+    const preLines = dedupeOverlappingLines(c.lines.slice(0, preEnd), c.linePages?.slice(0, preEnd));
+    const pre = tidy([...preLines, opts.prefix ?? ""].join("\n"));
+
+    const rawPostLines = c.lines.slice(opts.endLine);
+    const rawPostPages = c.linePages?.slice(opts.endLine);
+    const postLines = dedupeOverlappingLines(rawPostLines, rawPostPages);
+    const post = postLines.join("\n");
+
     const optionsPage = c.linePages?.[opts.endLine - 1] ?? c.linePages?.[opts.startLine];
-    const postPages = c.lines
-      .map((l, k) => (k >= opts.endLine && l.trim() ? c.linePages?.[k] : undefined))
+    const postPages = rawPostLines
+      .map((l, k) => (l.trim() ? rawPostPages?.[k] : undefined))
       .filter((p): p is number => p != null);
+    const sourcePages = [...new Set((c.linePages ?? []).filter((p): p is number => p != null))].sort((a, b) => a - b);
+
     const { stem, leadIn } = splitLeadIn(pre);
     let correct: string | undefined = opts.markedCorrect;
+    let keySource: KeyEvidenceSource | undefined = opts.markedCorrect ? "printed-mark" : undefined;
+    let keyConflicts = opts.keyConflicts ? [...opts.keyConflicts] : undefined;
+
+    let explicitKey: string | undefined;
     for (const r of ANSWER_RES) {
       const m = post.match(r);
       if (m && opts.choices.some((ch) => ch.id === m[1].toUpperCase())) {
-        correct = m[1].toUpperCase();
+        explicitKey = m[1].toUpperCase();
         break;
       }
     }
+    if (explicitKey) {
+      if (correct && correct !== explicitKey) {
+        keyConflicts = [...new Set([...(keyConflicts ?? []), correct, explicitKey])].sort();
+        correct = undefined;
+        keySource = undefined;
+        warnings.push(`Conflicting answer keys (${keyConflicts.join(" vs ")}) — confirm in review.`);
+      } else if (!keyConflicts?.length) {
+        correct = explicitKey;
+        keySource = keySource ?? "explicit-key";
+      }
+    }
+
     const systemHint = post.match(/^\s*(?:system|organ\s+system)\s*:\s*([^\n]{2,60})/im)?.[1]?.trim();
     const topicHint = post.match(/^\s*topic\s*:\s*([^\n]{2,100})/im)?.[1]?.trim();
     const objective = post
@@ -643,22 +1031,28 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
       ?.replace(/\s+/g, " ")
       .trim();
 
+    // Strip any repeated "Explanation" heading line across continuation pages
     const expStart = post.search(/^\s*explanation\b\s*:?/im);
-    const explanation = paragraphise(
-      tidy(expStart >= 0 ? post.slice(expStart).replace(/^\s*explanation\b\s*:?/i, "") : post.replace(ANSWER_RES[0], "").replace(ANSWER_RES[1], "")),
-    );
+    const expRaw = expStart >= 0
+      ? post.slice(expStart).replace(/^\s*explanation\b\s*:?/i, "").replace(/\n\s*explanation\b\s*:?\s*\n/gi, "\n")
+      : post.replace(ANSWER_RES[0], "").replace(ANSWER_RES[1], "").replace(ANSWER_RES[2], "");
+    const explanation = paragraphise(tidy(expRaw));
+
     if (opts.choices.length < 4) warnings.push(`Only ${opts.choices.length} options found.`);
     if (!leadIn) warnings.push("No lead-in question found.");
-    if (!correct) warnings.push("No answer — add an answer key or pick it in review.");
+    if (!correct && !keyConflicts?.length) warnings.push("No answer — add an answer key or pick it in review.");
     out.push({
       number: c.number,
       externalId: c.externalId,
       sourcePage: c.sourcePage,
       endPage: c.endPage,
+      ...(sourcePages.length ? { sourcePages } : {}),
       stem,
       leadIn,
       choices: opts.choices.map((ch) => ({ id: ch.id, text: ch.text.trim() })),
       correct,
+      ...(keySource && correct ? { keySource } : {}),
+      ...(keyConflicts?.length ? { keyConflicts } : {}),
       explanation: explanation.length > 40 ? explanation : undefined,
       ...(optionsPage != null ? { optionsPage } : {}),
       lastOptionText: opts.choices[opts.choices.length - 1]?.text.trim(),
@@ -677,7 +1071,7 @@ export function parseQuestionsText(raw: string): ParsedQuestion[] {
  * correct one. When exactly one option is left undiscussed, that is the key (the ✓ itself is an icon, not text).
  */
 export function inferKeyFromExplanation(q: ParsedQuestion): ParsedQuestion {
-  if (q.correct || !q.explanation || q.choices.length < 3) return q;
+  if (q.correct || q.keyConflicts?.length || !q.explanation || q.choices.length < 3) return q;
   const mentioned = new Set<string>();
   for (const m of q.explanation.matchAll(/\(\s*choices?\s+([A-J](?:\s*(?:,|and|&|or)\s*[A-J])*)\s*\)/gi)) {
     for (const l of m[1].match(/\b[A-Ja-j]\b/g) ?? []) mentioned.add(l.toUpperCase());
@@ -695,7 +1089,7 @@ export function inferKeyFromExplanation(q: ParsedQuestion): ParsedQuestion {
 /** Parses keys like "1:C 2:A", "1. C\n2. A", "1-C, 2-A", or a two-column "1 C 2 A" table. */
 export function parseAnswerKey(text: string): Record<number, string> {
   const key: Record<number, string> = {};
-  const re = /(?:^|[\s,;|])(\d{1,3})\s*[.):\-–=]?\s*\(?([A-J])\)?(?=$|[\s,;|])/g;
+  const re = /(?:^|[\s,;|])(\d{1,3})\s*[.):\-–—=]?\s*\(?([A-J])\)?(?=$|[\s,;|])/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
     const n = Number(m[1]);
@@ -704,30 +1098,89 @@ export function parseAnswerKey(text: string): Record<number, string> {
   return key;
 }
 
-/** Applies a key by question number (or by position when the questions have no numbers). */
+/**
+ * Scoped compact answer-key parser for trailing/explanation sections: only reads lines that look like
+ * compact key rows ("1. D", "1:C 2:A", "1 C  2 D"), never scraping "1. A 45-year-old..." or "Type 2 B" out of prose!
+ */
+export function parseScopedAnswerKey(text: string): Record<number, string> {
+  const key: Record<number, string> = {};
+  const COMPACT_ROW = /^(?:\s*\d{1,3}\s*[.):\-–—=]?\s*\(?[A-J]\)?(?:[\s,;|]+|$))+$/;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || !COMPACT_ROW.test(line)) continue;
+    const rowKeys = parseAnswerKey(line);
+    for (const [k, v] of Object.entries(rowKeys)) {
+      const n = Number(k);
+      if (n > 0 && !key[n]) key[n] = v;
+    }
+  }
+  return key;
+}
+
+/**
+ * Applies a number-indexed answer key safely: refuses to blindly overwrite ambiguous repeated question numbers
+ * (e.g. restarted blocks both starting at Item 1) and flags conflicts instead of silently clobbering verified keys.
+ */
 export function applyAnswerKey(qs: ParsedQuestion[], key: Record<number, string>): ParsedQuestion[] {
+  const numCounts = new Map<number, number>();
+  qs.forEach((q, i) => {
+    const n = q.number ?? i + 1;
+    numCounts.set(n, (numCounts.get(n) ?? 0) + 1);
+  });
   return qs.map((q, i) => {
     const n = q.number ?? i + 1;
     const letter = key[n];
     if (!letter || !q.choices.some((c) => c.id === letter)) return q;
-    return { ...q, correct: letter, warnings: q.warnings.filter((w) => !w.startsWith("No answer")) };
+    if ((numCounts.get(n) ?? 0) > 1) {
+      const warn = `Number-only answer key for #${n} is ambiguous across multiple questions — confirm key in review.`;
+      return {
+        ...q,
+        warnings: q.warnings.includes(warn) ? q.warnings : [...q.warnings, warn],
+      };
+    }
+    return {
+      ...q,
+      correct: letter,
+      keySource: "answer-key-section",
+      keyConflicts: undefined,
+      warnings: q.warnings.filter((w) => !w.startsWith("No answer") && !w.includes("inferred from the explanation")),
+    };
   });
 }
 
 const TRAILING_SECTION_RE =
-  /(?:^|\n)\s*(?:answers?\s+(?:and|&)\s+explanations?|answer\s+key(?:\s+(?:and|&)\s+explanations?)?|answer\s+explanations?|explanations?\s+and\s+answers?|correct\s+answers?|solutions?\s*(?:&|and)?\s*explanations?|answers?\s*:\s*(?=\n)|key\s*:\s*(?=\n))/i;
+  /(?:^|\n)\s*(?:answers?\s+(?:and|&)\s+explanations?|answer\s+key(?:\s+(?:and|&)\s+explanations?)?|answer\s+explanations?|explanations?\s+and\s+answers?|correct\s+answers|solutions?\s*(?:&|and)?\s*explanations?|answers?\s*:\s*(?=\n)|key\s*:\s*(?=\n))/gi;
+
+/**
+ * Finds a genuine trailing Answer Key / Explanations section at the back of the document.
+ * Never splits on an inline "Correct answer\nC" inside a question or before subsequent full option lists!
+ */
+function findTrailingSectionIndex(raw: string): number {
+  const matches = [...raw.matchAll(TRAILING_SECTION_RE)];
+  for (let idx = matches.length - 1; idx >= 0; idx--) {
+    const m = matches[idx];
+    const pos = m.index ?? -1;
+    if (pos <= 0) continue;
+    const tail = raw.slice(pos);
+    // If the tail still contains full multi-choice questions (A..B..C option runs), this is NOT a trailing key section!
+    const hasEmbeddedQuestion = /(?:^|\n)\s*A\s*[.)]\s+\S[\s\S]{0,600}\n\s*B\s*[.)]\s+\S[\s\S]{0,600}\n\s*C\s*[.)]\s+\S/.test(tail);
+    if (hasEmbeddedQuestion) continue;
+    return pos;
+  }
+  return -1;
+}
 
 /** Finds an answer-key page at the end of a document ("Answer Key" heading followed by n–letter pairs). */
 export function extractEmbeddedKey(raw: string): Record<number, string> {
-  const i = raw.search(TRAILING_SECTION_RE);
+  const i = findTrailingSectionIndex(raw);
   if (i < 0) return {};
-  const key = parseAnswerKey(raw.slice(i));
+  const key = parseScopedAnswerKey(raw.slice(i));
   return Object.keys(key).length >= 2 ? key : {};
 }
 
 /**
  * Whole-document parse: detects any trailing Answer Key / Explanations section on later PDF pages,
- * parses BOTH the compact answer key AND full multi-page explanations from it (instead of dropping them),
+ * parses BOTH the scoped compact answer key AND full multi-page explanations from it (instead of dropping them),
  * and stitches everything cleanly onto the questions.
  */
 export function parseDocument(
@@ -747,15 +1200,15 @@ export function parseDocument(
   let key: Record<number, string> = {};
   const explanations: ParsedExplanation[] = [];
 
-  const splitIdx = raw.search(TRAILING_SECTION_RE);
+  const splitIdx = findTrailingSectionIndex(raw);
   if (splitIdx > 0) {
     const prefix = raw.slice(0, splitIdx);
     const lastPageMatches = [...prefix.matchAll(/\[PDF page (\d+)\]/gi)];
     const activePageTag = lastPageMatches.length ? `[PDF page ${lastPageMatches[lastPageMatches.length - 1][1]}]\n` : "";
     const tail = activePageTag + raw.slice(splitIdx);
     const tailExps = parseExplanationsText(tail);
-    const tailKey = parseAnswerKey(tail);
-    // Treat as a split Answer/Explanation section only if it genuinely yields explanations or ≥2 keys
+    const tailKey = parseScopedAnswerKey(tail);
+    // Treat as a split Answer/Explanation section only if it genuinely yields explanations or ≥2 scoped keys
     // AND the prefix actually contains questions (don't split on an inline "Explanation:" inside Q1!).
     const prefixHasOptions = /\n\s*A\s*[.)]\s+\S/.test(prefix) || /\n\s*A\s{2,}\S/.test(prefix);
     if (prefixHasOptions && (tailExps.length >= 1 || Object.keys(tailKey).length >= 2)) {
@@ -767,7 +1220,7 @@ export function parseDocument(
 
   if (extraExplanations.trim()) {
     explanations.push(...parseExplanationsText(extraExplanations));
-    const extraExpKeys = parseAnswerKey(extraExplanations);
+    const extraExpKeys = parseScopedAnswerKey(extraExplanations);
     if (Object.keys(extraExpKeys).length >= 1) key = { ...key, ...extraExpKeys };
   }
   if (extraKey.trim()) key = { ...key, ...parseAnswerKey(extraKey) };

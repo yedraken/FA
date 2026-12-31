@@ -8,6 +8,7 @@ import type { PdfPick } from "@/components/ingestion/PdfRangePicker";
 import { newSnippet, type SourceSnippet } from "@/components/ingestion/SourceTray";
 import type { BlueprintPlan } from "@/lib/ai/schemas";
 import type { DraftQuestion } from "@/lib/import/build";
+import type { ImportManifestDiff, UnassignedMediaItem } from "@/lib/import/v2/types";
 import type {
   Block,
   BlockSettings,
@@ -124,6 +125,10 @@ export interface ImportSessionState {
   doTag: boolean;
   doExplain: boolean;
   saved: { blocks: { id: string; title: string }[]; reservoirCount: number } | null;
+  /** Unlinked figures / enlarged diagrams held out of stems for explicit user assignment */
+  unassignedFigures: UnassignedMediaItem[];
+  /** Side-by-side comparison diff between legacy and Import Bank V2 (when comparison mode is on) */
+  comparisonDiff: ImportManifestDiff | null;
 }
 
 const DEFAULT_CREATE_FORMATS: ItemFormat[] = ["vignette", "ehr", "arrow"];
@@ -207,6 +212,8 @@ function initialImportState(): ImportSessionState {
     doTag: false,
     doExplain: false,
     saved: null,
+    unassignedFigures: [],
+    comparisonDiff: null,
   };
 }
 
